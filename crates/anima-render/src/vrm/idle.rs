@@ -176,3 +176,115 @@ mod tests {
         assert_eq!(idle.blink_weight(), 0.0);
     }
 }
+
+#[cfg(test)]
+mod tdd_w137_tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn default_getters_at_t_zero_exact() {
+        let idle = IdleController::default();
+        assert_eq!(idle.t, 0.0);
+        assert_eq!(idle.blink_timer, 2.5);
+        assert_eq!(idle.blink_phase, BlinkPhase::Open);
+        assert_eq!(idle.breath_phase, 0.0);
+        assert_eq!(idle.breath_scale(), 1.0);
+        assert_eq!(idle.sway_yaw(), 0.0);
+        assert_eq!(idle.blink_weight(), 0.0);
+        assert_eq!(idle.arm_relax(), 0.15);
+    }
+
+    #[test]
+    fn tick_zero_leaves_state_exactly_unchanged() {
+        let mut idle = IdleController::default();
+        idle.tick(1.25);
+        let (t, bp, bw, bt) = (idle.t, idle.breath_phase, idle.blink_weight(), idle.blink_timer);
+        let (bs, sy, phase) = (idle.breath_scale(), idle.sway_yaw(), idle.blink_phase);
+        idle.tick(0.0);
+        assert_eq!(idle.t, t);
+        assert_eq!(idle.breath_phase, bp);
+        assert_eq!(idle.blink_weight(), bw);
+        assert_eq!(idle.blink_timer, bt);
+        assert_eq!(idle.breath_scale(), bs);
+        assert_eq!(idle.sway_yaw(), sy);
+        assert_eq!(idle.blink_phase, phase);
+        assert_eq!(idle.arm_relax(), 0.15);
+    }
+
+    #[test]
+    fn breath_and_sway_at_quarter_and_half_period() {
+        // breath_phase rate = 2pi/4 = pi/2 per second.
+        // t=1: phase=pi/2, breath=1+0.02*sin(pi/4), sway=2*sin(pi/4)
+        // t=2: phase=pi,   breath=1+0.02*sin(pi/2)=1.02, sway=2*sin(pi/2)=2
+        let mut idle = IdleController::default();
+        idle.tick(1.0);
+        assert!(approx(idle.breath_phase, std::f32::consts::FRAC_PI_2), "phase={}", idle.breath_phase);
+        assert!(approx(idle.breath_scale(), 1.014_142_1), "breath={}", idle.breath_scale());
+        assert!(approx(idle.sway_yaw(), std::f32::consts::SQRT_2), "sway={}", idle.sway_yaw());
+        idle.tick(1.0);
+        assert!(approx(idle.breath_phase, std::f32::consts::PI), "phase={}", idle.breath_phase);
+        assert!(approx(idle.breath_scale(), 1.02), "breath={}", idle.breath_scale());
+        assert!(approx(idle.sway_yaw(), 2.0), "sway={}", idle.sway_yaw());
+        // t=4 total: phase=2pi, sin(pi)~0 for both formulas
+        idle.tick(2.0);
+        assert!(approx(idle.breath_scale(), 1.0), "breath={}", idle.breath_scale());
+        assert!(approx(idle.sway_yaw(), 0.0), "sway={}", idle.sway_yaw());
+    }
+
+    #[test]
+    fn blink_phase_boundaries_exact_half_steps() {
+        let mut idle = IdleController::default();
+        // Open: timer 2.5 expires exactly on this tick; weight forced 0 in Open arm.
+        idle.tick(2.5);
+        assert_eq!(idle.blink_weight(), 0.0);
+        assert_eq!(idle.blink_phase, BlinkPhase::Closing);
+        // Closing: 0.0375/0.075 = 0.5 of the way.
+        idle.tick(0.0375);
+        assert!(approx(idle.blink_weight(), 0.5), "w={}", idle.blink_weight());
+        assert_eq!(idle.blink_phase, BlinkPhase::Closing);
+        idle.tick(0.0375);
+        assert_eq!(idle.blink_weight(), 1.0);
+        assert_eq!(idle.blink_phase, BlinkPhase::Closed);
+        // Closed dwell tick: weight pinned 1.0, transitions to Opening without decrement.
+        idle.tick(0.01);
+        assert_eq!(idle.blink_weight(), 1.0);
+        assert_eq!(idle.blink_phase, BlinkPhase::Opening);
+        // Opening halves.
+        idle.tick(0.0375);
+        assert!(approx(idle.blink_weight(), 0.5), "w={}", idle.blink_weight());
+        assert_eq!(idle.blink_phase, BlinkPhase::Opening);
+        idle.tick(0.0375);
+        assert_eq!(idle.blink_weight(), 0.0);
+        assert_eq!(idle.blink_phase, BlinkPhase::Open);
+        // Timer reset: t = 2.5+.0375+.0375+.01+.0375+.0375 = 2.66; 2+0.66*4=4.64
+        assert!(approx(idle.t, 2.66), "t={}", idle.t);
+        assert!(approx(idle.blink_timer, 4.64), "timer={}", idle.blink_timer);
+    }
+
+    #[test]
+    fn sway_and_blink_bounds_over_dense_ticks() {
+        let mut idle = IdleController::default();
+        let mut max_sway = f32::MIN;
+        let mut min_sway = f32::MAX;
+        let mut saw_half_open = false;
+        for _ in 0..(60 * 20) {
+            idle.tick(1.0 / 60.0);
+            let s = idle.sway_yaw();
+            assert!(s.abs() <= 2.0 + 1e-6, "sway={s}");
+            assert_eq!(idle.arm_relax(), 0.15);
+            let w = idle.blink_weight();
+            assert!((0.0..=1.0).contains(&w), "blink_weight={w}");
+            if (0.2..0.8).contains(&w) { saw_half_open = true; }
+            max_sway = max_sway.max(s);
+            min_sway = min_sway.min(s);
+        }
+        // 20s covers multiple 4s breath cycles, so sway must reach near both extremes.
+        assert!(max_sway > 1.9, "max_sway={max_sway}");
+        assert!(min_sway < -1.9, "min_sway={min_sway}");
+        assert!(saw_half_open, "transient mid-blink weight should be observed at 60Hz");
+    }
+}

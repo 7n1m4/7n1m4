@@ -327,3 +327,109 @@ mod tests {
         assert!(p.finish().is_empty());
     }
 }
+
+#[cfg(test)]
+mod tdd_w025_tests {
+    use super::*;
+
+    fn frame(event: Option<&str>, id: Option<&str>, data: &str) -> SseItem {
+        SseItem::Frame(SseFrame {
+            event: event.map(str::to_owned),
+            id: id.map(str::to_owned),
+            data: data.to_owned(),
+        })
+    }
+
+    #[test]
+    fn byte_by_byte_feed_and_split_inside_done_sentinel() {
+        let mut p = SseParser::new();
+        let mut items = Vec::new();
+        for byte in b"data: hello\r\n\r\ndata: [DONE]\r\n\r\n".iter() {
+            items.extend(p.feed(std::slice::from_ref(byte)));
+        }
+        assert_eq!(items, vec![frame(None, None, "hello"), SseItem::Done]);
+        // Split inside the field name and inside [DONE]: still buffered.
+        let mut p = SseParser::new();
+        assert!(p.feed(b"da").is_empty());
+        assert!(p.feed(b"ta: [DO").is_empty());
+        assert_eq!(p.feed(b"NE]\n\n"), vec![SseItem::Done]);
+    }
+
+    #[test]
+    fn split_between_cr_and_lf_dispatches_once() {
+        let mut p = SseParser::new();
+        // CR ends the data line; the LF arriving in the next chunk is the
+        // second half of that CRLF, not a blank line.
+        assert!(p.feed(b"data: payload\r").is_empty());
+        assert!(p.feed(b"\n").is_empty());
+        assert_eq!(p.feed(b"\r\n"), vec![frame(None, None, "payload")]);
+        // A lone LF after CR-CRLF pairs does not produce a spurious frame.
+        assert!(p.finish().is_empty());
+    }
+
+    #[test]
+    fn comments_retry_and_unknown_fields_do_not_dispatch_or_leak() {
+        let mut p = SseParser::new();
+        assert!(p.feed(b": keepalive\nretry: 250\n").is_empty());
+        assert!(p.feed(b"unknown-field: x\nnosuchdata\n").is_empty());
+        assert!(p.feed(b":another\n\n").is_empty());
+        assert_eq!(
+            p.feed(b"datax: nope\ndata: real\n\n"),
+            vec![frame(None, None, "real")]
+        );
+    }
+
+    #[test]
+    fn event_and_id_last_wins_and_reset_between_frames() {
+        let mut p = SseParser::new();
+        assert_eq!(
+            p.feed(b"event: first\nevent: second\nid: 1\nid: 2\ndata: a\n\n"),
+            vec![frame(Some("second"), Some("2"), "a")]
+        );
+        // Metadata must not leak into the next frame; empty event is Some("").
+        assert_eq!(
+            p.feed(b"event:\ndata: b\n\n"),
+            vec![frame(Some(""), None, "b")]
+        );
+        assert_eq!(p.feed(b"data: c\n\n"), vec![frame(None, None, "c")]);
+    }
+
+    #[test]
+    fn done_sentinel_requires_exact_joined_data() {
+        let mut p = SseParser::new();
+        assert_eq!(
+            p.feed(b"data: [DONE]x\n\n"),
+            vec![frame(None, None, "[DONE]x")]
+        );
+        assert_eq!(
+            p.feed(b"data: [DONE]\ndata: extra\n\n"),
+            vec![frame(None, None, "[DONE]\nextra")]
+        );
+        assert_eq!(p.feed(b"data:[DONE]\n\n"), vec![SseItem::Done]);
+    }
+
+    #[test]
+    fn colon_in_value_and_only_one_leading_space_stripped() {
+        let mut p = SseParser::new();
+        assert_eq!(
+            p.feed(b"data: {\"url\":\"http://x:8080/a\"}\n\n"),
+            vec![frame(None, None, "{\"url\":\"http://x:8080/a\"}")]
+        );
+        assert_eq!(
+            p.feed(b"data:   indented\n\n"),
+            vec![frame(None, None, "  indented")]
+        );
+    }
+
+    #[test]
+    fn finish_after_terminated_line_and_idempotent() {
+        let mut p = SseParser::new();
+        assert!(p.feed(b"event: tail\nid: 9\ndata: done-no-blank\n").is_empty());
+        assert_eq!(p.finish(), vec![frame(Some("tail"), Some("9"), "done-no-blank")]);
+        assert!(p.finish().is_empty());
+        // Metadata-only buffered state flushes nothing.
+        let mut p = SseParser::new();
+        assert!(p.feed(b"event: ping\nretry: 10\n").is_empty());
+        assert!(p.finish().is_empty());
+    }
+}

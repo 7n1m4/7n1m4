@@ -319,3 +319,200 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w088_tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    #[derive(Debug, PartialEq)]
+    enum Err2 {
+        Rpc {
+            code: i64,
+            message: String,
+            data: Option<Value>,
+        },
+        Proto(String),
+        Unsupported(String),
+    }
+
+    impl JsonRpcError for Err2 {
+        fn json_rpc_error(code: i64, message: String, data: Option<Value>) -> Self {
+            Self::Rpc {
+                code,
+                message,
+                data,
+            }
+        }
+        fn protocol_error(message: String) -> Self {
+            Self::Proto(message)
+        }
+        fn is_method_not_found(&self) -> bool {
+            matches!(self, Self::Unsupported(_))
+                || matches!(self, Self::Rpc { code: METHOD_NOT_FOUND, .. })
+        }
+    }
+
+    #[test]
+    fn encode_line_notification_roundtrips_and_stays_one_line() {
+        let line =
+            encode_line::<Err2>(&JsonRpcNotification::new("ping", json!({"n": [1, 2]})))
+                .unwrap();
+        assert!(line.ends_with('\n'));
+        assert_eq!(line.matches('\n').count(), 1);
+        let parsed: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            parsed,
+            json!({"jsonrpc": "2.0", "method": "ping", "params": {"n": [1, 2]}})
+        );
+    }
+
+    #[test]
+    fn encode_line_serialize_failure_maps_to_protocol_error() {
+        struct Failing;
+        impl serde::Serialize for Failing {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                _serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("boom-encode"))
+            }
+        }
+        assert_eq!(
+            encode_line::<Err2>(&Failing).unwrap_err(),
+            Err2::Proto("failed to encode JSON-RPC message: boom-encode".into())
+        );
+    }
+
+    #[test]
+    fn normalize_response_id_edge_cases() {
+        assert_eq!(normalize_response_id(&json!(0)), Some(0));
+        assert_eq!(normalize_response_id(&json!("0")), Some(0));
+        assert_eq!(normalize_response_id(&json!("0042")), Some(42));
+        assert_eq!(normalize_response_id(&json!(u64::MAX)), Some(u64::MAX));
+        assert_eq!(
+            normalize_response_id(&json!("18446744073709551615")),
+            Some(u64::MAX)
+        );
+        // Overflow, negative, fractional, empty and non-numeric strings.
+        assert_eq!(normalize_response_id(&json!("18446744073709551616")), None);
+        assert_eq!(normalize_response_id(&json!(-1)), None);
+        assert_eq!(normalize_response_id(&json!("-1")), None);
+        assert_eq!(normalize_response_id(&json!("42.5")), None);
+        assert_eq!(normalize_response_id(&json!("")), None);
+        assert_eq!(normalize_response_id(&json!("  ")), None);
+        // Non-number/non-string types never normalise.
+        assert_eq!(normalize_response_id(&Value::Null), None);
+        assert_eq!(normalize_response_id(&json!([42])), None);
+        assert_eq!(normalize_response_id(&json!({"id": 42})), None);
+    }
+
+    #[test]
+    fn response_to_result_non_object_is_protocol_error() {
+        for response in [json!(42), json!("ok"), json!([1]), Value::Null, json!(true)] {
+            assert_eq!(
+                response_to_result::<Err2>(&response).unwrap_err(),
+                Err2::Proto("response is not a JSON object".into()),
+                "response {response} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn response_to_result_preserves_falsy_and_explicit_null_results() {
+        assert_eq!(
+            response_to_result::<Err2>(&json!({"id": 1, "result": null})).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            response_to_result::<Err2>(&json!({"id": 1, "result": false})).unwrap(),
+            json!(false)
+        );
+        assert_eq!(
+            response_to_result::<Err2>(&json!({"id": 1, "result": 0})).unwrap(),
+            json!(0)
+        );
+        assert_eq!(
+            response_to_result::<Err2>(&json!({"id": 1, "result": ""})).unwrap(),
+            json!("")
+        );
+    }
+
+    #[test]
+    fn jsonrpc_error_from_defaults_and_ignores_wrong_typed_fields() {
+        // Error present but null / wrong-typed fields fall back to defaults.
+        let null_error_response = json!({"jsonrpc": "2.0", "id": 3, "error": null});
+        assert_eq!(
+            response_to_result::<Err2>(&null_error_response).unwrap_err(),
+            Err2::Rpc {
+                code: 0,
+                message: "unknown error".into(),
+                data: None,
+            }
+        );
+        assert_eq!(
+            jsonrpc_error_from::<Err2>(&json!({"code": "-32601", "message": 7, "data": [1]})),
+            Err2::Rpc {
+                code: 0,
+                message: "unknown error".into(),
+                data: Some(json!([1])),
+            }
+        );
+        // Partial objects keep the field that is present.
+        assert_eq!(
+            jsonrpc_error_from::<Err2>(&json!({"code": -32099})),
+            Err2::Rpc {
+                code: -32099,
+                message: "unknown error".into(),
+                data: None,
+            }
+        );
+        assert_eq!(
+            jsonrpc_error_from::<Err2>(&json!({"message": "only message"})),
+            Err2::Rpc {
+                code: 0,
+                message: "only message".into(),
+                data: None,
+            }
+        );
+        assert_eq!(
+            jsonrpc_error_from::<Err2>(&json!([1, 2])),
+            Err2::Rpc {
+                code: 0,
+                message: "unknown error".into(),
+                data: None,
+            }
+        );
+    }
+
+    #[test]
+    fn map_method_not_found_rewrites_mapped_form_and_skips_closure_otherwise() {
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let map = |m: String| {
+            seen.borrow_mut().push(m.clone());
+            Err2::Unsupported(m)
+        };
+
+        // Already-mapped form also rewrites (idempotence for chained clients).
+        let mapped = Err(Err2::Unsupported("tools/list".into()));
+        assert_eq!(
+            map_method_not_found(mapped, "tools/list", map).unwrap_err(),
+            Err2::Unsupported("tools/list".into())
+        );
+        assert_eq!(*seen.borrow(), vec!["tools/list".to_string()]);
+
+        // Ok and non-not-found errors pass through untouched, closure not called.
+        seen.borrow_mut().clear();
+        assert_eq!(
+            map_method_not_found(Ok(json!({"ok": 1})), "tools/call", map).unwrap(),
+            json!({"ok": 1})
+        );
+        let proto = Err(Err2::Proto("broken pipe".into()));
+        assert_eq!(
+            map_method_not_found(proto, "tools/call", map).unwrap_err(),
+            Err2::Proto("broken pipe".into())
+        );
+        assert!(seen.borrow().is_empty());
+    }
+}

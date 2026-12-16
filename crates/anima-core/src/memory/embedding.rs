@@ -332,3 +332,362 @@ mod tests {
         mock.assert_async().await;
     }
 }
+
+#[cfg(test)]
+mod tdd_w073_tests {
+    use super::*;
+
+    fn decode_message(result: Result<Vec<Vec<f32>>, EmbeddingError>) -> String {
+        match result {
+            Err(EmbeddingError::Decode(msg)) => msg,
+            Err(other) => panic!("expected Decode, got {other:?}"),
+            Ok(v) => panic!("expected Decode, got Ok({v:?})"),
+        }
+    }
+
+    #[test]
+    fn parse_rejects_non_array_data_variants() {
+        for body in [
+            serde_json::json!({ "data": "nope" }),
+            serde_json::json!({ "data": null }),
+            serde_json::json!({ "data": 42 }),
+            serde_json::json!(["not", "an", "object"]),
+            serde_json::json!(null),
+        ] {
+            let msg = decode_message(parse_embeddings_response(&body, 1));
+            assert!(msg.contains("missing `data` array"), "body={body} msg={msg}");
+        }
+    }
+
+    #[test]
+    fn parse_rejects_row_missing_embedding() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 0, "embedding": [1.0] },
+                { "index": 1 }
+            ]
+        });
+        let msg = decode_message(parse_embeddings_response(&body, 2));
+        assert!(msg.contains("row 1"), "msg={msg}");
+        assert!(msg.contains("missing `embedding` array"), "msg={msg}");
+    }
+
+    #[test]
+    fn parse_rejects_embedding_that_is_not_an_array() {
+        for bad in [
+            serde_json::json!({ "data": [{ "index": 0, "embedding": 1.0 }] }),
+            serde_json::json!({ "data": [{ "index": 0, "embedding": "x" }] }),
+            serde_json::json!({ "data": [{ "index": 0, "embedding": null }] }),
+        ] {
+            assert!(matches!(
+                parse_embeddings_response(&bad, 1),
+                Err(EmbeddingError::Decode(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn parse_rejects_non_numeric_embedding_values() {
+        for bad_value in [
+            serde_json::json!("1.0"),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!([1.0]),
+            serde_json::json!({ "v": 1.0 }),
+        ] {
+            let body = serde_json::json!({
+                "data": [
+                    { "index": 0, "embedding": [1.0] },
+                    { "index": 1, "embedding": [bad_value] }
+                ]
+            });
+            let msg = decode_message(parse_embeddings_response(&body, 2));
+            assert!(msg.contains("row 1"), "msg={msg}");
+            assert!(msg.contains("non-numeric"), "msg={msg}");
+        }
+    }
+
+    #[test]
+    fn parse_rejects_empty_embedding_row() {
+        let body = serde_json::json!({ "data": [{ "index": 0, "embedding": [] }] });
+        let msg = decode_message(parse_embeddings_response(&body, 1));
+        assert!(msg.contains("row 0"), "msg={msg}");
+        assert!(msg.contains("embedding is empty"), "msg={msg}");
+    }
+
+    #[test]
+    fn parse_rejects_more_rows_than_expected_with_counts_in_message() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 0, "embedding": [1.0] },
+                { "index": 1, "embedding": [2.0] }
+            ]
+        });
+        let msg = decode_message(parse_embeddings_response(&body, 1));
+        assert!(msg.contains("expected 1"), "msg={msg}");
+        assert!(msg.contains("got 2"), "msg={msg}");
+    }
+
+    #[test]
+    fn parse_expected_zero_semantics() {
+        // Non-empty data with expected=0 is a count mismatch, not Empty:
+        // the Empty check fires only for a literally empty `data` array.
+        let body = serde_json::json!({ "data": [{ "index": 0, "embedding": [1.0] }] });
+        let msg = decode_message(parse_embeddings_response(&body, 0));
+        assert!(msg.contains("expected 0"), "msg={msg}");
+        let empty = serde_json::json!({ "data": [] });
+        assert!(matches!(
+            parse_embeddings_response(&empty, 0),
+            Err(EmbeddingError::Empty)
+        ));
+    }
+
+    #[test]
+    fn parse_non_u64_index_falls_back_to_position() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": -1, "embedding": [10.0] },
+                { "index": "0", "embedding": [20.0] },
+                { "index": 1.5, "embedding": [30.0] }
+            ]
+        });
+        let vectors = parse_embeddings_response(&body, 3).unwrap();
+        assert_eq!(vectors, vec![vec![10.0], vec![20.0], vec![30.0]]);
+    }
+
+    #[test]
+    fn parse_duplicate_indices_keep_original_order() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 0, "embedding": [1.0] },
+                { "index": 0, "embedding": [2.0] },
+                { "index": 0, "embedding": [3.0] }
+            ]
+        });
+        let vectors = parse_embeddings_response(&body, 3).unwrap();
+        assert_eq!(vectors, vec![vec![1.0], vec![2.0], vec![3.0]]);
+    }
+
+    #[test]
+    fn parse_integer_and_negative_values_convert_to_f32() {
+        let body = serde_json::json!({
+            "data": [{ "index": 0, "embedding": [1, -2, 0] }]
+        });
+        let vectors = parse_embeddings_response(&body, 1).unwrap();
+        assert_eq!(vectors, vec![vec![1.0, -2.0, 0.0]]);
+    }
+
+    #[test]
+    fn parse_single_zero_vector_is_accepted() {
+        let body = serde_json::json!({ "data": [{ "index": 0, "embedding": [0.0] }] });
+        assert_eq!(
+            parse_embeddings_response(&body, 1).unwrap(),
+            vec![vec![0.0]]
+        );
+    }
+
+    #[test]
+    fn new_trims_model_and_strips_all_trailing_slashes_from_base_url() {
+        let client = EmbeddingClient::new(
+            "http://127.0.0.1:9999/v1///".to_owned(),
+            Some("sk-x".to_owned()),
+            "  custom-model  ",
+        );
+        assert_eq!(client.model(), "custom-model");
+        assert_eq!(client.base_url, "http://127.0.0.1:9999/v1");
+        assert_eq!(client.api_key.as_deref(), Some("sk-x"));
+    }
+
+    #[test]
+    fn new_whitespace_only_model_uses_default() {
+        let client = EmbeddingClient::new("http://127.0.0.1:1".into(), None, "   \t  ");
+        assert_eq!(client.model(), DEFAULT_EMBEDDING_MODEL);
+        assert_eq!(client.api_key, None);
+    }
+
+    #[test]
+    fn from_provider_config_trims_url_and_drops_whitespace_api_key() {
+        // config.base_url / api_key are Some, so env fallback is never consulted.
+        let config = ProviderConfig {
+            api_key: Some("   ".into()),
+            base_url: Some("http://127.0.0.1:9999/v1//".into()),
+            model: None,
+            extra_json: serde_json::Map::new(),
+        };
+        let client = EmbeddingClient::from_provider_config(&config, "  m-1 ").unwrap();
+        assert_eq!(client.base_url, "http://127.0.0.1:9999/v1");
+        assert_eq!(client.api_key, None);
+        assert_eq!(client.model(), "m-1");
+    }
+
+    #[test]
+    fn from_provider_config_preserves_api_key() {
+        let config = ProviderConfig {
+            api_key: Some("sk-live".into()),
+            base_url: Some("http://127.0.0.1:9999/v1".into()),
+            model: None,
+            extra_json: serde_json::Map::new(),
+        };
+        let client = EmbeddingClient::from_provider_config(&config, "").unwrap();
+        assert_eq!(client.api_key.as_deref(), Some("sk-live"));
+        assert_eq!(client.model(), DEFAULT_EMBEDDING_MODEL);
+    }
+
+    #[test]
+    fn from_provider_config_whitespace_base_url_is_invalid_config() {
+        // Some("   ") skips the env fallback (or_else only runs on None),
+        // then the empty-after-trim filter rejects it deterministically.
+        let config = ProviderConfig {
+            api_key: None,
+            base_url: Some("   ".into()),
+            model: None,
+            extra_json: serde_json::Map::new(),
+        };
+        match EmbeddingClient::from_provider_config(&config, "m") {
+            Err(EmbeddingError::InvalidConfig(msg)) => {
+                assert!(msg.contains("base_url is required"), "msg={msg}");
+            }
+            Err(other) => panic!("expected InvalidConfig, got Err({other})"),
+            Ok(_) => panic!("expected InvalidConfig, got Ok"),
+        }
+    }
+
+    #[test]
+    fn error_display_strings_are_stable() {
+        assert_eq!(
+            EmbeddingError::Empty.to_string(),
+            "empty embeddings response"
+        );
+        assert_eq!(
+            EmbeddingError::InvalidConfig("nope".into()).to_string(),
+            "invalid config: nope"
+        );
+        assert_eq!(
+            EmbeddingError::Decode("bad shape".into()).to_string(),
+            "decode error: bad shape"
+        );
+    }
+
+    #[tokio::test]
+    async fn embed_empty_texts_returns_empty_without_network() {
+        // Port 1 refuses connections; a network attempt would error, not Ok.
+        let client = EmbeddingClient::new("http://127.0.0.1:1".into(), None, "m");
+        let vectors = client.embed(&[]).await.unwrap();
+        assert!(vectors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn embed_connection_refused_is_transport_error() {
+        let client = EmbeddingClient::new("http://127.0.0.1:1".into(), None, "m");
+        let result = client.embed(&["hello".to_string()]).await;
+        assert!(matches!(result, Err(EmbeddingError::Transport(_))));
+    }
+
+    #[tokio::test]
+    async fn embed_http_error_status_is_decode_with_status_and_body() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/embeddings")
+            .with_status(503)
+            .with_body("upstream exploded")
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(server.url(), None, "m");
+        let result = client.embed(&["hello".to_string()]).await;
+        let msg = decode_message(result);
+        assert!(msg.contains("503"), "msg={msg}");
+        assert!(msg.contains("upstream exploded"), "msg={msg}");
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn embed_malformed_success_body_is_transport_error() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/embeddings")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("this is not json")
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(server.url(), None, "m");
+        let result = client.embed(&["hello".to_string()]).await;
+        assert!(matches!(result, Err(EmbeddingError::Transport(_))));
+    }
+
+    #[tokio::test]
+    async fn embed_success_body_missing_data_key_surfaces_decode() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/embeddings")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"unexpected":true}"#)
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(server.url(), None, "m");
+        let result = client.embed(&["hello".to_string()]).await;
+        let msg = decode_message(result);
+        assert!(msg.contains("missing `data` array"), "msg={msg}");
+    }
+
+    #[tokio::test]
+    async fn embed_without_api_key_sends_no_authorization_header() {
+        use std::io::{Read, Write};
+
+        // std loopback server: avoids depending on tokio's `net`/`io-util`
+        // features, which anima-core does not enable explicitly.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if String::from_utf8_lossy(&buf).contains("\"hello\"") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&buf).into_owned();
+            let body = r#"{"data":[{"index":0,"embedding":[0.5]}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            let _ = stream.flush();
+            request
+        });
+
+        // Trailing slash on base_url must not produce `//embeddings`.
+        let client = EmbeddingClient::new(
+            format!("http://127.0.0.1:{port}/"),
+            None,
+            "m-tcp-model",
+        );
+        let vectors = client.embed(&["hello".to_string()]).await.unwrap();
+        assert_eq!(vectors, vec![vec![0.5]]);
+
+        let request = server.join().unwrap();
+        let first_line = request.lines().next().unwrap_or_default();
+        assert!(
+            first_line.starts_with("POST /embeddings "),
+            "request line: {first_line}"
+        );
+        assert!(
+            !request.to_lowercase().contains("authorization:"),
+            "unexpected authorization header in request:\n{request}"
+        );
+        assert!(request.contains("m-tcp-model"), "request:\n{request}");
+        assert!(request.contains("\"hello\""), "request:\n{request}");
+    }
+}

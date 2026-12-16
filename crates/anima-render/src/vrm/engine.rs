@@ -1152,3 +1152,190 @@ fn texture_bytes(doc: &VrmDocument, index: u32) -> Option<MaterialTexture> {
         gltf::image::Source::Uri { .. } => None,
     }
 }
+#[cfg(test)]
+mod tdd_w133_tests {
+    use super::*;
+
+    fn empty_engine(emotion_map: HashMap<String, HashMap<String, f32>>) -> Engine {
+        Engine {
+            primitives: Vec::new(),
+            skin_joints: Vec::new(),
+            inverse_bind: Vec::new(),
+            node_count: 0,
+            parents: Vec::new(),
+            topo_order: Vec::new(),
+            rest_t: Vec::new(),
+            rest_r: Vec::new(),
+            rest_s: Vec::new(),
+            rest_matrix: Vec::new(),
+            bones: HashMap::new(),
+            mtoon: Vec::new(),
+            material_textures: Vec::new(),
+            lip_raw: vec!["aa".to_string()],
+            blink_raw: Vec::new(),
+            idle: IdleController::default(),
+            gaze: GazeController::new(),
+            lip_sync: LipSync::new(),
+            expressions: ExpressionEngine::new(emotion_map.clone()),
+            emotion_map,
+            chains: Vec::new(),
+            elapsed: 0.0,
+            has_colliders: false,
+        }
+    }
+
+    fn prim(material: Option<u32>) -> PrimitiveWork {
+        PrimitiveWork {
+            mesh: 3,
+            primitive: 1,
+            material,
+            vertex_count: 2,
+            rest: vec![1.0, -2.0],
+            work: vec![1.0, -2.0],
+            indices: vec![7, 9],
+            morphs: Vec::new(),
+            skinned: None,
+            mesh_node: None,
+        }
+    }
+
+    #[test]
+    fn tdd_w133_normalize_strips_non_alnum_and_folds_aliases() {
+        assert_eq!(normalize_preset("  JOY!! "), "happy");
+        assert_eq!(normalize_preset("S-o-r_r-o-W"), "sad");
+        assert_eq!(normalize_preset("Fun."), "relaxed");
+        assert_eq!(normalize_preset("Blink_L"), "blinkl");
+        assert_eq!(normalize_preset("Look-Up 2"), "lookup2");
+        assert_eq!(normalize_preset("neutral"), "neutral");
+        assert_eq!(normalize_preset(""), "");
+        assert_eq!(normalize_preset("!!!"), "");
+        assert_eq!(normalize_preset("HAPPY"), "happy");
+    }
+
+    #[test]
+    fn tdd_w133_accessors_empty_engine_return_none_and_zero() {
+        let e = empty_engine(HashMap::new());
+        assert_eq!(e.primitive_count(), 0);
+        assert_eq!(e.material_count(), 0);
+        assert!(e.material_params().is_empty());
+        assert_eq!(e.spring_bone_chain_count(), 0);
+        assert!(!e.has_colliders());
+        assert!(e.available_expressions().is_empty());
+        assert_eq!(e.lip_raw(), ["aa".to_string()].as_slice());
+        assert!(e.blink_raw().is_empty());
+        for idx in [0usize, usize::MAX] {
+            assert!(e.vertex_bytes(idx).is_none());
+            assert!(e.vertex_floats(idx).is_none());
+            assert!(e.index_bytes(idx).is_none());
+            assert_eq!(e.primitive_material(idx), None);
+        }
+        assert!(e.mtoon(0).is_none());
+        assert!(e.mtoon(u32::MAX).is_none());
+        assert!(e.material_texture(0).is_none());
+        assert!(e.material_texture(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn tdd_w133_accessors_return_exact_primitive_and_material_values() {
+        let mut e = empty_engine(HashMap::new());
+        e.primitives.push(prim(Some(5)));
+        e.primitives.push(prim(None));
+        let m = MtoonParams {
+            rim_mix: 0.25,
+            alpha_cutoff: 0.5,
+            ..MtoonParams::default()
+        };
+        e.mtoon.push(m);
+        e.material_textures.push(Some(MaterialTexture {
+            bytes: vec![0x89, b'P', b'N', b'G', 1],
+            mime: "image/png".to_string(),
+            extension: "png".to_string(),
+        }));
+        e.material_textures.push(None);
+
+        assert_eq!(e.primitive_count(), 2);
+        assert_eq!(e.primitive_material(0), Some(5));
+        assert_eq!(e.primitive_material(1), None);
+        assert_eq!(e.primitive_material(2), None);
+        assert_eq!(e.primitive_material(usize::MAX), None);
+
+        let bytes = e.vertex_bytes(0).unwrap();
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(&bytes[0..4], &1.0f32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &(-2.0f32).to_le_bytes());
+        assert_eq!(e.vertex_floats(0).unwrap(), [1.0f32, -2.0].as_slice());
+        assert_eq!(e.index_bytes(0).unwrap().len(), 8);
+        let mut want_idx = Vec::new();
+        want_idx.extend_from_slice(&7u32.to_le_bytes());
+        want_idx.extend_from_slice(&9u32.to_le_bytes());
+        assert_eq!(e.index_bytes(0).unwrap(), want_idx);
+        assert!(e.vertex_bytes(usize::MAX).is_none());
+        assert!(e.index_bytes(usize::MAX).is_none());
+
+        let mt = e.mtoon(0).unwrap();
+        assert_eq!(mt.rim_mix, 0.25);
+        assert_eq!(mt.alpha_cutoff, 0.5);
+        assert_eq!(mt.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert!(e.mtoon(1).is_none());
+        assert!(e.mtoon(u32::MAX).is_none());
+
+        let tex = e.material_texture(0).unwrap();
+        assert_eq!(tex.bytes, vec![0x89, b'P', b'N', b'G', 1]);
+        assert_eq!(tex.extension, "png");
+        assert_eq!(tex.mime, "image/png");
+        assert!(e.material_texture(1).is_none());
+        assert!(e.material_texture(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn tdd_w133_available_expressions_sorted_and_has_colliders() {
+        let mut map: HashMap<String, HashMap<String, f32>> = HashMap::new();
+        map.insert("sad".into(), HashMap::new());
+        map.insert("happy".into(), HashMap::new());
+        map.insert("relaxed".into(), HashMap::new());
+        let mut e = empty_engine(map);
+        assert_eq!(e.available_expressions(), vec!["happy", "relaxed", "sad"]);
+        assert!(!e.has_colliders());
+        e.has_colliders = true;
+        assert!(e.has_colliders());
+    }
+
+    #[test]
+    fn tdd_w133_set_expression_unmanaged_clamps_and_applies_raw_and_norm() {
+        let mut e = empty_engine(HashMap::new());
+        e.set_expression_weight(" Custom Joy ", 1.5);
+        assert_eq!(e.expressions().weight("Custom Joy"), 1.0);
+        assert_eq!(e.expressions().weight("customjoy"), 1.0);
+        e.set_expression_weight("aa", -2.0);
+        assert_eq!(e.expressions().weight("aa"), 0.0);
+    }
+
+    #[test]
+    fn tdd_w133_set_expression_managed_alias_settles_to_scaled_weight() {
+        let mut inner = HashMap::new();
+        inner.insert("joyPreset".to_string(), 0.8f32);
+        let mut map: HashMap<String, HashMap<String, f32>> = HashMap::new();
+        map.insert("happy".to_string(), inner);
+        let mut e = empty_engine(map);
+        e.set_expression_weight("JOY", 0.5);
+        // Managed path only starts a 500 ms transition; tick past it.
+        for _ in 0..6 {
+            e.tick(100.0);
+        }
+        assert!((e.expressions().weight("joyPreset") - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tdd_w133_set_lip_sync_attacks_to_exact_rms_on_tick() {
+        let mut e = empty_engine(HashMap::new());
+        e.set_lip_sync(0.7);
+        assert_eq!(e.lip_sync.weight(), 0.0);
+        e.tick(16.0);
+        assert_eq!(e.lip_sync.weight(), 0.7);
+        assert_eq!(e.expressions().weight("aa"), 0.7);
+        e.set_lip_sync(5.0);
+        e.tick(16.0);
+        assert_eq!(e.lip_sync.weight(), 1.0);
+        assert_eq!(e.expressions().weight("aa"), 1.0);
+    }
+}

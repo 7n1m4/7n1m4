@@ -500,3 +500,401 @@ fn map_materials(model: &MmdModel) -> (Vec<RestPoseMaterial>, usize) {
         .collect();
     (materials, ambient_fallback_count)
 }
+
+#[cfg(test)]
+mod tdd_w129_tests {
+    use super::*;
+    use crate::model::{BoneTail, Deform, MmdBone, MmdMaterial, MmdModel, MmdToon, MmdVertex, PmxEncoding};
+    use std::path::Path;
+
+    fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn read_f32_le(bytes: &[u8], offset: usize) -> f32 {
+        f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn assert_color_close(actual: [f32; 4], expected: [f32; 4]) {
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            assert!((a - e).abs() < 1e-6, "{actual:?} != {expected:?}");
+        }
+    }
+
+    fn bone(index: usize) -> MmdBone {
+        MmdBone {
+            name: format!("bone{index}"),
+            name_global: String::new(),
+            position: [index as f32, 0.0, 0.0],
+            parent_index: -1,
+            layer: 0,
+            flags: 0,
+            tail: BoneTail::Offset([0.0, 1.0, 0.0]),
+            grant: None,
+            fixed_axis: None,
+            local_axes: None,
+            external_parent_key: None,
+            ik: None,
+        }
+    }
+
+    fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2], deform: Deform) -> MmdVertex {
+        MmdVertex {
+            position,
+            normal,
+            uv,
+            edge_factor: 1.0,
+            deform,
+        }
+    }
+
+    fn material(
+        diffuse: [f32; 4],
+        ambient: [f32; 3],
+        texture_index: i32,
+        vertex_count: i32,
+    ) -> MmdMaterial {
+        MmdMaterial {
+            name: "mat".to_string(),
+            name_global: "mat_global".to_string(),
+            diffuse,
+            specular: [0.0, 0.0, 0.0],
+            specular_strength: 0.0,
+            ambient,
+            flags: 0,
+            edge_color: [0.0, 0.0, 0.0, 1.0],
+            edge_size: 1.0,
+            texture_index,
+            sphere_texture_index: -1,
+            sphere_mode: 0,
+            toon: MmdToon::Index(-1),
+            comment: String::new(),
+            vertex_count,
+        }
+    }
+
+    /// 2 bones, 3 vertices (Bdef1/Bdef2/Sdef), 1 face, 1 zero-ambient material.
+    fn minimal_model() -> MmdModel {
+        MmdModel {
+            name: "minimal".to_string(),
+            name_global: String::new(),
+            comment: String::new(),
+            comment_global: String::new(),
+            version: 2.0,
+            encoding: PmxEncoding::Utf8,
+            vertices: vec![
+                vertex([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.25, 0.75], Deform::Bdef1([0])),
+                vertex(
+                    [4.0, 5.0, 6.0],
+                    [0.0, 0.0, 1.0],
+                    [0.5, 0.5],
+                    Deform::Bdef2([0, 1], [0.25, 0.75]),
+                ),
+                vertex(
+                    [7.0, 8.0, 9.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.0],
+                    Deform::Sdef {
+                        indices: [1, 0],
+                        weights: [0.5, 0.5],
+                        c: [0.0, 0.0, 0.0],
+                        r0: [0.0, 0.0, 0.0],
+                        r1: [0.0, 0.0, 0.0],
+                    },
+                ),
+            ],
+            faces: vec![[0, 1, 2]],
+            textures: Vec::new(),
+            materials: vec![material([1.0, 0.5, 0.25, 0.8], [0.0, 0.0, 0.0], -1, 3)],
+            bones: vec![bone(0), bone(1)],
+            morphs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn from_path_missing_file_returns_io_not_found() {
+        let err = RestPoseEngine::from_path(Path::new("/nonexistent-tdd-w129-dir/missing.pmx"))
+            .expect_err("missing .pmx must be an error");
+        assert!(
+            matches!(&err, crate::MmdError::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "expected Io(NotFound), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn build_minimal_model_interleaves_vertices_and_maps_material() {
+        let engine = RestPoseEngine::build(&minimal_model());
+
+        let bytes = engine.vertex_bytes();
+        assert_eq!(bytes.len(), 3 * VERTEX_STRIDE);
+        // v0: position/normal/uv, Bdef1 joints+weights.
+        assert_eq!(read_f32_le(bytes, 0), 1.0);
+        assert_eq!(read_f32_le(bytes, 4), 2.0);
+        assert_eq!(read_f32_le(bytes, 8), 3.0);
+        assert_eq!(read_f32_le(bytes, 16), 1.0);
+        assert_eq!(read_f32_le(bytes, 24), 0.25);
+        assert_eq!(read_f32_le(bytes, 28), 0.75);
+        assert_eq!(read_u32_le(bytes, 32), 0);
+        assert_eq!(read_f32_le(bytes, 48), 1.0);
+        assert_eq!(read_f32_le(bytes, 52), 0.0);
+        // v1 at stride 64: Bdef2.
+        assert_eq!(read_f32_le(bytes, 64), 4.0);
+        assert_eq!(read_u32_le(bytes, 64 + 32), 0);
+        assert_eq!(read_u32_le(bytes, 64 + 36), 1);
+        assert_eq!(read_f32_le(bytes, 64 + 48), 0.25);
+        assert_eq!(read_f32_le(bytes, 64 + 52), 0.75);
+        // v2 at stride 128: Sdef approximated as Bdef2.
+        assert_eq!(read_u32_le(bytes, 128 + 32), 1);
+        assert_eq!(read_u32_le(bytes, 128 + 36), 0);
+        assert_eq!(read_f32_le(bytes, 128 + 48), 0.5);
+        assert_eq!(read_f32_le(bytes, 128 + 52), 0.5);
+
+        assert_eq!(engine.primitive_count(), 1);
+        assert_eq!(engine.primitive_material(0), Some(0));
+        assert_eq!(
+            engine.index_bytes(0),
+            Some([0u8, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0].as_slice())
+        );
+
+        let materials = engine.materials();
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials[0].name, "mat");
+        assert_eq!(materials[0].name_global, "mat_global");
+        assert_eq!(materials[0].base_color, [1.0, 0.5, 0.25, 0.8]);
+        // Zero ambient falls back to diffuse.rgb * 0.6 with diffuse alpha.
+        assert_color_close(materials[0].shade_color, [0.6, 0.3, 0.15, 0.8]);
+        assert_eq!(materials[0].texture_index, -1);
+        assert!(materials[0].texture.is_none());
+
+        assert_eq!(engine.sdef_approximated(), 1);
+        assert_eq!(engine.ambient_fallback_count(), 1);
+        assert_eq!(engine.invalid_joint_count(), 0);
+        assert_eq!(engine.texture_failures(), 0);
+        assert!(!engine.face_range_mismatch());
+        assert_eq!(engine.ticks(), 0);
+        assert_eq!(engine.elapsed_ms(), 0.0);
+
+        // A non-zero ambient is used verbatim and is not a fallback.
+        let mut model = minimal_model();
+        model.materials[0].ambient = [0.1, 0.2, 0.3];
+        model.materials.push(material([0.0, 1.0, 0.5, 1.0], [0.0, 0.0, 0.0], -1, 0));
+        let (mapped, fallbacks) = map_materials(&model);
+        assert_eq!(fallbacks, 1);
+        assert_color_close(mapped[0].shade_color, [0.1, 0.2, 0.3, 0.8]);
+        assert_color_close(mapped[1].shade_color, [0.0, 0.6, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn expand_deform_expands_all_variants_and_clamps_indices() {
+        assert_eq!(
+            expand_deform(&Deform::Bdef1([1]), 2),
+            ([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+        );
+        // Negative clamps to 0, over-range clamps to bone_count - 1.
+        assert_eq!(
+            expand_deform(&Deform::Bdef2([-5, 99], [0.25, 0.75]), 2),
+            ([0, 1, 0, 0], [0.25, 0.75, 0.0, 0.0])
+        );
+        assert_eq!(
+            expand_deform(&Deform::Bdef4([0, 1, 2, 99], [0.5, 0.25, 0.125, 0.125]), 3),
+            ([0, 1, 2, 2], [0.5, 0.25, 0.125, 0.125])
+        );
+        assert_eq!(
+            expand_deform(
+                &Deform::Sdef {
+                    indices: [1, 0],
+                    weights: [0.5, 0.5],
+                    c: [9.0, 9.0, 9.0],
+                    r0: [8.0, 8.0, 8.0],
+                    r1: [7.0, 7.0, 7.0],
+                },
+                2,
+            ),
+            ([1, 0, 0, 0], [0.5, 0.5, 0.0, 0.0])
+        );
+        // No bones: every index clamps to 0 without panicking.
+        assert_eq!(
+            expand_deform(&Deform::Bdef1([3]), 0),
+            ([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn count_invalid_joints_counts_negative_and_overrange_per_slot() {
+        let mut model = minimal_model();
+        model.vertices = vec![
+            vertex([0.0; 3], [0.0; 3], [0.0; 2], Deform::Bdef1([-1])),
+            vertex([0.0; 3], [0.0; 3], [0.0; 2], Deform::Bdef2([0, 2], [0.5, 0.5])),
+            vertex(
+                [0.0; 3],
+                [0.0; 3],
+                [0.0; 2],
+                Deform::Bdef4([0, 1, 0, 1], [0.25, 0.25, 0.25, 0.25]),
+            ),
+            vertex(
+                [0.0; 3],
+                [0.0; 3],
+                [0.0; 2],
+                Deform::Sdef {
+                    indices: [5, -3],
+                    weights: [0.5, 0.5],
+                    c: [0.0; 3],
+                    r0: [0.0; 3],
+                    r1: [0.0; 3],
+                },
+            ),
+        ];
+
+        // -1 (1) + index 2 with 2 bones (1) + Sdef 5 and -3 (2); Bdef4 clean.
+        assert_eq!(count_invalid_joints(&model), 4);
+        assert_eq!(RestPoseEngine::build(&model).invalid_joint_count(), 4);
+        assert_eq!(count_invalid_joints(&minimal_model()), 0);
+    }
+
+    #[test]
+    fn interleave_vertices_uses_64_byte_stride_layout() {
+        let mut model = minimal_model();
+        model.vertices = vec![vertex(
+            [-1.5, 2.5, 3.25],
+            [0.0, 0.0, 1.0],
+            [0.125, 0.875],
+            Deform::Bdef4([-1, 0, 99, 1], [0.5, 0.25, 0.125, 0.125]),
+        )];
+
+        let bytes = interleave_vertices(&model);
+        assert_eq!(bytes.len(), VERTEX_STRIDE);
+        assert_eq!(read_f32_le(&bytes, 0), -1.5);
+        assert_eq!(read_f32_le(&bytes, 4), 2.5);
+        assert_eq!(read_f32_le(&bytes, 8), 3.25);
+        assert_eq!(read_f32_le(&bytes, 20), 1.0);
+        assert_eq!(read_f32_le(&bytes, 24), 0.125);
+        assert_eq!(read_f32_le(&bytes, 28), 0.875);
+        // Joints clamped against 2 bones (0..=1); weights stored verbatim.
+        assert_eq!(read_u32_le(&bytes, 32), 0);
+        assert_eq!(read_u32_le(&bytes, 36), 0);
+        assert_eq!(read_u32_le(&bytes, 40), 1);
+        assert_eq!(read_u32_le(&bytes, 44), 1);
+        assert_eq!(read_f32_le(&bytes, 48), 0.5);
+        assert_eq!(read_f32_le(&bytes, 60), 0.125);
+    }
+
+    #[test]
+    fn tick_counts_every_call_but_only_accumulates_positive_finite_dt() {
+        let mut engine = RestPoseEngine::build(&minimal_model());
+        assert_eq!(engine.ticks(), 0);
+        assert_eq!(engine.elapsed_ms(), 0.0);
+
+        engine.tick(16.5);
+        assert_eq!(engine.ticks(), 1);
+        assert_eq!(engine.elapsed_ms(), 16.5);
+
+        engine.tick(0.0);
+        engine.tick(-5.0);
+        engine.tick(f32::NAN);
+        engine.tick(f32::INFINITY);
+        assert_eq!(engine.ticks(), 5);
+        assert_eq!(engine.elapsed_ms(), 16.5);
+
+        engine.tick(33.5);
+        assert_eq!(engine.ticks(), 6);
+        assert_eq!(engine.elapsed_ms(), 50.0);
+    }
+
+    #[test]
+    fn accessors_return_none_out_of_range_and_empty_model_is_empty() {
+        let engine = RestPoseEngine::build(&minimal_model());
+        assert!(engine.index_bytes(0).is_some());
+        assert_eq!(engine.index_bytes(1), None);
+        assert_eq!(engine.index_bytes(999), None);
+        assert_eq!(engine.primitive_material(999), None);
+
+        let mut empty = minimal_model();
+        empty.vertices.clear();
+        empty.faces.clear();
+        empty.materials.clear();
+        empty.bones.clear();
+        empty.textures.clear();
+        let empty_engine = RestPoseEngine::build(&empty);
+        assert!(empty_engine.vertex_bytes().is_empty());
+        assert_eq!(empty_engine.primitive_count(), 0);
+        assert!(empty_engine.materials().is_empty());
+        assert_eq!(empty_engine.index_bytes(0), None);
+        assert_eq!(empty_engine.primitive_material(0), None);
+        assert_eq!(empty_engine.sdef_approximated(), 0);
+        assert_eq!(empty_engine.ambient_fallback_count(), 0);
+        assert_eq!(empty_engine.invalid_joint_count(), 0);
+        assert_eq!(empty_engine.texture_failures(), 0);
+        assert!(!empty_engine.face_range_mismatch());
+    }
+
+    #[test]
+    fn resolve_textures_counts_missing_none_base_and_bad_texture_index() {
+        let missing = Path::new("/nonexistent-tdd-w129-dir");
+
+        // Material references texture 0, but the file does not exist.
+        let mut model = minimal_model();
+        model.textures = vec!["skin\\tex.png".to_string()];
+        model.materials[0].texture_index = 0;
+        let mut engine = RestPoseEngine::build(&model);
+        assert_eq!(engine.texture_failures(), 0);
+        assert!(engine.materials()[0].texture.is_none());
+        engine.resolve_textures(Some(missing));
+        assert_eq!(engine.texture_failures(), 1);
+        assert!(engine.materials()[0].texture.is_none());
+        // A None base dir also counts the attempted material.
+        engine.resolve_textures(None);
+        assert_eq!(engine.texture_failures(), 2);
+
+        // Texture index past the end of the texture table counts as a failure.
+        let mut model = minimal_model();
+        model.materials[0].texture_index = 7;
+        let mut engine = RestPoseEngine::build(&model);
+        engine.resolve_textures(Some(missing));
+        assert_eq!(engine.texture_failures(), 1);
+
+        // No texture reference: neither base counts a failure.
+        let mut engine = RestPoseEngine::build(&minimal_model());
+        engine.resolve_textures(None);
+        engine.resolve_textures(Some(missing));
+        assert_eq!(engine.texture_failures(), 0);
+    }
+
+    #[test]
+    fn split_primitives_leftover_and_overrun_faces_flag_mismatch() {
+        // One declared face, two actual faces: the leftover is material -1.
+        let mut model = minimal_model();
+        model.faces.push([2, 1, 0]);
+        let (primitives, mismatch) = split_primitives(&model, &[]);
+        assert!(mismatch);
+        assert_eq!(primitives.len(), 2);
+        assert_eq!(primitives[0].material_index, 0);
+        assert_eq!(primitives[1].material_index, -1);
+        assert_eq!(primitives[1].vertex_count, 3);
+        assert_eq!(
+            primitives[1].index_data,
+            [2u32, 1, 0].iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>()
+        );
+
+        let engine = RestPoseEngine::build(&model);
+        assert_eq!(engine.primitive_count(), 2);
+        assert_eq!(engine.primitive_material(1), Some(-1));
+        assert!(engine.face_range_mismatch());
+
+        // Declared range overruns the face list: clamped, mismatch flagged.
+        let mut model = minimal_model();
+        model.materials[0].vertex_count = 9;
+        let engine = RestPoseEngine::build(&model);
+        assert_eq!(engine.primitive_count(), 1);
+        assert_eq!(engine.primitive_material(0), Some(0));
+        assert_eq!(engine.index_bytes(0).map(|b| b.len()), Some(12));
+        assert!(engine.face_range_mismatch());
+
+        // Zero-count material consumes nothing; the sole face is leftover.
+        let mut model = minimal_model();
+        model.materials[0].vertex_count = 0;
+        let engine = RestPoseEngine::build(&model);
+        assert_eq!(engine.primitive_count(), 1);
+        assert_eq!(engine.primitive_material(0), Some(-1));
+        assert!(engine.face_range_mismatch());
+    }
+}

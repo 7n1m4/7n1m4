@@ -123,3 +123,146 @@ impl anima_jsonrpc::JsonRpcError for AcpError {
         AcpError::is_method_not_found(self)
     }
 }
+
+#[cfg(test)]
+mod tdd_w103_tests {
+    use super::*;
+    use anima_jsonrpc::JsonRpcError as _;
+    use std::error::Error as _;
+
+    #[test]
+    fn error_code_constants_have_concrete_values() {
+        assert_eq!(JSONRPC_METHOD_NOT_FOUND, -32601);
+        assert_eq!(JSONRPC_RESOURCE_NOT_FOUND, -32002);
+    }
+
+    #[test]
+    fn is_method_not_found_recognises_raw_and_mapped_forms() {
+        let raw = AcpError::JsonRpc {
+            code: JSONRPC_METHOD_NOT_FOUND,
+            message: "nope".into(),
+            data: None,
+        };
+        assert!(raw.is_method_not_found());
+        assert!(<AcpError as anima_jsonrpc::JsonRpcError>::is_method_not_found(&raw));
+        let mapped = AcpError::Unsupported {
+            method: "session/new".into(),
+        };
+        assert!(mapped.is_method_not_found());
+    }
+
+    #[test]
+    fn is_method_not_found_rejects_other_codes_and_variants() {
+        for err in [
+            AcpError::JsonRpc {
+                code: -32600,
+                message: "invalid request".into(),
+                data: Some(serde_json::json!(1)),
+            },
+            AcpError::JsonRpc {
+                code: JSONRPC_RESOURCE_NOT_FOUND,
+                message: "gone".into(),
+                data: None,
+            },
+            AcpError::Closed,
+            AcpError::SessionNotFound("s1".into()),
+            AcpError::Protocol("bad".into()),
+        ] {
+            assert!(!err.is_method_not_found(), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn json_rpc_error_constructor_preserves_fields_and_display() {
+        let err = AcpError::json_rpc_error(
+            -32002,
+            "resource gone".into(),
+            Some(serde_json::json!({"id": "s1"})),
+        );
+        match &err {
+            AcpError::JsonRpc {
+                code,
+                message,
+                data,
+            } => {
+                assert_eq!(*code, -32002);
+                assert_eq!(message, "resource gone");
+                assert_eq!(data, &Some(serde_json::json!({"id": "s1"})));
+            }
+            other => panic!("expected JsonRpc, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), "JSON-RPC error -32002: resource gone");
+        assert!(!err.is_method_not_found());
+    }
+
+    #[test]
+    fn protocol_error_constructor_maps_to_protocol_variant() {
+        let err = AcpError::protocol_error("missing sessionId".into());
+        assert!(matches!(&err, AcpError::Protocol(m) if m == "missing sessionId"));
+        assert_eq!(
+            err.to_string(),
+            "ACP protocol violation: missing sessionId"
+        );
+        assert!(!err.is_method_not_found());
+    }
+
+    #[test]
+    fn display_strings_are_concrete_for_each_variant() {
+        assert_eq!(
+            AcpError::Closed.to_string(),
+            "ACP transport closed: the agent closed its output stream or exited"
+        );
+        assert_eq!(
+            AcpError::Unsupported {
+                method: "fs/read".into()
+            }
+            .to_string(),
+            "ACP agent does not support `fs/read` (method not found, JSON-RPC -32601)"
+        );
+        assert_eq!(
+            AcpError::SessionNotFound("sess-9".into()).to_string(),
+            "session not found: sess-9"
+        );
+        assert_eq!(
+            AcpError::Timeout {
+                method: "session/prompt".into(),
+                timeout: Duration::from_millis(250),
+            }
+            .to_string(),
+            "timed out after 250ms waiting for response to `session/prompt`"
+        );
+        assert_eq!(
+            AcpError::PromptInProgress("sess-1".into()).to_string(),
+            "a prompt is already in progress for session `sess-1`"
+        );
+        assert_eq!(
+            AcpError::UnknownPermissionRequest("p-7".into()).to_string(),
+            "no pending permission request with id `p-7`"
+        );
+        assert_eq!(
+            AcpError::Transport("pipe broken".into()).to_string(),
+            "ACP transport error: pipe broken"
+        );
+    }
+
+    #[test]
+    fn spawn_variant_display_and_source() {
+        let io = std::io::Error::from_raw_os_error(2);
+        let expected = io.to_string();
+        let err = AcpError::Spawn(io);
+        assert_eq!(err.to_string(), format!("failed to spawn ACP agent: {expected}"));
+        let src = err.source().expect("Spawn must expose io source");
+        assert_eq!(src.to_string(), expected);
+        assert!(!err.is_method_not_found());
+        // Non-spawn variants without #[source] have no source chain.
+        assert!(AcpError::Closed.source().is_none());
+        assert!(AcpError::Transport("x".into()).source().is_none());
+    }
+
+    #[test]
+    fn json_rpc_error_with_method_not_found_code_via_trait_is_detected() {
+        let err = AcpError::json_rpc_error(JSONRPC_METHOD_NOT_FOUND, "method missing".into(), None);
+        assert!(err.is_method_not_found());
+        assert_eq!(err.to_string(), "JSON-RPC error -32601: method missing");
+    }
+}

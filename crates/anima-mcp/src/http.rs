@@ -792,3 +792,277 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w112_tests {
+    use super::*;
+
+    fn any_client() -> McpHttpClient {
+        McpHttpClient::connect("http://127.0.0.1:1/mcp").unwrap()
+    }
+
+    fn token_client() -> McpHttpClient {
+        McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("s3cr3t.tok"))
+            .unwrap()
+    }
+
+    #[test]
+    fn connect_rejects_non_http_schemes_and_invalid_urls() {
+        for bad in ["ftp://127.0.0.1/mcp", "ws://127.0.0.1/mcp", "/relative/mcp", ""] {
+            assert!(
+                matches!(McpHttpClient::connect(bad), Err(McpError::Transport(_))),
+                "url {bad:?} must be rejected"
+            );
+        }
+        let client =
+            McpHttpClient::connect("https://127.0.0.1:1/mcp").expect("https endpoint accepted");
+        assert_eq!(client.endpoint(), "https://127.0.0.1:1/mcp");
+    }
+
+    #[test]
+    fn defaults_are_five_seconds_and_no_session_until_initialize() {
+        let mut client = any_client();
+        assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(client.session_id(), None);
+        client.set_timeout(Duration::from_millis(250));
+        assert_eq!(client.timeout(), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn debug_redacts_configured_token_and_shows_placeholder_only_when_set() {
+        let with = format!("{:?}", token_client());
+        assert!(with.contains("***"), "{with}");
+        assert!(!with.contains("s3cr3t"), "token leaked in Debug: {with}");
+        let without = format!("{:?}", any_client());
+        assert!(!without.contains("***"), "no token should render as ***}}: {without}");
+    }
+
+    #[test]
+    fn scrub_replaces_every_token_occurrence_only_when_token_configured() {
+        assert_eq!(token_client().scrub("a s3cr3t.tok b s3cr3t.tok"), "a *** b ***");
+        assert_eq!(any_client().scrub("s3cr3t.tok stays"), "s3cr3t.tok stays");
+    }
+
+    #[test]
+    fn scrub_error_covers_all_string_variants_recursively() {
+        let client = token_client();
+        let err = McpError::JsonRpc {
+            code: -32000,
+            message: "echo s3cr3t.tok".to_string(),
+            data: Some(serde_json::json!({"nested": ["s3cr3t.tok", {"k": "s3cr3t.tok"}]})),
+        };
+        match client.scrub_error(err) {
+            McpError::JsonRpc { code, message, data } => {
+                assert_eq!(code, -32000);
+                assert!(!message.contains("s3cr3t"), "message leaked: {message}");
+                let rendered = data.unwrap().to_string();
+                assert!(!rendered.contains("s3cr3t"), "data leaked: {rendered}");
+            }
+            other => panic!("variant changed: {other:?}"),
+        }
+        for variant in [
+            McpError::Transport("t s3cr3t.tok".into()),
+            McpError::Sse("s s3cr3t.tok".into()),
+            McpError::Protocol("p s3cr3t.tok".into()),
+            McpError::HttpStatus { status: 401, body: "b s3cr3t.tok".into() },
+        ] {
+            assert!(
+                !client.scrub_error(variant).to_string().contains("s3cr3t.tok"),
+                "token leaked through error variant"
+            );
+        }
+        assert!(matches!(
+            client.scrub_error(McpError::Closed),
+            McpError::Closed
+        ));
+    }
+
+    #[test]
+    fn scrub_value_walks_nested_arrays_and_objects_leaving_scalars() {
+        let client = token_client();
+        let mut value = serde_json::json!({"a": [1, "s3cr3t.tok", null, {"b": true}], "c": 2.5});
+        client.scrub_value(&mut value);
+        assert_eq!(
+            value,
+            serde_json::json!({"a": [1, "***", null, {"b": true}], "c": 2.5})
+        );
+    }
+
+    #[test]
+    fn request_ids_start_at_one_and_increase_monotonically() {
+        let client = any_client();
+        assert_eq!(client.next_request_id(), 1);
+        assert_eq!(client.next_request_id(), 2);
+        assert_eq!(client.next_request_id(), 3);
+    }
+
+    #[test]
+    fn parse_json_response_surfaces_jsonrpc_error_and_null_result() {
+        match McpHttpClient::parse_json_response(
+            7,
+            r#"{"id":7,"error":{"code":-32601,"message":"nope","data":{"x":1}}}"#,
+        ) {
+            Err(McpError::JsonRpc { code, message, data }) => {
+                assert_eq!(code, -32601);
+                assert_eq!(message, "nope");
+                assert_eq!(data, Some(serde_json::json!({"x": 1})));
+            }
+            other => panic!("expected JsonRpc error, got {other:?}"),
+        }
+        assert_eq!(
+            McpHttpClient::parse_json_response(7, r#"{"id":7,"result":null}"#).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn handle_sse_frame_accepts_only_matching_id_and_ignores_the_rest() {
+        let client = any_client();
+        let frame = |data: &str| SseFrame {
+            event: None,
+            id: None,
+            data: data.to_string(),
+        };
+        assert_eq!(
+            client
+                .handle_sse_frame(&frame(r#"{"id":5,"result":{"ok":true}}"#), 5)
+                .unwrap(),
+            Some(serde_json::json!({"ok": true}))
+        );
+        assert_eq!(
+            client.handle_sse_frame(&frame(r#"{"id":9,"result":true}"#), 5).unwrap(),
+            None
+        );
+        assert_eq!(
+            client
+                .handle_sse_frame(&frame(r#"{"method":"notifications/progress","params":{}}"#), 5)
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            client.handle_sse_frame(&frame("not json"), 5),
+            Err(McpError::Sse(_))
+        ));
+    }
+
+    #[test]
+    fn empty_or_whitespace_only_auth_token_behaves_as_no_token() {
+        for token in ["", "   ", "\t"] {
+            let client =
+                McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some(token)).unwrap();
+            assert_eq!(client.scrub("unchanged"), "unchanged");
+            assert!(!format!("{client:?}").contains("***"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tdd_w112_step2_tests {
+    use super::*;
+
+    #[test]
+    fn non_http_scheme_error_names_scheme_and_never_echoes_bearer_token() {
+        for (url, scheme) in [
+            ("ftp://127.0.0.1/mcp", "ftp"),
+            ("ws://127.0.0.1/mcp", "ws"),
+            ("wss://127.0.0.1/mcp", "wss"),
+        ] {
+            let err = McpHttpClient::connect_with_auth(url, Some("s3cr3t.tok"))
+                .expect_err("non-http(s) scheme must be rejected before any I/O");
+            match &err {
+                McpError::Transport(message) => {
+                    assert!(
+                        message.contains(scheme),
+                        "scheme {scheme} not named in error: {message}"
+                    );
+                    assert!(
+                        !message.contains("s3cr3t"),
+                        "bearer token echoed in error: {message}"
+                    );
+                }
+                other => panic!("expected Transport for {url}, got {other:?}"),
+            }
+            assert!(!err.to_string().contains("s3cr3t"), "token leaked: {err}");
+        }
+    }
+
+    #[test]
+    fn malformed_urls_with_spaces_or_without_scheme_are_rejected() {
+        for bad in ["://missing-scheme", "127.0.0.1:3000/mcp", "http://"] {
+            assert!(
+                matches!(
+                    McpHttpClient::connect_with_auth(bad, Some("s3cr3t.tok")),
+                    Err(McpError::Transport(_))
+                ),
+                "malformed url {bad:?} must be rejected"
+            );
+        }
+        // Spaces in the path are percent-encoded by Url::parse, so the URL is
+        // accepted; the endpoint string is stored verbatim.
+        let spaced = McpHttpClient::connect_with_auth("http://127.0.0.1/mcp with spaces", None)
+            .expect("space in path is percent-encoded, not rejected");
+        assert_eq!(spaced.endpoint(), "http://127.0.0.1/mcp with spaces");
+    }
+
+    #[test]
+    fn empty_whitespace_token_connects_with_no_session_and_scrub_noop() {
+        for token in ["", " ", "\t\r\n"] {
+            let client =
+                McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some(token)).unwrap();
+            assert_eq!(client.session_id(), None);
+            assert_eq!(client.endpoint(), "http://127.0.0.1:1/mcp");
+            // Normalized to None: scrub is the identity, even on whitespace text.
+            assert_eq!(client.scrub("a b\tc"), "a b\tc");
+            let mut value = serde_json::json!({"k": "v v"});
+            client.scrub_value(&mut value);
+            assert_eq!(value, serde_json::json!({"k": "v v"}));
+        }
+    }
+
+    #[test]
+    fn timeout_round_trips_through_set_timeout_starting_from_default_const() {
+        let mut client = McpHttpClient::connect("http://127.0.0.1:1/mcp").unwrap();
+        assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
+        for custom in [Duration::ZERO, Duration::from_millis(1), Duration::from_secs(42)] {
+            client.set_timeout(custom);
+            assert_eq!(client.timeout(), custom);
+        }
+    }
+
+    #[test]
+    fn parse_json_response_maps_matching_result_and_error_payloads() {
+        assert_eq!(
+            McpHttpClient::parse_json_response(11, r#"{"id":11,"result":[1,2]}"#).unwrap(),
+            serde_json::json!([1, 2])
+        );
+        match McpHttpClient::parse_json_response(
+            11,
+            r#"{"id":11,"error":{"code":-32042,"message":"boom tok","data":"s3cr3t.tok"}}"#,
+        )
+        .unwrap_err()
+        {
+            McpError::JsonRpc { code, message, data } => {
+                assert_eq!(code, -32042);
+                assert_eq!(message, "boom tok");
+                assert_eq!(data, Some(Value::String("s3cr3t.tok".to_string())));
+            }
+            other => panic!("expected JsonRpc, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scrub_error_with_token_leaves_no_token_token_survives_without_one() {
+        let err = McpError::Transport("sent s3cr3t.tok twice s3cr3t.tok".to_string());
+        let with_token =
+            McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("s3cr3t.tok")).unwrap();
+        match with_token.scrub_error(err) {
+            McpError::Transport(message) => assert_eq!(message, "sent *** twice ***"),
+            other => panic!("expected Transport, got {other:?}"),
+        }
+        let plain = McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", None).unwrap();
+        match plain.scrub_error(McpError::Transport("sent s3cr3t.tok".to_string())) {
+            McpError::Transport(message) => assert_eq!(message, "sent s3cr3t.tok"),
+            other => panic!("expected Transport, got {other:?}"),
+        }
+    }
+}

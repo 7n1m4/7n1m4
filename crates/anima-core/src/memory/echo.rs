@@ -208,3 +208,225 @@ mod tests {
         assert_eq!(list[1].universe_id.as_deref(), Some("uni-2"));
     }
 }
+
+#[cfg(test)]
+mod tdd_w072_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn setup_w072() -> (tempfile::TempDir, EchoService) {
+        let dir = tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("echo-w072.sqlite")).expect("open db");
+        (dir, EchoService::new(db))
+    }
+
+    fn chip_w072(
+        id: &str,
+        character_id: &str,
+        chip_json: &str,
+        universe_id: Option<&str>,
+        created_at: i64,
+    ) -> EchoChip {
+        EchoChip {
+            id: id.into(),
+            character_id: character_id.into(),
+            chip_json: chip_json.into(),
+            universe_id: universe_id.map(Into::into),
+            created_at,
+        }
+    }
+
+    #[test]
+    fn list_unknown_and_empty_character_is_empty() {
+        let (_dir, svc) = setup_w072();
+        assert!(svc.list("never-inserted").unwrap().is_empty());
+        assert!(svc.list("").unwrap().is_empty());
+        svc.upsert(&chip_w072("c1", "char1", "{}", None, 1)).unwrap();
+        assert!(svc.list("other").unwrap().is_empty());
+        assert_eq!(svc.list("char1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delete_absent_rows_false_and_repeated_delete_flips() {
+        let (_dir, svc) = setup_w072();
+        assert!(!svc.delete("missing").unwrap());
+        assert!(!svc.delete("").unwrap());
+        svc.upsert(&chip_w072("c1", "char1", "{}", None, 1)).unwrap();
+        assert!(svc.delete("c1").unwrap());
+        assert!(!svc.delete("c1").unwrap());
+        assert!(svc.list("char1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn upsert_moves_chip_and_replaces_every_field() {
+        let (_dir, svc) = setup_w072();
+        svc.upsert(&chip_w072("c1", "char1", "{\"v\":1}", Some("uni-1"), 1))
+            .unwrap();
+        svc.upsert(&chip_w072("c1", "char2", "{\"v\":99}", None, 999))
+            .unwrap();
+        assert!(svc.list("char1").unwrap().is_empty(), "old owner must lose chip");
+        let moved = svc.list("char2").unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            moved[0],
+            chip_w072("c1", "char2", "{\"v\":99}", None, 999)
+        );
+    }
+
+    #[test]
+    fn list_orders_by_created_at_desc_update_reorders_equal_ts_all_present() {
+        let (_dir, svc) = setup_w072();
+        for (id, ts) in [("a", 10_i64), ("b", 20), ("c", 30)] {
+            svc.upsert(&chip_w072(id, "char1", "{}", None, ts)).unwrap();
+        }
+        let ids: Vec<String> = svc
+            .list("char1")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+        svc.upsert(&chip_w072("a", "char1", "{\"v\":2}", None, 40)).unwrap();
+        let ids: Vec<String> = svc
+            .list("char1")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["a", "c", "b"]);
+        // Equal timestamps: membership is pinned, order is not (SQL leaves it open).
+        svc.upsert(&chip_w072("d", "char1", "{}", None, 40)).unwrap();
+        let mut ids: Vec<String> = svc
+            .list("char1")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn non_positive_created_at_is_stamped_positive_on_write() {
+        let (_dir, svc) = setup_w072();
+        svc.upsert(&chip_w072("zero", "char1", "{}", None, 0)).unwrap();
+        svc.upsert(&chip_w072("neg", "char1", "{}", None, -5)).unwrap();
+        let list = svc.list("char1").unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(
+            list.iter().all(|c| c.created_at > 0),
+            "non-positive created_at must be replaced by a stamp: {list:?}"
+        );
+        // Explicit positive timestamps are preserved verbatim.
+        svc.upsert(&chip_w072("pos", "char1", "{}", None, 42)).unwrap();
+        assert_eq!(
+            svc.list("char1")
+                .unwrap()
+                .iter()
+                .find(|c| c.id == "pos")
+                .unwrap()
+                .created_at,
+            42
+        );
+    }
+
+    #[test]
+    fn empty_and_unicode_payloads_and_ids_round_trip_verbatim() {
+        let (_dir, svc) = setup_w072();
+        let cases = [
+            chip_w072("empty-payload", "char1", "", None, 1),
+            chip_w072(
+                "chip-\u{2728}",
+                "\u{30ad}\u{30e3}\u{30e9}1",
+                "{\"note\":\"h\u{e9}llo \u{2728} \u{65e5}\u{672c}\u{8a9e}\"}",
+                Some("\u{30e6}\u{30cb}\u{30d0}\u{30fc}\u{30b9}"),
+                2,
+            ),
+            chip_w072("ws", "char1", "  not json  ", None, 3),
+        ];
+        for c in &cases {
+            svc.upsert(c).unwrap();
+        }
+        for c in &cases {
+            let listed = svc.list(&c.character_id).unwrap();
+            assert_eq!(
+                listed.iter().find(|x| x.id == c.id),
+                Some(c),
+                "chip {} must survive verbatim",
+                c.id
+            );
+        }
+    }
+
+    #[test]
+    fn character_matching_is_exact_not_prefix_or_case_insensitive() {
+        let (_dir, svc) = setup_w072();
+        svc.upsert(&chip_w072("c1", "char1", "{}", None, 1)).unwrap();
+        svc.upsert(&chip_w072("c2", "char10", "{}", None, 1)).unwrap();
+        svc.upsert(&chip_w072("c3", "Char1", "{}", None, 1)).unwrap();
+        let exact = svc.list("char1").unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].id, "c1");
+        assert!(svc.list("char").unwrap().is_empty());
+        assert!(svc.list("CHAR1").unwrap().is_empty());
+        assert_eq!(svc.list("char10").unwrap()[0].id, "c2");
+        assert_eq!(svc.list("Char1").unwrap()[0].id, "c3");
+    }
+
+    #[test]
+    fn none_and_empty_universe_id_survive_distinctly() {
+        let (_dir, svc) = setup_w072();
+        svc.upsert(&chip_w072("none", "char1", "{}", None, 1)).unwrap();
+        svc.upsert(&chip_w072("empty", "char1", "{}", Some(""), 2))
+            .unwrap();
+        svc.upsert(&chip_w072("some", "char1", "{}", Some("u1"), 3))
+            .unwrap();
+        let list = svc.list("char1").unwrap();
+        let by_id = |id: &str| list.iter().find(|c| c.id == id).unwrap().universe_id.clone();
+        assert_eq!(by_id("none"), None);
+        assert_eq!(by_id("empty"), Some(String::new()));
+        assert_eq!(by_id("some"), Some("u1".to_string()));
+    }
+
+    #[test]
+    fn delete_then_reupsert_same_id_resurrects_with_new_payload() {
+        let (_dir, svc) = setup_w072();
+        svc.upsert(&chip_w072("c1", "char1", "{\"v\":1}", None, 1)).unwrap();
+        assert!(svc.delete("c1").unwrap());
+        svc.upsert(&chip_w072("c1", "char1", "{\"v\":2}", Some("uni"), 2))
+            .unwrap();
+        assert_eq!(
+            svc.list("char1").unwrap(),
+            [chip_w072("c1", "char1", "{\"v\":2}", Some("uni"), 2)]
+        );
+    }
+
+    #[test]
+    fn serde_uses_snake_case_names_defaults_and_round_trips() {
+        let full = chip_w072("c1", "char1", "{\"v\":1}", Some("uni-1"), 42);
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["id"], "c1");
+        assert_eq!(value["character_id"], "char1");
+        assert_eq!(value["chip_json"], "{\"v\":1}");
+        assert_eq!(value["universe_id"], "uni-1");
+        assert_eq!(value["created_at"], 42);
+        assert!(value.get("characterId").is_none());
+        assert!(value.get("chipJson").is_none());
+        let back: EchoChip = serde_json::from_value(value).unwrap();
+        assert_eq!(back, full);
+
+        let global = chip_w072("c2", "char1", "{}", None, 7);
+        let text = serde_json::to_string(&global).unwrap();
+        assert!(!text.contains("universe_id"), "None universe omitted: {text}");
+        assert_eq!(
+            serde_json::from_str::<EchoChip>(&text).unwrap(),
+            global
+        );
+
+        // Legacy payloads without the additive fields still decode.
+        let legacy: EchoChip =
+            serde_json::from_str("{\"id\":\"c3\",\"character_id\":\"char1\",\"chip_json\":\"{}\"}")
+                .unwrap();
+        assert_eq!(legacy, chip_w072("c3", "char1", "{}", None, 0));
+    }
+}

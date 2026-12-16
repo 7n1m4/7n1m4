@@ -499,3 +499,450 @@ mod tests {
         assert!(!out.started && !out.completed);
     }
 }
+
+#[cfg(test)]
+mod tdd_w037_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn valid_cfg() -> AliyunNlsConfig {
+        AliyunNlsConfig {
+            app_key: "app".into(),
+            token: "tok".into(),
+            ..Default::default()
+        }
+    }
+
+    fn err_message(out: &PumpOutput) -> String {
+        match &out.event {
+            Some(SttEvent::Error { message }) => message.clone(),
+            other => panic!("expected Error event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ws_url_unknown_empty_and_uppercase_regions_use_public_pattern() {
+        assert_eq!(
+            parse_aliyun_ws_url("eu-west-1"),
+            "wss://nls-gateway-eu-west-1.aliyuncs.com/ws/v1"
+        );
+        assert_eq!(
+            parse_aliyun_ws_url(""),
+            "wss://nls-gateway-.aliyuncs.com/ws/v1"
+        );
+        // Region keys are case-sensitive: uppercase falls through to `other`.
+        assert_eq!(
+            parse_aliyun_ws_url("CN-SHANGHAI"),
+            "wss://nls-gateway-CN-SHANGHAI.aliyuncs.com/ws/v1"
+        );
+        assert_eq!(
+            parse_aliyun_ws_url("ap-southeast-2-internal"),
+            "wss://nls-gateway-ap-southeast-2-internal.aliyuncs.com/ws/v1"
+        );
+        assert_eq!(
+            parse_aliyun_ws_url(DEFAULT_REGION),
+            "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1"
+        );
+    }
+
+    #[test]
+    fn default_config_values() {
+        let cfg = AliyunNlsConfig::default();
+        assert_eq!(cfg.region, "cn-shanghai");
+        assert!(cfg.app_key.is_empty());
+        assert!(cfg.token.is_empty());
+        assert!(cfg.enable_intermediate_result);
+        assert_eq!(cfg.max_sentence_silence_ms, None);
+        assert!(cfg.enable_punctuation_prediction);
+        assert!(cfg.enable_inverse_text_normalization);
+    }
+
+    #[test]
+    fn constructor_rejects_whitespace_only_credentials_with_config_error() {
+        let mut cfg = valid_cfg();
+        cfg.app_key = "   \t ".into();
+        match AliyunNlsClient::new(cfg) {
+            Err(SttError::Config(m)) => assert!(m.contains("app_key must be configured"), "{m}"),
+            other => panic!("expected Config error for blank app_key, got {other:?}"),
+        }
+
+        let mut cfg = valid_cfg();
+        cfg.token = "\n  ".into();
+        match AliyunNlsClient::new(cfg) {
+            Err(SttError::Config(m)) => {
+                assert!(m.contains("token must be configured"), "{m}");
+                assert!(m.contains("AK/SK exchange is out of scope"), "{m}");
+            }
+            other => panic!("expected Config error for blank token, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn constructor_accepts_padded_but_nonblank_credentials() {
+        let mut cfg = valid_cfg();
+        cfg.app_key = "  app  ".into();
+        cfg.token = "\ttok\n".into();
+        assert!(AliyunNlsClient::new(cfg).is_ok());
+    }
+
+    #[test]
+    fn constructor_checks_app_key_before_token_and_silence() {
+        let cfg = AliyunNlsConfig {
+            max_sentence_silence_ms: Some(0),
+            ..Default::default()
+        };
+        match AliyunNlsClient::new(cfg) {
+            Err(SttError::Config(m)) => assert!(m.contains("app_key"), "{m}"),
+            other => panic!("expected app_key error first, got {other:?}"),
+        }
+
+        let mut cfg = valid_cfg();
+        cfg.token = String::new();
+        cfg.max_sentence_silence_ms = Some(0);
+        match AliyunNlsClient::new(cfg) {
+            Err(SttError::Config(m)) => assert!(m.contains("token must be configured"), "{m}"),
+            other => panic!("expected token error before silence, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn constructor_silence_boundaries_and_error_message() {
+        for (ms, ok) in [(0u32, false), (200, true), (800, true), (2000, true), (2001, false)] {
+            let mut cfg = valid_cfg();
+            cfg.max_sentence_silence_ms = Some(ms);
+            let result = AliyunNlsClient::new(cfg);
+            assert_eq!(result.is_ok(), ok, "ms={ms}");
+            if !ok {
+                match result {
+                    Err(SttError::Config(m)) => {
+                        assert!(m.contains("200..=2000"), "{m}");
+                        assert!(m.contains(&format!("got {ms}")), "{m}");
+                    }
+                    other => panic!("expected Config error for ms={ms}, got {other:?}"),
+                }
+            }
+        }
+        let mut cfg = valid_cfg();
+        cfg.max_sentence_silence_ms = None;
+        assert!(AliyunNlsClient::new(cfg).is_ok());
+    }
+
+    #[test]
+    fn debug_output_masks_secrets_and_reports_presence() {
+        let mut cfg = valid_cfg();
+        cfg.app_key = "supersecret-appkey".into();
+        cfg.token = "supersecret-token".into();
+        cfg.region = "cn-beijing".into();
+        let client = AliyunNlsClient::new(cfg).unwrap();
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("cn-beijing"), "{dbg}");
+        assert!(dbg.contains("app_key_configured: true"), "{dbg}");
+        assert!(dbg.contains("token_configured: true"), "{dbg}");
+        assert!(!dbg.contains("supersecret-appkey"), "{dbg}");
+        assert!(!dbg.contains("supersecret-token"), "{dbg}");
+    }
+
+    #[test]
+    fn ws_and_handshake_urls_for_public_and_internal_regions() {
+        let mut cfg = valid_cfg();
+        cfg.region = "cn-shanghai-internal".into();
+        cfg.token = "tok-123".into();
+        let client = AliyunNlsClient::new(cfg).unwrap();
+        assert_eq!(
+            client.ws_url(),
+            "wss://nls-gateway-cn-shanghai-internal.aliyuncs.com:80/ws/v1"
+        );
+        assert_eq!(
+            client.handshake_url(),
+            "wss://nls-gateway-cn-shanghai-internal.aliyuncs.com:80/ws/v1?token=tok-123"
+        );
+
+        let mut cfg = valid_cfg();
+        cfg.region = "us-east-1".into();
+        let client = AliyunNlsClient::new(cfg).unwrap();
+        assert_eq!(
+            client.handshake_url(),
+            "wss://nls-gateway-us-east-1.aliyuncs.com/ws/v1?token=tok"
+        );
+    }
+
+    #[test]
+    fn start_payload_propagates_disabled_flags_and_omits_silence_when_none() {
+        let mut cfg = valid_cfg();
+        cfg.enable_intermediate_result = false;
+        cfg.enable_punctuation_prediction = false;
+        cfg.enable_inverse_text_normalization = false;
+        cfg.max_sentence_silence_ms = None;
+        let client = AliyunNlsClient::new(cfg).unwrap();
+        let payload = client.start_payload("task-A", "msg-B");
+        assert_eq!(payload["header"]["task_id"], "task-A");
+        assert_eq!(payload["header"]["message_id"], "msg-B");
+        assert_eq!(payload["header"]["appkey"], "app");
+        assert_eq!(payload["payload"]["enable_intermediate_result"], false);
+        assert_eq!(payload["payload"]["enable_punctuation_prediction"], false);
+        assert_eq!(
+            payload["payload"]["enable_inverse_text_normalization"],
+            false
+        );
+        assert!(payload["payload"].get("max_sentence_silence").is_none());
+
+        let mut cfg = valid_cfg();
+        cfg.max_sentence_silence_ms = Some(200);
+        let client = AliyunNlsClient::new(cfg).unwrap();
+        let payload = client.start_payload("t", "m");
+        assert_eq!(payload["payload"]["max_sentence_silence"], 200);
+    }
+
+    #[test]
+    fn stop_payload_header_is_exact_and_has_no_payload_key() {
+        let client = AliyunNlsClient::new(valid_cfg()).unwrap();
+        let stop = client.stop_payload("task-9", "msg-7");
+        assert_eq!(stop["header"]["appkey"], "app");
+        assert_eq!(stop["header"]["message_id"], "msg-7");
+        assert_eq!(stop["header"]["task_id"], "task-9");
+        assert_eq!(stop["header"]["namespace"], "SpeechTranscriber");
+        assert_eq!(stop["header"]["name"], "StopTranscription");
+        assert!(stop.get("payload").is_none());
+        let header_keys: HashSet<&str> = stop["header"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            header_keys,
+            HashSet::from(["appkey", "message_id", "task_id", "namespace", "name"])
+        );
+    }
+
+    #[test]
+    fn nls_message_ids_are_unique_across_batch() {
+        let ids: HashSet<String> = (0..64).map(|_| nls_message_id()).collect();
+        assert_eq!(ids.len(), 64);
+        for id in &ids {
+            assert_eq!(id.len(), 32);
+            assert!(
+                id.chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_empty_and_truncated_input_is_error() {
+        let out = parse_aliyun_message("");
+        assert_eq!(
+            err_message(&out),
+            "unparseable aliyun NLS message: "
+        );
+        assert!(!out.started && !out.completed);
+
+        let long = "x".repeat(300);
+        let out = parse_aliyun_message(&long);
+        let msg = err_message(&out);
+        assert!(msg.starts_with("unparseable aliyun NLS message: "), "{msg}");
+        assert_eq!(msg.matches('x').count(), 200, "{msg}");
+    }
+
+    #[test]
+    fn parse_non_object_json_is_ignored() {
+        for text in ["[]", "\"hello\"", "42", "null", "true", "[{\"header\":{}}]"] {
+            let out = parse_aliyun_message(text);
+            assert_eq!(out.event, None, "{text}");
+            assert!(!out.started && !out.completed, "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_missing_or_malformed_header_is_ignored() {
+        for msg in [
+            r#"{"payload":{"result":"hi"}}"#,
+            r#"{"header":null,"payload":{"result":"hi"}}"#,
+            r#"{"header":"SpeechTranscriber","payload":{"result":"hi"}}"#,
+            r#"{"header":{"status":20000000},"payload":{"result":"hi"}}"#,
+            r#"{"header":{"name":42,"status":20000000},"payload":{"result":"hi"}}"#,
+            r#"{"header":{"name":null},"payload":{"result":"hi"}}"#,
+        ] {
+            let out = parse_aliyun_message(msg);
+            assert_eq!(out.event, None, "{msg}");
+            assert!(!out.started && !out.completed, "{msg}");
+        }
+    }
+
+    #[test]
+    fn parse_error_status_without_message_falls_back_to_unknown() {
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"SentenceEnd","status":40000001},"payload":{"result":"hi"}}"#,
+        );
+        assert_eq!(
+            err_message(&out),
+            "aliyun NLS status 40000001: unknown aliyun NLS error"
+        );
+        assert!(!out.started && !out.completed);
+
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"SentenceEnd","status":123,"status_message":42},"payload":{}}"#,
+        );
+        assert_eq!(
+            err_message(&out),
+            "aliyun NLS status 123: unknown aliyun NLS error"
+        );
+
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"SentenceEnd","status":40000001,"status_message":"INVALID_TOKEN"},"payload":{"result":"hi"}}"#,
+        );
+        assert_eq!(
+            err_message(&out),
+            "aliyun NLS status 40000001: INVALID_TOKEN"
+        );
+    }
+
+    #[test]
+    fn parse_error_status_takes_precedence_over_started_and_completed() {
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionStarted","status":40000001,"status_message":"BAD"},"payload":{}}"#,
+        );
+        assert!(!out.started && !out.completed);
+        assert!(matches!(out.event, Some(SttEvent::Error { .. })));
+
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionCompleted","status":40000001,"status_message":"BAD"},"payload":{}}"#,
+        );
+        assert!(!out.started && !out.completed);
+        assert!(matches!(out.event, Some(SttEvent::Error { .. })));
+
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionResultChanged","status":1,"status_message":"X"},"payload":{"result":"hi"}}"#,
+        );
+        assert!(matches!(out.event, Some(SttEvent::Error { .. })));
+    }
+
+    #[test]
+    fn parse_non_numeric_status_is_treated_as_absent() {
+        for status in ["\"40000001\"", "-1", "20.5", "null", "true"] {
+            let msg = format!(
+                r#"{{"header":{{"name":"SentenceEnd","status":{status}}},"payload":{{"result":"done"}}}}"#
+            );
+            let out = parse_aliyun_message(&msg);
+            assert_eq!(
+                out.event,
+                Some(SttEvent::Final {
+                    text: "done".into()
+                }),
+                "{msg}"
+            );
+        }
+        // Missing status entirely still dispatches by name.
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionCompleted"},"payload":{}}"#,
+        );
+        assert!(out.completed);
+        assert_eq!(out.event, None);
+    }
+
+    #[test]
+    fn parse_interim_trims_and_ignores_blank_results() {
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{"result":"  hello world  "}}"#,
+        );
+        assert_eq!(
+            out.event,
+            Some(SttEvent::Interim {
+                text: "hello world".into()
+            })
+        );
+
+        for msg in [
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{"result":"   "}}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{"result":""}}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{}}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000}}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":null}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{"result":42}}"#,
+            r#"{"header":{"name":"TranscriptionResultChanged","status":20000000},"payload":{"result":{}}}"#,
+        ] {
+            let out = parse_aliyun_message(msg);
+            assert_eq!(out.event, None, "{msg}");
+            assert!(!out.started && !out.completed, "{msg}");
+        }
+    }
+
+    #[test]
+    fn parse_sentence_end_emits_final_even_when_result_blank_or_missing() {
+        for (msg, expected) in [
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000},"payload":{"result":"  done.  "}}"#,
+                "done.",
+            ),
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000},"payload":{"result":""}}"#,
+                "",
+            ),
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000},"payload":{"result":"   "}}"#,
+                "",
+            ),
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000},"payload":{}}"#,
+                "",
+            ),
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000}}"#,
+                "",
+            ),
+            (
+                r#"{"header":{"name":"SentenceEnd","status":20000000},"payload":{"result":42}}"#,
+                "",
+            ),
+        ] {
+            let out = parse_aliyun_message(msg);
+            assert_eq!(
+                out.event,
+                Some(SttEvent::Final {
+                    text: expected.into()
+                }),
+                "{msg}"
+            );
+            assert!(!out.started && !out.completed, "{msg}");
+        }
+    }
+
+    #[test]
+    fn parse_name_dispatch_is_case_and_whitespace_sensitive() {
+        for name in ["sentenceend", "SentenceEnd ", " SentenceEnd", "SENTENCEEND", "Transcriptionstarted"] {
+            let msg = format!(
+                r#"{{"header":{{"name":"{name}","status":20000000}},"payload":{{"result":"hi"}}}}"#
+            );
+            let out = parse_aliyun_message(&msg);
+            assert_eq!(out.event, None, "{msg}");
+            assert!(!out.started && !out.completed, "{msg}");
+        }
+    }
+
+    #[test]
+    fn parse_unknown_name_with_result_is_ignored() {
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"SomethingElse","status":20000000},"payload":{"result":"hi"}}"#,
+        );
+        assert_eq!(out.event, None);
+        assert!(!out.started && !out.completed);
+    }
+
+    #[test]
+    fn parse_started_and_completed_carry_no_event() {
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionStarted","status":20000000},"payload":{"result":"ignored"}}"#,
+        );
+        assert!(out.started);
+        assert!(!out.completed);
+        assert_eq!(out.event, None);
+
+        let out = parse_aliyun_message(
+            r#"{"header":{"name":"TranscriptionCompleted","status":20000000},"payload":{"result":"ignored"}}"#,
+        );
+        assert!(out.completed);
+        assert!(!out.started);
+        assert_eq!(out.event, None);
+    }
+}

@@ -126,3 +126,152 @@ fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
     }
     p
 }
+
+#[cfg(test)]
+mod tdd_w139_tests {
+    use super::*;
+    use crate::vrm::VrmDocument;
+    use crate::vrm::doc::{MaterialProperty, Vrm0, VrmExtensions, VrmMtoon1};
+    use std::collections::HashMap;
+
+    fn doc(materials: serde_json::Value, extensions: VrmExtensions) -> VrmDocument {
+        let root: gltf::json::Root = serde_json::from_value(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "materials": materials,
+            "textures": [{"source": 0}, {"source": 0}, {"source": 0}],
+            "images": [{"mimeType": "image/png"}],
+        }))
+        .unwrap();
+        VrmDocument {
+            gltf: gltf::Document::from_json_without_validation(root),
+            blob: vec![],
+            extensions,
+        }
+    }
+    fn plain_material() -> serde_json::Value {
+        serde_json::json!([{
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.1, 0.2, 0.3, 0.4],
+                "baseColorTexture": {"index": 2}
+            },
+            "emissiveFactor": [0.5, 0.6, 0.7]
+        }])
+    }
+    fn assert_defaults(p: &MtoonParams) {
+        assert_eq!(p.shade_color, [0.7, 0.7, 0.7, 1.0]);
+        assert_eq!(p.toon_shades, vec![0.0, 0.5, 1.0]);
+        assert_eq!(p.shade_multiply_texture, None);
+        assert_eq!(p.emissive_texture, None);
+    }
+
+    #[test]
+    fn default_exact_values() {
+        let p = MtoonParams::default();
+        assert_eq!(p.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_defaults(&p);
+        assert_eq!(p.main_texture, None);
+        assert_eq!(p.emissive, [0.0, 0.0, 0.0]);
+        assert_eq!(p.rim_mix, 0.0);
+        assert_eq!(p.alpha_cutoff, 0.0);
+    }
+
+    #[test]
+    fn empty_doc_extracts_empty_vec() {
+        let d = VrmDocument {
+            gltf: gltf::Document::from_json_without_validation(gltf::json::Root::default()),
+            blob: vec![],
+            extensions: VrmExtensions::default(),
+        };
+        assert!(extract_mtoon(&d).is_empty());
+        // extract_one on missing idx still yields pure defaults.
+        let p = extract_one(&d, 7);
+        assert_eq!(p.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_defaults(&p);
+    }
+
+    #[test]
+    fn material_without_extensions_uses_gltf_base_and_emissive() {
+        let d = doc(plain_material(), VrmExtensions::default());
+        let v = extract_mtoon(&d);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].base_color, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(v[0].main_texture.as_deref(), Some("tex:2"));
+        assert_eq!(v[0].emissive, [0.5, 0.6, 0.7]);
+        assert_defaults(&v[0]);
+        assert_eq!(v[0].rim_mix, 0.0);
+        assert_eq!(v[0].alpha_cutoff, 0.0);
+    }
+
+    #[test]
+    fn vrm0_properties_override_gltf() {
+        let mp = MaterialProperty {
+            vector_properties: HashMap::from([
+                ("color".into(), vec![0.11, 0.22, 0.33, 0.44]),
+                ("shadeColor".into(), vec![0.55, 0.66, 0.77]),
+                ("rimColor".into(), vec![0.88, 0.99, 0.12]),
+            ]),
+            float_properties: HashMap::from([("rimLightingMix".into(), 0.25), ("cutoff".into(), 0.35)]),
+            texture_properties: HashMap::from([("mainTex".into(), 5), ("shadeMultiplyTex".into(), 6)]),
+            ..Default::default()
+        };
+        let ext = VrmExtensions {
+            vrm0: Some(Vrm0 { material_properties: vec![mp], ..Default::default() }),
+            ..Default::default()
+        };
+        let d = doc(plain_material(), ext);
+        let p = &extract_mtoon(&d)[0];
+        assert_eq!(p.base_color, [0.11, 0.22, 0.33, 0.44]);
+        assert_eq!(p.shade_color, [0.55, 0.66, 0.77, 1.0]);
+        assert_eq!(p.emissive, [0.88, 0.99, 0.12]); // rimColor replaces emissive
+        assert_eq!(p.rim_mix, 0.25);
+        assert_eq!(p.alpha_cutoff, 0.35);
+        assert_eq!(p.main_texture.as_deref(), Some("tex:5"));
+        assert_eq!(p.shade_multiply_texture.as_deref(), Some("tex:6"));
+        assert_eq!(p.toon_shades, vec![0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn vrm1_mtoon_overrides_and_short_vectors_ignored() {
+        // Short VRM1 vectors + empty toon_shades: nothing replaces defaults/glTF.
+        let ext = VrmExtensions {
+            mtoon1: vec![Some(VrmMtoon1 {
+                base_color: Some(vec![9.0, 9.0]),
+                shade_color: Some(vec![9.0]),
+                toon_shades: vec![],
+                rim_mix: Some(0.42),
+                alpha_cutoff: Some(0.43),
+            })],
+            ..Default::default()
+        };
+        let d = doc(plain_material(), ext);
+        let p = &extract_mtoon(&d)[0];
+        assert_eq!(p.base_color, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(p.shade_color, [0.7, 0.7, 0.7, 1.0]);
+        assert_eq!(p.toon_shades, vec![0.0, 0.5, 1.0]);
+        assert_eq!(p.rim_mix, 0.42);
+        assert_eq!(p.alpha_cutoff, 0.43);
+    }
+
+    #[test]
+    fn vrm1_mtoon_full_mapping() {
+        let ext = VrmExtensions {
+            mtoon1: vec![Some(VrmMtoon1 {
+                base_color: Some(vec![0.21, 0.32, 0.43, 0.54]),
+                shade_color: Some(vec![0.65, 0.76, 0.87]),
+                toon_shades: vec![0.1, 0.9],
+                rim_mix: None,
+                alpha_cutoff: None,
+            })],
+            ..Default::default()
+        };
+        let d = doc(plain_material(), ext);
+        let p = &extract_mtoon(&d)[0];
+        assert_eq!(p.base_color, [0.21, 0.32, 0.43, 0.54]);
+        assert_eq!(p.shade_color, [0.65, 0.76, 0.87, 1.0]);
+        assert_eq!(p.toon_shades, vec![0.1, 0.9]);
+        assert_eq!(p.rim_mix, 0.0);
+        assert_eq!(p.alpha_cutoff, 0.0);
+        assert_eq!(p.emissive, [0.5, 0.6, 0.7]);
+        assert_eq!(p.main_texture.as_deref(), Some("tex:2"));
+    }
+}

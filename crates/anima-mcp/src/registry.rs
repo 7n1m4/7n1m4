@@ -239,3 +239,149 @@ mod tests {
         assert!(parse_entry(&json!(42)).is_none());
     }
 }
+
+#[cfg(test)]
+mod tdd_w114_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn website_url_snake_case_used_when_camel_absent() {
+        let e = parse_entry(&json!({"name":"a","website_url":"https://snake.example.com","repository":{"url":"https://repo.example.com"}})).unwrap();
+        assert_eq!(e.url, "https://snake.example.com");
+    }
+
+    #[test]
+    fn camel_website_url_wins_over_snake() {
+        let e = parse_entry(&json!({"name":"a","websiteUrl":"https://camel.example.com","website_url":"https://snake.example.com"})).unwrap();
+        assert_eq!(e.url, "https://camel.example.com");
+    }
+
+    #[test]
+    fn non_string_website_urls_fall_through_to_repository() {
+        let e = parse_entry(&json!({"name":"a","websiteUrl":42,"website_url":true,"repository":{"url":"https://repo.example.com"}})).unwrap();
+        assert_eq!(e.url, "https://repo.example.com");
+    }
+
+    #[test]
+    fn non_string_repository_url_falls_through_to_first_remote() {
+        let e = parse_entry(&json!({"name":"a","repository":{"url":7},"remotes":[{"url":"https://remote.example.com"}]})).unwrap();
+        assert_eq!(e.url, "https://remote.example.com");
+    }
+
+    #[test]
+    fn only_first_remote_considered_even_if_its_url_invalid() {
+        let e = parse_entry(&json!({"name":"a","remotes":[{"type":"stdio"},{"url":"https://second.example.com"}]})).unwrap();
+        assert_eq!(e.url, "");
+        let e2 = parse_entry(&json!({"name":"a","remotes":[]})).unwrap();
+        assert_eq!(e2.url, "");
+        let e3 = parse_entry(&json!({"name":"a","remotes":"not-array"})).unwrap();
+        assert_eq!(e3.url, "");
+    }
+
+    #[test]
+    fn non_string_description_and_version_default() {
+        let e = parse_entry(&json!({"name":"a","description":123,"version":1.5})).unwrap();
+        assert_eq!(e.description, "");
+        assert_eq!(e.version, None);
+    }
+
+    #[test]
+    fn non_string_name_skipped_and_server_null_skipped() {
+        assert!(parse_entry(&json!({"name":42})).is_none());
+        assert!(parse_entry(&json!({"server":null,"name":"outer"})).is_none());
+        assert!(parse_entry(&json!({"server":"bare","name":"outer"})).is_none());
+    }
+
+    #[test]
+    fn empty_string_name_preserved() {
+        let e = parse_entry(&json!({"name":""})).unwrap();
+        assert_eq!(e.name, "");
+    }
+
+    #[test]
+    fn bare_record_full_fields() {
+        let e = parse_entry(&json!({"name":"bare/name","description":"d","version":"0.1"})).unwrap();
+        assert_eq!(e.name, "bare/name");
+        assert_eq!(e.description, "d");
+        assert_eq!(e.version.as_deref(), Some("0.1"));
+        assert_eq!(e.url, "");
+    }
+}
+
+#[cfg(test)]
+mod tdd_w114_step2_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn step2_non_string_name_types_all_skipped() {
+        for bad in [json!(42), json!(true), json!({"n":1}), json!(["a"]), json!(null)] {
+            assert!(parse_entry(&json!({"name": bad})).is_none(), "name={bad}");
+            assert!(parse_entry(&json!({"server": {"name": bad}})).is_none(), "wrapped name={bad}");
+        }
+    }
+
+    #[test]
+    fn step2_empty_and_whitespace_names_preserved_verbatim() {
+        assert_eq!(parse_entry(&json!({"name":""})).unwrap().name, "");
+        assert_eq!(parse_entry(&json!({"name":"   "})).unwrap().name, "   ");
+        assert_eq!(parse_entry(&json!({"name":"\t\n"})).unwrap().name, "\t\n");
+    }
+
+    #[test]
+    fn step2_remotes_url_wrong_type_empty_and_missing_url() {
+        for item in [
+            json!({"name":"a","remotes":[{"url":42}]}),
+            json!({"name":"a","remotes":[]}),
+            json!({"name":"a","remotes":[{"type":"stdio"}]}),
+            json!({"name":"a","remotes":[{"url":null},{"url":"https://second.example.com"}]}),
+            json!({"name":"a","remotes":[42]}),
+        ] {
+            let e = parse_entry(&item).unwrap();
+            assert_eq!(e.url, "", "item={item}");
+        }
+    }
+
+    #[test]
+    fn step2_wrong_type_optional_fields_do_not_sink_entry() {
+        let e = parse_entry(&json!({
+            "name":"ok",
+            "description":["not","a","string"],
+            "title":{"bad":true},
+            "version":false,
+            "packages":123,
+            "websiteUrl":12.5
+        })).unwrap();
+        assert_eq!(e.name, "ok");
+        assert_eq!(e.description, "");
+        assert_eq!(e.version, None);
+        assert_eq!(e.url, "");
+    }
+
+    #[test]
+    fn step2_top_level_without_wrapper_parsed() {
+        let e = parse_entry(&json!({
+            "name":"top/level",
+            "description":"top desc",
+            "websiteUrl":"https://top.example.com",
+            "version":"2.0"
+        })).unwrap();
+        assert_eq!(e.name, "top/level");
+        assert_eq!(e.description, "top desc");
+        assert_eq!(e.url, "https://top.example.com");
+        assert_eq!(e.version.as_deref(), Some("2.0"));
+    }
+
+    #[test]
+    fn step2_extra_unknown_keys_ignored_wrapped_and_bare() {
+        let wrapped = json!({"server":{"name":"w","unknown":[1,2],"title":"T","packages":[{"x":1}]},"_meta":{},"extra":true});
+        let e = parse_entry(&wrapped).unwrap();
+        assert_eq!(e.name, "w");
+        assert_eq!(e.description, "");
+        assert_eq!(e.version, None);
+
+        let bare = json!({"name":"b","unknown":{"deep":1},"icons":[{"src":"x"}]});
+        assert_eq!(parse_entry(&bare).unwrap().name, "b");
+    }
+}

@@ -250,3 +250,247 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w125_tests {
+    use super::*;
+    use crate::model::PmxEncoding;
+
+    fn is_truncated_at<T>(result: Result<T, MmdError>, at: &'static str) -> bool {
+        matches!(result, Err(MmdError::Truncated { at: seen }) if seen == at)
+    }
+
+    fn is_invalid<T>(result: Result<T, MmdError>, message: &'static str) -> bool {
+        matches!(result, Err(MmdError::InvalidData(seen)) if seen == message)
+    }
+
+    #[test]
+    fn sequential_scalars_decode_little_endian_and_remaining_shrinks() {
+        // 0x2A | u16 0x1234 | i16 -2 | u32 0xDEADBEEF | i32 -1, all LE.
+        let buf = [
+            0x2A, 0x34, 0x12, 0xFE, 0xFF, 0xEF, 0xBE, 0xAD, 0xDE, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+        let mut c = Cursor::new(&buf);
+        assert_eq!(c.remaining(), 13);
+        assert_eq!(c.u8().unwrap(), 0x2A);
+        assert_eq!(c.remaining(), 12);
+        assert_eq!(c.u16().unwrap(), 0x1234);
+        assert_eq!(c.remaining(), 10);
+        assert_eq!(c.i16().unwrap(), -2);
+        assert_eq!(c.remaining(), 8);
+        assert_eq!(c.u32().unwrap(), 0xDEAD_BEEF);
+        assert_eq!(c.remaining(), 4);
+        assert_eq!(c.i32().unwrap(), -1);
+        assert_eq!(c.remaining(), 0);
+        assert!(is_truncated_at(c.u8(), "header"));
+    }
+
+    #[test]
+    fn truncated_reads_report_section_and_do_not_consume() {
+        // Default section is "header" before any set_section call.
+        assert!(is_truncated_at(Cursor::new(&[]).u8(), "header"));
+
+        // Every fixed-width read fails with the configured section name and
+        // leaves pos untouched, so the available prefix stays readable.
+        let mut c = Cursor::new(&[0x2A]);
+        c.set_section("vertices");
+        assert!(is_truncated_at(c.u16(), "vertices"));
+        assert!(is_truncated_at(c.i16(), "vertices"));
+        assert_eq!(c.remaining(), 1);
+        assert_eq!(c.u8().unwrap(), 0x2A);
+        assert!(is_truncated_at(c.u8(), "vertices"));
+
+        let mut c = Cursor::new(&[1, 2, 3]);
+        c.set_section("bones");
+        assert!(is_truncated_at(c.u32(), "bones"));
+        assert!(is_truncated_at(c.i32(), "bones"));
+        assert!(is_truncated_at(c.f32(), "bones"));
+        assert!(is_truncated_at(c.take_bytes(4), "bones"));
+        assert_eq!(c.remaining(), 3);
+        assert_eq!(c.take_bytes(3).unwrap(), &[1, 2, 3]);
+        assert_eq!(c.remaining(), 0);
+    }
+
+    #[test]
+    fn take_magic_skip_and_take_bytes_boundaries() {
+        let mut c = Cursor::new(b"PMX \x01\x02");
+        c.set_section("header");
+        assert_eq!(c.take_magic().unwrap(), *b"PMX ");
+        assert_eq!(c.remaining(), 2);
+        assert_eq!(c.skip(0).unwrap(), ());
+        assert_eq!(c.take_bytes(0).unwrap(), &[] as &[u8]);
+        assert_eq!(c.remaining(), 2);
+        c.skip(2).unwrap();
+        assert_eq!(c.remaining(), 0);
+        assert!(is_truncated_at(c.skip(1), "header"));
+
+        // Short magic is truncated (not BadMagic: that is the caller's check),
+        // and the consumed prefix stays put for a retry with take_bytes.
+        let mut short = Cursor::new(b"PMX");
+        short.set_section("header");
+        assert!(is_truncated_at(short.take_magic(), "header"));
+        assert_eq!(short.take_bytes(3).unwrap(), b"PMX");
+
+        // Skip past EOF fails without advancing.
+        let mut c = Cursor::new(&[9, 8, 7]);
+        c.set_section("bones");
+        assert!(is_truncated_at(c.skip(4), "bones"));
+        assert_eq!(c.remaining(), 3);
+        assert_eq!(c.u8().unwrap(), 9);
+    }
+
+    #[test]
+    fn f32_array_reads_exactly_n_and_partial_failure_keeps_prefix_consumed() {
+        // 1.0, -0.0, 2.5 as LE f32 bit patterns.
+        let buf = [
+            0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x20, 0x40,
+        ];
+        let mut c = Cursor::new(&buf);
+        assert_eq!(c.f32_array::<0>().unwrap(), []);
+        assert_eq!(c.remaining(), 12);
+        let values = c.f32_array::<3>().unwrap();
+        assert_eq!(values[0], 1.0);
+        assert_eq!(values[1].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(values[2], 2.5);
+        assert_eq!(c.remaining(), 0);
+
+        // Second element truncated: first element was consumed, the two
+        // leftover bytes remain readable.
+        let mut partial = Cursor::new(&buf[..6]);
+        partial.set_section("vertices");
+        assert!(is_truncated_at(partial.f32_array::<2>(), "vertices"));
+        assert_eq!(partial.remaining(), 2);
+        assert_eq!(partial.u8().unwrap(), 0x00);
+
+        // Special values survive the LE round trip.
+        let mut specials = Cursor::new(&[0x00, 0x00, 0x80, 0x7F, 0x00, 0x00, 0xC0, 0x7F]);
+        assert_eq!(specials.f32().unwrap(), f32::INFINITY);
+        let nan = specials.f32().unwrap();
+        assert!(nan.is_nan());
+        assert_eq!(nan.to_bits(), 0x7FC0_0000);
+    }
+
+    #[test]
+    fn indices_sign_extend_and_decode_positive_values_at_every_size() {
+        // size 1: 0x80 is -128 signed, 128 unsigned.
+        assert_eq!(Cursor::new(&[0x80]).index_signed(1).unwrap(), -128);
+        assert_eq!(Cursor::new(&[0x80]).index_unsigned(1).unwrap(), 128);
+        assert_eq!(Cursor::new(&[0x7F]).index_signed(1).unwrap(), 127);
+
+        // size 2 (LE): 0x1234 = 4660; 0xFF80 = -128 signed.
+        assert_eq!(Cursor::new(&[0x34, 0x12]).index_signed(2).unwrap(), 4660);
+        assert_eq!(Cursor::new(&[0x34, 0x12]).index_unsigned(2).unwrap(), 4660);
+        assert_eq!(Cursor::new(&[0x80, 0xFF]).index_signed(2).unwrap(), -128);
+
+        // size 4 (LE): 0xFFFFFFFB is -5 signed, 4294967291 unsigned.
+        let neg5 = [0xFB, 0xFF, 0xFF, 0xFF];
+        assert_eq!(Cursor::new(&neg5).index_signed(4).unwrap(), -5);
+        assert_eq!(Cursor::new(&neg5).index_unsigned(4).unwrap(), 4_294_967_291);
+
+        // Each read consumes exactly `size` bytes.
+        let mut c = Cursor::new(&[0x34, 0x12, 0x99]);
+        assert_eq!(c.index_unsigned(2).unwrap(), 4660);
+        assert_eq!(c.u8().unwrap(), 0x99);
+    }
+
+    #[test]
+    fn invalid_index_sizes_are_rejected_without_consuming() {
+        for size in [0u8, 3, 5, 255] {
+            let mut signed = Cursor::new(&[0x42, 0x43]);
+            assert!(is_invalid(
+                signed.index_signed(size),
+                "index size must be 1, 2 or 4"
+            ));
+            assert_eq!(signed.remaining(), 2);
+            assert_eq!(signed.u8().unwrap(), 0x42);
+
+            let mut unsigned = Cursor::new(&[0x42, 0x43]);
+            assert!(is_invalid(
+                unsigned.index_unsigned(size),
+                "index size must be 1, 2 or 4"
+            ));
+            assert_eq!(unsigned.remaining(), 2);
+            assert_eq!(unsigned.u8().unwrap(), 0x42);
+        }
+
+        // A valid size on a short buffer is Truncated, not InvalidData.
+        let mut short = Cursor::new(&[0x01]);
+        short.set_section("faces");
+        assert!(is_truncated_at(short.index_unsigned(4), "faces"));
+        assert_eq!(short.remaining(), 1);
+    }
+
+    #[test]
+    fn negative_and_truncated_string_lengths_are_sectioned() {
+        // Length -1 (FF FF FF FF): InvalidData; the 4 length bytes are
+        // consumed but the following byte is untouched.
+        let mut neg = Cursor::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0x41]);
+        neg.set_section("bones");
+        assert!(is_invalid(
+            neg.string(PmxEncoding::Utf8),
+            "negative string byte length"
+        ));
+        assert_eq!(neg.remaining(), 1);
+        assert_eq!(neg.u8().unwrap(), 0x41);
+
+        // i32::MIN as a length is negative too, not a huge allocation.
+        let mut min = Cursor::new(&[0x00, 0x00, 0x00, 0x80]);
+        assert!(is_invalid(
+            min.string(PmxEncoding::Utf16Le),
+            "negative string byte length"
+        ));
+        assert_eq!(min.remaining(), 0);
+
+        // Length prefix itself truncated: reports the section.
+        let mut short_len = Cursor::new(&[3, 0]);
+        short_len.set_section("materials");
+        assert!(is_truncated_at(short_len.string(PmxEncoding::Utf8), "materials"));
+        assert_eq!(short_len.remaining(), 2);
+
+        // Declared payload longer than remaining: Truncated at the section.
+        let mut short_body = Cursor::new(&[5, 0, 0, 0, b'a', b'b']);
+        short_body.set_section("materials");
+        assert!(is_truncated_at(
+            short_body.string(PmxEncoding::Utf8),
+            "materials"
+        ));
+        assert_eq!(short_body.remaining(), 2);
+    }
+
+    #[test]
+    fn string_via_cursor_prefers_utf8_falls_back_to_cp932_and_decodes_utf16() {
+        // Valid UTF-8 wins even though the bytes are not valid Shift-JIS
+        // for the same text: "あ" in UTF-8 is E3 81 82.
+        let mut utf8 = Cursor::new(&[3, 0, 0, 0, 0xE3, 0x81, 0x82]);
+        assert_eq!(utf8.string(PmxEncoding::Utf8).unwrap(), "あ");
+        assert_eq!(utf8.remaining(), 0);
+
+        // Same length prefix, CP932 bytes mislabeled as UTF-8: falls back.
+        let mut cp932 = Cursor::new(&[2, 0, 0, 0, 0x82, 0xA0]);
+        assert_eq!(cp932.string(PmxEncoding::Utf8).unwrap(), "あ");
+
+        // Zero-length string decodes to empty and consumes only the prefix.
+        let mut empty = Cursor::new(&[0, 0, 0, 0, 0x7E]);
+        assert_eq!(empty.string(PmxEncoding::Utf8).unwrap(), "");
+        assert_eq!(empty.u8().unwrap(), 0x7E);
+
+        // UTF-16LE with a surrogate pair: "A" + U+1F600 (D83D DE00).
+        let mut utf16 = Cursor::new(&[
+            6, 0, 0, 0, 0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE,
+        ]);
+        assert_eq!(utf16.string(PmxEncoding::Utf16Le).unwrap(), "A\u{1F600}");
+        assert_eq!(utf16.remaining(), 0);
+
+        // Lone high surrogate and odd trailing byte each become U+FFFD.
+        assert_eq!(
+            decode_string(&[0x00, 0xD8], PmxEncoding::Utf16Le),
+            "\u{FFFD}"
+        );
+        assert_eq!(decode_string(&[], PmxEncoding::Utf16Le), "");
+        assert_eq!(decode_string(&[], PmxEncoding::Utf8), "");
+
+        // Byte that is neither valid UTF-8 nor valid Shift-JIS: the
+        // replacement fallback yields U+FFFD instead of an error.
+        assert_eq!(decode_string(&[0xFF], PmxEncoding::Utf8), "\u{FFFD}");
+    }
+}

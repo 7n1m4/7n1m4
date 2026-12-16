@@ -554,3 +554,132 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w098_tests {
+    use super::*;
+    use crate::wire::{EventPayload, EventTopic, GatewayEvent, LipSyncRmsData, PresenceChangedData};
+
+    fn rms(level: f32) -> GatewayEvent {
+        GatewayEvent::new(
+            EventTopic::LipSyncRms,
+            EventPayload::LipSyncRms(LipSyncRmsData { actor_id: "a".into(), level, seq: 0, ts_ms: 0 }),
+        )
+    }
+    fn presence(subject: &str) -> GatewayEvent {
+        GatewayEvent::new(
+            EventTopic::PresenceChanged,
+            EventPayload::PresenceChanged(PresenceChangedData { subject: subject.into(), state: "online".into(), seq: 0, ts_ms: 0 }),
+        )
+    }
+    fn subjects(events: &[GatewayEvent]) -> Vec<String> {
+        events.iter().map(|e| match &e.data {
+            EventPayload::PresenceChanged(d) => d.subject.clone(),
+            _ => unreachable!(),
+        }).collect()
+    }
+
+    #[test]
+    fn defaults_and_capacities_report_configured_values() {
+        assert_eq!(DEFAULT_LANE_CAPACITY, 256);
+        assert_eq!(EventLane::with_defaults().capacity(), DEFAULT_LANE_CAPACITY);
+        assert_eq!(EventBus::with_defaults().lane_capacity(), DEFAULT_LANE_CAPACITY);
+        assert_eq!(EventLane::new(7).capacity(), 7);
+        assert_eq!(EventBus::new(9).lane_capacity(), 9);
+        let lane = EventLane::new(3);
+        assert!(lane.is_empty());
+        assert!(lane.drain().is_empty(), "draining empty lane yields nothing and stays usable");
+        assert_eq!(lane.len(), 0);
+    }
+
+    #[test]
+    fn subscribe_dedups_and_unsubscribe_is_idempotent() {
+        let lane = EventLane::new(4);
+        lane.subscribe(&[EventTopic::PresenceChanged, EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
+        // BTreeSet backing: wire order (declaration), duplicates collapsed.
+        assert_eq!(lane.subscribed_topics(), vec![EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        assert_eq!(lane.subscribed_topics().len(), 2);
+        lane.unsubscribe(&[EventTopic::EmotionTag]); // never subscribed: no-op
+        assert_eq!(lane.subscribed_topics().len(), 2);
+        lane.unsubscribe(&[EventTopic::LipSyncRms, EventTopic::LipSyncRms]);
+        assert_eq!(lane.subscribed_topics(), vec![EventTopic::PresenceChanged]);
+        lane.unsubscribe(&[EventTopic::LipSyncRms]);
+        assert_eq!(lane.subscribed_topics(), vec![EventTopic::PresenceChanged]);
+    }
+
+    #[test]
+    fn control_enqueue_into_all_control_full_lane_evicts_oldest() {
+        // No realtime victim exists, so the else branch pops front.
+        let lane = EventLane::new(2);
+        lane.enqueue(presence("one"));
+        lane.enqueue(presence("two"));
+        lane.enqueue(presence("three"));
+        assert_eq!(subjects(&lane.drain()), vec!["two", "three"]);
+        assert!(lane.is_empty());
+    }
+
+    #[test]
+    fn publish_without_lanes_still_advances_seq_and_stamps_from_new_bus() {
+        let bus = EventBus::new(4);
+        assert_eq!(bus.next_seq(), 0);
+        assert_eq!(bus.subscriber_count(), 0);
+        bus.publish(rms(0.1));
+        bus.publish(presence("x"));
+        assert_eq!(bus.next_seq(), 2, "seq is consumed even when no lane receives");
+        // A lane registered afterwards gets seq starting at current counter, not 0.
+        let lane = EventLane::new(4);
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        bus.register_lane(&lane);
+        bus.publish(rms(0.9));
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 1);
+        match &drained[0].data {
+            EventPayload::LipSyncRms(d) => assert_eq!(d.seq, 2),
+            _ => unreachable!(),
+        }
+        assert_eq!(bus.next_seq(), 3);
+    }
+
+    #[test]
+    fn direct_enqueue_bypasses_subscription_but_bus_publish_filters() {
+        let lane = EventLane::new(4); // no subscriptions at all
+        lane.enqueue(rms(0.5));
+        assert_eq!(lane.len(), 1, "enqueue is the low-level buffer op and does not filter");
+        let bus = EventBus::new(4);
+        bus.register_lane(&lane);
+        bus.publish(rms(0.6));
+        assert_eq!(lane.len(), 1, "bus publish must not deliver to unsubscribed lane");
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        bus.publish(rms(0.7));
+        assert_eq!(lane.len(), 2);
+    }
+
+    #[test]
+    fn cloned_lane_shares_queue_topics_and_clear_via_either_handle() {
+        let lane = EventLane::new(4);
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        let cloned = lane.clone();
+        assert_eq!(cloned.subscribed_topics(), lane.subscribed_topics());
+        cloned.enqueue(rms(0.1));
+        assert_eq!(lane.len(), 1);
+        lane.clear();
+        assert!(cloned.is_empty());
+        // Debug must not panic and reflects shared state.
+        let dbg = format!("{:?}", lane);
+        assert!(dbg.contains("EventLane"), "debug output: {dbg}");
+        let dbg_bus = format!("{:?}", EventBus::new(2));
+        assert!(dbg_bus.contains("EventBus"), "debug output: {dbg_bus}");
+    }
+
+    #[test]
+    fn zero_capacity_lane_keeps_only_latest_after_first() {
+        // enqueue_locked: len(0) >= capacity(0) pops from empty (no-op) then pushes;
+        // subsequent enqueues pop the sole element first.
+        let lane = EventLane::new(0);
+        lane.enqueue(presence("first"));
+        assert_eq!(lane.len(), 1);
+        lane.enqueue(presence("second"));
+        assert_eq!(subjects(&lane.drain()), vec!["second"]);
+    }
+}

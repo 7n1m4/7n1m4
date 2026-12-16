@@ -480,3 +480,137 @@ mod tests {
         assert_eq!(crate::redact::redact("disk-3 is full"), "disk-3 is full");
     }
 }
+
+#[cfg(test)]
+mod tdd_w117_tests {
+    use super::*;
+
+    fn w117_node(role: &str, name: &str) -> TreeNode {
+        TreeNode {
+            role: role.to_string(),
+            name: name.to_string(),
+            ..TreeNode::default()
+        }
+    }
+
+    // (a) truncate_chars edges, char-based (not byte-based).
+    #[test]
+    fn w117_truncate_zero_and_at_or_above_len() {
+        assert_eq!(truncate_chars("hello", 0), "");
+        assert_eq!(truncate_chars("", 0), "");
+        assert_eq!(truncate_chars("hello", 5), "hello");
+        assert_eq!(truncate_chars("hello", 99), "hello");
+        assert_eq!(truncate_chars("e\u{301}x", 3), "e\u{301}x");
+    }
+
+    #[test]
+    fn w117_truncate_multibyte_and_combining_are_char_based() {
+        // 'aé😀b' is 4 chars; truncation keeps max-1 chars + '…' (exactly max).
+        assert_eq!(truncate_chars("aé😀b", 2), "a…");
+        assert_eq!(truncate_chars("aé😀b", 3), "aé…");
+        assert_eq!(truncate_chars("aé😀b", 4), "aé😀b");
+        // Combining accent is a separate char: "e\u{301}xyz" has 5 chars.
+        assert_eq!(truncate_chars("e\u{301}xyz", 3), "e\u{301}…");
+        assert_eq!(truncate_chars("e\u{301}xyz", 2), "e…");
+    }
+
+    // (b) is_secretish: actual needles are
+    // password/passphrase/secret/token/api-key/api_key/apikey/pin
+    #[test]
+    fn w117_is_secretish_true_cases_case_insensitive() {
+        for s in ["PASSWORD", "my-Api-Key", "a SECRET here", "session Token", "the PASSPHRASE field"] {
+            assert!(is_secretish(s), "expected secretish: {s:?}");
+        }
+    }
+
+    #[test]
+    fn w117_is_secretish_false_for_clean_strings() {
+        // "passage" contains "pass" but no needle is a bare "pass".
+        for s in ["username", "welcome message", "passage of time", "", "public label"] {
+            assert!(!is_secretish(s), "expected clean: {s:?}");
+        }
+    }
+
+    // (c) is_excluded_node field sources.
+    #[test]
+    fn w117_is_excluded_node_by_field() {
+        assert!(!is_excluded_node("label", "Welcome", "a public greeting"));
+        assert!(is_excluded_node("label", "Welcome", "enter your password"));
+        assert!(is_excluded_node("label", "Welcome", "has a token inside"));
+        assert!(is_excluded_node("secret entry", "Welcome", "clean"));
+        assert!(is_excluded_node("label", "my api_key", "clean"));
+        assert!(is_excluded_node("  Password Text  ", "Welcome", "clean"));
+        assert!(is_excluded_node("password-text", "Welcome", "clean"));
+    }
+
+    // (d) WalkOptions defaults (lines 53-64).
+    #[test]
+    fn w117_walk_options_default_values() {
+        let o = WalkOptions::default();
+        assert_eq!(o.max_nodes, 200);
+        assert_eq!(o.max_depth, 8);
+        assert_eq!(o.max_line_len, 500);
+        assert_eq!(o.max_total_chars, 4000);
+    }
+
+    // (e) first_non_empty order via digest_from_tree.
+    #[test]
+    fn w117_digest_uses_description_when_name_and_text_empty() {
+        let mut n = w117_node("label", "");
+        n.description = "described text".to_string();
+        let d = digest_from_tree("app", "t", Some(&n), &WalkOptions::default());
+        assert_eq!(d.lines, vec!["label: described text".to_string()]);
+    }
+
+    #[test]
+    fn w117_digest_uses_text_when_name_empty_before_description() {
+        let mut n = w117_node("label", "   ");
+        n.text = Some("some text".to_string());
+        n.description = "described text".to_string();
+        let d = digest_from_tree("app", "t", Some(&n), &WalkOptions::default());
+        assert_eq!(d.lines, vec!["label: some text".to_string()]);
+    }
+
+    #[test]
+    fn w117_digest_empty_root_emits_no_line_but_children_walked() {
+        let mut root = w117_node("application", "");
+        root.children = vec![w117_node("label", "child kept"), w117_node("button", "second")];
+        let d = digest_from_tree("app", "t", Some(&root), &WalkOptions::default());
+        assert_eq!(
+            d.lines,
+            vec!["label: child kept".to_string(), "button: second".to_string()]
+        );
+    }
+
+    // (f) Determinism / joining shape.
+    #[test]
+    fn w117_digest_is_deterministic_and_join_has_no_trailing_newline() {
+        let mut root = w117_node("application", "rooty");
+        root.children = vec![w117_node("label", "one"), w117_node("label", "two")];
+        let opts = WalkOptions::default();
+        let a = digest_from_tree("app", "t", Some(&root), &opts);
+        let b = digest_from_tree("app", "t", Some(&root), &opts);
+        assert_eq!(a, b);
+        let joined = a.lines.join("\n");
+        assert_eq!(joined, "application: rooty\nlabel: one\nlabel: two");
+        assert!(!joined.ends_with('\n'));
+        assert_eq!(a.text_length + 2, joined.chars().count());
+    }
+
+    #[test]
+    fn w117_digest_none_root_is_empty_but_keeps_app_title() {
+        let d = digest_from_tree("myapp", "mytitle", None, &WalkOptions::default());
+        assert_eq!(d.app, "myapp");
+        assert_eq!(d.title, "mytitle");
+        assert!(d.lines.is_empty());
+        assert_eq!(d.text_length, 0);
+        assert_eq!(d.skipped_password_nodes, 0);
+    }
+
+    #[test]
+    fn w117_digest_blank_role_falls_back_to_object() {
+        let n = w117_node("  ", "thing");
+        let d = digest_from_tree("app", "t", Some(&n), &WalkOptions::default());
+        assert_eq!(d.lines, vec!["object: thing".to_string()]);
+    }
+}

@@ -339,3 +339,169 @@ mod tests {
         assert_eq!(none, [64, 128, 191, 255]);
     }
 }
+
+#[cfg(test)]
+mod tdd_w160_tests {
+    use super::*;
+
+    fn w160_material(shade_color: [f32; 4]) -> anima_mmd::RestPoseMaterial {
+        anima_mmd::RestPoseMaterial {
+            name: "w160".to_string(),
+            name_global: String::new(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            shade_color,
+            texture_index: -1,
+            texture: None,
+        }
+    }
+
+    fn w160_sample(normal: [f32; 3]) -> Sample {
+        Sample {
+            u: 0.0,
+            v: 0.0,
+            normal,
+            depth: 0.0,
+        }
+    }
+
+    /// Unit normal with the given N·L against `normalize([-0.4, 0.6, 0.7])`.
+    fn w160_normal_with_n_dot_l(dot: f32) -> [f32; 3] {
+        let len = (0.16_f32 + 0.36 + 0.49).sqrt();
+        let light = [-0.4 / len, 0.6 / len, 0.7 / len];
+        let perp_raw = [light[1], -light[0], 0.0];
+        let perp_len = (perp_raw[0] * perp_raw[0] + perp_raw[1] * perp_raw[1]).sqrt();
+        let perp = [perp_raw[0] / perp_len, perp_raw[1] / perp_len, 0.0];
+        let side = (1.0 - dot * dot).sqrt();
+        [
+            dot * light[0] + side * perp[0],
+            dot * light[1] + side * perp[1],
+            dot * light[2] + side * perp[2],
+        ]
+    }
+
+    #[test]
+    fn shaded_band_multiplies_each_channel_and_alpha_comes_from_base() {
+        // Distinct per-channel shade factors; shade_color alpha (0.0) must
+        // be ignored, alpha taken from base (0.5 -> 128).
+        let m = w160_material([0.5, 0.25, 1.0, 0.0]);
+        let out = shade_fragment(
+            Some(&m),
+            &w160_sample([0.0, 0.0, -1.0]),
+            [0.8, 0.6, 0.4, 0.5],
+        );
+        // [0.8*0.5, 0.6*0.25, 0.4*1.0] = [0.40, 0.15, 0.40]
+        assert_eq!(out, [102, 38, 102, 128]);
+    }
+
+    #[test]
+    fn lit_band_ignores_even_black_shade_color() {
+        let m = w160_material([0.0, 0.0, 0.0, 0.0]);
+        let base = [0.2, 0.4, 0.6, 1.0];
+        let lit = shade_fragment(Some(&m), &w160_sample([0.0, 0.0, 1.0]), base);
+        assert_eq!(lit, [51, 102, 153, 255], "lit band is base exactly");
+        let shaded = shade_fragment(Some(&m), &w160_sample([0.0, 0.0, -1.0]), base);
+        assert_eq!(shaded, [0, 0, 0, 255], "shaded band times black shade");
+    }
+
+    #[test]
+    fn rgb_out_of_range_clamps_in_both_bands() {
+        let m = w160_material([2.0, -1.0, 0.5, 1.0]);
+        let lit = shade_fragment(
+            Some(&m),
+            &w160_sample([0.0, 0.0, 1.0]),
+            [-0.5, 2.0, 0.5, 1.0],
+        );
+        assert_eq!(lit, [0, 255, 128, 255]);
+        let shaded = shade_fragment(
+            Some(&m),
+            &w160_sample([0.0, 0.0, -1.0]),
+            [0.8, 0.8, 0.8, 1.0],
+        );
+        // base*shade = [1.6, -0.8, 0.4] clamped by to_rgba.
+        assert_eq!(shaded, [255, 0, 102, 255]);
+    }
+
+    #[test]
+    fn missing_material_clamps_out_of_range_rgb_any_normal() {
+        let out = shade_fragment(
+            None,
+            &w160_sample([0.0, 0.0, -1.0]),
+            [-1.0, 2.0, 0.5, 1.0],
+        );
+        assert_eq!(out, [0, 255, 128, 255]);
+    }
+
+    #[test]
+    fn key_light_axis_directions_select_band() {
+        let m = w160_material([0.5, 0.5, 0.5, 1.0]);
+        let base = [1.0, 1.0, 1.0, 1.0];
+        // +y: N·L = 0.6/sqrt(1.01) ≈ 0.597 is lit.
+        assert_eq!(
+            shade_fragment(Some(&m), &w160_sample([0.0, 1.0, 0.0]), base),
+            [255, 255, 255, 255]
+        );
+        // +x: N·L = -0.4/sqrt(1.01) ≈ -0.398 clamps to shade.
+        assert_eq!(
+            shade_fragment(Some(&m), &w160_sample([1.0, 0.0, 0.0]), base),
+            [128, 128, 128, 255]
+        );
+        // -y also faces away from the key light.
+        assert_eq!(
+            shade_fragment(Some(&m), &w160_sample([0.0, -1.0, 0.0]), base),
+            [128, 128, 128, 255]
+        );
+    }
+
+    #[test]
+    fn perpendicular_normal_dot_zero_is_shaded() {
+        let m = w160_material([0.5, 0.5, 0.5, 1.0]);
+        // [0.6, 0.4, 0] is perpendicular to [-0.4, 0.6, 0.7]: dot = 0.
+        let out = shade_fragment(
+            Some(&m),
+            &w160_sample([0.6, 0.4, 0.0]),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        assert_eq!(out, [128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn normal_magnitude_does_not_change_band() {
+        let m = w160_material([0.5, 0.5, 0.5, 1.0]);
+        let base = [1.0, 1.0, 1.0, 1.0];
+        for normal in [[0.0, 0.0, 0.001], [0.0, 0.0, 1000.0]] {
+            assert_eq!(
+                shade_fragment(Some(&m), &w160_sample(normal), base),
+                [255, 255, 255, 255],
+                "scaled lit normal {normal:?}"
+            );
+        }
+        assert_eq!(
+            shade_fragment(Some(&m), &w160_sample([0.0, 0.0, -0.001]), base),
+            [128, 128, 128, 255]
+        );
+    }
+
+    #[test]
+    fn tight_toon_boundary_at_half_step() {
+        let m = w160_material([0.5, 0.5, 0.5, 1.0]);
+        let base = [1.0, 1.0, 1.0, 1.0];
+        assert_eq!(
+            shade_fragment(
+                Some(&m),
+                &w160_sample(w160_normal_with_n_dot_l(0.5001)),
+                base
+            ),
+            [255, 255, 255, 255],
+            "N·L just above 0.5 is lit"
+        );
+        assert_eq!(
+            shade_fragment(
+                Some(&m),
+                &w160_sample(w160_normal_with_n_dot_l(0.4999)),
+                base
+            ),
+            [128, 128, 128, 255],
+            "N·L just below 0.5 is shaded"
+        );
+    }
+}

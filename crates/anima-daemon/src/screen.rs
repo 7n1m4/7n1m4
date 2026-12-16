@@ -374,3 +374,151 @@ mod tests {
         assert!(ex.is_excluded("KeePassXC"));
     }
 }
+#[cfg(test)]
+mod tdd_w058_tests {
+    use super::*;
+
+    #[test]
+    fn validate_length_boundary_128_ok_129_err() {
+        assert!(validate_exclusions(&["x".repeat(128)]).is_ok());
+        let e = validate_exclusions(&["x".repeat(129)]).unwrap_err();
+        assert_eq!(e, "exclusion entry longer than 128 chars");
+        // Unicode chars counted, not bytes: 128 multibyte chars ok, 129 err.
+        assert!(validate_exclusions(&["é".repeat(128)]).is_ok());
+        assert!(validate_exclusions(&["é".repeat(129)]).is_err());
+    }
+
+    #[test]
+    fn validate_blank_and_whitespace_entries_rejected() {
+        for bad in ["", "   ", "\t\n "] {
+            assert_eq!(
+                validate_exclusions(&[bad.to_string()]),
+                Err("empty exclusion entry".to_string()),
+                "{bad:?}"
+            );
+        }
+        // Whitespace-padded non-blank entry is accepted as-is.
+        assert!(validate_exclusions(&["  bank  ".to_string()]).is_ok());
+        // Failure on second entry reported, even if first is valid.
+        assert!(validate_exclusions(&["ok".into(), " ".into()]).is_err());
+    }
+
+    #[test]
+    fn validate_count_boundary_256_ok_257_err() {
+        let ok: Vec<String> = (0..256).map(|i| format!("app{i}")).collect();
+        assert!(validate_exclusions(&ok).is_ok());
+        let over: Vec<String> = (0..257).map(|i| format!("app{i}")).collect();
+        assert_eq!(
+            validate_exclusions(&over).unwrap_err(),
+            "too many exclusions (257 > 256)"
+        );
+    }
+
+    #[test]
+    fn parse_exclusions_json_error_messages() {
+        assert!(parse_exclusions_json("not json")
+            .unwrap_err()
+            .starts_with("not valid JSON: "));
+        assert_eq!(
+            parse_exclusions_json(r#""just a string""#).unwrap_err(),
+            "expected a JSON array of app-name strings"
+        );
+        assert_eq!(
+            parse_exclusions_json("42").unwrap_err(),
+            "expected a JSON array of app-name strings"
+        );
+        assert_eq!(
+            parse_exclusions_json(r#"["ok", 7]"#).unwrap_err(),
+            "exclusion entries must be strings"
+        );
+        assert_eq!(
+            parse_exclusions_json(r#"[null]"#).unwrap_err(),
+            "exclusion entries must be strings"
+        );
+        assert_eq!(
+            parse_exclusions_json(r#"[["nested"]]"#).unwrap_err(),
+            "exclusion entries must be strings"
+        );
+    }
+
+    #[test]
+    fn parse_exclusions_json_valid_shapes() {
+        assert_eq!(parse_exclusions_json("[]").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_exclusions_json(r#"["a","B c"]"#).unwrap(),
+            vec!["a".to_string(), "B c".to_string()]
+        );
+        // Validation still runs through parse: overlong entry rejected.
+        let long = format!("[\"{}\"]", "y".repeat(129));
+        assert!(parse_exclusions_json(&long).is_err());
+    }
+
+    #[test]
+    fn set_validation_failure_leaves_state_and_len_unchanged() {
+        let mut ex = Exclusions::in_memory();
+        ex.set(vec!["alpha".into(), "beta".into()]).unwrap();
+        assert_eq!(ex.user_len(), 2);
+        assert!(ex.set(vec!["x".repeat(200)]).is_err());
+        assert_eq!(ex.user_len(), 2);
+        assert!(ex.is_excluded("alpha app"));
+        assert!(ex.is_excluded("beta app"));
+        // Empty list is a valid replacement clearing user entries.
+        ex.set(vec![]).unwrap();
+        assert_eq!(ex.user_len(), 0);
+        assert!(!ex.is_excluded("alpha app"));
+        assert!(ex.is_excluded("Bitwarden")); // builtin survives clear
+    }
+
+    #[test]
+    fn set_excluded_apps_json_error_shapes_preserve_state() {
+        let mut ex = Exclusions::in_memory();
+        ex.set(vec!["keepme".into()]).unwrap();
+        for (arg, needle) in [
+            (r#"{}"#, "expected a JSON array"),
+            (r#"[1]"#, "must be strings"),
+            (r#"[""]"#, "empty exclusion entry"),
+            ("[", "not valid JSON"),
+        ] {
+            let v: serde_json::Value =
+                serde_json::from_str(&set_excluded_apps_json(arg, &mut ex)).unwrap();
+            assert_eq!(v["ok"], false, "{arg}");
+            assert!(v["error"].as_str().unwrap().contains(needle), "{arg} -> {v}");
+            assert_eq!(ex.user_len(), 1, "{arg}");
+            assert!(ex.is_excluded("keepme"));
+        }
+        let ok: serde_json::Value =
+            serde_json::from_str(&set_excluded_apps_json(r#"["newapp"]"#, &mut ex)).unwrap();
+        assert_eq!(ok, serde_json::json!({"ok": true}));
+        assert_eq!(ex.user_len(), 1);
+        assert!(ex.is_excluded("NewApp Window"));
+        assert!(!ex.is_excluded("keepme"));
+    }
+
+    #[test]
+    fn set_excluded_apps_json_overlong_and_too_many_errors() {
+        let mut ex = Exclusions::in_memory();
+        let long = format!("[\"{}\"]", "z".repeat(129));
+        let v: serde_json::Value =
+            serde_json::from_str(&set_excluded_apps_json(&long, &mut ex)).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "exclusion entry longer than 128 chars");
+        assert_eq!(ex.user_len(), 0);
+        let many: Vec<String> = (0..257).map(|i| format!("a{i}")).collect();
+        let arg = serde_json::to_string(&many).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&set_excluded_apps_json(&arg, &mut ex)).unwrap();
+        assert_eq!(v["error"], "too many exclusions (257 > 256)");
+    }
+
+    #[test]
+    fn is_excluded_trimming_case_and_len_accessors() {
+        let mut ex = Exclusions::in_memory();
+        assert_eq!(ex.builtin_len(), BUILTIN_EXCLUSIONS.len());
+        assert_eq!(ex.builtin_len(), 4);
+        ex.set(vec!["  Vault  ".into()]).unwrap();
+        assert_eq!(ex.user_len(), 1);
+        assert!(ex.is_excluded("my VAULT app"));
+        assert!(!ex.is_excluded("my mail client"));
+    }
+
+}

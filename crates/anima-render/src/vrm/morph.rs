@@ -187,3 +187,194 @@ mod tests {
         assert_eq!(pick("blink"), vec![(0, 0, 1.0), (1, 0, 3.0)]);
     }
 }
+
+#[cfg(test)]
+mod tdd_w141_tests {
+    use super::*;
+    use super::super::doc::{
+        BlendShapeBind, BlendShapeGroup, BlendShapeMaster, ExprPreset1, Expressions1, MorphBind1,
+        Vrm0, Vrm1, VrmExtensions,
+    };
+
+    fn doc_from(
+        primitives: serde_json::Value,
+        nodes: serde_json::Value,
+        floats: &[f32],
+        extensions: VrmExtensions,
+    ) -> VrmDocument {
+        let blob: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let n_acc = floats.len() / 3;
+        let acc = |i: usize| {
+            serde_json::json!({
+                "bufferView": i, "componentType": 5126, "count": 1, "type": "VEC3"
+            })
+        };
+        let root: gltf::json::Root = serde_json::from_value(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": blob.len()}],
+            "bufferViews": (0..n_acc.max(1)).map(|i| serde_json::json!({"buffer": 0, "byteOffset": i * 12, "byteLength": 12})).collect::<Vec<_>>(),
+            "accessors": (0..n_acc).map(acc).collect::<Vec<_>>(),
+            "meshes": [{"primitives": primitives}],
+            "nodes": nodes,
+        }))
+        .unwrap();
+        VrmDocument {
+            gltf: gltf::Document::from_json_without_validation(root),
+            blob,
+            extensions,
+        }
+    }
+
+    fn expr1(binds: Vec<MorphBind1>) -> ExprPreset1 {
+        ExprPreset1 {
+            morph_target_binds: binds,
+            texture_binds: vec![],
+            is_binary: false,
+        }
+    }
+
+    #[test]
+    fn node_to_mesh_resolves_mesh_index_and_rejects_meshless_or_missing_nodes() {
+        let doc = doc_from(
+            serde_json::json!([{"attributes": {"POSITION": 0}}]),
+            serde_json::json!([{"mesh": 0}, {}, {"mesh": 0}]),
+            &[0.0, 0.0, 0.0],
+            VrmExtensions::default(),
+        );
+        assert_eq!(node_to_mesh(&doc, 0), Some(0));
+        assert_eq!(node_to_mesh(&doc, 1), None);
+        assert_eq!(node_to_mesh(&doc, 2), Some(0));
+        assert_eq!(node_to_mesh(&doc, 99), None);
+    }
+
+    #[test]
+    fn vrm1_preset_and_custom_binds_resolve_via_node_with_pos_and_normals() {
+        let mut expressions = Expressions1::default();
+        expressions.preset.insert(
+            "happy".into(),
+            expr1(vec![MorphBind1 { node: 0, index: 0 }]),
+        );
+        expressions.custom.insert(
+            "aa".into(),
+            expr1(vec![MorphBind1 { node: 0, index: 1 }]),
+        );
+        let doc = doc_from(
+            serde_json::json!([{
+                "attributes": {"POSITION": 0},
+                "targets": [{"POSITION": 1, "NORMAL": 2}, {"POSITION": 3, "NORMAL": 4}],
+            }]),
+            serde_json::json!([{"mesh": 0}]),
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+            VrmExtensions {
+                vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+                ..Default::default()
+            },
+        );
+        let targets = collect_morph_targets(&doc);
+        assert_eq!(targets.len(), 2);
+        let happy = targets.iter().find(|t| t.preset == "happy").unwrap();
+        assert_eq!((happy.mesh, happy.primitive, happy.target), (0, 0, 0));
+        assert_eq!(happy.position_deltas, vec![[1.0, 0.0, 0.0]]);
+        assert_eq!(happy.normal_deltas, vec![[0.0, 1.0, 0.0]]);
+        assert_eq!(happy.weight, 0.0);
+        let aa = targets.iter().find(|t| t.preset == "aa").unwrap();
+        assert_eq!(aa.target, 1);
+        assert_eq!(aa.position_deltas, vec![[2.0, 0.0, 0.0]]);
+        assert_eq!(aa.normal_deltas, vec![[0.0, 2.0, 0.0]]);
+    }
+
+    #[test]
+    fn vrm1_binds_to_unknown_or_meshless_nodes_are_skipped() {
+        let mut expressions = Expressions1::default();
+        expressions.preset.insert(
+            "happy".into(),
+            expr1(vec![
+                MorphBind1 { node: 99, index: 0 },
+                MorphBind1 { node: 1, index: 0 },
+            ]),
+        );
+        let doc = doc_from(
+            serde_json::json!([{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}]),
+            serde_json::json!([{"mesh": 0}, {}]),
+            &[0.0, 0.0, 0.0, 5.0, 0.0, 0.0],
+            VrmExtensions {
+                vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+                ..Default::default()
+            },
+        );
+        assert!(collect_morph_targets(&doc).is_empty());
+    }
+
+    #[test]
+    fn duplicate_binds_deduplicated_but_same_target_other_preset_kept() {
+        let bind = || BlendShapeBind { mesh: 0, index: 0, index0: 0 };
+        let group = |name: &str, binds: Vec<BlendShapeBind>| BlendShapeGroup {
+            name: name.into(),
+            is_preset: true,
+            binds,
+        };
+        let doc = doc_from(
+            serde_json::json!([{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}]),
+            serde_json::json!([{"mesh": 0}]),
+            &[0.0, 0.0, 0.0, 3.0, 0.0, 0.0],
+            VrmExtensions {
+                vrm0: Some(Vrm0 {
+                    blend_shape_master: BlendShapeMaster {
+                        blend_shape_groups: vec![
+                            group("happy", vec![bind(), bind()]),
+                            group("sad", vec![bind()]),
+                        ],
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let targets = collect_morph_targets(&doc);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets.iter().filter(|t| t.preset == "happy").count(), 1);
+        assert_eq!(targets.iter().filter(|t| t.preset == "sad").count(), 1);
+        assert!(targets.iter().all(|t| t.position_deltas == vec![[3.0, 0.0, 0.0]]));
+    }
+
+    #[test]
+    fn read_targets_normals_only_zero_fills_positions_by_normal_count() {
+        let doc = doc_from(
+            serde_json::json!([{"attributes": {"POSITION": 0}, "targets": [{"NORMAL": 1}]}]),
+            serde_json::json!([{"mesh": 0}]),
+            &[0.0, 0.0, 0.0, 0.0, 7.0, 0.0],
+            VrmExtensions::default(),
+        );
+        let mut out = Vec::new();
+        read_targets(&doc, 0, 0, "n_only", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].position_deltas, vec![[0.0; 3]]);
+        assert_eq!(out[0].normal_deltas, vec![[0.0, 7.0, 0.0]]);
+        assert_eq!(out[0].preset, "n_only");
+    }
+
+    #[test]
+    fn read_targets_positions_only_zero_fills_normals_and_skips_empty_or_oob() {
+        let doc = doc_from(
+            serde_json::json!([{
+                "attributes": {"POSITION": 0},
+                "targets": [{"POSITION": 1}, {}],
+            }]),
+            serde_json::json!([{"mesh": 0}]),
+            &[0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
+            VrmExtensions::default(),
+        );
+        let mut out = Vec::new();
+        read_targets(&doc, 0, 0, "p_only", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].position_deltas, vec![[4.0, 0.0, 0.0]]);
+        assert_eq!(out[0].normal_deltas, vec![[0.0; 3]]);
+        // Empty target (no POSITION/NORMAL) hits the count match's skip arm.
+        read_targets(&doc, 0, 1, "empty", &mut out);
+        // Target index past the primitive's targets.
+        read_targets(&doc, 0, 5, "oob", &mut out);
+        // Mesh index past the document's meshes.
+        read_targets(&doc, 99, 0, "no_mesh", &mut out);
+        assert_eq!(out.len(), 1);
+    }
+}

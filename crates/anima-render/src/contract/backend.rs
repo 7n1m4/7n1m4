@@ -158,3 +158,206 @@ pub trait RendererBackend: Send {
         anyhow::bail!("get_emotion is not implemented for this backend")
     }
 }
+
+#[cfg(test)]
+mod tdd_w149_tests {
+    use super::*;
+    use super::super::ffi::airi_render_handle;
+    use super::super::frame::{RenderFrame, TexturePayload};
+
+    fn handle(id: u64) -> airi_render_handle {
+        airi_render_handle {
+            id,
+            texture_id: 42,
+        }
+    }
+
+    /// Minimal stub that intentionally does NOT override the trait's
+    /// default methods (`is_available`, `get_emotion`, `load_with_options`,
+    /// `set_options`) so those defaults are exercised.
+    struct StubBackend {
+        kind_value: BackendKind,
+        next_id: u64,
+        loaded_paths: Vec<String>,
+    }
+
+    impl StubBackend {
+        fn new(kind_value: BackendKind) -> Self {
+            Self {
+                kind_value,
+                next_id: 1,
+                loaded_paths: Vec::new(),
+            }
+        }
+    }
+
+    impl RendererBackend for StubBackend {
+        fn kind(&self) -> BackendKind {
+            self.kind_value
+        }
+
+        fn load(
+            &mut self,
+            asset_path: &str,
+        ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+            self.loaded_paths.push(asset_path.to_owned());
+            let id = self.next_id;
+            self.next_id += 1;
+            Ok((handle(id), RenderFrame::default()))
+        }
+
+        fn pages(
+            &mut self,
+            _handle: airi_render_handle,
+        ) -> anyhow::Result<Vec<TexturePayload>> {
+            Ok(Vec::new())
+        }
+
+        fn render(
+            &mut self,
+            _handle: airi_render_handle,
+            _delta_seconds: f32,
+        ) -> anyhow::Result<RenderFrame> {
+            Ok(RenderFrame::default())
+        }
+
+        fn set_lip_sync(
+            &mut self,
+            _handle: airi_render_handle,
+            _weight: f32,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn set_emotion(
+            &mut self,
+            _handle: airi_render_handle,
+            _tag: &str,
+            _kind: &str,
+            _intensity: f32,
+            _stamp: CueStamp,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn set_ambient_phase(
+            &mut self,
+            _handle: airi_render_handle,
+            _phase: f32,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn dispose(&mut self, _handle: airi_render_handle) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backend_kind_wire_round_trip_for_every_variant() {
+        let cases = [
+            (BackendKind::Vrm, 0),
+            (BackendKind::Spine, 1),
+            (BackendKind::Mmd, 2),
+            (BackendKind::Live2d, 3),
+        ];
+        for (kind, wire) in cases {
+            assert_eq!(kind.to_wire(), wire, "to_wire mismatch for {kind:?}");
+            assert_eq!(
+                BackendKind::from_wire(wire),
+                Some(kind),
+                "from_wire mismatch for wire {wire}"
+            );
+            assert_eq!(BackendKind::from_wire(kind.to_wire()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn backend_kind_wire_indices_are_distinct_and_contiguous() {
+        let wires = [
+            BackendKind::Vrm.to_wire(),
+            BackendKind::Spine.to_wire(),
+            BackendKind::Mmd.to_wire(),
+            BackendKind::Live2d.to_wire(),
+        ];
+        assert_eq!(wires, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn backend_kind_from_wire_rejects_negative_and_large_values() {
+        for invalid in [-1, -2, -100, i32::MIN, 4, 5, 100, i32::MAX] {
+            assert_eq!(
+                BackendKind::from_wire(invalid),
+                None,
+                "from_wire({invalid}) must be None"
+            );
+        }
+    }
+
+    #[test]
+    fn backend_kind_from_wire_boundary_values() {
+        // Just inside the valid range decodes; just outside does not.
+        assert_eq!(BackendKind::from_wire(0), Some(BackendKind::Vrm));
+        assert_eq!(BackendKind::from_wire(3), Some(BackendKind::Live2d));
+        assert_eq!(BackendKind::from_wire(-1), None);
+        assert_eq!(BackendKind::from_wire(4), None);
+    }
+
+    #[test]
+    fn default_is_available_is_true_and_kind_is_reported() {
+        let backend = StubBackend::new(BackendKind::Mmd);
+        assert_eq!(backend.kind(), BackendKind::Mmd);
+        assert!(backend.is_available());
+    }
+
+    #[test]
+    fn default_get_emotion_bails_with_not_implemented_message() {
+        let mut backend = StubBackend::new(BackendKind::Vrm);
+        let err = backend
+            .get_emotion(handle(7))
+            .expect_err("default get_emotion must bail");
+        assert!(
+            err.to_string()
+                .contains("get_emotion is not implemented for this backend"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn default_load_with_options_delegates_to_load() {
+        let mut backend = StubBackend::new(BackendKind::Spine);
+        let (loaded, frame) = backend
+            .load_with_options("models/hero.spine", Some("{\"scale\":2}"))
+            .expect("default load_with_options must delegate to load");
+        assert_eq!(loaded, handle(1));
+        assert_eq!(backend.loaded_paths, ["models/hero.spine"]);
+        assert_eq!(frame, RenderFrame::default());
+        // None options must also delegate (backend defaults).
+        let (second, _) = backend
+            .load_with_options("models/other.spine", None)
+            .expect("load_with_options(None) must delegate to load");
+        assert_eq!(second, handle(2));
+        assert_eq!(backend.loaded_paths.len(), 2);
+    }
+
+    #[test]
+    fn default_set_options_is_noop_ok() {
+        let mut backend = StubBackend::new(BackendKind::Live2d);
+        backend
+            .set_options(handle(3), "{\"anything\":true}")
+            .expect("default set_options must be Ok(())");
+        assert!(backend.loaded_paths.is_empty());
+        assert_eq!(backend.kind(), BackendKind::Live2d);
+    }
+
+    #[test]
+    fn cue_stamp_default_is_zero_and_fields_are_verbatim() {
+        assert_eq!(CueStamp::default(), CueStamp { seq: 0, ts_ms: 0 });
+        let stamp = CueStamp {
+            seq: 99,
+            ts_ms: -1234,
+        };
+        assert_eq!(stamp.seq, 99);
+        assert_eq!(stamp.ts_ms, -1234);
+    }
+}

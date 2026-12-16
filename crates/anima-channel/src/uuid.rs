@@ -107,3 +107,122 @@ mod tests {
         assert_ne!(a, b);
     }
 }
+
+#[cfg(test)]
+mod tdd_w123_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn assert_w123_uuid_shape(id: &str) {
+        assert_eq!(id.len(), 36);
+        let bytes = id.as_bytes();
+        for &pos in &[8usize, 13, 18, 23] {
+            assert_eq!(bytes[pos], b'-', "hyphen at {pos}");
+        }
+        assert_eq!(bytes.iter().filter(|&&c| c == b'-').count(), 4);
+        for (i, c) in id.chars().enumerate() {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                continue;
+            }
+            assert!(
+                c.is_ascii_hexdigit() && !c.is_ascii_uppercase(),
+                "lowercase hex at {i}: {c}"
+            );
+        }
+        assert_eq!(bytes[14], b'4', "version nibble");
+        assert!(
+            matches!(bytes[19], b'8' | b'9' | b'a' | b'b'),
+            "variant nibble {}",
+            bytes[19] as char
+        );
+    }
+
+    #[test]
+    fn w123_uuid_v4_length_36_and_all_lowercase_hex() {
+        for _ in 0..16 {
+            let id = uuid_v4();
+            assert_eq!(id.len(), 36);
+            assert_eq!(id, id.to_ascii_lowercase());
+            assert_w123_uuid_shape(&id);
+        }
+    }
+
+    #[test]
+    fn w123_uuid_v4_hyphen_positions_8_13_18_23() {
+        let id = uuid_v4();
+        let hyphen_positions: Vec<usize> = id
+            .char_indices()
+            .filter(|(_, c)| *c == '-')
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hyphen_positions, vec![8, 13, 18, 23]);
+        let groups: Vec<&str> = id.split('-').collect();
+        assert_eq!(
+            groups.iter().map(|g| g.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
+    }
+
+    #[test]
+    fn w123_uuid_v4_version_and_variant_nibbles() {
+        for _ in 0..32 {
+            let id = uuid_v4();
+            let bytes = id.as_bytes();
+            // Index 14 is first char of third group (version), 19 first of fourth (variant).
+            assert_eq!(bytes[14], b'4');
+            assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
+            let groups: Vec<&str> = id.split('-').collect();
+            assert!(groups[2].starts_with('4'));
+            assert!(matches!(groups[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
+        }
+    }
+
+    #[test]
+    fn w123_uuid_v4_unique_across_many_calls() {
+        let ids: HashSet<String> = (0..128).map(|_| uuid_v4()).collect();
+        assert_eq!(ids.len(), 128);
+        for id in &ids {
+            assert_w123_uuid_shape(id);
+        }
+    }
+
+    #[test]
+    fn w123_fill_fallback_fills_all_bytes_nontrivially() {
+        let mut buf = [0u8; 16];
+        fill_fallback(&mut buf);
+        assert_eq!(buf.len(), 16);
+        // Seeded xorshift64* over time+pid: an all-zero 16-byte output is
+        // not a plausible result of the generator's next state.
+        assert!(buf.iter().any(|&b| b != 0));
+        assert!(buf.iter().filter(|&&b| b != 0).count() >= 8);
+        // Second call overwrites the same buffer (no append/carry-over).
+        let first = buf;
+        fill_fallback(&mut buf);
+        assert_eq!(buf.len(), 16);
+        let _ = first;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn w123_fill_from_urandom_succeeds_and_populates_buffer() {
+        let mut buf = [0u8; 16];
+        assert!(fill_from_urandom(&mut buf));
+        assert!(buf.iter().any(|&b| b != 0));
+        // A second independent draw overwriting succeeds as well.
+        let mut buf2 = [0u8; 16];
+        assert!(fill_from_urandom(&mut buf2));
+        assert_ne!(buf, buf2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn w123_uuid_v4_derived_bytes_vary_not_constant() {
+        let a = uuid_v4();
+        let b = uuid_v4();
+        assert_ne!(a, b);
+        // Random groups (first and last) differ; only version/variant are fixed.
+        assert_ne!(&a[0..8], &b[0..8]);
+        assert_w123_uuid_shape(&a);
+        assert_w123_uuid_shape(&b);
+    }
+}

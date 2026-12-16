@@ -7539,3 +7539,164 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w065_tests {
+    use super::*;
+
+    #[test]
+    fn split_tool_name_qualified_bare_and_malformed() {
+        assert_eq!(split_tool_name("srv::tool"), (Some("srv"), "tool"));
+        assert_eq!(split_tool_name("tool"), (None, "tool"));
+        assert_eq!(split_tool_name("::tool"), (None, "::tool"));
+        assert_eq!(split_tool_name("srv::"), (None, "srv::"));
+        assert_eq!(split_tool_name(""), (None, ""));
+        // Only first separator splits.
+        assert_eq!(split_tool_name("a::b::c"), (Some("a"), "b::c"));
+    }
+
+    #[test]
+    fn parse_tool_arguments_empty_and_valid_object() {
+        assert_eq!(parse_tool_arguments("").unwrap(), serde_json::json!({}));
+        assert_eq!(parse_tool_arguments("  \n ").unwrap(), serde_json::json!({}));
+        assert_eq!(
+            parse_tool_arguments(r#" {"city":"Kyoto","n":2} "#).unwrap(),
+            serde_json::json!({"city":"Kyoto","n":2})
+        );
+    }
+
+    #[test]
+    fn parse_tool_arguments_rejects_non_objects_and_invalid_json() {
+        for (input, kind) in [
+            ("[1,2]", "an array"),
+            (r#""hi""#, "a string"),
+            ("42", "a number"),
+            ("true", "a boolean"),
+            ("null", "null"),
+        ] {
+            let err = parse_tool_arguments(input).unwrap_err();
+            assert!(err.contains("must be a JSON object"), "{input}: {err}");
+            assert!(err.contains(kind), "{input}: {err}");
+        }
+        let err = parse_tool_arguments("{not json").unwrap_err();
+        assert!(err.contains("not valid JSON"), "{err}");
+        let err = parse_tool_arguments(r#"{"a":}"#).unwrap_err();
+        assert!(err.contains("not valid JSON"), "{err}");
+    }
+
+    #[test]
+    fn tool_result_text_joins_blocks_structured_and_error() {
+        use anima_mcp::{McpToolContent, McpToolResult};
+        let r = McpToolResult {
+            content: vec![
+                McpToolContent::Text("line1".into()),
+                McpToolContent::Text("line2".into()),
+            ],
+            structured_content: None,
+            is_error: false,
+        };
+        assert_eq!(tool_result_text(&r), "line1\nline2");
+
+        let r2 = McpToolResult {
+            content: vec![McpToolContent::Other {
+                content_type: "image".into(),
+                raw: serde_json::json!({"data":"abc"}),
+            }],
+            structured_content: Some(serde_json::json!({"ok":true})),
+            is_error: true,
+        };
+        let out = tool_result_text(&r2);
+        assert!(out.starts_with("tool error: [image] "), "{out}");
+        assert!(out.contains(r#"{"data":"abc"}"#), "{out}");
+        assert!(out.ends_with(r#"{"ok":true}"#), "{out}");
+
+        // Structured with no content: no leading newline.
+        let r3 = McpToolResult {
+            content: vec![],
+            structured_content: Some(serde_json::json!([1, 2])),
+            is_error: false,
+        };
+        assert_eq!(tool_result_text(&r3), "[1,2]");
+        let r4 = McpToolResult { content: vec![], structured_content: None, is_error: false };
+        assert_eq!(tool_result_text(&r4), "");
+    }
+
+    #[test]
+    fn tool_spec_for_qualifies_name_and_defaults_description() {
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), serde_json::Value::String("object".into()));
+        let tool = anima_mcp::McpToolDescriptor {
+            name: "lookup".into(),
+            description: None,
+            input_schema: schema,
+        };
+        let spec = tool_spec_for("srv", &tool);
+        assert_eq!(spec.name, format!("srv{}lookup", anima_mcp::TOOL_NAME_SEPARATOR));
+        assert_eq!(spec.description, "");
+        assert_eq!(spec.parameters_schema, r#"{"type":"object"}"#);
+
+        let tool2 = anima_mcp::McpToolDescriptor {
+            description: Some("Looks up".into()),
+            ..tool.clone()
+        };
+        assert_eq!(tool_spec_for("s2", &tool2).description, "Looks up");
+    }
+
+    #[test]
+    fn clear_pending_dream_fields_wrapped_flat_and_noop() {
+        // Wrapped: data.extensions.airi.dreamState, sibling preserved.
+        let mut doc = serde_json::json!({
+            "spec":"chara","data":{"extensions":{"airi":{"dreamState":{
+                "pendingDreamChips":[1],"pendingDreamTimestamp":9,"keep":true}}}}
+        });
+        clear_pending_dream_fields(&mut doc);
+        let ds = &doc["data"]["extensions"]["airi"]["dreamState"];
+        assert!(ds.get("pendingDreamChips").is_none());
+        assert!(ds.get("pendingDreamTimestamp").is_none());
+        assert_eq!(ds["keep"], serde_json::json!(true));
+
+        // Flat top-level extensions.
+        let mut flat = serde_json::json!({"name":"x","extensions":{"airi":{"dreamState":{
+            "pendingDreamChips":[],"pendingDreamTimestamp":1}}}});
+        clear_pending_dream_fields(&mut flat);
+        assert!(flat["extensions"]["airi"]["dreamState"].as_object().unwrap().is_empty());
+
+        // Missing paths / non-object are silent no-ops.
+        let mut empty = serde_json::json!({"data":{}});
+        clear_pending_dream_fields(&mut empty);
+        assert_eq!(empty, serde_json::json!({"data":{}}));
+        let mut nonobj = serde_json::json!([1, 2]);
+        clear_pending_dream_fields(&mut nonobj);
+        assert_eq!(nonobj, serde_json::json!([1, 2]));
+    }
+
+    #[test]
+    fn open_tool_client_error_branches_without_spawning() {
+        // HTTP transport with blank url -> error before any connect.
+        let srv = crate::settings::McpServerSettings {
+            transport: "http".into(),
+            url: "  ".into(),
+            ..Default::default()
+        };
+        let err = open_tool_client("mysrv", &srv, None).err().expect("http blank url");
+        assert_eq!(err, "MCP server `mysrv` has no url");
+
+        // Default/stdio with blank command -> error before spawn.
+        let srv2 = crate::settings::McpServerSettings {
+            transport: "stdio".into(),
+            command: " ".into(),
+            ..Default::default()
+        };
+        let err = open_tool_client("mysrv", &srv2, None).err().expect("stdio blank cmd");
+        assert_eq!(err, "MCP server `mysrv` has no command");
+    }
+
+    #[test]
+    fn arguments_to_string_passthrough_and_compact() {
+        assert_eq!(arguments_to_string(&serde_json::Value::String("raw".into())), "raw");
+        assert_eq!(
+            arguments_to_string(&serde_json::json!({"a":1})),
+            r#"{"a":1}"#
+        );
+    }
+}

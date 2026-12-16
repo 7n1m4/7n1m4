@@ -832,3 +832,483 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod tdd_w009_tests {
+    use super::*;
+
+    fn make_config(dir: &Path, espeak: Option<PathBuf>) -> KokoroConfig {
+        let model_path = dir.join("kokoro-v1.0.onnx");
+        std::fs::write(&model_path, b"not a real model").unwrap();
+        KokoroConfig {
+            model_path,
+            voices_dir: dir.join("voices"),
+            voice: DEFAULT_VOICE.into(),
+            auto_download: false,
+            espeak_path: espeak,
+            download_timeout_secs: 0,
+        }
+    }
+
+    fn write_voice_bin(dir: &Path, voice: &str) -> PathBuf {
+        let mut bytes = vec![0u8; VOICE_BIN_BYTES as usize];
+        for row in 0..VOICE_ROWS {
+            for dim in 0..VOICE_DIM {
+                let v = row as f32 + dim as f32 / 1000.0;
+                let off = (row * VOICE_DIM + dim) * 4;
+                bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(format!("{voice}.bin"));
+        std::fs::write(&path, &bytes).unwrap();
+        path
+    }
+
+    fn synth_in(dir: &Path) -> KokoroSynthesizer {
+        KokoroSynthesizer::with_config(make_config(dir, None)).unwrap()
+    }
+
+    // --- split_sentences edges ---
+
+    #[test]
+    fn split_empty_and_whitespace_only_yield_nothing() {
+        assert!(split_sentences("").is_empty());
+        assert!(split_sentences("   ").is_empty());
+        assert!(split_sentences("  \n\n\t ").is_empty());
+    }
+
+    #[test]
+    fn split_trailing_segment_without_delimiter_is_kept() {
+        assert_eq!(split_sentences("No terminator"), vec!["No terminator".to_string()]);
+        assert_eq!(
+            split_sentences("One. Two"),
+            vec!["One.".to_string(), " Two".to_string()]
+        );
+    }
+
+    #[test]
+    fn split_handles_semicolon_and_newline_delimiters() {
+        let segs = split_sentences("a;b\nc.");
+        assert_eq!(segs, vec!["a;".to_string(), "b\n".to_string(), "c.".to_string()]);
+    }
+
+    #[test]
+    fn split_repeated_and_leading_delimiters_each_become_segments() {
+        assert_eq!(
+            split_sentences("Wow!!"),
+            vec!["Wow!".to_string(), "!".to_string()]
+        );
+        assert_eq!(
+            split_sentences(".Hello"),
+            vec![".".to_string(), "Hello".to_string()]
+        );
+        assert_eq!(
+            split_sentences("..."),
+            vec![".".to_string(), ".".to_string(), ".".to_string()]
+        );
+    }
+
+    #[test]
+    fn split_preserves_surrounding_whitespace_in_segments() {
+        let segs = split_sentences("  spaced.  next  ");
+        assert_eq!(segs[0], "  spaced.");
+        assert_eq!(segs[1], "  next  ");
+    }
+
+    // --- degraded_g2p exact behavior ---
+
+    #[test]
+    fn degraded_g2p_digraphs_are_exact() {
+        assert_eq!(degraded_g2p("ship"), "ʃɪp");
+        assert_eq!(degraded_g2p("phone"), "fɒnɛ");
+        assert_eq!(degraded_g2p("back"), "bæk");
+        assert_eq!(degraded_g2p("meet"), "miːt");
+        assert_eq!(degraded_g2p("thing"), "θɪŋ");
+        assert_eq!(degraded_g2p("think"), "θɪnk");
+        assert_eq!(degraded_g2p("cow"), "kaʊ");
+    }
+
+    #[test]
+    fn degraded_g2p_lowercases_and_drops_punctuation_and_digits() {
+        assert_eq!(degraded_g2p("JUMP"), "dʒʊmp");
+        assert_eq!(degraded_g2p("hi5!"), "hɪ");
+        assert_eq!(degraded_g2p("a b"), "æ b");
+        assert_eq!(degraded_g2p(""), "");
+        assert_eq!(degraded_g2p("123!?"), "");
+    }
+
+    #[test]
+    fn degraded_g2p_expands_x_and_handles_doubled_letters() {
+        assert_eq!(degraded_g2p("x"), "ks");
+        assert_eq!(degraded_g2p("box"), "bɒks");
+        // 'll' has no digraph, so both l's survive.
+        assert_eq!(degraded_g2p("hello"), "hɛllɒ");
+    }
+
+    // --- encode_phonemes / phoneme_id edges ---
+
+    #[test]
+    fn encode_empty_is_only_boundaries() {
+        assert_eq!(encode_phonemes(""), vec![0, 0]);
+        assert_eq!(encode_phonemes("☃☃"), vec![0, 0]);
+    }
+
+    #[test]
+    fn encode_known_and_space_glyphs_map_to_vocab_ids() {
+        assert_eq!(encode_phonemes("æ"), vec![0, 72, 0]);
+        assert_eq!(encode_phonemes(" "), vec![0, 16, 0]);
+        assert_eq!(encode_phonemes("ə"), vec![0, 83, 0]);
+        // '$' itself is vocab id 0, so it adds an interior boundary.
+        assert_eq!(encode_phonemes("$"), vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn phoneme_id_rejects_digits_newlines_and_zwj() {
+        assert_eq!(phoneme_id('1'), None);
+        assert_eq!(phoneme_id('\n'), None);
+        assert_eq!(phoneme_id('\u{200D}'), None);
+        assert_eq!(phoneme_id('Z'), Some(42));
+    }
+
+    // --- voice id validation bounds ---
+
+    #[test]
+    fn validate_voice_id_length_boundary_and_charset() {
+        let max32 = "a".repeat(32);
+        assert!(validate_voice_id(&max32).is_ok());
+        assert!(validate_voice_id(&"a".repeat(33)).is_err());
+        assert!(validate_voice_id("af-heart").is_err());
+        assert!(validate_voice_id("af.heart").is_err());
+        assert!(validate_voice_id("af/heart").is_err());
+        assert!(validate_voice_id("af heart").is_err());
+        assert!(validate_voice_id("af_♥").is_err());
+        // Digits / leading digit / underscore-only are permitted by the charset rule.
+        assert!(validate_voice_id("9voice_2").is_ok());
+        assert!(validate_voice_id("_").is_ok());
+        let err = validate_voice_id("AF").unwrap_err();
+        assert!(matches!(err, SpeechError::InvalidConfig(_)));
+        assert!(err.to_string().contains("AF"));
+    }
+
+    // --- hex_lower ---
+
+    #[test]
+    fn hex_lower_empty_and_known_bytes() {
+        assert_eq!(hex_lower(&[]), "");
+        assert_eq!(hex_lower(&[0x00, 0x0f, 0xab, 0xff, 0x10]), "000fabff10");
+    }
+
+    // --- style_vector rows, caps, and errors ---
+
+    #[test]
+    fn style_vector_row_selection_and_cap_at_509() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_voice_bin(dir.path(), "af_heart");
+        let row_of = |n: usize| KokoroSynthesizer::style_vector(&path, n).unwrap()[0];
+        assert_eq!(row_of(0), 0.0);
+        assert_eq!(row_of(1), 0.0);
+        assert_eq!(row_of(2), 1.0);
+        assert_eq!(row_of(510), 509.0);
+        assert_eq!(row_of(511), 509.0);
+        assert_eq!(row_of(10_000), 509.0);
+        let style = KokoroSynthesizer::style_vector(&path, 5).unwrap();
+        assert_eq!(style.len(), VOICE_DIM);
+        assert!((style[255] - 4.255).abs() < 1e-6);
+    }
+
+    #[test]
+    fn style_vector_rejects_wrong_size_and_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let short = dir.path().join("short.bin");
+        std::fs::write(&short, b"too short").unwrap();
+        let err = KokoroSynthesizer::style_vector(&short, 3).unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+        assert!(err.to_string().contains("9 bytes"));
+        let err = KokoroSynthesizer::style_vector(&dir.path().join("nope.bin"), 3).unwrap_err();
+        assert!(matches!(err, SpeechError::Io(_)), "{err}");
+    }
+
+    // --- config / construction paths ---
+
+    #[test]
+    fn with_config_existing_model_succeeds_and_creates_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = make_config(dir.path(), None);
+        cfg.model_path = dir.path().join("deep/nested/model.onnx");
+        std::fs::create_dir_all(cfg.model_path.parent().unwrap()).unwrap();
+        std::fs::write(&cfg.model_path, b"garbage").unwrap();
+        // Remove nested dirs to prove with_config recreates them.
+        std::fs::remove_dir_all(dir.path().join("deep")).unwrap();
+        std::fs::write(dir.path().join("kokoro-v1.0.onnx"), b"garbage").unwrap();
+        // model_path parent creation must happen before the existence check result.
+        let cfg2 = KokoroConfig { model_path: dir.path().join("deep/nested/model.onnx"), ..cfg.clone() };
+        let err = KokoroSynthesizer::with_config(cfg2).unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)));
+        assert!(err.to_string().contains("auto-download disabled"));
+        // Now write the model into the (recreated) dir and construction succeeds.
+        std::fs::write(dir.path().join("deep/nested/model.onnx"), b"garbage").unwrap();
+        let synth = KokoroSynthesizer::with_config(cfg).unwrap();
+        assert_eq!(synth.id(), "kokoro-local");
+    }
+
+    #[test]
+    fn with_config_parent_is_a_file_is_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let cfg = KokoroConfig {
+            model_path: blocker.join("model.onnx"),
+            voices_dir: dir.path().join("voices"),
+            auto_download: false,
+            espeak_path: None,
+            ..Default::default()
+        };
+        let err = KokoroSynthesizer::with_config(cfg).unwrap_err();
+        assert!(matches!(err, SpeechError::Io(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn with_config_async_existing_model_ok_missing_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = KokoroSynthesizer::with_config_async(make_config(dir.path(), None)).await;
+        assert!(ok.is_ok());
+        let mut missing = make_config(dir.path(), None);
+        missing.model_path = dir.path().join("absent.onnx");
+        let err = KokoroSynthesizer::with_config_async(missing).await.unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)));
+        assert!(err.to_string().contains("absent.onnx"));
+    }
+
+    #[tokio::test]
+    async fn ensure_model_after_file_deleted_errors_when_download_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = make_config(dir.path(), None);
+        let model = cfg.model_path.clone();
+        let synth = KokoroSynthesizer::with_config(cfg).unwrap();
+        synth.ensure_model().await.unwrap();
+        std::fs::remove_file(&model).unwrap();
+        let err = synth.ensure_model().await.unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+        assert!(err.to_string().contains("auto-download disabled"));
+    }
+
+    #[test]
+    fn constants_match_documented_contract() {
+        assert_eq!(SAMPLE_RATE, 24_000);
+        assert_eq!(DEFAULT_VOICE, "af_heart");
+        assert_eq!(VOICE_BIN_BYTES, 510 * 256 * 4);
+    }
+
+    // --- ensure_voice paths (no download) ---
+
+    #[test]
+    fn ensure_voice_existing_file_short_circuits() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let dest = write_voice_bin(&synth.config.voices_dir, "af_heart");
+        let got = synth.ensure_voice("af_heart").unwrap();
+        assert_eq!(got, dest);
+    }
+
+    #[test]
+    fn ensure_voice_missing_and_invalid_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let err = synth.ensure_voice("am_michael").unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+        assert!(err.to_string().contains("am_michael.bin"));
+        assert!(err.to_string().contains("auto-download disabled"));
+        let err = synth.ensure_voice("../etc").unwrap_err();
+        assert!(matches!(err, SpeechError::InvalidConfig(_)));
+    }
+
+    // --- phonemes dispatch & espeak paths ---
+
+    #[test]
+    fn phonemes_without_espeak_uses_degraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        assert_eq!(synth.phonemes("ship").unwrap(), "ʃɪp");
+    }
+
+    #[test]
+    fn phonemes_with_missing_espeak_binary_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("definitely-not-espeak-ng");
+        let synth = KokoroSynthesizer::with_config(make_config(dir.path(), Some(missing.clone())))
+            .unwrap();
+        let err = synth.phonemes("hi").unwrap_err();
+        assert!(matches!(err, SpeechError::Espeak(_)), "{err}");
+        assert!(err.to_string().contains("failed to spawn"));
+        assert!(!synth.is_degraded());
+        assert_eq!(synth.degraded_reason(), None);
+    }
+
+    #[cfg(unix)]
+    fn write_espeak_script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-espeak-ng");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_script_output_is_trimmed_and_used_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_espeak_script(dir.path(), "printf 'hɛloː\\n\\n'");
+        assert_eq!(espeak_g2p(&bin, "hello").unwrap(), "hɛloː");
+        let synth = KokoroSynthesizer::with_config(make_config(dir.path(), Some(bin))).unwrap();
+        assert_eq!(synth.phonemes("hello").unwrap(), "hɛloː");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn espeak_nonzero_exit_is_espeak_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_espeak_script(dir.path(), "exit 7");
+        let err = espeak_g2p(&bin, "hi").unwrap_err();
+        assert!(matches!(err, SpeechError::Espeak(_)), "{err}");
+        assert!(err.to_string().contains("status"));
+    }
+
+    // --- degraded / id / debug / clone_handle ---
+
+    #[test]
+    fn degraded_flag_and_reason_follow_espeak_presence() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        assert!(synth.is_degraded());
+        assert_eq!(
+            synth.degraded_reason(),
+            Some("espeak-ng not found; degraded rule-based G2P in use")
+        );
+    }
+
+    #[test]
+    fn debug_output_shows_paths_and_voice() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let text = format!("{synth:?}");
+        assert!(text.contains("KokoroSynthesizer"), "{text}");
+        assert!(text.contains("kokoro-v1.0.onnx"), "{text}");
+        assert!(text.contains("af_heart"), "{text}");
+        assert!(text.contains("voices"), "{text}");
+    }
+
+    #[test]
+    fn clone_handle_shares_config_and_degraded_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let clone = synth.clone_handle();
+        assert_eq!(clone.is_degraded(), synth.is_degraded());
+        assert_eq!(clone.config.model_path, synth.config.model_path);
+        assert_eq!(clone.config.voices_dir, synth.config.voices_dir);
+        assert_eq!(clone.config.voice, synth.config.voice);
+        assert_eq!(clone.config.auto_download, synth.config.auto_download);
+        // Voice resolution works identically through the clone.
+        write_voice_bin(&clone.config.voices_dir, "af_heart");
+        assert!(clone.ensure_voice("af_heart").is_ok());
+    }
+
+    // --- synthesize_segment error ordering ---
+
+    #[test]
+    fn synthesize_segment_bad_voice_size_fails_before_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let bad = dir.path().join("bad.bin");
+        std::fs::write(&bad, b"short").unwrap();
+        let err = synth.synthesize_segment(vec![0, 72, 0], &bad, 1.0).unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+        assert!(err.to_string().contains("expected"));
+    }
+
+    #[test]
+    fn synthesize_segment_missing_model_file_is_provider_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = make_config(dir.path(), None);
+        let model = cfg.model_path.clone();
+        let synth = KokoroSynthesizer::with_config(cfg).unwrap();
+        std::fs::remove_file(&model).unwrap();
+        let good = write_voice_bin(dir.path(), "af_heart");
+        let err = synth
+            .synthesize_segment(vec![0, 72, 0], &good, 1.0)
+            .unwrap_err();
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+    }
+
+    // --- synthesize() validation / empty-audio paths ---
+
+    #[tokio::test]
+    async fn synthesize_empty_and_whitespace_text_produces_no_audio_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        for text in ["", "   ", " \n\t "] {
+            let err = synth
+                .synthesize(text, "af_heart", &Default::default())
+                .await
+                .err()
+                .expect("expected error");
+            assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+            assert!(err.to_string().contains("no audio"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn synthesize_punctuation_and_digits_only_produce_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        for text in ["!!!", "123", "?!;"] {
+            let err = synth
+                .synthesize(text, "af_heart", &Default::default())
+                .await
+                .err()
+                .expect("expected error");
+            assert!(err.to_string().contains("no audio"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn synthesize_invalid_explicit_voice_rejected_before_model_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let err = synth
+            .synthesize("hello", "../bad", &Default::default())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(matches!(err, SpeechError::InvalidConfig(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn synthesize_empty_voice_falls_back_to_invalid_config_voice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = make_config(dir.path(), None);
+        cfg.voice = "BAD VOICE".into();
+        let synth = KokoroSynthesizer::with_config(cfg).unwrap();
+        let err = synth
+            .synthesize("hello", "", &Default::default())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(matches!(err, SpeechError::InvalidConfig(_)), "{err}");
+        assert!(err.to_string().contains("BAD VOICE"));
+    }
+
+    #[tokio::test]
+    async fn synthesize_missing_voice_embedding_errors_after_phonemizing() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = synth_in(dir.path());
+        let err = synth
+            .synthesize("hello.", "af_heart", &Default::default())
+            .await
+            .err()
+            .expect("expected error");
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
+        assert!(err.to_string().contains("af_heart.bin"), "{err}");
+        assert!(err.to_string().contains("auto-download disabled"), "{err}");
+    }
+}

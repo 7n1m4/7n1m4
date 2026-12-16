@@ -397,3 +397,168 @@ That's my answer."#;
         assert_eq!(err.choices, ["ok"]);
     }
 }
+
+#[cfg(test)]
+mod tdd_w082_tests {
+    use super::*;
+
+    #[test]
+    fn extract_rejects_missing_and_reversed_brace_spans() {
+        for raw in ["", "no braces here", "{", "}", "} {"] {
+            assert!(
+                matches!(extract_json_object(raw), Err(ParseError::NoJsonObject)),
+                "raw={raw:?}"
+            );
+        }
+        assert_eq!(extract_json_object("a{}b").unwrap(), "{}");
+        assert_eq!(extract_json_object("{}").unwrap(), "{}");
+    }
+
+    #[test]
+    fn parse_choices_reports_missing_topics_and_invalid_json() {
+        assert!(matches!(parse_choices("{}"), Err(ParseError::MissingTopics)));
+        assert!(matches!(
+            parse_choices(r#"{"topics":"not-an-array"}"#),
+            Err(ParseError::MissingTopics)
+        ));
+        assert!(matches!(
+            parse_choices(r#"{"topics":42}"#),
+            Err(ParseError::MissingTopics)
+        ));
+        match parse_choices(r#"{"topics":}"#) {
+            Err(ParseError::InvalidJson(msg)) => assert!(!msg.is_empty()),
+            other => panic!("expected InvalidJson, got {other:?}"),
+        }
+        // Non-string subtitle falls back to empty; empty topics is valid here.
+        let parsed = parse_choices(r#"{"subtitle":123,"topics":[]}"#).unwrap();
+        assert_eq!(parsed.subtitle, "");
+        assert!(parsed.choices.is_empty());
+    }
+
+    #[test]
+    fn parse_choices_applies_zero_defaults_to_odd_topic_shapes() {
+        let raw = r#"{"subtitle":"S","topics":[{"positive":"x","negative":null},null,true,{"text":123,"positive":1.5,"negative":-2.5}]}"#;
+        let parsed = parse_choices(raw).unwrap();
+        assert_eq!(parsed.choices.len(), 4);
+        for (index, choice) in parsed.choices.iter().take(3).enumerate() {
+            assert_eq!(choice.id, format!("t{index}"));
+            assert_eq!(choice.text, "");
+            assert_eq!(
+                (choice.positive_score_change, choice.negative_score_change),
+                (0.0, 0.0)
+            );
+        }
+        assert_eq!(parsed.choices[3].id, "t3");
+        assert_eq!(parsed.choices[3].text, "");
+        assert_eq!(
+            (
+                parsed.choices[3].positive_score_change,
+                parsed.choices[3].negative_score_change
+            ),
+            (1.5, -2.5)
+        );
+        // Array topic also yields an empty, zero-weighted placeholder.
+        let parsed = parse_choices(r#"{"topics":[[1,2]]}"#).unwrap();
+        assert_eq!(parsed.choices[0].text, "");
+        assert_eq!(parsed.choices[0].id, "t0");
+    }
+
+    #[test]
+    fn evaluate_parameters_ignores_non_numeric_and_empty_mood() {
+        let out = evaluate_parameters(
+            r#"{"intimacyChange":"10","tensionChange":true,"mood":""}"#,
+            10.25,
+            50.0,
+        )
+        .unwrap();
+        assert_eq!((out.intimacy, out.tension, out.mood), (10.25, 50.0, None));
+
+        let out = evaluate_parameters(
+            r#"{"intimacyChange":2.5,"tensionChange":-0.5,"mood":42}"#,
+            10.25,
+            50.0,
+        )
+        .unwrap();
+        assert_eq!(out.intimacy, 12.75);
+        assert_eq!(out.tension, 49.5);
+        assert_eq!(out.mood, None);
+
+        // Whitespace-only mood is non-empty as a string and is preserved verbatim.
+        let out = evaluate_parameters(r#"{"mood":" calm "}"#, 1.0, 2.0).unwrap();
+        assert_eq!(out.mood.as_deref(), Some(" calm "));
+
+        assert!(matches!(
+            evaluate_parameters("no json", 1.0, 1.0),
+            Err(ParseError::NoJsonObject)
+        ));
+        assert!(matches!(
+            evaluate_parameters(r#"{"intimacyChange":}"#, 1.0, 1.0),
+            Err(ParseError::InvalidJson(_))
+        ));
+    }
+
+    #[test]
+    fn narrative_prompt_filters_non_finite_metrics() {
+        for (mood, intimacy) in [
+            (Some(f64::INFINITY), Some(f64::NEG_INFINITY)),
+            (Some(f64::NAN), None),
+            (None, Some(f64::INFINITY)),
+        ] {
+            let (system, _) = narrative_prompt("ctx", mood, intimacy);
+            assert!(!system.contains("Current mood"), "{mood:?} {system}");
+            assert!(!system.contains("Current intimacy"), "{system}");
+        }
+        let (system, user) = narrative_prompt("line1\nline2", Some(-3.0), Some(0.0));
+        assert!(system.contains("- Current mood: -3\n"), "{system}");
+        assert!(system.contains("- Current intimacy: 0\n"), "{system}");
+        assert!(user.contains("line1\nline2"), "{user}");
+        assert!(user.ends_with("Generate 4 options for what the User could say next and the subtitle."));
+
+        let (system, _) = narrative_prompt("ctx", Some(10.26), Some(7.24));
+        assert!(system.contains("Current mood: 10.3"), "{system}");
+        assert!(system.contains("Current intimacy: 7.2"), "{system}");
+    }
+
+    #[test]
+    fn parse_narrative_trims_and_rejects_whitespace_subtitle() {
+        let out = parse_narrative(r#"{"subtitle":"  hi  ","topics":["  go  ",{"text":"  stay  "}]}"#)
+            .unwrap();
+        assert_eq!(out.subtitle, "hi");
+        assert_eq!(out.choices, ["go", "stay"]);
+
+        let err = parse_narrative(r#"{"subtitle":"   ","topics":["go"]}"#).unwrap_err();
+        assert!(matches!(&err, ParseError::InvalidJson(_)));
+        assert!(err.to_string().contains("subtitle"), "{err}");
+    }
+
+    #[test]
+    fn parse_narrative_caps_choice_on_char_boundary() {
+        // 'a' (1 byte) + 300 x 'é' (2 bytes each): byte 512 falls inside a
+        // 2-byte char, so capping must back off to 511 bytes, not panic/split.
+        let choice = format!("a{}", "é".repeat(300));
+        let raw = format!(r#"{{"subtitle":"Hi","topics":["{choice}"]}}"#);
+        let out = parse_narrative(&raw).unwrap();
+        assert_eq!(out.choices[0].len(), 511);
+        assert!(out.choices[0].starts_with('a'));
+        assert!(out.choices[0].ends_with('é'));
+        assert_eq!(out.choices[0].chars().count(), 256);
+
+        // Exactly at the cap is left untouched.
+        let exact = "x".repeat(NARRATIVE_MAX_CHOICE_BYTES);
+        let raw = format!(r#"{{"subtitle":"Hi","topics":["{exact}"]}}"#);
+        let out = parse_narrative(&raw).unwrap();
+        assert_eq!(out.choices[0], exact);
+    }
+
+    #[test]
+    fn parse_narrative_blank_and_placeholder_slots_consume_first_four() {
+        // parse_choices takes the first 4 before blank filtering, so the
+        // 5th entry never gets promoted into a vacated slot.
+        let out = parse_narrative(r#"{"subtitle":"Hi","topics":["  ","A","B","C","D"]}"#).unwrap();
+        assert_eq!(out.choices, ["A", "B", "C"]);
+
+        let out =
+            parse_narrative(r#"{"subtitle":"Hi","topics":["Stay",42,"Go","Stop","Extra"]}"#).unwrap();
+        assert_eq!(out.choices, ["Stay", "Go", "Stop"]);
+    }
+}

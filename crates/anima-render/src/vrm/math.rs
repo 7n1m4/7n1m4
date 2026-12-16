@@ -606,3 +606,135 @@ mod tests {
         assert!(out.x.abs() < 1e-5 && (out.y + 1.0).abs() < 1e-5 && out.z.abs() < 1e-5);
     }
 }
+
+#[cfg(test)]
+mod tdd_w140_tests {
+    use super::*;
+
+    fn v(x: f32, y: f32, z: f32) -> Vec3 {
+        Vec3 { x, y, z }
+    }
+    fn assert_vec_near(got: Vec3, want: Vec3) {
+        assert!(
+            (got.x - want.x).abs() < 1e-6
+                && (got.y - want.y).abs() < 1e-6
+                && (got.z - want.z).abs() < 1e-6,
+            "got {got:?} want {want:?}"
+        );
+    }
+    fn assert_quat_near(got: Quat, want: Quat) {
+        assert!(
+            (got.x - want.x).abs() < 1e-6
+                && (got.y - want.y).abs() < 1e-6
+                && (got.z - want.z).abs() < 1e-6
+                && (got.w - want.w).abs() < 1e-6,
+            "got {got:?} want {want:?}"
+        );
+    }
+
+    #[test]
+    fn vec3_exact_ops_cross_dot_len_zero_normalized() {
+        let a = v(1.0, 2.0, 3.0);
+        let b = v(4.0, -5.0, 6.0);
+        assert_eq!(a.dot(b), 12.0);
+        assert_eq!(a.cross(b), v(27.0, 6.0, -13.0));
+        assert_eq!(b.cross(a), v(-27.0, -6.0, 13.0));
+        assert_eq!(a.add(b), v(5.0, -3.0, 9.0));
+        assert_eq!(a.sub(b), v(-3.0, 7.0, -3.0));
+        assert_eq!(a.scale(-2.0), v(-2.0, -4.0, -6.0));
+        // Trait forms must match inherent forms exactly.
+        assert_eq!(a + b, v(5.0, -3.0, 9.0));
+        assert_eq!(a - b, v(-3.0, 7.0, -3.0));
+        assert_eq!(a * 2.0, v(2.0, 4.0, 6.0));
+        assert_eq!(v(3.0, 4.0, 0.0).len(), 5.0);
+        assert_vec_near(v(0.0, 3.0, 4.0).normalized(), v(0.0, 0.6, 0.8));
+        assert_eq!(Vec3::ZERO.normalized(), Vec3::ZERO);
+        assert_eq!(v(1e-9, 0.0, 0.0).normalized(), Vec3::ZERO);
+        assert_eq!(Vec3::from_array([7.0, 8.0, 9.0]).to_array(), [7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn quat_axis_angle_quarter_and_half_turns_rotate_basis() {
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        let qz = Quat::from_axis_angle(v(0.0, 0.0, 1.0), half_pi);
+        assert_vec_near(qz.rotate_vec(v(1.0, 0.0, 0.0)), v(0.0, 1.0, 0.0));
+        assert_vec_near(qz.rotate_vec(v(0.0, 0.0, 1.0)), v(0.0, 0.0, 1.0));
+        let qy = Quat::from_axis_angle(v(0.0, 1.0, 0.0), half_pi);
+        assert_vec_near(qy.rotate_vec(v(0.0, 0.0, 1.0)), v(1.0, 0.0, 0.0));
+        let qx_pi = Quat::from_axis_angle(v(1.0, 0.0, 0.0), std::f32::consts::PI);
+        assert_vec_near(qx_pi.rotate_vec(v(0.0, 1.0, 0.0)), v(0.0, -1.0, 0.0));
+        // Non-unit axis is normalized internally; zero angle is exact identity.
+        assert_eq!(
+            Quat::from_axis_angle(v(0.0, 0.0, 5.0), 0.0),
+            Quat::IDENTITY
+        );
+        assert_vec_near(
+            Quat::from_axis_angle(v(0.0, 0.0, 5.0), half_pi).rotate_vec(v(1.0, 0.0, 0.0)),
+            v(0.0, 1.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn quat_from_to_same_direction_is_identity_and_general_maps_to_target() {
+        assert_eq!(
+            Quat::from_to(v(2.0, 0.0, 0.0), v(3.0, 0.0, 0.0)),
+            Quat::IDENTITY
+        );
+        // 120-degree-ish general branch: (1,1,1) -> (1,-1,0)
+        let from = v(1.0, 1.0, 1.0);
+        let to = v(1.0, -1.0, 0.0);
+        let q = Quat::from_to(from, to);
+        assert_vec_near(q.rotate_vec(from.normalized()), to.normalized());
+        assert!((q.norm() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quat_conjugate_inverse_norm_and_zero_fallbacks() {
+        let q = Quat::from_axis_angle(v(1.0, 2.0, 3.0), 0.9);
+        assert!((q.norm() - 1.0).abs() < 1e-6);
+        assert_quat_near(q.mul(q.conjugate()), Quat::IDENTITY);
+        assert_quat_near(q.mul(q.inverse()), Quat::IDENTITY);
+        assert_quat_near(q * q.conjugate(), Quat::IDENTITY);
+        // Non-unit: norm/normalized/inverse exact Pythagorean cases.
+        let p = Quat { x: 0.0, y: 0.0, z: 0.0, w: 2.0 };
+        assert_eq!(p.norm(), 2.0);
+        assert_eq!(p.normalized(), Quat::IDENTITY);
+        assert_eq!(p.inverse(), Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.5 });
+        let zero = Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+        assert_eq!(zero.normalized(), Quat::IDENTITY);
+        assert_eq!(zero.inverse(), Quat::IDENTITY);
+        assert_eq!(q.conjugate().conjugate(), q);
+        assert_eq!(Quat::from_array([1.0, 2.0, 3.0, 4.0]).to_array(), [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn quat_mul_composes_quarter_turns_to_half_turn() {
+        let qz = Quat::from_axis_angle(v(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+        let composed = qz * qz;
+        assert_quat_near(composed, Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 });
+        assert_vec_near(composed.rotate_vec(v(1.0, 0.0, 0.0)), v(-1.0, 0.0, 0.0));
+        // Identity is exact left/right neutral element for mul.
+        assert_eq!(Quat::IDENTITY.mul(qz), qz);
+        assert_eq!(qz.mul(Quat::IDENTITY), qz);
+    }
+
+    #[test]
+    fn mat4_identity_mul_transform_dir_point_and_singular_inverse() {
+        let p = v(3.0, -2.0, 5.0);
+        assert_eq!(Mat4::IDENTITY.transform_point(p), p);
+        assert_eq!(Mat4::IDENTITY.transform_dir(p), p);
+        let m = Mat4::compose([10.0, 20.0, 30.0], Quat::IDENTITY, [1.0, 1.0, 1.0]);
+        assert_eq!(m.translation(), v(10.0, 20.0, 30.0));
+        assert_eq!(m.transform_point(p), v(13.0, 18.0, 35.0));
+        // Directions ignore translation.
+        assert_eq!(m.transform_dir(p), p);
+        assert_eq!(Mat4::IDENTITY * m, m);
+        assert_eq!(m.mul(Mat4::IDENTITY), m);
+        // from_column_major round-trips raw storage.
+        let raw = Mat4::from_column_major(m.m);
+        assert_eq!(raw.m, m.m);
+        // Singular 3x3 falls back to identity (documented behavior).
+        let zero = Mat4 { m: [0.0; 16] };
+        assert_eq!(zero.inverse_affine(), Mat4::IDENTITY);
+    }
+}

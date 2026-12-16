@@ -514,3 +514,67 @@ mod tests {
         assert!(is_read_tool(&json!({"title": "pread the file"})));
     }
 }
+
+#[cfg(test)]
+mod tdd_w104_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn o(id: &str, kind: &str) -> PermissionOption {
+        PermissionOption { option_id: id.into(), name: id.into(), kind: kind.into() }
+    }
+
+    #[test]
+    fn w104_select_allow_matches_allow_prefix_only_and_first() {
+        let opts = vec![o("r", "reject_once"), o("a1", "allow_always"), o("a2", "allow_once")];
+        assert_eq!(select_allow(&opts), Some("a1".into()));
+        // "allow" prefix is case-sensitive on the wire and exact-kind helpers differ.
+        let opts2 = vec![o("x", "Allow_once"), o("y", "allow")];
+        assert_eq!(select_allow(&opts2), Some("y".into()));
+        assert_eq!(select_allow_once(&opts2), None);
+        assert_eq!(select_allow(&[]), None);
+    }
+
+    #[test]
+    fn w104_auto_all_empty_kind_options_fall_back_to_first() {
+        let opts = vec![o("first", ""), o("second", "reject_once")];
+        let out = decide_permission(PermissionPolicy::AutoAll, &json!({}), &opts);
+        assert_eq!(out, PermissionOutcome::Select("first".into()));
+    }
+
+    #[test]
+    fn w104_is_read_tool_ignores_name_and_raw_input_and_non_exact_kind() {
+        assert!(!is_read_tool(&json!({"kind": "read_file", "title": "open it", "name": "read"})));
+        assert!(!is_read_tool(&json!({"rawInput": {"path": "read.txt"}})));
+        assert!(is_read_tool(&json!({"title": "READING the manual"})));
+        assert!(is_read_tool(&json!({"kind": "execute", "title": "ReAdMe"})));
+    }
+
+    #[test]
+    fn w104_parse_options_lenient_shapes() {
+        assert!(parse_permission_options(None).is_empty());
+        assert!(parse_permission_options(Some(&json!({}))).is_empty());
+        assert!(parse_permission_options(Some(&json!({"options": "nope"}))).is_empty());
+        let params = json!({"options": [
+            {"optionId": 42, "kind": "allow_once"},
+            {"optionId": "", "name": 7, "kind": null},
+            {"optionId": "b"}
+        ]});
+        let parsed = parse_permission_options(Some(&params));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].option_id, "");
+        assert_eq!(parsed[0].name, "");
+        assert_eq!(parsed[0].kind, "");
+        assert_eq!(parsed[1].option_id, "b");
+    }
+
+    #[test]
+    fn w104_auto_read_non_read_with_only_reject_always_vs_reject_once_order() {
+        // Non-read path must not fall back to allow options even when first.
+        let opts = vec![o("allow", "allow_once"), o("deny-always", "reject_always")];
+        assert_eq!(
+            decide_permission(PermissionPolicy::AutoRead, &json!({"kind": "delete"}), &opts),
+            PermissionOutcome::Cancelled
+        );
+    }
+}

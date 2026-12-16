@@ -849,3 +849,198 @@ mod tests {
         assert!(normalize_rel("").is_none());
     }
 }
+
+#[cfg(test)]
+mod tdd_w152_tests {
+    use super::*;
+
+    fn bare_model(expressions: HashMap<String, Expression>) -> Live2dModel {
+        Live2dModel {
+            moc_bytes: vec![1],
+            textures: Vec::new(),
+            expressions,
+            idle_motion: None,
+            lip_sync_params: Vec::new(),
+            eye_blink_params: Vec::new(),
+        }
+    }
+
+    fn zip_source(files: &[(&str, Vec<u8>)]) -> AssetSource {
+        AssetSource::Zip {
+            prefix: String::new(),
+            files: files.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        }
+    }
+
+    const MOTION_JSON: &[u8] = br#"{"Version":3,"Meta":{"Duration":1.0,"Loop":false,"Fps":30.0},"Curves":[{"Target":"Parameter","Id":"ParamAngleX","Segments":[0.0,0.0,0,1.0,5.0]}]}"#;
+
+    #[test]
+    fn parse_expression_json_rejects_invalid_and_empty_bytes() {
+        assert!(parse_expression_json("X", b"{ not json").is_err());
+        assert!(parse_expression_json("X", b"").is_err());
+        assert!(parse_expression_json("X", br#"{"Parameters":]"#).is_err());
+    }
+
+    #[test]
+    fn parse_expression_json_skips_idless_and_defaults_missing_value() {
+        let expr = parse_expression_json(
+            "E",
+            br#"{"FadeInTime":"soon","Parameters":[{"Value":9.0},{"Id":"P1"},{"Id":7,"Value":1.0},{"Id":"P2","Value":"bad","Blend":"bogus"}]}"#,
+        )
+        .unwrap();
+        // Non-numeric FadeInTime falls back; absent FadeOutTime defaults.
+        assert_eq!(expr.fade_in_time, 0.3);
+        assert_eq!(expr.fade_out_time, 0.3);
+        assert_eq!(expr.parameters.len(), 2);
+        assert_eq!(expr.parameters[0].id, "P1");
+        assert_eq!(expr.parameters[0].value, 0.0);
+        assert_eq!(expr.parameters[1].value, 0.0);
+        assert_eq!(expr.parameters[1].blend, ExpressionBlend::Add);
+    }
+
+    #[test]
+    fn parse_expression_json_missing_or_nonarray_parameters_is_empty() {
+        let no_params = parse_expression_json("E", br#"{}"#).unwrap();
+        assert!(no_params.parameters.is_empty());
+        let obj_params = parse_expression_json("E", br#"{"Parameters":{"Id":"P"}}"#).unwrap();
+        assert!(obj_params.parameters.is_empty());
+        let null_params = parse_expression_json("E", br#"{"Parameters":null}"#).unwrap();
+        assert!(null_params.parameters.is_empty());
+    }
+
+    #[test]
+    fn parse_expression_json_blend_is_case_insensitive() {
+        let expr = parse_expression_json(
+            "E",
+            br#"{"Parameters":[{"Id":"A","Value":1,"Blend":"multiply"},{"Id":"B","Value":1,"Blend":"OVERWRITE"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(expr.parameters[0].blend, ExpressionBlend::Multiply);
+        assert_eq!(expr.parameters[1].blend, ExpressionBlend::Overwrite);
+    }
+
+    #[test]
+    fn normalize_rel_backslash_traversal_and_dot_segments() {
+        assert_eq!(normalize_rel("..\\evil.png"), None);
+        assert_eq!(normalize_rel("a\\..\\..\\evil"), None);
+        assert_eq!(normalize_rel("./"), None);
+        assert_eq!(normalize_rel("."), None);
+        assert_eq!(normalize_rel("/"), None);
+        assert_eq!(normalize_rel("a/./b//c.png").as_deref(), Some("a/b/c.png"));
+        assert_eq!(normalize_rel("a/b/../c").as_deref(), Some("a/c"));
+        assert_eq!(normalize_rel("a\\b\\c").as_deref(), Some("a/b/c"));
+        // Leading slash components are empty and dropped, not kept absolute.
+        assert_eq!(normalize_rel("/textures/t.png").as_deref(), Some("textures/t.png"));
+    }
+
+    #[test]
+    fn number_or_present_missing_and_wrong_type() {
+        let doc = serde_json::json!({"a": 2, "b": -1.5, "c": "3", "d": null, "e": 0});
+        assert_eq!(number_or(&doc, "a", 9.0), 2.0);
+        assert_eq!(number_or(&doc, "b", 9.0), -1.5);
+        assert_eq!(number_or(&doc, "e", 9.0), 0.0);
+        assert_eq!(number_or(&doc, "c", 9.0), 9.0);
+        assert_eq!(number_or(&doc, "d", 9.0), 9.0);
+        assert_eq!(number_or(&doc, "missing", 9.0), 9.0);
+    }
+
+    #[test]
+    fn expression_for_tag_trims_cases_and_rejects_neutral_variants() {
+        let mut map = HashMap::new();
+        map.insert(
+            "happy".to_string(),
+            Expression {
+                name: "Happy".to_string(),
+                fade_in_time: 0.3,
+                fade_out_time: 0.3,
+                parameters: Vec::new(),
+            },
+        );
+        let model = bare_model(map);
+        assert!(model.expression_for_tag("  HAPPY ").is_some());
+        assert!(model.expression_for_tag("Happy").is_some());
+        assert!(model.expression_for_tag(" NEUTRAL ").is_none());
+        assert!(model.expression_for_tag("Neutral").is_none());
+        assert!(model.expression_for_tag("   ").is_none());
+        assert!(model.expression_for_tag("sad").is_none());
+    }
+
+    #[test]
+    fn parse_groups_missing_malformed_and_filtered_ids_fall_back() {
+        let (lip, eye) = parse_groups(&serde_json::json!({}));
+        assert_eq!(lip, ["ParamMouthOpenY"]);
+        assert_eq!(eye, ["ParamEyeLOpen", "ParamEyeROpen"]);
+        let (lip, eye) = parse_groups(&serde_json::json!({"Groups": {"Name": "LipSync"}}));
+        assert_eq!(lip, ["ParamMouthOpenY"]);
+        assert_eq!(eye, ["ParamEyeLOpen", "ParamEyeROpen"]);
+        // Empty-string and non-string ids filter out; empty result skips group.
+        let doc = serde_json::json!({"Groups": [
+            {"Name": "LipSync", "Ids": ["", 3, null]},
+            {"Name": "EyeBlink"},
+            {"Name": "Other", "Ids": ["ParamX"]}
+        ]});
+        let (lip, eye) = parse_groups(&doc);
+        assert_eq!(lip, ["ParamMouthOpenY"]);
+        assert_eq!(eye, ["ParamEyeLOpen", "ParamEyeROpen"]);
+    }
+
+    #[test]
+    fn parse_groups_case_insensitive_and_keeps_valid_ids() {
+        let doc = serde_json::json!({"Groups": [
+            {"Name": "lipsync", "Ids": ["ParamA", "", "ParamB"]},
+            {"Name": "EYEBLINK", "Ids": ["ParamEyeLOpen"]}
+        ]});
+        let (lip, eye) = parse_groups(&doc);
+        assert_eq!(lip, ["ParamA", "ParamB"]);
+        assert_eq!(eye, ["ParamEyeLOpen"]);
+    }
+
+    #[test]
+    fn load_model_and_alias_err_on_nonexistent_path() {
+        let path = std::env::temp_dir().join("tdd_w152_absent_crate_anima_render_9f3a/model.model3.json");
+        assert!(!path.exists());
+        let err = load_model(&path).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "err: {err}");
+        assert!(load_live2d_model(&path).is_err());
+    }
+
+    #[test]
+    fn parse_idle_motion_missing_and_malformed_groups_are_none() {
+        let source = zip_source(&[("idle.motion3.json", MOTION_JSON.to_vec())]);
+        assert!(parse_idle_motion(&serde_json::json!({}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({"Motions": []}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({"Motions": {}}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": {}}}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": []}}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": [{"Nope": 1}]}}), &source).unwrap().is_none());
+    }
+
+    #[test]
+    fn parse_idle_motion_accepts_string_entry_and_prefers_idle_case_insensitive() {
+        let source = zip_source(&[("idle.motion3.json", MOTION_JSON.to_vec())]);
+        let string_form = serde_json::json!({"Motions": {"iDLE": ["idle.motion3.json"]}});
+        assert!(parse_idle_motion(&string_form, &source).unwrap().is_some());
+        // Idle wins even when another group appears first in the object.
+        let preferred = serde_json::json!({"Motions": {
+            "Tap": [{"File": "missing.motion3.json"}],
+            "IDLE": [{"File": "idle.motion3.json"}]
+        }});
+        assert!(parse_idle_motion(&preferred, &source).unwrap().is_some());
+    }
+
+    #[test]
+    fn parse_idle_motion_missing_file_is_loud_error() {
+        let source = zip_source(&[]);
+        let refs = serde_json::json!({"Motions": {"Idle": [{"File": "gone.motion3.json"}]}});
+        assert!(parse_idle_motion(&refs, &source).is_err());
+    }
+
+    #[test]
+    fn find_model3_json_none_for_missing_or_empty_dir() {
+        let missing = std::env::temp_dir().join("tdd_w152_absent_find_9f3a/sub");
+        assert!(find_model3_json(&missing, 0).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        assert!(find_model3_json(dir.path(), 0).is_none());
+    }
+}

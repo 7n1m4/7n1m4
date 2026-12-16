@@ -511,3 +511,147 @@ fn handle_message(message: &Value, pending: &Mutex<PendingMap>, stdin: &Mutex<Ch
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w111_tests {
+    use super::*;
+
+    fn cat_client() -> McpStdioClient {
+        McpStdioClient::spawn("/bin/cat", &[], None).unwrap()
+    }
+
+    fn insert_pending(client: &McpStdioClient, id: u64) -> mpsc::Receiver<Result<Value, McpError>> {
+        let (tx, rx) = mpsc::channel();
+        client.pending_insert(id, tx).unwrap();
+        rx
+    }
+
+    #[test]
+    fn handle_message_routes_success_result_by_id() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 7);
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": 7, "result": {"ok": true}});
+        handle_message(&message, &client.pending, &client.stdin);
+        let result = rx.recv().unwrap().unwrap();
+        assert_eq!(result, serde_json::json!({"ok": true}));
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn handle_message_routes_error_response_preserving_code_message_data() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 3);
+        let message = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3,
+            "error": {"code": -32000, "message": "boom", "data": {"detail": 1}}
+        });
+        handle_message(&message, &client.pending, &client.stdin);
+        match rx.recv().unwrap() {
+            Err(McpError::JsonRpc { code, message, data }) => {
+                assert_eq!(code, -32000);
+                assert_eq!(message, "boom");
+                assert_eq!(data, Some(serde_json::json!({"detail": 1})));
+            }
+            other => panic!("expected JsonRpc error, got {other:?}"),
+        }
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn handle_message_routes_missing_result_as_null() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 4);
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": 4});
+        handle_message(&message, &client.pending, &client.stdin);
+        assert_eq!(rx.recv().unwrap().unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn handle_message_routes_numeric_string_id() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 9);
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": "9", "result": "matched"});
+        handle_message(&message, &client.pending, &client.stdin);
+        assert_eq!(rx.recv().unwrap().unwrap(), serde_json::json!("matched"));
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn handle_message_drops_unknown_and_unusable_ids_without_touching_pending() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 5);
+        for message in [
+            serde_json::json!({"jsonrpc": "2.0", "id": 99, "result": 1}),
+            serde_json::json!({"jsonrpc": "2.0", "id": -1, "result": 1}),
+            serde_json::json!({"jsonrpc": "2.0", "id": "not-a-number", "result": 1}),
+        ] {
+            handle_message(&message, &client.pending, &client.stdin);
+        }
+        assert!(rx.try_recv().is_err());
+        let pending = client.pending.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending.contains_key(&5));
+    }
+
+    #[test]
+    fn handle_message_ignores_notification_and_idless_message() {
+        let client = cat_client();
+        let rx = insert_pending(&client, 5);
+        handle_message(
+            &serde_json::json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}),
+            &client.pending,
+            &client.stdin,
+        );
+        handle_message(
+            &serde_json::json!({"jsonrpc": "2.0", "result": 1}),
+            &client.pending,
+            &client.stdin,
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(client.pending.lock().unwrap().contains_key(&5));
+    }
+
+    #[test]
+    fn handle_message_answers_server_request_with_method_not_found() {
+        let out = std::env::temp_dir().join(format!("anima-w111-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let out_str = out.to_str().unwrap().to_string();
+        let mut client = McpStdioClient::spawn(
+            "/bin/sh",
+            &["-c", "IFS= read -r line; printf %s \"$line\" > \"$ANIMA_W111_OUT\""],
+            Some(&[("ANIMA_W111_OUT".to_string(), out_str)]),
+        )
+        .unwrap();
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": "srv-1", "method": "roots/list", "params": {}});
+        handle_message(&message, &client.pending, &client.stdin);
+        // The shell script exits after writing the reply line to the file.
+        assert!(client.child.as_mut().unwrap().wait().unwrap().success());
+        let reply = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let reply: Value = serde_json::from_str(reply.trim()).unwrap();
+        assert_eq!(reply["id"], serde_json::json!("srv-1"));
+        assert_eq!(reply["error"]["code"], serde_json::json!(-32601));
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("server-initiated")
+        );
+    }
+
+    #[test]
+    fn spawn_missing_binary_is_spawn_error() {
+        let result = McpStdioClient::spawn("/nonexistent/anima-w111-missing-server", &[], None);
+        assert!(matches!(result, Err(McpError::Spawn(_))));
+    }
+
+    #[test]
+    fn timeout_setter_round_trips_and_client_starts_open_with_pid() {
+        let mut client = cat_client();
+        assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
+        client.set_timeout(Duration::from_millis(123));
+        assert_eq!(client.timeout(), Duration::from_millis(123));
+        assert!(!client.is_closed());
+        assert!(client.pid().is_some_and(|pid| pid > 0));
+    }
+}

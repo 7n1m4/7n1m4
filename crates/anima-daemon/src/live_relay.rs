@@ -348,3 +348,194 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w048_tests {
+    use super::*;
+
+    fn publisher() -> EventPublisher {
+        EventPublisher::new(anima_channel::EventBus::with_defaults())
+    }
+
+    /// Build a loopback tungstenite pair, register its client writer half
+    /// as a fake session, and return the server (peer) half.
+    async fn insert_fake_session(
+        reg: &LiveRelayRegistry,
+        id: &str,
+        last_used: std::time::Instant,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        });
+        let (client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+            .await
+            .unwrap();
+        let peer = accept.await.unwrap();
+        let (writer_half, _reader_half) = client.split();
+        reg.sessions.lock().await.insert(
+            id.to_string(),
+            LiveSession {
+                writer: Arc::new(Mutex::new(writer_half)),
+                inlet: Arc::new(Notify::new()),
+                last_used,
+            },
+        );
+        peer
+    }
+
+    async fn next_message(
+        peer: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) -> Message {
+        tokio::time::timeout(Duration::from_secs(2), peer.next())
+            .await
+            .expect("peer frame timed out")
+            .expect("peer stream ended")
+            .unwrap()
+    }
+
+    #[test]
+    fn scrub_redacts_quoted_secret_values_for_all_marker_spellings() {
+        let scrubbed = scrub_key(
+            "\"apikey=SECRET_A\" access_token=SECRET_B' token=SECRET_C key=SECRET_D api_key=SECRET_E",
+        );
+        for secret in ["SECRET_A", "SECRET_B", "SECRET_C", "SECRET_D", "SECRET_E"] {
+            assert!(!scrubbed.contains(secret), "credential leaked: {scrubbed}");
+        }
+        for marker in ["apikey=***", "access_token=***", "token=***", "key=***", "api_key=***"] {
+            assert!(scrubbed.contains(marker), "missing {marker} in {scrubbed}");
+        }
+    }
+
+    #[test]
+    fn scrub_handles_empty_marker_repeated_markers_and_clean_text() {
+        assert_eq!(scrub_key(""), "");
+        assert_eq!(scrub_key("plain error, no credentials"), "plain error, no credentials");
+        assert_eq!(scrub_key("tail key="), "tail key=***");
+        assert_eq!(scrub_key("key=&next=1"), "key=***&next=1");
+        let scrubbed = scrub_key("key=FIRSTSECRET key=SECONDSECRET end");
+        assert!(!scrubbed.contains("FIRSTSECRET"), "leaked: {scrubbed}");
+        assert!(!scrubbed.contains("SECONDSECRET"), "leaked: {scrubbed}");
+        assert_eq!(scrubbed, "key=*** key=*** end");
+    }
+
+    #[test]
+    fn scrub_truncates_output_to_512_chars() {
+        let scrubbed = scrub_key(&format!("key=TOPSECRET {}", "x".repeat(600)));
+        assert!(!scrubbed.contains("TOPSECRET"), "leaked: {scrubbed}");
+        assert_eq!(scrubbed.chars().count(), 512);
+        assert_eq!(scrub_key(&"y".repeat(600)).chars().count(), 512);
+    }
+
+    #[test]
+    fn relay_constants_pin_endpoint_cap_and_timeouts() {
+        assert!(LIVE_WS_BASE.starts_with("wss://generativelanguage.googleapis.com/"));
+        assert!(LIVE_WS_BASE.contains("BidiGenerateContent"));
+        assert_eq!(MAX_LIVE_SESSIONS, 8);
+        assert_eq!(SESSION_TTL, Duration::from_secs(15 * 60));
+        assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_blank_api_key_variants_without_registering() {
+        let reg = LiveRelayRegistry::default();
+        for key in ["", " ", " \t\n "] {
+            let err = reg.connect("s", key, None, &publisher()).await.unwrap_err();
+            assert!(err.contains("no Google API key"), "key {key:?}: {err}");
+        }
+        assert_eq!(reg.len().await, 0);
+    }
+
+    #[tokio::test]
+    async fn cloned_registry_shares_sessions_and_clone_close_sends_close_frame() {
+        let reg = LiveRelayRegistry::default();
+        let clone = reg.clone();
+        let mut peer = insert_fake_session(
+            &reg,
+            "shared",
+            std::time::Instant::now() - Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(reg.len().await, 1);
+        assert_eq!(clone.len().await, 1);
+        assert!(clone.close("shared").await);
+        assert_eq!(reg.len().await, 0);
+        assert!(!clone.close("shared").await);
+        assert!(
+            matches!(next_message(&mut peer).await, Message::Close(_)),
+            "expected a Close frame from close_writer"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_forwards_verbatim_and_refreshes_last_used() {
+        let reg = LiveRelayRegistry::default();
+        let old = std::time::Instant::now() - Duration::from_secs(120);
+        let mut peer = insert_fake_session(&reg, "s1", old).await;
+        reg.send("s1", "{\"setup\":true} key=client-supplied-not-scrubbed")
+            .await
+            .unwrap();
+        match next_message(&mut peer).await {
+            Message::Text(text) => {
+                assert_eq!(text, "{\"setup\":true} key=client-supplied-not-scrubbed")
+            }
+            other => panic!("expected Text frame, got {other:?}"),
+        }
+        let sessions = reg.sessions.lock().await;
+        let session = sessions.get("s1").expect("session retained after send");
+        assert!(session.last_used > old, "last_used not refreshed on send");
+    }
+
+    #[tokio::test]
+    async fn send_failure_evicts_dead_session() {
+        let reg = LiveRelayRegistry::default();
+        let peer = insert_fake_session(
+            &reg,
+            "dead",
+            std::time::Instant::now() - Duration::from_secs(1),
+        )
+        .await;
+        drop(peer);
+        let payload = "x".repeat(65536);
+        let mut failure = None;
+        for _ in 0..64 {
+            match reg.send("dead", &payload).await {
+                Ok(()) => {}
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        let err = failure.expect("send to a dropped peer must eventually fail");
+        assert!(err.contains("upstream send failed"), "unexpected error: {err}");
+        assert_eq!(reg.len().await, 0, "dead session must be evicted after send failure");
+    }
+
+    #[tokio::test]
+    async fn sweep_on_send_retains_fresh_and_evicts_expired_sessions() {
+        let reg = LiveRelayRegistry::default();
+        let now = std::time::Instant::now();
+        let _expired_peer = insert_fake_session(
+            &reg,
+            "stale",
+            now - SESSION_TTL - Duration::from_secs(1),
+        )
+        .await;
+        let mut fresh_peer =
+            insert_fake_session(&reg, "fresh", now - Duration::from_secs(1)).await;
+        assert_eq!(reg.len().await, 2);
+        // `send` sweeps first: the expired session is dropped, the fresh
+        // one still forwards.
+        reg.send("fresh", "ping").await.unwrap();
+        assert_eq!(reg.len().await, 1);
+        match next_message(&mut fresh_peer).await {
+            Message::Text(text) => assert_eq!(text, "ping"),
+            other => panic!("expected Text frame, got {other:?}"),
+        }
+        let err = reg.send("stale", "ping").await.unwrap_err();
+        assert!(err.contains("unknown session"), "unexpected error: {err}");
+    }
+}

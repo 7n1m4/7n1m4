@@ -281,3 +281,72 @@ mod tests {
         assert_eq!(redact("\u{0}\u{1f}\u{7f}sk-abc"), "\u{0}\u{1f}\u{7f}***");
     }
 }
+
+#[cfg(test)]
+mod tdd_w063_tests {
+    use super::{is_boundary_before, match_pattern_at, redact, token_end};
+
+    #[test]
+    fn empty_and_pattern_only_inputs() {
+        assert_eq!(redact(""), "");
+        assert_eq!(redact("sk-"), "***");
+        assert_eq!(redact("token="), "***");
+        assert_eq!(redact("Bearer "), "***");
+        assert_eq!(redact("api_key"), "***");
+    }
+
+    #[test]
+    fn case_insensitive_variants_redact() {
+        assert_eq!(redact("SK-ABCdef rest"), "*** rest");
+        assert_eq!(redact("GiThUb_PaT_XYZ rest"), "*** rest");
+        assert_eq!(redact("XOXB-AAAA rest"), "*** rest");
+        assert_eq!(redact("aIzAxyz rest"), "*** rest");
+        assert_eq!(redact("bAsIc dXNl rest"), "*** rest");
+    }
+
+    #[test]
+    fn left_boundary_edges() {
+        assert_eq!(redact("xsk-abc rest"), "xsk-abc rest");
+        assert_eq!(redact("9sk-abc rest"), "9sk-abc rest");
+        assert_eq!(redact("_sk-abc"), "_***");
+        assert_eq!(redact(".sk-abc"), ".***");
+        assert_eq!(redact("-sk-abc"), "-***");
+        assert_eq!(redact("ésk-abc"), "é***");
+        assert_eq!(redact("my-token=abc end"), "my-*** end");
+    }
+
+    #[test]
+    fn token_end_consumes_full_token_alphabet() {
+        assert_eq!(redact("sk-abc+/=~._DEF rest"), "*** rest");
+        assert_eq!(redact("sk-abc:def"), "***:def");
+        assert_eq!(redact("sk-abc!def"), "***!def");
+        assert_eq!(redact("sk-abc(def)"), "*** (def)".replace(" (", "(").as_str());
+        assert_eq!(token_end(b"abc:/def", 0), 3);
+        assert_eq!(token_end(b"+/=~._-x", 0), 8);
+        assert_eq!(token_end(b"abc", 3), 3);
+        assert_eq!(token_end(b"a b", 0), 1);
+    }
+
+    #[test]
+    fn boundary_and_match_helpers() {
+        assert!(is_boundary_before(b"ab", 0));
+        assert!(!is_boundary_before(b"ab", 1));
+        assert!(is_boundary_before(b"-a", 1));
+        assert!(!is_boundary_before(b"9a", 1));
+        assert_eq!(match_pattern_at(b"sk-ant-foo", 0), Some(7));
+        assert_eq!(match_pattern_at(b"SK-foo", 0), Some(3));
+        assert_eq!(match_pattern_at(b"xsk-foo", 1), None);
+        assert_eq!(match_pattern_at(b"hi", 5), None);
+        assert_eq!(match_pattern_at(b"Bearer abc", 0), Some(7));
+    }
+
+    #[test]
+    fn non_secret_passthrough_and_embedded() {
+        assert_eq!(redact("bearerx abc"), "bearerx abc");
+        assert_eq!(redact("token abc"), "token abc");
+        assert_eq!(redact("api-keys abc"), "api-keys abc");
+        assert_eq!(redact("prefix Bearer abc+/def,ghi"), "prefix ***,ghi");
+        assert_eq!(redact("café sk-abc fin"), "café *** fin");
+        assert_eq!(redact("sk-aaa sk-aaa sk-aaa"), "*** *** ***");
+    }
+}

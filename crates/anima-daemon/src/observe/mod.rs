@@ -87,3 +87,80 @@ pub fn parse_signal(bus: Bus, msg: &Message) -> Option<Observed> {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w051_tests {
+    use super::*;
+
+    fn signal(path: &str, iface: &str, member: &str) -> Message {
+        Message::new_signal(path, iface, member).expect("valid signal construction")
+    }
+
+    #[test]
+    fn session_bus_drops_unknown_signal() {
+        let msg = signal("/org/test", "org.test.Unknown", "Nothing");
+        assert_eq!(parse_signal(Bus::Session, &msg), None);
+    }
+
+    #[test]
+    fn system_bus_drops_unknown_signal() {
+        let msg = signal("/org/test", "org.test.Unknown", "Nothing");
+        assert_eq!(parse_signal(Bus::System, &msg), None);
+    }
+
+    #[test]
+    fn known_interface_with_unknown_member_is_dropped_on_both_buses() {
+        // Parsers re-verify member: a plausible path/interface with a bogus
+        // member must not be guessed at on either bus.
+        for bus in [Bus::Session, Bus::System] {
+            let msg = signal(
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Session",
+                "NoSuchMember42",
+            );
+            assert_eq!(parse_signal(bus, &msg), None, "bus={bus:?}");
+        }
+    }
+
+    #[test]
+    fn empty_signal_is_dropped_on_both_buses() {
+        for bus in [Bus::Session, Bus::System] {
+            let msg = signal("/", "org.test.Empty", "Empty");
+            assert_eq!(parse_signal(bus, &msg), None, "bus={bus:?}");
+        }
+    }
+
+    #[test]
+    fn session_and_system_dispatch_do_not_cross_deliver() {
+        // Same unknown message: both buses agree it is not theirs, so a
+        // session signal cannot leak through the system chain (or vice versa).
+        let msg = signal("/com/example", "com.example.Nope", "Bogus");
+        assert_eq!(parse_signal(Bus::Session, &msg), parse_signal(Bus::System, &msg));
+        assert_eq!(parse_signal(Bus::Session, &msg), None);
+    }
+
+    #[test]
+    fn match_rules_route_each_source_to_its_documented_bus() {
+        let bus_for = |needle: Source| -> Option<Bus> {
+            MATCH_RULES.iter().find(|(s, _, _)| *s == needle).map(|(_, b, _)| *b)
+        };
+        assert_eq!(bus_for(Source::Media), Some(Bus::Session));
+        assert_eq!(bus_for(Source::Lock), Some(Bus::Session));
+        assert_eq!(bus_for(Source::Sleep), Some(Bus::System));
+        assert_eq!(bus_for(Source::Network), Some(Bus::System));
+        assert_eq!(bus_for(Source::Power), Some(Bus::System));
+        assert_eq!(bus_for(Source::Units), Some(Bus::System));
+    }
+
+    #[test]
+    fn match_rules_are_nonempty_and_unique() {
+        assert!(!MATCH_RULES.is_empty());
+        for (i, (_, _, rule)) in MATCH_RULES.iter().enumerate() {
+            assert!(!rule.trim().is_empty(), "rule {i} empty");
+            assert!(
+                MATCH_RULES.iter().enumerate().all(|(j, other)| j == i || other.2 != *rule),
+                "rule {i} duplicated"
+            );
+        }
+    }
+}

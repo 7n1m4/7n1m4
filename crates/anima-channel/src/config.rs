@@ -404,3 +404,136 @@ mod tests {
         assert_eq!(load_or_heal(&path).unwrap(), cfg);
     }
 }
+
+#[cfg(test)]
+mod tdd_w099_tests {
+    use super::*;
+
+    #[test]
+    fn healed_defaults_loopback_fail_closed_and_unique_tokens() {
+        let a = ChannelConfig::healed();
+        let b = ChannelConfig::healed();
+        assert_eq!(a.hostname, DEFAULT_HOSTNAME);
+        assert_eq!(a.hostname, "127.0.0.1");
+        assert_eq!(a.tls_config, None);
+        assert_eq!(a.allow_actions, None);
+        assert_eq!(a.auth_token.len(), 36);
+        assert_eq!(a.auth_token.matches('-').count(), 4);
+        assert_eq!(&a.auth_token[14..15], "4", "UUIDv4 version nibble");
+        assert!(
+            a.auth_token
+                .chars()
+                .all(|c| c == '-' || c.is_ascii_hexdigit())
+        );
+        assert_ne!(a.auth_token, b.auth_token);
+    }
+
+    #[test]
+    fn parse_config_trims_and_defaults_hostname() {
+        let cfg = parse_config(r#"{ "authToken": "  tok  " }"#).expect("valid");
+        assert_eq!(cfg.auth_token, "tok");
+        assert_eq!(cfg.hostname, DEFAULT_HOSTNAME);
+        assert_eq!(cfg.tls_config, None);
+        assert_eq!(cfg.allow_actions, None);
+
+        let cfg = parse_config(r#"{ "hostname":" 10.0.0.9 ", "authToken":"t" }"#).unwrap();
+        assert_eq!(cfg.hostname, "10.0.0.9");
+    }
+
+    #[test]
+    fn parse_config_rejects_unusable_shapes() {
+        for raw in [
+            "",
+            "{ not json",
+            "[]",
+            "42",
+            "\"str\"",
+            "null",
+            "{}",
+            r#"{ "authToken": "" }"#,
+            r#"{ "authToken": "   " }"#,
+            r#"{ "authToken": 123 }"#,
+            r#"{ "authToken": null }"#,
+            r#"{ "authToken": "t", "hostname": "" }"#,
+            r#"{ "authToken": "t", "hostname": "  " }"#,
+            r#"{ "authToken": "t", "hostname": 7 }"#,
+            r#"{ "authToken": "t", "hostname": null }"#,
+        ] {
+            assert_eq!(parse_config(raw), None, "raw: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn parse_config_tls_opaque_and_allow_actions_strict() {
+        let c = parse_config(r#"{ "authToken":"t", "tlsConfig": true, "allowActions": true }"#)
+            .unwrap();
+        assert_eq!(c.tls_config, Some(serde_json::json!(true)));
+        assert_eq!(c.allow_actions, Some(true));
+
+        let c = parse_config(r#"{ "authToken":"t", "tlsConfig": "on", "allowActions": false }"#)
+            .unwrap();
+        assert_eq!(c.tls_config, Some(serde_json::json!("on")));
+        assert_eq!(c.allow_actions, None);
+
+        let c = parse_config(r#"{ "authToken":"t", "tlsConfig": 0, "allowActions": null }"#)
+            .unwrap();
+        assert_eq!(c.tls_config, Some(serde_json::json!(0)));
+        assert_eq!(c.allow_actions, None);
+
+        let c = parse_config(r#"{ "authToken":"t", "tlsConfig": null }"#).unwrap();
+        assert_eq!(c.tls_config, None);
+    }
+
+    #[test]
+    fn healed_serialization_omits_none_and_includes_some() {
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&ChannelConfig::healed()).unwrap())
+                .unwrap();
+        assert!(v.get("tlsConfig").is_none());
+        assert!(v.get("allowActions").is_none());
+        assert_eq!(v["hostname"], DEFAULT_HOSTNAME);
+        assert!(v["authToken"].as_str().unwrap().len() == 36);
+
+        let mut cfg = ChannelConfig::healed();
+        cfg.tls_config = Some(serde_json::json!({"ca": "x"}));
+        cfg.allow_actions = Some(true);
+        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["tlsConfig"], serde_json::json!({"ca": "x"}));
+        assert_eq!(v["allowActions"], true);
+    }
+
+    #[test]
+    fn load_or_heal_on_directory_is_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // Reading a directory is not NotFound -> Io error, not a heal.
+        match load_or_heal(dir.path()) {
+            Err(ConfigError::Io(e)) => assert_ne!(e.kind(), io::ErrorKind::NotFound),
+            other => panic!("expected Io error, got {:?}", other.map(|c| c.hostname)),
+        }
+    }
+
+    #[test]
+    fn heal_preserves_nonnull_tls_but_drops_null_and_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{ "hostname":"  ", "authToken": 9, "tlsConfig": {"x":1}, "allowActions": true }"#,
+        )
+        .unwrap();
+        let cfg = load_or_heal(&path).unwrap();
+        assert_eq!(cfg.hostname, DEFAULT_HOSTNAME);
+        assert_eq!(cfg.tls_config, Some(serde_json::json!({"x": 1})));
+        assert_eq!(cfg.allow_actions, None);
+        assert_eq!(cfg.auth_token.len(), 36);
+
+        fs::write(
+            &path,
+            r#"{ "hostname": 5, "authToken": "", "tlsConfig": null }"#,
+        )
+        .unwrap();
+        let cfg = load_or_heal(&path).unwrap();
+        assert_eq!(cfg.hostname, DEFAULT_HOSTNAME);
+        assert_eq!(cfg.tls_config, None);
+    }
+}

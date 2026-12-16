@@ -6177,3 +6177,432 @@ mod tests {
         assert!(reply.sticker.mime_type.is_none());
     }
 }
+
+#[cfg(test)]
+mod tdd_w043_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn mask_secret_map_masks_only_string_leaves_recursively() {
+        let v = serde_json::json!({
+            "a": "secret",
+            "n": 42,
+            "b": true,
+            "z": null,
+            "obj": { "deep": "s2", "arr": [1, "s3", { "x": "s4" }] }
+        });
+        let out = mask_secret_map(&v);
+        assert_eq!(out["a"], MCP_SECRET_MASK);
+        assert_eq!(out["n"], 42);
+        assert_eq!(out["b"], true);
+        assert!(out["z"].is_null());
+        assert_eq!(out["obj"]["deep"], MCP_SECRET_MASK);
+        assert_eq!(out["obj"]["arr"][0], 1);
+        assert_eq!(out["obj"]["arr"][1], MCP_SECRET_MASK);
+        assert_eq!(out["obj"]["arr"][2]["x"], MCP_SECRET_MASK);
+        // Top-level scalars: strings mask, others pass through unchanged.
+        assert_eq!(mask_secret_map(&serde_json::json!("hi")), MCP_SECRET_MASK);
+        assert_eq!(mask_secret_map(&serde_json::json!(7)), 7);
+        assert!(mask_secret_map(&serde_json::Value::Null).is_null());
+    }
+
+    #[test]
+    fn mask_mcp_value_and_config_cover_env_headers_and_bad_shapes() {
+        // env/headers wholesale masking; scalar non-string passes through.
+        let env = mask_mcp_value(Some("env"), &serde_json::json!({ "TOKEN": "abc" }));
+        assert_eq!(env["TOKEN"], MCP_SECRET_MASK);
+        assert_eq!(
+            mask_mcp_value(Some("env"), &serde_json::json!("abc")),
+            MCP_SECRET_MASK
+        );
+        // Nested objects under env mask every string leaf, keep scalars.
+        assert_eq!(
+            mask_mcp_value(Some("headers"), &serde_json::json!({ "h": { "n": 1 } }))["h"]["n"],
+            1
+        );
+        assert_eq!(mask_mcp_value(Some("env"), &serde_json::json!(5)), 5);
+        // Secret-shaped key at any depth masks; ordinary keys survive.
+        let out = mask_mcp_value(
+            None,
+            &serde_json::json!({ "url": "https://x", "clientSecret": "shh", "n": { "apiKey": "k" } }),
+        );
+        assert_eq!(out["url"], "https://x");
+        assert_eq!(out["clientSecret"], MCP_SECRET_MASK);
+        assert_eq!(out["n"]["apiKey"], MCP_SECRET_MASK);
+        // Two-token argv masks the secret but preserves an env-var reference.
+        let args = mask_mcp_value(
+            Some("args"),
+            &serde_json::json!(["--token", "abc123", "--other", "${TOKEN}", "plain"]),
+        );
+        assert_eq!(args[0], "--token");
+        assert_eq!(args[1], MCP_SECRET_MASK);
+        assert_eq!(args[3], "${TOKEN}");
+        assert_eq!(args[4], "plain");
+        // Non-object top level fails closed to an empty server map.
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!("x"),
+            serde_json::json!(null),
+            serde_json::json!(3),
+        ] {
+            assert_eq!(mask_mcp_config(&bad), serde_json::json!({}));
+        }
+        // Server name itself is never mistaken for a secret field.
+        let cfg = mask_mcp_config(&serde_json::json!({ "token-server": { "command": "run" } }));
+        assert_eq!(cfg["token-server"]["command"], "run");
+    }
+
+    #[test]
+    fn restore_masked_args_equals_form_consumes_distinct_stored_secrets() {
+        let stored = vec![
+            serde_json::json!("--token=AAAA"),
+            serde_json::json!("--token=BBBB"),
+            serde_json::json!("--other=CCCC"),
+        ];
+        let incoming = vec![
+            serde_json::json!(format!("--token={MCP_SECRET_MASK}")),
+            serde_json::json!(format!("--TOKEN={MCP_SECRET_MASK}")),
+            serde_json::json!(format!("--token={MCP_SECRET_MASK}")),
+            serde_json::json!("--token=ROTATED"),
+            serde_json::json!(42),
+        ];
+        let out = restore_masked_args(&incoming, &stored);
+        assert_eq!(out[0], "--token=AAAA");
+        // Case-insensitive flag match restores the next unused stored string verbatim.
+        assert_eq!(out[1], "--token=BBBB");
+        // No stored occurrence left: mask kept verbatim, not reused.
+        assert_eq!(out[2], format!("--token={MCP_SECRET_MASK}"));
+        // Explicit rotation is never overwritten.
+        assert_eq!(out[3], "--token=ROTATED");
+        assert_eq!(out[4], 42);
+    }
+
+    #[test]
+    fn restore_masked_args_two_token_and_one_string_forms() {
+        let stored = vec![
+            serde_json::json!("--token"),
+            serde_json::json!("SECRET1"),
+            serde_json::json!("--auth SECRET2"),
+            serde_json::json!("--token"),
+            serde_json::json!("SECRET3"),
+        ];
+        let incoming = vec![
+            serde_json::json!("--token"),
+            serde_json::json!(MCP_SECRET_MASK),
+            serde_json::json!(format!("--auth {MCP_SECRET_MASK}")),
+            // Second token pair with only SECRET3 left restores it; a third
+            // unmatched pair (below) keeps the mask.
+            serde_json::json!("--token"),
+            serde_json::json!(MCP_SECRET_MASK),
+            serde_json::json!("--token"),
+            serde_json::json!(MCP_SECRET_MASK),
+            serde_json::json!("--token"),
+        ];
+        let out = restore_masked_args(&incoming, &stored);
+        assert_eq!(out[0], "--token");
+        assert_eq!(out[1], "SECRET1");
+        assert_eq!(out[2], "--auth SECRET2");
+        assert_eq!(out[3], "--token");
+        assert_eq!(out[4], "SECRET3");
+        assert_eq!(out[6], MCP_SECRET_MASK);
+        // Bare secret flag at end of argv passes through untouched.
+        assert_eq!(out[7], "--token");
+        // Empty stored list: every mask preserved, nothing invented.
+        let out = restore_masked_args(&incoming[..2], &[]);
+        assert_eq!(out[1], MCP_SECRET_MASK);
+    }
+
+    #[test]
+    fn deep_merge_null_deletes_and_nested_objects_preserve_siblings() {
+        let mut base: serde_json::Map<String, serde_json::Value> = serde_json::json!({
+            "keep": 1, "gone": 2,
+            "nested": { "a": 1, "b": 2 },
+            "scalar": 9
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let patch: serde_json::Map<String, serde_json::Value> = serde_json::json!({
+            "gone": null,
+            "nested": { "b": null, "c": 3 },
+            "scalar": { "now": "object" },
+            "added": [1, 2]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        deep_merge(&mut base, &patch);
+        assert!(base.get("gone").is_none());
+        assert_eq!(base["nested"], serde_json::json!({ "a": 1, "c": 3 }));
+        assert_eq!(base["scalar"], serde_json::json!({ "now": "object" }));
+        assert_eq!(base["added"], serde_json::json!([1, 2]));
+        assert_eq!(base["keep"], 1);
+        // Object patch over a non-object base value replaces wholesale.
+        let mut base2: serde_json::Map<String, serde_json::Value> =
+            serde_json::json!({ "k": "text" }).as_object().unwrap().clone();
+        let patch2: serde_json::Map<String, serde_json::Value> =
+            serde_json::json!({ "k": { "x": 1 } }).as_object().unwrap().clone();
+        deep_merge(&mut base2, &patch2);
+        assert_eq!(base2["k"], serde_json::json!({ "x": 1 }));
+    }
+
+    fn wav_bytes(pcm: &[u8], sample_rate: u32, odd_junk_chunk: bool, declared_data: Option<u32>) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&[0u8; 4]);
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&sample_rate.to_le_bytes());
+        v.extend_from_slice(&[0u8; 4]);
+        v.extend_from_slice(&[0u8; 2]);
+        v.extend_from_slice(&[0u8; 2]);
+        if odd_junk_chunk {
+            v.extend_from_slice(b"JUNK");
+            v.extend_from_slice(&1u32.to_le_bytes());
+            v.push(0xAB);
+            v.push(0); // odd-size padding byte
+        }
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&declared_data.unwrap_or(pcm.len() as u32).to_le_bytes());
+        v.extend_from_slice(pcm);
+        v
+    }
+
+    #[test]
+    fn parse_audio_bytes_handles_wav_padding_truncation_and_raw_fallback() {
+        let pcm = [1u8, 0, 2, 0, 0xFF, 0x7F];
+        let (samples, sr) = parse_audio_bytes(&wav_bytes(&pcm, 44100, true, None), 8000);
+        assert_eq!(sr, 44100);
+        assert_eq!(samples, vec![1, 2, 32767]);
+        // Truncated data chunk is clamped, not a panic or OOB read.
+        let (samples, sr) = parse_audio_bytes(&wav_bytes(&pcm, 22050, false, Some(10_000)), 8000);
+        assert_eq!(sr, 22050);
+        assert_eq!(samples, vec![1, 2, 32767]);
+        // Raw PCM: odd trailing byte dropped, caller rate used.
+        let (samples, sr) = parse_audio_bytes(&[1, 0, 2, 0, 99], 16000);
+        assert_eq!((samples, sr), (vec![1, 2], 16000));
+        // Empty input is empty at the default rate.
+        assert_eq!(parse_audio_bytes(&[], 48000), (Vec::<i16>::new(), 48000));
+        // RIFF header with no data chunk falls back to raw decoding.
+        let mut no_data = Vec::new();
+        no_data.extend_from_slice(b"RIFF");
+        no_data.extend_from_slice(&[12, 0, 0, 0]);
+        no_data.extend_from_slice(b"WAVE");
+        let (samples, sr) = parse_audio_bytes(&no_data, 8000);
+        assert_eq!(sr, 8000);
+        assert_eq!(samples.len(), no_data.len() / 2);
+    }
+
+    #[test]
+    fn split_instance_key_edge_cases() {
+        // Trailing colon / blank suffix means no instance.
+        assert_eq!(split_instance_key("openai:", None), ("openai".into(), None));
+        assert_eq!(split_instance_key("openai:  ", None), ("openai".into(), None));
+        // Whitespace-only explicit instance is ignored; composite wins.
+        assert_eq!(
+            split_instance_key("openai:prod", Some("  ")),
+            ("openai".into(), Some("prod".into()))
+        );
+        // Padded ids/keys trim before splitting.
+        assert_eq!(
+            split_instance_key("  openai:prod  ", Some(" other ")),
+            ("openai".into(), Some("other".into()))
+        );
+        // Leading colon: empty head, explicit instance preserved.
+        assert_eq!(split_instance_key(":prod", None), (String::new(), None));
+        assert_eq!(
+            split_instance_key(":prod", Some("keep")),
+            (String::new(), Some("keep".into()))
+        );
+        // Single colon inside suffix is kept as part of the instance name.
+        assert_eq!(
+            split_instance_key("openai:prod:extra", None),
+            ("openai".into(), Some("prod:extra".into()))
+        );
+    }
+
+    #[test]
+    fn has_credential_requires_nonblank_string_secret_value() {
+        let check = |v: serde_json::Value| has_credential(v.as_object().unwrap());
+        assert!(!check(serde_json::json!({})));
+        assert!(!check(serde_json::json!({ "apiKey": "   " })));
+        assert!(!check(serde_json::json!({ "token": 12345 })));
+        assert!(!check(serde_json::json!({ "model": "gpt-4o" })));
+        // Nested secret-shaped keys are not scanned at this level.
+        assert!(!check(serde_json::json!({ "opts": { "apiKey": "k" } })));
+        assert!(check(serde_json::json!({ "API-Key": "k" })));
+        assert!(check(serde_json::json!({ "my_password_field": "p" })));
+        assert!(check(serde_json::json!({ "Authorization": "Bearer x" })));
+    }
+
+    #[test]
+    fn provider_info_prefers_snake_base_url_and_redacts_config() {
+        let p = StoredProvider {
+            id: "openai".to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({
+                "model": "gpt-4o", "apiKey": "SECRET", "base_url": "https://sn.example/v1",
+                "baseUrl": "https://camel.example/v1", "nested": { "token": "T" }
+            }),
+            enabled: true,
+            updated_at: 7,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: true,
+        };
+        let info = provider_info(&p);
+        assert_eq!(info.id, "openai");
+        assert_eq!(info.kind, "open-ai-compatible");
+        assert_eq!(info.model, "gpt-4o");
+        assert_eq!(info.base_url, "https://sn.example/v1");
+        assert!(info.instance_id.is_none() && info.label.is_none());
+        assert!(info.is_primary && info.enabled && info.updated_at == 7);
+        assert!(info.config.get("apiKey").is_none());
+        assert_eq!(
+            redacted_config(&serde_json::json!({ "apiKey": "x", "model": "m" })),
+            serde_json::json!({ "model": "m" })
+        );
+        // CamelCase-only rows still resolve; missing fields default empty.
+        let p2 = StoredProvider {
+            config: serde_json::json!({ "baseUrl": "https://camel.example/v1" }),
+            ..p.clone()
+        };
+        let info2 = provider_info(&p2);
+        assert_eq!(info2.base_url, "https://camel.example/v1");
+        assert_eq!(info2.model, "");
+        // Non-object config yields empty model/base instead of panicking.
+        let p3 = StoredProvider { config: serde_json::json!("nope"), ..p };
+        let info3 = provider_info(&p3);
+        assert_eq!(info3.model, "");
+        assert_eq!(info3.base_url, "");
+    }
+
+    #[test]
+    fn definitions_without_probe_skips_loopback_and_local_engines() {
+        for id in ["llama-cpp-local", "laya-local", "openjev-local", "lm-studio", "ollama"] {
+            assert!(definitions_without_probe(id), "{id} must skip probing");
+        }
+        for id in ["openai", "bogus-definitely-unknown"] {
+            assert!(!definitions_without_probe(id), "{id} must probe");
+        }
+    }
+
+    #[test]
+    fn sanitize_provider_error_caps_length_and_handles_edge_markers() {
+        // Length cap at 300 chars.
+        let long = sanitize_provider_error(&"x".repeat(400));
+        assert_eq!(long.chars().count(), 300);
+        // Control characters collapse to single spaces.
+        assert_eq!(sanitize_provider_error("a\tb\nc\rd"), "a b c d");
+        // Each query marker scrubs only its own value, stopping at &.
+        let out = sanitize_provider_error("GET ?token=SECRET&next=1&apikey=K2 denied");
+        assert!(!out.contains("SECRET") && !out.contains("K2"), "{out}");
+        assert!(out.contains("next=1"), "{out}");
+        // Empty marker values and a trailing bare Bearer do not panic.
+        assert_eq!(sanitize_provider_error("failed key="), "failed key=");
+        assert_eq!(sanitize_provider_error("Bearer "), "Bearer");
+        assert_eq!(sanitize_provider_error(""), "");
+    }
+
+    #[test]
+    fn settings_projection_policy_and_requires_actions() {
+        for secret in ["mcp", "discord", "twitter"] {
+            assert!(
+                matches!(settings_projection(secret), Some(SettingsProjection::Masked(_))),
+                "{secret} must project through its masked view"
+            );
+            assert!(settings_section_requires_actions(secret), "{secret}");
+        }
+        for public in ["general", "chat", "voices", "model-favorites"] {
+            assert!(
+                matches!(settings_projection(public), Some(SettingsProjection::Public)),
+                "{public} must stay public"
+            );
+            assert!(!settings_section_requires_actions(public), "{public}");
+        }
+        assert!(settings_projection("no-such-section").is_none());
+        assert!(!settings_section_requires_actions("no-such-section"));
+        // Registered names are unique and resolvable.
+        let names: Vec<&str> = settings_section_names().collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(names.len(), sorted.len());
+    }
+
+    #[test]
+    fn acp_agent_view_rejects_bad_commands_and_applies_defaults() {
+        assert!(acp_agent_view("a", &serde_json::json!({})).is_none());
+        assert!(acp_agent_view("a", &serde_json::json!({ "command": "" })).is_none());
+        assert!(acp_agent_view("a", &serde_json::json!({ "command": 3 })).is_none());
+        let view = acp_agent_view(
+            "agent1",
+            &serde_json::json!({
+                "command": "run", "args": ["--token=SEKRET", "--verbose"],
+                "permissionPolicy": "bogus", "env": { "K": "v" }, "cwd": ""
+            }),
+        )
+        .unwrap();
+        assert_eq!(view["name"], "agent1");
+        assert_eq!(view["state"], "stopped");
+        assert!(view["pid"].is_null());
+        assert_eq!(view["enabled"], true);
+        assert_eq!(view["permissionPolicy"], "prompt");
+        assert_eq!(view["args"][0], format!("--token={MCP_SECRET_MASK}"));
+        assert_eq!(view["args"][1], "--verbose");
+        assert!(view.get("env").is_none(), "env must never cross the wire");
+        assert!(view.get("cwd").is_none(), "empty cwd is omitted");
+        // Explicit values win over defaults; non-array args default empty.
+        let view2 = acp_agent_view(
+            "b",
+            &serde_json::json!({
+                "command": "go", "enabled": false,
+                "permissionPolicy": "auto-read", "cwd": "/tmp/x", "args": "nope"
+            }),
+        )
+        .unwrap();
+        assert_eq!(view2["enabled"], false);
+        assert_eq!(view2["permissionPolicy"], "auto-read");
+        assert_eq!(view2["cwd"], "/tmp/x");
+        assert_eq!(view2["args"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn lookup_instance_wildcard_matches_only_legacy_default_row() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let repo = anima_store::ProviderRepo::new(svc.db().unwrap());
+        let seed = |id: &str, instance_id: &str| {
+            repo.upsert(&StoredProvider {
+                id: id.to_string(),
+                kind: anima_store::ProviderKind::OpenAiCompatible,
+                config: serde_json::json!({ "model": "m" }),
+                enabled: true,
+                updated_at: 1,
+                instance_id: instance_id.to_string(),
+                label: String::new(),
+                is_primary: false,
+            })
+            .unwrap();
+        };
+        seed("legacy", "");
+        seed("named", "prod");
+        // No instance filter returns the row; "*" matches the legacy row.
+        assert!(lookup_instance(&repo, "legacy", None).unwrap().is_some());
+        assert!(lookup_instance(&repo, "legacy", Some("*")).unwrap().is_some());
+        assert!(lookup_instance(&repo, "legacy", Some("")).unwrap().is_some());
+        // "*" must not silently match a named instance; exact name must.
+        assert!(lookup_instance(&repo, "named", Some("*")).unwrap().is_none());
+        assert!(lookup_instance(&repo, "named", Some("prod")).unwrap().is_some());
+        assert!(lookup_instance(&repo, "named", Some("other")).unwrap().is_none());
+        // Unknown provider is None, not an error.
+        assert!(lookup_instance(&repo, "ghost", None).unwrap().is_none());
+        // normalized_card_id shares the trim/blank contract.
+        assert_eq!(normalized_card_id("  abc  ").unwrap(), "abc");
+        assert_eq!(normalized_card_id(" \t").unwrap_err(), "missing id");
+    }
+}

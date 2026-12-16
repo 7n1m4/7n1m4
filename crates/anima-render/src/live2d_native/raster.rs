@@ -896,3 +896,242 @@ mod tests {
         assert_eq!(BlendModeKind::from_flags(3), BlendModeKind::Additive);
     }
 }
+
+#[cfg(test)]
+mod tdd_w154_tests {
+    use super::*;
+
+    fn drawable(positions: Vec<f32>, uvs: Vec<f32>) -> RasterDrawable {
+        RasterDrawable {
+            texture_index: 0,
+            render_order: 0,
+            opacity: 1.0,
+            constant_flags: 0,
+            dynamic_flags: 1,
+            masks: Vec::new(),
+            positions,
+            uvs,
+            indices: Vec::new(),
+        }
+    }
+
+    fn quad_texture() -> DecodedTexture {
+        DecodedTexture {
+            name: "quad.png".to_string(),
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 0, 255, // (0,0) red
+                0, 255, 0, 255, // (1,0) green
+                0, 0, 255, 255, // (0,1) blue
+                255, 255, 255, 255, // (1,1) white
+            ],
+        }
+    }
+
+    #[test]
+    fn fit_scale_uses_limiting_dimension_for_known_page_sizes() {
+        // Square canvas: scale is page/size on both axes.
+        let square = CanvasMapping::new(256.0, 256.0, 128.0, 128.0, 256.0);
+        assert_eq!(square.fit_scale(512), 2.0);
+        assert_eq!(square.fit_scale(256), 1.0);
+        assert_eq!(square.fit_scale(128), 0.5);
+
+        // Wide canvas (1024x256) into 512: width limits (0.5), not height (2.0).
+        let wide = CanvasMapping::new(1024.0, 256.0, 512.0, 128.0, 256.0);
+        assert_eq!(wide.fit_scale(512), 0.5);
+        assert_eq!(wide.fit_scale(1024), 1.0);
+
+        // Tall canvas (256x1024) into 512: height limits (0.5), not width (2.0).
+        let tall = CanvasMapping::new(256.0, 1024.0, 128.0, 512.0, 256.0);
+        assert_eq!(tall.fit_scale(512), 0.5);
+        assert_eq!(tall.fit_scale(2048), 2.0);
+    }
+
+    #[test]
+    fn fit_scale_is_linear_in_page_and_never_below_epsilon() {
+        let m = CanvasMapping::new(512.0, 512.0, 256.0, 256.0, 256.0);
+        // Doubling the page doubles the fit on the limiting axis.
+        assert_eq!(m.fit_scale(256), 0.5);
+        assert_eq!(m.fit_scale(512), 1.0);
+        assert_eq!(m.fit_scale(1024), 2.0);
+        // A zero page floors at EPSILON instead of returning 0.
+        assert_eq!(m.fit_scale(0), f32::EPSILON);
+    }
+
+    #[test]
+    fn map_point_centers_wide_canvas_with_vertical_offset_only() {
+        // Wide canvas 512x128, ppu 256: model span x [-1,1], y [-0.25,0.25].
+        // fit = min(512/512, 512/128) = 1, off_x = 0, off_y = 192.
+        let m = CanvasMapping::new(512.0, 128.0, 256.0, 64.0, 256.0);
+        assert_eq!(m.map_point(0.0, 0.0, 512), (256.0, 256.0));
+        // Top edge of the canvas region (max model y maps to small py).
+        assert_eq!(m.map_point(-1.0, 0.25, 512), (0.0, 192.0));
+        // Bottom edge.
+        assert_eq!(m.map_point(1.0, -0.25, 512), (512.0, 320.0));
+        // A smaller page keeps the center centred.
+        assert_eq!(m.map_point(0.0, 0.0, 256), (128.0, 128.0));
+    }
+
+    #[test]
+    fn map_point_honours_asymmetric_origin_ppu_and_y_flip() {
+        // Origin off-center: model (0,0) sits at canvas px (128,384),
+        // so on a 512 page with fit 1 it lands at raster (128,128).
+        let m = CanvasMapping::new(512.0, 512.0, 128.0, 384.0, 256.0);
+        assert_eq!(m.map_point(0.0, 0.0, 512), (128.0, 128.0));
+        // +x moves right by ppu pixels.
+        assert_eq!(m.map_point(1.0, 0.0, 512), (384.0, 128.0));
+        // Y-up model space: -y moves DOWN in raster space (larger py).
+        assert_eq!(m.map_point(0.0, -1.0, 512), (128.0, 384.0));
+
+        // Halving ppu halves the distance from the origin point.
+        let centered = CanvasMapping::new(512.0, 512.0, 256.0, 256.0, 256.0);
+        let half_ppu = CanvasMapping::new(512.0, 512.0, 256.0, 256.0, 128.0);
+        assert_eq!(centered.map_point(1.0, 1.0, 512), (512.0, 0.0));
+        assert_eq!(half_ppu.map_point(1.0, 1.0, 512), (384.0, 128.0));
+        // The origin point itself is ppu-invariant.
+        assert_eq!(half_ppu.map_point(0.0, 0.0, 512), (256.0, 256.0));
+    }
+
+    #[test]
+    fn from_flags_maps_all_256_flag_bytes_with_additive_priority() {
+        // Bits 2..7 (double-sided, inverted mask, unused) must not
+        // affect blend resolution; bit0 additive beats bit1 multiplicative.
+        for flags in 0u16..=255 {
+            let flags = flags as u8;
+            let expected = if flags & 1 != 0 {
+                BlendModeKind::Additive
+            } else if flags & 2 != 0 {
+                BlendModeKind::Multiplicative
+            } else {
+                BlendModeKind::Normal
+            };
+            assert_eq!(BlendModeKind::from_flags(flags), expected, "flags={flags:#04x}");
+        }
+        // Spot-check masking-irrelevant bits explicitly.
+        assert_eq!(BlendModeKind::from_flags(0b0000_1100), BlendModeKind::Normal);
+        assert_eq!(BlendModeKind::from_flags(0b1111_1110), BlendModeKind::Multiplicative);
+        assert_eq!(BlendModeKind::from_flags(0b1111_1111), BlendModeKind::Additive);
+    }
+
+    #[test]
+    fn validate_drawable_accepts_valid_and_empty_vertex_arrays() {
+        let valid = drawable(vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]);
+        validate_drawable(&valid).expect("matched even vertex counts are valid");
+        // Zero vertices is even-length with equal counts: valid.
+        let empty = drawable(Vec::new(), Vec::new());
+        validate_drawable(&empty).expect("empty drawable is valid");
+    }
+
+    #[test]
+    fn validate_drawable_rejects_odd_lengths_with_even_length_message() {
+        // Odd positions (counts would also mismatch, but the
+        // even-length check fires first and says so).
+        let odd_pos = drawable(vec![0.0, 0.0, 1.0], vec![0.0, 0.0]);
+        let err = validate_drawable(&odd_pos).expect_err("odd positions rejected");
+        assert!(err.to_string().contains("even-length"), "msg: {err}");
+
+        // Odd uvs with even positions.
+        let odd_uvs = drawable(vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0]);
+        let err = validate_drawable(&odd_uvs).expect_err("odd uvs rejected");
+        assert!(err.to_string().contains("even-length"), "msg: {err}");
+
+        // Both odd (equal counts) still fails the even-length check.
+        let both_odd = drawable(vec![0.0, 0.0, 1.0], vec![0.0, 0.0, 1.0]);
+        assert!(validate_drawable(&both_odd)
+            .expect_err("both odd rejected")
+            .to_string()
+            .contains("even-length"));
+    }
+
+    #[test]
+    fn validate_drawable_rejects_even_but_mismatched_counts() {
+        // 4 positions vs 3 uvs: both even, counts differ.
+        let fewer_uvs = drawable(vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0]);
+        let err = validate_drawable(&fewer_uvs).expect_err("count mismatch rejected");
+        assert!(err.to_string().contains("differ"), "msg: {err}");
+        assert!(!err.to_string().contains("even-length"), "distinct from odd-length msg: {err}");
+
+        // Reverse direction: 2 positions vs 4 uvs.
+        let more_uvs = drawable(vec![0.0, 0.0], vec![0.0, 0.0, 1.0, 1.0]);
+        let err = validate_drawable(&more_uvs).expect_err("reverse mismatch rejected");
+        assert!(err.to_string().contains("differ"), "msg: {err}");
+    }
+
+    #[test]
+    fn edge_sign_zero_on_line_and_translation_invariance() {
+        // a->b along +x: points below the line (larger y) have edge < 0.
+        assert_eq!(edge((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)), -1.0);
+        assert_eq!(edge((0.0, 0.0), (1.0, 0.0), (0.0, -1.0)), 1.0);
+        // Point exactly on segment line: zero area.
+        assert_eq!(edge((0.0, 0.0), (2.0, 2.0), (1.0, 1.0)), 0.0);
+        // Doubled signed area of the right triangle (0,0)-(3,0)-(0,4) is -12 (winding dependent).
+        assert_eq!(edge((0.0, 0.0), (3.0, 0.0), (0.0, 4.0)), -12.0);
+        assert_eq!(edge((0.0, 0.0), (0.0, 4.0), (3.0, 0.0)), 12.0);
+        // Translating every point by the same vector leaves edge unchanged.
+        let base = edge((0.0, 0.0), (3.0, 0.0), (0.0, 4.0));
+        let shifted = edge((10.0, -7.0), (13.0, -7.0), (10.0, -3.0));
+        assert_eq!(base, shifted);
+    }
+
+    #[test]
+    fn sample_texture_rounds_clamps_and_defaults_transparent() {
+        let tex = quad_texture();
+        assert_eq!(sample_texture(&tex, 0.0, 0.0), [255, 0, 0, 255]);
+        assert_eq!(sample_texture(&tex, 1.0, 1.0), [255, 255, 255, 255]);
+        // Rounding to nearest texel: u=0.4 -> x=0, v=0.6 -> y=1 (blue).
+        assert_eq!(sample_texture(&tex, 0.4, 0.6), [0, 0, 255, 255]);
+        assert_eq!(sample_texture(&tex, 0.6, 0.4), [0, 255, 0, 255]);
+        // Out-of-range UVs clamp to edge texels rather than wrapping/panicking.
+        assert_eq!(sample_texture(&tex, -5.0, 99.0), [0, 0, 255, 255]);
+        assert_eq!(sample_texture(&tex, 99.0, -5.0), [0, 255, 0, 255]);
+
+        // Truncated/short rgba: in-bounds texel past the buffer is transparent.
+        let short = DecodedTexture {
+            name: "short.png".to_string(),
+            width: 4,
+            height: 4,
+            rgba: vec![9, 8, 7, 255],
+        };
+        assert_eq!(sample_texture(&short, 0.0, 0.0), [9, 8, 7, 255]);
+        assert_eq!(sample_texture(&short, 1.0, 1.0), [0, 0, 0, 0]);
+
+        // Empty texture never panics and samples transparent.
+        let empty = DecodedTexture {
+            name: "empty.png".to_string(),
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        };
+        assert_eq!(sample_texture(&empty, 0.5, 0.5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn blend_pixel_normal_semitransparent_multiplicative_zero_and_transparent() {
+        // Source-over at sa=0.5: opaque blue dst + half red src -> (128,0,128,255).
+        let mut dst = vec![0u8, 0, 255, 255];
+        blend_pixel(&mut dst, 0, [1.0, 0.0, 0.0, 0.5], BlendModeKind::Normal);
+        assert_eq!(dst, vec![128, 0, 128, 255]);
+
+        // Fully transparent src over transparent dst: out_a == 0 branch.
+        let mut dst = vec![0u8, 0, 0, 0];
+        blend_pixel(&mut dst, 0, [1.0, 0.0, 0.0, 0.0], BlendModeKind::Normal);
+        assert_eq!(dst, vec![0, 0, 0, 0]);
+
+        // Multiplicative with black src at full alpha blacks out colour, keeps alpha.
+        let mut dst = vec![200u8, 100, 50, 255];
+        blend_pixel(&mut dst, 0, [0.0, 0.0, 0.0, 1.0], BlendModeKind::Multiplicative);
+        assert_eq!(dst, vec![0, 0, 0, 255]);
+
+        // Multiplicative at sa=0 leaves dst untouched.
+        let mut dst = vec![200u8, 100, 50, 255];
+        blend_pixel(&mut dst, 0, [0.0, 0.0, 0.0, 0.0], BlendModeKind::Multiplicative);
+        assert_eq!(dst, vec![200, 100, 50, 255]);
+
+        // Additive respects the offset: only the addressed pixel changes.
+        let mut dst = vec![0u8, 0, 0, 0, 10, 20, 30, 40];
+        blend_pixel(&mut dst, 4, [1.0, 0.0, 0.0, 1.0], BlendModeKind::Additive);
+        assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&dst[4..8], &[255, 20, 30, 255]);
+    }
+}

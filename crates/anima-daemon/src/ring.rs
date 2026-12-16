@@ -127,3 +127,89 @@ mod tests {
         assert!(got.iter().all(|e| e.event != "power: stale"));
     }
 }
+
+#[cfg(test)]
+mod tdd_w059_tests {
+    use super::*;
+
+    fn ev(ts_ms: u64, event: &str) -> RingEvent {
+        RingEvent {
+            ts_ms,
+            source: "tdd-w059".to_string(),
+            event: event.to_string(),
+        }
+    }
+
+    #[test]
+    fn w059_push_beyond_cap_evicts_oldest_first_and_caps_len() {
+        let mut ring = Ring::new(3);
+        for i in 1..=5u64 {
+            ring.push(ev(i, &format!("s{i}")));
+        }
+        assert_eq!(ring.len(), 3);
+        let got = ring.events();
+        assert_eq!(
+            got.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        assert_eq!(got[0].event, "s3");
+        assert_eq!(got[2].event, "s5");
+        assert!(got.iter().all(|e| e.source == "tdd-w059"));
+    }
+
+    #[test]
+    fn w059_clear_resets_len_and_allows_repush() {
+        let mut ring = Ring::new(4);
+        ring.push(ev(10, "a"));
+        ring.push(ev(11, "b"));
+        assert_eq!(ring.len(), 2);
+        ring.clear();
+        assert_eq!(ring.len(), 0);
+        assert!(ring.events().is_empty());
+        ring.push(ev(12, "c"));
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring.events()[0].event, "c");
+        assert_eq!(ring.events()[0].ts_ms, 12);
+    }
+
+    #[test]
+    fn w059_with_default_cap_evicts_beyond_ring_cap() {
+        let mut ring = Ring::with_default_cap();
+        assert_eq!(ring.len(), 0);
+        for i in 0..=(RING_CAP as u64 + 4) {
+            ring.push(ev(i, &format!("e{i}")));
+        }
+        assert_eq!(ring.len(), RING_CAP as u64);
+        let got = ring.events();
+        assert_eq!(got.len(), RING_CAP);
+        assert_eq!(got[0].ts_ms, 5);
+        assert_eq!(got[0].event, "e5");
+        assert_eq!(got[RING_CAP - 1].ts_ms, RING_CAP as u64 + 4);
+    }
+
+    #[test]
+    fn w059_push_preserves_insertion_order_not_timestamp_order() {
+        let mut ring = Ring::new(10);
+        ring.push(ev(30, "third-ts"));
+        ring.push(ev(10, "first-ts"));
+        ring.push(ev(20, "second-ts"));
+        assert_eq!(ring.len(), 3);
+        let got = ring.events();
+        assert_eq!(
+            got.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            vec![30, 10, 20]
+        );
+        assert_eq!(got[1].event, "first-ts");
+    }
+
+    #[test]
+    fn w059_zero_cap_is_clamped_to_one() {
+        let mut ring = Ring::new(0);
+        ring.push(ev(1, "old"));
+        ring.push(ev(2, "new"));
+        assert_eq!(ring.len(), 1);
+        let got = ring.events();
+        assert_eq!(got[0].event, "new");
+        assert_eq!(got[0].ts_ms, 2);
+    }
+}

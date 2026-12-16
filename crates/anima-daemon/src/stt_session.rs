@@ -524,3 +524,246 @@ mod tests {
         .expect("stalled provider must not block shutdown");
     }
 }
+
+#[cfg(test)]
+mod tdd_w049_tests {
+    use super::*;
+    use base64::Engine;
+    use futures_util::SinkExt;
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn publisher() -> EventPublisher {
+        EventPublisher::new(anima_channel::EventBus::with_defaults())
+    }
+
+    #[test]
+    fn decode_empty_whitespace_trim_and_i16_extremes() {
+        assert_eq!(decode_chunk("").unwrap(), Vec::<i16>::new());
+        assert_eq!(decode_chunk("  \n\t ").unwrap(), Vec::<i16>::new());
+        // Surrounding whitespace is trimmed before decoding.
+        assert_eq!(decode_chunk(&format!("  {}  ", b64(&[1, 0, 2, 0]))).unwrap(), vec![1, 2]);
+        // A lone trailing byte has no sample partner and is dropped.
+        assert_eq!(decode_chunk(&b64(&[7])).unwrap(), Vec::<i16>::new());
+        // s16le extremes round-trip.
+        let samples = decode_chunk(&b64(&[0x00, 0x80, 0xff, 0x7f])).unwrap();
+        assert_eq!(samples, vec![i16::MIN, i16::MAX]);
+    }
+
+    #[test]
+    fn decode_chunk_odd_byte_over_cap_is_rejected() {
+        // MAX_CHUNK_BYTES + 1 decodes to an even sample count if the odd
+        // byte were dropped first; the cap applies to decoded bytes.
+        let oversized = vec![0u8; MAX_CHUNK_BYTES + 1];
+        let err = decode_chunk(&b64(&oversized)).unwrap_err();
+        assert!(err.contains("too large"), "unexpected: {err}");
+        assert!(err.contains(&MAX_CHUNK_BYTES.to_string()), "unexpected: {err}");
+        // One byte under the cap (odd) is accepted and drops the tail.
+        let under = vec![0u8; MAX_CHUNK_BYTES - 1];
+        let samples = decode_chunk(&b64(&under)).unwrap();
+        assert_eq!(samples.len(), (MAX_CHUNK_BYTES - 1) / 2);
+    }
+
+    #[test]
+    fn cap_text_exact_cap_and_one_over() {
+        let exact = "a".repeat(MAX_TEXT_BYTES);
+        let capped = cap_text_owned(exact.clone());
+        assert_eq!(capped.len(), MAX_TEXT_BYTES);
+        assert_eq!(capped, exact);
+        let over = cap_text_owned("a".repeat(MAX_TEXT_BYTES + 1));
+        assert_eq!(over.len(), MAX_TEXT_BYTES);
+        assert!(over.chars().all(|c| c == 'a'));
+        assert_eq!(cap_text_owned(String::new()), "");
+    }
+
+    #[test]
+    fn expiry_just_under_ttl_and_age_caps_stays_alive() {
+        let now = Instant::now();
+        let just_under_ttl = now - (SESSION_TTL - Duration::from_secs(1));
+        assert!(!is_expired(just_under_ttl, just_under_ttl, now));
+        // Fresh activity does not save a session at the absolute cap,
+        // but one second under it is still alive.
+        let just_under_age = now - (MAX_SESSION_AGE - Duration::from_secs(1));
+        assert!(!is_expired(just_under_age, now, now));
+        assert!(!is_expired(just_under_age, just_under_ttl, now));
+    }
+
+    #[test]
+    fn scrub_covers_bearer_token_control_chars_and_length_cap() {
+        let scrubbed = scrub_str("Authorization: Bearer abc123secret rest");
+        assert!(!scrubbed.contains("abc123secret"), "leaked: {scrubbed}");
+        assert!(scrubbed.contains("***"), "unexpected: {scrubbed}");
+
+        let scrubbed = scrub_str("fail\ntoken=toksecretvalue\tend");
+        assert!(!scrubbed.contains("toksecretvalue"), "leaked: {scrubbed}");
+        assert!(!scrubbed.contains('\n') && !scrubbed.contains('\t'), "control leaked: {scrubbed:?}");
+        assert!(scrubbed.contains("***"), "unexpected: {scrubbed}");
+
+        let long = scrub_str(&"a".repeat(400));
+        assert_eq!(long.chars().count(), 300);
+        assert!(long.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn scrub_stt_error_variants_hide_secrets() {
+        let err = SttError::Provider {
+            status: 401,
+            body: "bad credential api_key=SECRET123".to_owned(),
+        };
+        let scrubbed = scrub(&err);
+        assert!(!scrubbed.contains("SECRET123"), "leaked: {scrubbed}");
+        assert!(scrubbed.contains("401"), "unexpected: {scrubbed}");
+        assert!(scrubbed.contains("***"), "unexpected: {scrubbed}");
+
+        let scrubbed = scrub(&SttError::WebSocket(" dial failed access_token=tok999&x=1".to_owned()));
+        assert!(!scrubbed.contains("tok999"), "leaked: {scrubbed}");
+
+        assert_eq!(scrub(&SttError::Finished), "stream is already finished");
+    }
+
+    #[test]
+    fn publish_maps_interim_final_and_scrubbed_error_frames() {
+        use anima_channel::{EventBus, EventLane, EventPayload, EventTopic};
+
+        let bus = EventBus::with_defaults();
+        let lane = EventLane::new(bus.lane_capacity());
+        lane.subscribe(&[EventTopic::SttSessionFrame]);
+        bus.register_lane(&lane);
+        let publisher = EventPublisher::new(bus);
+
+        publish(&publisher, "sess-1", SttEvent::Interim { text: "hel".to_owned() });
+        publish(&publisher, "sess-1", SttEvent::Final { text: "x".repeat(MAX_TEXT_BYTES + 10) });
+        publish(
+            &publisher,
+            "sess-1",
+            SttEvent::Error { message: "upstream api_key=SECRET123 blew up".to_owned() },
+        );
+
+        let frames = lane.drain();
+        assert_eq!(frames.len(), 3);
+        let payloads: Vec<&EventPayload> = frames.iter().map(|f| &f.data).collect();
+
+        let EventPayload::SttSessionFrame(frame) = payloads[0] else {
+            panic!("expected interim frame, got {:?}", payloads[0]);
+        };
+        assert_eq!(frame.session_id, "sess-1");
+        assert_eq!(frame.kind, anima_channel::wire::SttSessionFrameKind::Interim);
+        assert_eq!(frame.text, "hel");
+        assert_eq!(frame.error, None);
+
+        let EventPayload::SttSessionFrame(frame) = payloads[1] else {
+            panic!("expected final frame, got {:?}", payloads[1]);
+        };
+        assert_eq!(frame.kind, anima_channel::wire::SttSessionFrameKind::Final);
+        assert_eq!(frame.text.len(), MAX_TEXT_BYTES);
+        assert_eq!(frame.error, None);
+
+        let EventPayload::SttSessionFrame(frame) = payloads[2] else {
+            panic!("expected error frame, got {:?}", payloads[2]);
+        };
+        assert_eq!(frame.kind, anima_channel::wire::SttSessionFrameKind::Error);
+        assert_eq!(frame.text, "");
+        let message = frame.error.as_deref().expect("error frame carries scrubbed message");
+        assert!(!message.contains("SECRET123"), "leaked: {message}");
+        assert!(message.contains("***"), "unexpected: {message}");
+    }
+
+    #[tokio::test]
+    async fn connect_to_closed_upstream_fails_without_creating_session() {
+        // Bind then drop so the port is guaranteed closed (offline loopback).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("ws://{addr}");
+
+        let reg = SttSessionRegistry::default();
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            reg.connect("test-key", Some(&url), None, None, &publisher()),
+        )
+        .await
+        .expect("refused upstream must fail fast, not hang")
+        .unwrap_err();
+        assert!(err.contains("upstream connect failed"), "unexpected error: {err}");
+        assert_eq!(reg.len().await, 0);
+    }
+
+    #[tokio::test]
+    async fn sweep_expires_backdated_session_on_send() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let provider = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(socket).await.unwrap();
+            let close = ws.next().await.unwrap().unwrap();
+            assert_eq!(close.into_text().unwrap(), r#"{"type":"CloseStream"}"#);
+            let _ = ws.send(Message::Close(None)).await;
+            let _ = ws.close(None).await;
+        });
+
+        let reg = SttSessionRegistry::default();
+        let id = reg.connect("test-key", Some(&url), None, None, &publisher()).await.unwrap();
+        assert_eq!(reg.len().await, 1);
+
+        {
+            let mut sessions = reg.sessions.lock().await;
+            let session = sessions.get_mut(&id).expect("session present");
+            let past = Instant::now() - SESSION_TTL - Duration::from_secs(1);
+            session.created = past;
+            session.last_used = past;
+        }
+
+        let err = tokio::time::timeout(Duration::from_secs(3), reg.send(&id, &[1, 2]))
+            .await
+            .expect("send after sweep must not hang")
+            .unwrap_err();
+        assert!(err.contains("unknown session"), "unexpected error: {err}");
+        assert_eq!(reg.len().await, 0);
+
+        tokio::time::timeout(Duration::from_secs(3), provider)
+            .await
+            .expect("provider should observe CloseStream from swept session")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn registry_clone_shares_session_map_for_close() {
+        use futures_util::StreamExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let provider = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let close = ws.next().await.unwrap().unwrap();
+            assert_eq!(close.into_text().unwrap(), r#"{"type":"CloseStream"}"#);
+            let _ = ws.close(None).await;
+        });
+
+        let reg = SttSessionRegistry::default();
+        let clone = reg.clone();
+        let id = tokio::time::timeout(
+            Duration::from_secs(3),
+            reg.connect("test-key", Some(&url), None, None, &publisher()),
+        )
+        .await
+        .expect("loopback connect must finish")
+        .unwrap();
+        assert_eq!(clone.len().await, 1);
+
+        assert!(clone.close(&id).await);
+        assert_eq!(reg.len().await, 0);
+        assert!(!reg.close(&id).await);
+        assert!(!clone.close(&id).await);
+
+        tokio::time::timeout(Duration::from_secs(3), provider)
+            .await
+            .expect("provider should observe CloseStream")
+            .unwrap();
+    }
+}

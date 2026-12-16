@@ -181,3 +181,99 @@ mod tests {
         assert!(f.recent_failed_units.is_empty());
     }
 }
+#[cfg(test)]
+mod tdd_w060_tests {
+    use super::*;
+
+    #[test]
+    fn w060_new_and_default_are_zeroed_and_equal() {
+        let a = WakeFacts::new();
+        let b = WakeFacts::default();
+        assert_eq!(a, b);
+        assert_eq!(a.last_suspend_ms, 0);
+        assert_eq!(a.last_wake_ms, 0);
+        assert_eq!(a.units_failed_since_wake, 0);
+        assert!(a.recent_failed_units.is_empty());
+        // Clone is independent storage.
+        let mut c = a.clone();
+        c.on_unit_failure("x.service".to_string());
+        assert_eq!(c.units_failed_since_wake, 1);
+        assert_eq!(a.units_failed_since_wake, 0);
+    }
+
+    #[test]
+    fn w060_on_wake_without_prior_suspend_stamps_and_clears() {
+        let mut f = WakeFacts::new();
+        f.on_unit_failure("orphan.service".to_string());
+        f.on_unit_failure("other.service".to_string());
+        assert_eq!(f.last_suspend_ms, 0);
+        f.on_wake(123_456);
+        assert_eq!(f.last_wake_ms, 123_456);
+        assert_eq!(f.last_suspend_ms, 0, "wake must not invent a suspend");
+        assert_eq!(f.units_failed_since_wake, 0);
+        assert!(f.recent_failed_units.is_empty());
+    }
+
+    #[test]
+    fn w060_suspend_then_wake_duration_accounting() {
+        let mut f = WakeFacts::new();
+        f.on_suspend(10_000);
+        f.on_wake(70_000);
+        assert_eq!(f.last_wake_ms - f.last_suspend_ms, 60_000);
+        assert_eq!(f.last_suspend_ms, 10_000);
+        assert_eq!(f.last_wake_ms, 70_000);
+        // Zero-length sleep: same instant overwrites wake, duration 0.
+        let mut g = WakeFacts::new();
+        g.on_suspend(5_000);
+        g.on_wake(5_000);
+        assert_eq!(g.last_wake_ms.wrapping_sub(g.last_suspend_ms), 0);
+    }
+
+    #[test]
+    fn w060_repeated_suspends_overwrite_without_resetting_failures() {
+        let mut f = WakeFacts::new();
+        f.on_unit_failure("keep.service".to_string());
+        f.on_suspend(1_000);
+        f.on_suspend(2_000);
+        f.on_suspend(3_500);
+        assert_eq!(f.last_suspend_ms, 3_500);
+        assert_eq!(f.last_wake_ms, 0);
+        assert_eq!(f.units_failed_since_wake, 1);
+        assert_eq!(f.recent_failed_units, vec!["keep.service".to_string()]);
+        // Repeated wakes: last wins, failure window cleared each time.
+        f.on_wake(4_000);
+        f.on_unit_failure("after.service".to_string());
+        f.on_wake(9_999);
+        assert_eq!(f.last_wake_ms, 9_999);
+        assert_eq!(f.last_suspend_ms, 3_500);
+        assert_eq!(f.units_failed_since_wake, 0);
+        assert!(f.recent_failed_units.is_empty());
+    }
+
+    #[test]
+    fn w060_on_unit_failure_records_unit_and_caps_history_at_three() {
+        let mut f = WakeFacts::new();
+        // Empty-string unit is recorded verbatim (no filtering in contract).
+        f.on_unit_failure(String::new());
+        assert_eq!(f.recent_failed_units, vec![String::new()]);
+        assert_eq!(f.units_failed_since_wake, 1);
+        for name in ["u1.service", "u2.service", "u3.service", "u4.service"] {
+            f.on_unit_failure(name.to_string());
+            assert!(f.recent_failed_units.len() <= 3);
+        }
+        assert_eq!(
+            f.recent_failed_units,
+            vec![
+                "u4.service".to_string(),
+                "u3.service".to_string(),
+                "u2.service".to_string()
+            ]
+        );
+        assert_eq!(f.units_failed_since_wake, 5);
+        // Consecutive duplicate at head bumps counter but not list.
+        f.on_unit_failure("u4.service".to_string());
+        assert_eq!(f.units_failed_since_wake, 6);
+        assert_eq!(f.recent_failed_units.len(), 3);
+        assert_eq!(f.recent_failed_units[0], "u4.service");
+    }
+}

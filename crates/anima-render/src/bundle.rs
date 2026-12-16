@@ -754,3 +754,179 @@ mod tests {
         assert!(layout.skeleton_binary);
     }
 }
+
+#[cfg(test)]
+mod tdd_w147_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sanitize_zip_path_rejects_traversal_colon_nul_and_empty() {
+        assert_eq!(sanitize_zip_path("../evil.txt"), None);
+        assert_eq!(sanitize_zip_path("a/../../evil.txt"), None);
+        assert_eq!(sanitize_zip_path("a/.."), None);
+        assert_eq!(sanitize_zip_path(".."), None);
+        assert_eq!(sanitize_zip_path("C:/evil.txt"), None);
+        assert_eq!(sanitize_zip_path("a/b:c.txt"), None);
+        assert_eq!(sanitize_zip_path("a/b\0c.txt"), None);
+        assert_eq!(sanitize_zip_path(""), None);
+        assert_eq!(sanitize_zip_path("."), None);
+        assert_eq!(sanitize_zip_path("/"), None);
+        assert_eq!(sanitize_zip_path("./"), None);
+    }
+
+    #[test]
+    fn sanitize_zip_path_normalizes_redundant_separators_and_dots() {
+        assert_eq!(
+            sanitize_zip_path("alpha//beta/./tex.png").as_deref(),
+            Some("alpha/beta/tex.png")
+        );
+        assert_eq!(sanitize_zip_path("./skeleton.json").as_deref(), Some("skeleton.json"));
+        assert_eq!(sanitize_zip_path("a/b/").as_deref(), Some("a/b"));
+        // A leading slash is stripped (empty component skipped), leaving the
+        // relative remainder; the drive-letter/colon form above is rejected.
+        assert_eq!(sanitize_zip_path("/abs/tex.png").as_deref(), Some("abs/tex.png"));
+    }
+
+    #[test]
+    fn flatten_name_dedups_basenames_with_numeric_suffixes() {
+        let mut used = BTreeMap::new();
+        assert_eq!(flatten_name("alpha/tex.png", &mut used), "tex.png");
+        assert_eq!(flatten_name("beta/tex.png", &mut used), "tex-1.png");
+        assert_eq!(flatten_name("gamma/tex.png", &mut used), "tex-2.png");
+        // Extensionless basenames get a bare numeric suffix.
+        assert_eq!(flatten_name("x/README", &mut used), "README");
+        assert_eq!(flatten_name("y/README", &mut used), "README-1");
+        // Distinct basenames are counted independently.
+        assert_eq!(flatten_name("z/other.png", &mut used), "other.png");
+        // Same zip path flattened again continues the sequence, not resets.
+        assert_eq!(flatten_name("alpha/tex.png", &mut used), "tex-3.png");
+    }
+
+    #[test]
+    fn sanitize_file_name_replaces_unsafe_chars_and_keeps_safe_ones() {
+        assert_eq!(sanitize_file_name("my file (1).png"), "my_file__1_.png");
+        assert_eq!(sanitize_file_name("a/b\\c:d*e?f"), "a_b_c_d_e_f");
+        assert_eq!(sanitize_file_name("keep-艳.func_x"), "keep-艳.func_x");
+        assert_eq!(sanitize_file_name(""), "");
+        assert_eq!(sanitize_file_name("..."), "...");
+        assert_eq!(sanitize_file_name("café.txt"), "café.txt");
+    }
+
+    #[test]
+    fn slugify_lowercases_replaces_separators_trims_and_caps_at_48() {
+        assert_eq!(slugify("Hello World!"), "hello-world");
+        assert_eq!(slugify("My_Model 2.0"), "my-model-2-0");
+        assert_eq!(slugify("--Already--Slugged--"), "already--slugged");
+        assert_eq!(slugify(""), "model");
+        assert_eq!(slugify("---"), "model");
+        assert_eq!(slugify("!!!"), "model");
+        let long = slugify(&"a".repeat(60));
+        assert_eq!(long, "a".repeat(48));
+        assert_eq!(long.len(), 48);
+    }
+
+    #[test]
+    fn safe_join_rejects_escapes_and_accepts_plain_names() {
+        let root = Path::new("/cache/root");
+        assert_eq!(
+            safe_join(root, "tex.png"),
+            Some(PathBuf::from("/cache/root/tex.png"))
+        );
+        assert_eq!(safe_join(root, ".complete"), Some(root.join(".complete")));
+        assert_eq!(safe_join(root, "..foo"), Some(root.join("..foo")));
+        assert_eq!(safe_join(root, ""), None);
+        assert_eq!(safe_join(root, ".."), None);
+        assert_eq!(safe_join(root, "../evil"), None);
+        assert_eq!(safe_join(root, "a/b"), None);
+        assert_eq!(safe_join(root, "a\\b"), None);
+        assert_eq!(safe_join(root, "/abs"), None);
+    }
+
+    #[test]
+    fn hex_sha256_matches_known_vectors() {
+        assert_eq!(
+            hex_sha256(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(hex_sha256(b"abc").len(), 64);
+        assert_ne!(hex_sha256(b"abc"), hex_sha256(b"abd"));
+    }
+
+    #[test]
+    fn is_manifest_json_matches_only_listed_basenames_case_insensitively() {
+        for path in [
+            "manifest.json",
+            "Dir/MANIFEST.JSON",
+            "a/b/model0.json",
+            "package.json",
+            "index.json",
+            "shared/spine.project.json",
+        ] {
+            assert!(is_manifest_json(path), "{path} should be a manifest");
+        }
+        for path in [
+            "skeleton.json",
+            "manifest.json.bak",
+            "mymanifest.json",
+            "dir/manifest.json/extra.txt",
+            "tex.png",
+            "",
+        ] {
+            assert!(!is_manifest_json(path), "{path} should not be a manifest");
+        }
+    }
+
+    #[test]
+    fn find_and_find_first_are_case_insensitive_and_dot_optional() {
+        let bundle = ModelBundle {
+            root: PathBuf::from("/cache/x"),
+            entries: vec![
+                BundleEntry {
+                    zip_path: "a/TEX.PNG".to_string(),
+                    extracted_path: PathBuf::from("/cache/x/TEX.PNG"),
+                    len: 3,
+                },
+                BundleEntry {
+                    zip_path: "b/notes.png.txt".to_string(),
+                    extracted_path: PathBuf::from("/cache/x/notes.png.txt"),
+                    len: 4,
+                },
+                BundleEntry {
+                    zip_path: "c/readme".to_string(),
+                    extracted_path: PathBuf::from("/cache/x/readme"),
+                    len: 5,
+                },
+            ],
+            hash: "deadbeef".to_string(),
+            cache_hit: true,
+        };
+        let pngs: Vec<&str> = bundle
+            .find(&["png"])
+            .iter()
+            .map(|e| e.zip_path.as_str())
+            .collect();
+        assert_eq!(pngs, vec!["a/TEX.PNG"]);
+        // Leading dot is optional; matching is on the final extension only.
+        let mixed: Vec<&str> = bundle
+            .find(&[".PNG", "txt"])
+            .iter()
+            .map(|e| e.zip_path.as_str())
+            .collect();
+        assert_eq!(mixed, vec!["a/TEX.PNG", "b/notes.png.txt"]);
+        assert_eq!(
+            bundle.find_first(".txt").map(|e| e.zip_path.as_str()),
+            Some("b/notes.png.txt")
+        );
+        assert_eq!(
+            bundle.find_first("missing").map(|e| e.zip_path.as_str()),
+            None
+        );
+        assert!(bundle.find(&[]).is_empty());
+        assert!(bundle.find(&[""]).is_empty());
+    }
+}

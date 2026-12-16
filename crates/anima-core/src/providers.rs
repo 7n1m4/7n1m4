@@ -927,3 +927,173 @@ mod tests {
         assert!(!safe.to_string().contains("STORED-SECRET"));
     }
 }
+#[cfg(test)]
+mod tdd_w070_tests {
+    use super::*;
+
+    fn map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+    fn row(id: &str, enabled: bool, model: &str) -> StoredProvider {
+        StoredProvider {
+            id: id.to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({"api_key": "k", "model": model}),
+            enabled,
+            updated_at: 0,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
+        }
+    }
+
+    #[test]
+    fn config_key_normalization_matches_spellings() {
+        assert!(is_secret_config_key("apiKey"));
+        assert!(is_secret_config_key("api-key"));
+        assert!(is_secret_config_key("API_KEY"));
+        assert!(is_secret_config_key("auth_token"));
+        assert!(is_secret_config_key("myPassword"));
+        assert!(!is_secret_config_key("baseUrl"));
+        assert!(!is_secret_config_key("model"));
+        assert!(!is_secret_config_key("timeout"));
+        assert!(!is_secret_config_key(""));
+    }
+
+    #[test]
+    fn storage_and_combined_key_policy() {
+        assert!(is_secret_storage_key("keyId"));
+        assert!(is_secret_storage_key("key-id"));
+        assert!(is_secret_storage_key("oauthToken2"));
+        assert!(is_secret_storage_key("settings/credentials/x"));
+        assert!(is_secret_storage_key("local:providers/openai"));
+        assert!(!is_secret_storage_key("settings/mcp/server-args"));
+        assert!(is_secret_key("api_key"));
+        assert!(is_secret_key("tlsConfig"));
+        assert!(!is_secret_key("displayName"));
+    }
+
+    #[test]
+    fn strip_recurses_and_drops_secrets() {
+        let v = serde_json::json!({"keep": 1, "apiKey": "s", "nested": {"token": "t", "ok": true}, "arr": [{"password": "p"}, 3]});
+        let out = strip_secret_config_keys(&v);
+        assert_eq!(out, serde_json::json!({"keep": 1, "nested": {"ok": true}, "arr": [{}, 3]}));
+        assert_eq!(strip_secret_config_keys(&serde_json::json!("x")), serde_json::json!("x"));
+    }
+
+    #[test]
+    fn preserving_merge_keeps_stored_secret() {
+        let ex = map(serde_json::json!({"api_key": "old", "model": "m1"}));
+        let inc = map(serde_json::json!({"api_key": "new", "model": "m2", "extra": 1}));
+        let out = merge_config_preserving_secrets(&ex, &inc);
+        assert_eq!(out["api_key"], "old");
+        assert_eq!(out["model"], "m2");
+        assert_eq!(out["extra"], 1);
+    }
+
+    #[test]
+    fn rotating_merge_replaces_known_and_blocks_new_secret() {
+        let ex = map(serde_json::json!({"api_key": "old", "client_secret": "keep"}));
+        let inc = map(serde_json::json!({"apiKey": "rotated", "new_token": "nope", "model": "m"}));
+        let out = merge_config_rotating_secrets(&ex, &inc);
+        assert_eq!(out["api_key"], "rotated");
+        assert!(!out.as_object().unwrap().contains_key("apiKey"));
+        assert_eq!(out["client_secret"], "keep");
+        assert!(!out.as_object().unwrap().contains_key("new_token"));
+        assert_eq!(out["model"], "m");
+        // null rotation does not replace
+        let inc2 = map(serde_json::json!({"apiKey": serde_json::Value::Null}));
+        let out2 = merge_config_rotating_secrets(&ex, &inc2);
+        assert_eq!(out2["api_key"], "old");
+    }
+
+    #[test]
+    fn argv_flag_predicates() {
+        assert!(secret_arg_flag("--auth"));
+        assert!(is_secret_argv_flag("--bearer"));
+        assert!(secret_arg_flag("--api-key"));
+        assert_eq!(secret_arg_flag("--auth"), is_secret_argv_flag("--auth"));
+        assert!(!secret_arg_flag("--port"));
+        assert!(is_bare_secret_flag("--token"));
+        assert!(!is_bare_secret_flag("--token=x"));
+        assert!(!is_bare_secret_flag("--port"));
+        assert!(!is_bare_secret_flag("-"));
+        assert!(!is_bare_secret_flag("token"));
+        assert!(!is_bare_secret_flag("--token x"));
+    }
+
+    #[test]
+    fn leading_flag_arg_splits_only_dash() {
+        assert_eq!(leading_flag_arg("--auth secret"), Some(("--auth", "secret")));
+        assert_eq!(leading_flag_arg("--auth  spaced"), Some(("--auth", "spaced")));
+        assert_eq!(leading_flag_arg("path --x"), None);
+        assert_eq!(leading_flag_arg("- x"), None);
+        assert_eq!(leading_flag_arg("--flag"), None);
+    }
+
+    #[test]
+    fn mask_secret_arg_masks_values_not_env_refs() {
+        assert_eq!(mask_secret_arg("--token=abc"), format!("--token={MCP_SECRET_MASK}"));
+        assert_eq!(mask_secret_arg("--token=${MY_TOKEN}"), "--token=${MY_TOKEN}");
+        assert_eq!(mask_secret_arg("--api-key secretval"), format!("--api-key {MCP_SECRET_MASK}"));
+        assert_eq!(mask_secret_arg("--port=8080"), "--port=8080");
+        assert_eq!(mask_secret_arg("plain"), "plain");
+        assert_eq!(mask_secret_arg("Authorization: Bearer abc"), format!("Authorization: Bearer {MCP_SECRET_MASK}"));
+        assert_eq!(mask_secret_arg("x=bearer"), format!("x={MCP_SECRET_MASK}"));
+    }
+
+    #[test]
+    fn mask_argv_stateful_and_non_string() {
+        let items = vec![
+            serde_json::json!("--token"), serde_json::json!("s3cr3t"),
+            serde_json::json!("--auth=${VAR}"),
+            serde_json::json!("--password"), serde_json::json!("${P}"),
+            serde_json::json!(42), serde_json::json!("serve"),
+        ];
+        let out = mask_argv(&items, |v| v.clone());
+        assert_eq!(out[0], "--token");
+        assert_eq!(out[1], MCP_SECRET_MASK);
+        assert_eq!(out[2], "--auth=${VAR}");
+        assert_eq!(out[4], "${P}");
+        assert_eq!(out[5], 42);
+        assert_eq!(out[6], "serve");
+    }
+
+    #[test]
+    fn clean_instance_infix_peels_prefix() {
+        assert_eq!(clean_instance_infix("openai", None), "*");
+        assert_eq!(clean_instance_infix("openai", Some("")), "*");
+        assert_eq!(clean_instance_infix("openai", Some("*")), "*");
+        assert_eq!(clean_instance_infix("openai", Some("openai:work")), "work");
+        assert_eq!(clean_instance_infix("openai", Some("openai:openai:work")), "work");
+        assert_eq!(clean_instance_infix("openai", Some("openai:")), "*");
+        assert_eq!(clean_instance_infix("openai", Some("other")), "other");
+    }
+
+    #[test]
+    fn resolve_selection_active_wins_and_stale_none() {
+        let rows = vec![row("a", true, "ma"), row("b", true, "mb")];
+        let env = |_: &str| Some("a".to_string());
+        let r = resolve_provider_selection(env, &rows, "b", "override").unwrap();
+        assert_eq!(r.id, "b");
+        assert_eq!(r.model, "override");
+        assert!(resolve_provider_selection(env, &rows, "missing", "").is_none());
+        let r2 = resolve_provider_selection(env, &rows, " b ", "").unwrap();
+        assert_eq!(r2.model, "mb");
+        // disabled active -> None
+        let rows2 = vec![row("a", false, "ma")];
+        assert!(resolve_provider_selection(|_| None::<String>, &rows2, "a", "").is_none());
+    }
+
+    #[test]
+    fn resolve_selection_env_and_first_enabled_fallback() {
+        let rows = vec![row("x", false, "mx"), row("y", true, "my")];
+        let r = resolve_provider_selection(|_| None::<String>, &rows, "", "").unwrap();
+        assert_eq!(r.id, "y");
+        let env = |k: &str| match k { ENV_PROVIDER => Some("envp".into()), ENV_MODEL => Some("em".into()), _ => None };
+        let r2 = resolve_provider_selection(env, &rows, "", "").unwrap();
+        assert_eq!((r2.id.as_str(), r2.model.as_str()), ("envp", "em"));
+        assert!(resolve_provider_selection(|_| None::<String>, &[], "", "").is_none());
+        assert_eq!(r2.label(), "envp · em");
+    }
+}

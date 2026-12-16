@@ -379,3 +379,128 @@ mod tests {
         let _ = compat;
     }
 }
+
+#[cfg(test)]
+mod tdd_w021_tests {
+    use super::*;
+
+    fn cfg(api_key: Option<&str>, base_url: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            api_key: api_key.map(str::to_owned),
+            base_url: base_url.map(str::to_owned),
+            model: Some("test-model".into()),
+            extra_json: serde_json::Map::new(),
+        }
+    }
+
+    fn def(id: &str) -> ProviderDef {
+        *ProviderRegistry::new().get(id).unwrap()
+    }
+
+    struct EmptyProvider;
+
+    #[async_trait::async_trait]
+    impl ChatProvider for EmptyProvider {
+        fn id(&self) -> &str {
+            "empty-fake"
+        }
+        async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+            Ok(vec![ModelInfo {
+                id: "only-model".into(),
+                owned_by: Some("fake".into()),
+            }])
+        }
+        async fn stream(&self, _req: ChatRequest) -> Result<ChatStream, ProviderError> {
+            Ok(Box::pin(futures_util::stream::empty()))
+        }
+    }
+
+    #[test]
+    fn build_client_dispatches_anthropic_and_gemini() {
+        for id in ["anthropic", "google-generative-ai"] {
+            let client = build_client(&def(id), cfg(Some("sk-test"), None)).unwrap();
+            assert_eq!(client.id(), id);
+            // Blanket ChatClient impl is usable through the trait object.
+            let dyn_client: &dyn ChatClient = &*client;
+            assert_eq!(dyn_client.id(), id);
+        }
+    }
+
+    #[test]
+    fn build_client_missing_api_key_names_provider() {
+        for (id, key_part) in [
+            ("anthropic", "anthropic: api_key is required"),
+            ("google-generative-ai", "google-generative-ai: api_key is required"),
+            ("openai", "openai: api_key is required"),
+        ] {
+            let err = match build_client(&def(id), ProviderConfig::default()) {
+                Ok(_) => panic!("{id}: expected InvalidConfig"),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(&err, LlmError::InvalidConfig(msg) if msg == key_part),
+                "{id}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_client_blank_api_key_counts_as_missing() {
+        let err = match build_client(&def("openai"), cfg(Some("   "), None)) {
+            Ok(_) => panic!("expected InvalidConfig"),
+            Err(e) => e,
+        };
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m == "openai: api_key is required"));
+    }
+
+    #[test]
+    fn build_client_openai_compatible_without_base_url_is_invalid_config() {
+        let d = def("openai-compatible");
+        assert_eq!(d.base_url, None);
+        let err = match build_client(&d, cfg(Some("sk-test"), None)) {
+            Ok(_) => panic!("expected InvalidConfig"),
+            Err(e) => e,
+        };
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m == "openai-compatible: base_url is required"));
+    }
+
+    #[test]
+    fn llama_cpp_local_builds_stub_even_with_config() {
+        let client = build_client(&def("llama-cpp-local"), cfg(Some("sk-test"), None)).unwrap();
+        assert_eq!(client.id(), "llama-cpp-local");
+    }
+
+    #[tokio::test]
+    async fn default_stream_chat_delegates_to_stream() {
+        // Error path: stub via build_client surfaces UnsupportedProvider through stream_chat.
+        let stub = build_client(&def("typesafe-ai"), ProviderConfig::default()).unwrap();
+        let req = ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "hi")]);
+        let err = match stub.stream_chat(req).await {
+            Ok(_) => panic!("expected UnsupportedProvider"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, LlmError::UnsupportedProvider(_)), "{err:?}");
+
+        // Success path: a ChatProvider gets stream_chat for free via the blanket impl.
+        let fake = EmptyProvider;
+        assert_eq!(fake.id(), "empty-fake");
+        assert_eq!(fake.models().await.unwrap()[0].id, "only-model");
+        let req = ChatRequest::new("only-model", vec![ChatMessage::text(Role::User, "hi")]);
+        let stream = fake.stream_chat(req).await.unwrap();
+        assert_eq!(futures_util::StreamExt::count(stream).await, 0);
+    }
+
+    #[test]
+    fn llm_error_display_and_provider_error_alias() {
+        assert_eq!(LlmError::InvalidConfig("bad".into()).to_string(), "invalid config: bad");
+        assert_eq!(
+            LlmError::UnsupportedProvider("nope".into()).to_string(),
+            "unsupported provider: nope"
+        );
+        assert_eq!(LlmError::Provider("boom".into()).to_string(), "provider error: boom");
+        assert_eq!(LlmError::Decode("junk".into()).to_string(), "decode error: junk");
+        // ProviderError is the same type, so conversion is identity.
+        let err: ProviderError = LlmError::Provider("boom".into());
+        assert!(matches!(err, LlmError::Provider(_)));
+    }
+}

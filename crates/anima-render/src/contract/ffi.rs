@@ -646,3 +646,136 @@ pub mod kind {
     pub const MMD: i32 = 2;
     pub const LIVE2D: i32 = 3;
 }
+
+#[cfg(test)]
+mod tdd_w150_tests {
+    use super::super::backend::BackendKind;
+    use super::*;
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_void;
+
+    #[derive(Default)]
+    struct CountingCtx {
+        register_calls: Vec<(u32, u32)>,
+        release_calls: Vec<u32>,
+        next_id: u32,
+        refuse: bool,
+    }
+
+    unsafe extern "C" fn counting_register(ctx: *mut c_void, width: u32, height: u32) -> u32 {
+        let state = unsafe { &mut *ctx.cast::<CountingCtx>() };
+        state.register_calls.push((width, height));
+        if state.refuse {
+            u32::MAX
+        } else {
+            let id = state.next_id;
+            state.next_id += 1;
+            id
+        }
+    }
+
+    unsafe extern "C" fn counting_release(ctx: *mut c_void, texture_id: u32) {
+        let state = unsafe { &mut *ctx.cast::<CountingCtx>() };
+        state.release_calls.push(texture_id);
+    }
+
+    fn counting_registry() -> (Box<CountingCtx>, TextureRegistry) {
+        let mut ctx = Box::new(CountingCtx {
+            next_id: 100,
+            ..Default::default()
+        });
+        let ptr = (&mut *ctx) as *mut CountingCtx as *mut c_void;
+        (
+            ctx,
+            TextureRegistry::new(counting_register, counting_release, ptr),
+        )
+    }
+
+    #[test]
+    fn cstring_round_trips_through_cstr_to_string() {
+        for value in ["", "hello", "model/spine/atlas.atlas", "ünïcödé ✓"] {
+            let c = cstring(value);
+            assert_eq!(cstr_to_string(c.as_ptr()), value);
+            assert_eq!(
+                unsafe { CStr::from_ptr(c.as_ptr()) }.to_bytes(),
+                value.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn cstring_strips_embedded_nuls_instead_of_truncating() {
+        let c = cstring("a\0b\0c");
+        assert_eq!(c.as_bytes(), b"abc");
+        assert_eq!(cstr_to_string(c.as_ptr()), "abc");
+        let only_nuls = cstring("\0\0");
+        assert_eq!(only_nuls.as_bytes(), b"");
+        assert_eq!(cstr_to_string(only_nuls.as_ptr()), "");
+    }
+
+    #[test]
+    fn cstr_to_string_null_ptr_is_empty_string() {
+        assert_eq!(cstr_to_string(std::ptr::null()), "");
+    }
+
+    #[test]
+    fn cstr_to_string_is_lossy_on_invalid_utf8() {
+        let c = CString::new(vec![0xFF, b'a', 0xC3]).unwrap();
+        assert_eq!(cstr_to_string(c.as_ptr()), "\u{fffd}a\u{fffd}");
+    }
+
+    #[test]
+    fn texture_registry_invokes_callbacks_with_its_opaque_ctx() {
+        let (ctx, registry) = counting_registry();
+        let first = unsafe { (registry.register)(registry.ctx, 64, 32) };
+        let second = unsafe { (registry.register)(registry.ctx, 128, 64) };
+        unsafe { (registry.release)(registry.ctx, first) };
+        assert_eq!((first, second), (100, 101));
+        assert_eq!(ctx.register_calls, [(64, 32), (128, 64)]);
+        assert_eq!(ctx.release_calls, [100]);
+    }
+
+    #[test]
+    fn texture_rollback_releases_tracked_ids_in_order_on_drop() {
+        let (ctx, registry) = counting_registry();
+        {
+            let empty = TextureRollback::new(&registry);
+            drop(empty);
+        }
+        assert!(ctx.release_calls.is_empty());
+        {
+            let mut rollback = TextureRollback::new(&registry);
+            rollback.track(7);
+            rollback.track(9);
+            assert!(ctx.release_calls.is_empty());
+            drop(rollback);
+        }
+        assert_eq!(ctx.release_calls, [7, 9]);
+    }
+
+    #[test]
+    fn texture_rollback_commit_transfers_ids_without_releasing() {
+        let (ctx, registry) = counting_registry();
+        let mut rollback = TextureRollback::new(&registry);
+        rollback.track(3);
+        rollback.track(4);
+        assert_eq!(rollback.commit(), [3, 4]);
+        assert!(ctx.release_calls.is_empty());
+    }
+
+    #[test]
+    fn kind_wire_constants_agree_with_backend_kind() {
+        for (wire, expected) in [
+            (kind::VRM, BackendKind::Vrm),
+            (kind::SPINE, BackendKind::Spine),
+            (kind::MMD, BackendKind::Mmd),
+            (kind::LIVE2D, BackendKind::Live2d),
+        ] {
+            assert_eq!(BackendKind::from_wire(wire), Some(expected));
+            assert_eq!(expected.to_wire(), wire);
+        }
+        for unknown in [-1, 4, i32::MIN, i32::MAX] {
+            assert_eq!(BackendKind::from_wire(unknown), None);
+        }
+    }
+}

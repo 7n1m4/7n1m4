@@ -117,3 +117,62 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w090_tests {
+    use super::*;
+
+    fn hex(digest: &[u8]) -> String {
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn sha1_single_byte_known_vector() {
+        assert_eq!(hex(&sha1(b"a")), "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8");
+    }
+
+    #[test]
+    fn sha1_nist_56_byte_vector() {
+        // FIPS 180-1 example 2: exactly 56 bytes, so padding spills into a
+        // second block (0x80 no longer fits before the length field).
+        assert_eq!(
+            hex(&sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+    }
+
+    #[test]
+    fn sha1_one_million_a_known_vector() {
+        // FIPS 180-1 example 3: exercises many blocks and the message
+        // schedule for t >= 16 across all four round-function bands.
+        let msg = vec![b'a'; 1_000_000];
+        assert_eq!(
+            hex(&sha1(&msg)),
+            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+        );
+    }
+
+    #[test]
+    fn sha1_is_deterministic_and_length_sensitive() {
+        assert_eq!(sha1(b"deterministic input"), sha1(b"deterministic input"));
+        // Lengths straddling the 64-byte block boundary must not collide
+        // to the same digest merely because the padded prefix matches.
+        let d63 = sha1(&[b'x'; 63]);
+        let d64 = sha1(&[b'x'; 64]);
+        let d65 = sha1(&[b'x'; 65]);
+        assert_ne!(d63, d64);
+        assert_ne!(d64, d65);
+        assert_ne!(d63, d65);
+    }
+
+    #[test]
+    fn sha1_single_bit_flip_changes_digest() {
+        let mut mutated = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_vec();
+        let before = sha1(&mutated);
+        mutated[0] ^= 0x01;
+        assert_ne!(before, sha1(&mutated));
+        // And the unmutated digest is still the published vector, proving
+        // the inequality above is not just both-sides-garbage.
+        assert_eq!(hex(&before), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+    }
+}

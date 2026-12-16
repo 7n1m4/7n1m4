@@ -82,3 +82,95 @@ pub use types::{
     ToolCallStatus, ToolCallUpdate, ToolKind, ACP_PROTOCOL_VERSION, CLIENT_NAME,
     DEFAULT_PROMPT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
+
+#[cfg(test)]
+mod tdd_w101_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn protocol_constants_have_documented_values() {
+        assert_eq!(ACP_PROTOCOL_VERSION, 1);
+        assert_eq!(CLIENT_NAME, "airi-acp");
+        assert_eq!(JSONRPC_METHOD_NOT_FOUND, -32601);
+        assert_eq!(JSONRPC_RESOURCE_NOT_FOUND, -32002);
+        assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(DEFAULT_PROMPT_TIMEOUT, Duration::from_secs(300));
+        assert!(DEFAULT_PROMPT_TIMEOUT > DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    #[test]
+    fn session_update_agent_text_via_reexported_types() {
+        let chunk = ContentChunk {
+            content: ContentBlock::Text { text: "hello".into() },
+            message_id: Some("m1".into()),
+        };
+        let update = SessionUpdate::AgentMessageChunk(chunk);
+        assert_eq!(update.update_kind(), "agent_message_chunk");
+        assert_eq!(update.agent_text(), Some("hello"));
+        let other = SessionUpdate::Other {
+            update: "future_kind".into(),
+            raw: serde_json::json!({"sessionUpdate": "future_kind"}),
+        };
+        assert_eq!(other.update_kind(), "future_kind");
+        assert_eq!(other.agent_text(), None);
+        let non_text = SessionUpdate::AgentMessageChunk(ContentChunk {
+            content: ContentBlock::Other {
+                block_type: "image".into(),
+                raw: serde_json::json!({"type": "image"}),
+            },
+            message_id: None,
+        });
+        assert_eq!(non_text.agent_text(), None);
+    }
+
+    #[test]
+    fn prompt_result_and_implementation_construct_and_clone() {
+        let sid: SessionId = "sess-42".to_string();
+        let result = PromptResult {
+            session_id: sid.clone(),
+            stop_reason: StopReason::Other("custom_stop".into()),
+            final_text: "done".into(),
+            updates: vec![],
+        };
+        assert_eq!(result.session_id, "sess-42");
+        assert_eq!(result.stop_reason.as_str(), "custom_stop");
+        assert_eq!(result.stop_reason.to_string(), "custom_stop");
+        assert_eq!(StopReason::EndTurn.to_string(), "end_turn");
+        assert_eq!(StopReason::Cancelled.as_str(), "cancelled");
+        let impl_ = Implementation {
+            name: "agent-x".into(),
+            title: None,
+            version: "2.0".into(),
+        };
+        assert_eq!(impl_.clone().name, "agent-x");
+        assert_eq!(impl_.title, None);
+    }
+
+    #[test]
+    fn tool_call_deserializes_via_reexported_types() {
+        let tc: ToolCall = serde_json::from_value(serde_json::json!({
+            "toolCallId": "tc1",
+            "title": "Reading",
+            "kind": "read",
+            "status": "in_progress",
+            "rawInput": {"path": "/tmp/x"},
+        }))
+        .expect("valid ToolCall JSON");
+        assert_eq!(tc.tool_call_id, "tc1");
+        assert_eq!(tc.kind, Some(ToolKind::Read));
+        assert_eq!(tc.status, Some(ToolCallStatus::InProgress));
+        assert_eq!(ToolKind::SwitchMode.as_str(), "switch_mode");
+        let unknown: ToolKind =
+            serde_json::from_value(serde_json::json!("future_kind")).expect("unknown kind");
+        assert_eq!(unknown, ToolKind::Other);
+        assert_eq!(unknown.as_str(), "other");
+    }
+
+    #[test]
+    fn acp_error_display_via_reexport() {
+        let err = AcpError::SessionNotFound("sess-9".into());
+        assert_eq!(err.to_string(), "session not found: sess-9");
+        assert!(matches!(err, AcpError::SessionNotFound(_)));
+    }
+}

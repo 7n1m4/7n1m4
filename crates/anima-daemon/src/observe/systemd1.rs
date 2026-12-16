@@ -211,3 +211,66 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w056_tests {
+    use super::*;
+
+    fn jr(unit: &str, result: &str) -> Message {
+        let mut m = Message::new_signal("/org/freedesktop/systemd1", SYSTEMD1_INTERFACE, SYSTEMD1_MEMBER).expect("signal");
+        m.append_all((99u32, unit.to_string(), "start".to_string(), result.to_string()));
+        m
+    }
+
+    #[test]
+    fn w056_unit_accessor_per_variant() {
+        assert_eq!(UnitJob::Done { unit: "a.service".into() }.unit(), "a.service");
+        assert_eq!(UnitJob::Failed { unit: "b.service".into(), result: "timeout".into() }.unit(), "b.service");
+        // Also via parse for both variants
+        assert_eq!(parse(&jr("c.service", "done")).unwrap().unit(), "c.service");
+        assert_eq!(parse(&jr("d.service", "failed")).unwrap().unit(), "d.service");
+    }
+
+    #[test]
+    fn w056_event_text_none_for_done_some_for_failed() {
+        assert_eq!(UnitJob::Done { unit: "x.service".into() }.event_text(), None);
+        assert_eq!(
+            UnitJob::Failed { unit: "y.service".into(), result: "canceled".into() }.event_text().as_deref(),
+            Some("unit: y.service failed (canceled)")
+        );
+    }
+
+    #[test]
+    fn w056_parse_rejects_wrong_interface() {
+        let mut m = Message::new_signal("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager.Other", SYSTEMD1_MEMBER).expect("signal");
+        m.append_all((1u32, "u.service".to_string(), "start".to_string(), "done".to_string()));
+        assert_eq!(parse(&m), None);
+        // Wrong member also rejected (different branch)
+        let mut m2 = Message::new_signal("/org/freedesktop/systemd1", SYSTEMD1_INTERFACE, "UnitNew").expect("signal");
+        m2.append_all((1u32, "u.service".to_string(), "start".to_string(), "done".to_string()));
+        assert_eq!(parse(&m2), None);
+    }
+
+    #[test]
+    fn w056_parse_jobremoved_result_mapping() {
+        assert_eq!(parse(&jr("s.service", "done")), Some(UnitJob::Done { unit: "s.service".into() }));
+        assert_eq!(
+            parse(&jr("s.service", "failed")),
+            Some(UnitJob::Failed { unit: "s.service".into(), result: "failed".into() })
+        );
+        assert_eq!(
+            parse(&jr("s.service", "cancelled")),
+            Some(UnitJob::Failed { unit: "s.service".into(), result: "cancelled".into() })
+        );
+        // British/American spelling both non-done
+        assert!(matches!(parse(&jr("s.service", "canceled")), Some(UnitJob::Failed { .. })));
+    }
+
+    #[test]
+    fn w056_parse_drops_empty_and_match_rule() {
+        assert_eq!(parse(&jr("", "done")), None);
+        assert_eq!(parse(&jr("u.service", "")), None);
+        assert!(MATCH_RULE.contains("JobRemoved"));
+        assert!(MATCH_RULE.contains("org.freedesktop.systemd1.Manager"));
+    }
+}

@@ -853,3 +853,479 @@ mod tests {
         assert!(a.paused());
     }
 }
+
+#[cfg(test)]
+mod tdd_w045_tests {
+    use super::*;
+
+    fn w045_audit() -> (AuditLog, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        (AuditLog::open(path.clone()), dir, path)
+    }
+
+    fn w045_audit_json(path: &std::path::Path) -> Vec<serde_json::Value> {
+        // AuditLog creates the file lazily on first append; a missing file
+        // means nothing has been audited yet.
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => panic!("audit read failed: {e}"),
+        };
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("audit line is JSON"))
+            .collect()
+    }
+
+    fn w045_publisher() -> EventPublisher {
+        EventPublisher::new(anima_channel::EventBus::with_defaults())
+    }
+
+    fn w045_subscribed() -> (EventPublisher, anima_channel::EventLane) {
+        let bus = anima_channel::EventBus::with_defaults();
+        let lane = anima_channel::EventLane::new(bus.lane_capacity());
+        lane.subscribe(anima_channel::EventTopic::ALL);
+        bus.register_lane(&lane);
+        (EventPublisher::new(bus), lane)
+    }
+
+    fn w045_gateway(req: GatewayRequest) -> String {
+        match req {
+            GatewayRequest::Get => "gateway-get".to_string(),
+            GatewayRequest::Apply(raw) => format!("gateway-apply:{raw}"),
+            GatewayRequest::RegenerateToken => "gateway-token".to_string(),
+        }
+    }
+
+    fn w045_call_at(path: &str, iface: &str, member: &str) -> Message {
+        let mut msg = Message::method_call(
+            &dbus::strings::BusName::new("org.example.Caller").unwrap(),
+            &dbus::strings::Path::new(path).unwrap(),
+            &dbus::strings::Interface::new(iface).unwrap(),
+            &dbus::strings::Member::new(member).unwrap(),
+        );
+        // Incoming D-Bus calls always carry a non-zero wire serial; libdbus
+        // aborts in dbus_message_set_reply_serial if serial == 0.
+        msg.set_serial(1);
+        msg
+    }
+
+    fn w045_call(member: &str) -> Message {
+        w045_call_at(OBJECT_PATH, INTERFACE, member)
+    }
+
+    fn w045_run(
+        msg: &Message,
+        awareness: &mut Awareness,
+        audit: &AuditLog,
+        ring: &mut Ring,
+        exclusions: &mut Exclusions,
+        publisher: &EventPublisher,
+    ) -> Option<ControlOutcome> {
+        let status = |_: &Awareness, ring_count: u64| format!("rc={ring_count}");
+        let digest = |_: &Exclusions| "{}".to_string();
+        dispatch(
+            msg, awareness, audit, ring, &status, &digest, exclusions, &w045_gateway, publisher,
+        )
+    }
+
+    fn w045_ring_event() -> crate::ring::RingEvent {
+        crate::ring::RingEvent {
+            ts_ms: 1,
+            source: "media".to_string(),
+            event: "media: Playing".to_string(),
+        }
+    }
+
+    #[test]
+    fn handle_method_call_get_status_is_method_return_with_json_body() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+        let wake = WakeFacts::new();
+        let status = |a: &Awareness, ring_count: u64| {
+            get_status_json(&StatusContext {
+                awareness: a,
+                ring_count,
+                audit_path: "/tmp/example/audit.jsonl",
+                session_bus: true,
+                system_bus: false,
+                audit_pruned: 0,
+                wake: &wake,
+            })
+        };
+        let mut ring = Ring::with_default_cap();
+        for _ in 0..3 {
+            ring.push(w045_ring_event());
+        }
+        let digest = |_: &Exclusions| "{}".to_string();
+        let mut exclusions = Exclusions::in_memory();
+        let reply = handle_method_call(
+            &w045_call("GetStatus"),
+            &mut awareness,
+            &audit,
+            &mut ring,
+            &status,
+            &digest,
+            &mut exclusions,
+            &w045_gateway,
+            &publisher,
+        )
+        .expect("GetStatus must produce a reply");
+        assert_eq!(reply.msg_type(), MessageType::MethodReturn);
+        let body: String = reply.get1().expect("reply carries one string");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("body is status JSON");
+        assert_eq!(v["protocol"], 1);
+        assert_eq!(v["ring_count"], 3);
+    }
+
+    #[test]
+    fn handle_method_call_pause_is_empty_method_return() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+        let status = |_: &Awareness, _: u64| "unused".to_string();
+        let digest = |_: &Exclusions| "{}".to_string();
+        let mut ring = Ring::with_default_cap();
+        ring.push(w045_ring_event());
+        let mut exclusions = Exclusions::in_memory();
+        let mut msg = w045_call("Pause");
+        msg.append_all((true,));
+        let reply = handle_method_call(
+            &msg, &mut awareness, &audit, &mut ring, &status, &digest, &mut exclusions,
+            &w045_gateway, &publisher,
+        )
+        .expect("Pause must produce a reply");
+        assert_eq!(reply.msg_type(), MessageType::MethodReturn);
+        assert_eq!(reply.get1::<String>(), None, "Pause reply has no arguments");
+        assert!(awareness.paused());
+        assert_eq!(ring.len(), 0, "kill switch purges the ring");
+    }
+
+    #[test]
+    fn handle_method_call_unknown_method_is_error_reply() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+        let status = |_: &Awareness, _: u64| "unused".to_string();
+        let digest = |_: &Exclusions| "{}".to_string();
+        let mut ring = Ring::with_default_cap();
+        let mut exclusions = Exclusions::in_memory();
+        let reply = handle_method_call(
+            &w045_call("Detonate"),
+            &mut awareness,
+            &audit,
+            &mut ring,
+            &status,
+            &digest,
+            &mut exclusions,
+            &w045_gateway,
+            &publisher,
+        )
+        .expect("unknown method must produce an error reply");
+        assert_eq!(reply.msg_type(), MessageType::Error);
+        let body: String = reply.get1().expect("error reply carries a message string");
+        assert!(
+            body.contains("unknown method 'Detonate'"),
+            "error body names the method, got: {body}"
+        );
+        assert!(!awareness.paused(), "unknown method mutates no state");
+    }
+
+    #[test]
+    fn dispatch_drops_signal_wrong_path_and_wrong_interface() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+        let mut ring = Ring::with_default_cap();
+        ring.push(w045_ring_event());
+
+        let signal = Message::signal(
+            &dbus::strings::Path::new(OBJECT_PATH).unwrap(),
+            &dbus::strings::Interface::new(INTERFACE).unwrap(),
+            &dbus::strings::Member::new("GetStatus").unwrap(),
+        );
+        let wrong_path = w045_call_at("/org/moeru/airi/Other", INTERFACE, "GetStatus");
+        let wrong_iface = w045_call_at(OBJECT_PATH, "org.moeru.airi.Other", "GetStatus");
+        for msg in [&signal, &wrong_path, &wrong_iface] {
+            let mut exclusions = Exclusions::in_memory();
+            assert_eq!(
+                w045_run(msg, &mut awareness, &audit, &mut ring, &mut exclusions, &publisher),
+                None,
+                "message not addressed to us must drop silently"
+            );
+        }
+        // The bus wrapper likewise produces no reply for dropped messages.
+        let status = |_: &Awareness, _: u64| "unused".to_string();
+        let digest = |_: &Exclusions| "{}".to_string();
+        let mut exclusions = Exclusions::in_memory();
+        assert!(
+            handle_method_call(
+                &signal, &mut awareness, &audit, &mut ring, &status, &digest, &mut exclusions,
+                &w045_gateway, &publisher,
+            )
+            .is_none(),
+            "dropped messages get no bus reply"
+        );
+        assert!(!awareness.paused());
+        assert_eq!(ring.len(), 1, "dropped messages must not touch the ring");
+    }
+
+    #[test]
+    fn dispatch_malformed_arguments_are_unknown_method_with_exact_hints() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+
+        // SetSource with the boolean missing (and, separately, wrong types).
+        let mut msg = w045_call("SetSource");
+        msg.append_all(("media".to_string(),));
+        let mut exclusions = Exclusions::in_memory();
+        assert_eq!(
+            w045_run(
+                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &publisher,
+            ),
+            Some(ControlOutcome::UnknownMethod(
+                "expected SetSource(source: s, enabled: b)".to_string()
+            ))
+        );
+        assert!(
+            awareness.effective_armed(Source::Media),
+            "malformed SetSource must not toggle anything"
+        );
+
+        let mut msg = w045_call("SetSource");
+        msg.append_all((42u32, true));
+        let mut exclusions = Exclusions::in_memory();
+        assert_eq!(
+            w045_run(
+                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &publisher,
+            ),
+            Some(ControlOutcome::UnknownMethod(
+                "expected SetSource(source: s, enabled: b)".to_string()
+            ))
+        );
+
+        // Pause with a string where the boolean belongs.
+        let mut msg = w045_call("Pause");
+        msg.append_all(("true".to_string(),));
+        let mut exclusions = Exclusions::in_memory();
+        assert_eq!(
+            w045_run(
+                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &publisher,
+            ),
+            Some(ControlOutcome::UnknownMethod("expected Pause(p: b)".to_string()))
+        );
+        assert!(!awareness.paused(), "malformed Pause must not engage the kill switch");
+
+        // SetExcludedApps / ApplyGatewayConfig argument errors.
+        let msg = w045_call("SetExcludedApps");
+        let mut exclusions = Exclusions::in_memory();
+        assert_eq!(
+            w045_run(
+                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &publisher,
+            ),
+            Some(ControlOutcome::UnknownMethod(
+                "expected SetExcludedApps(json: s)".to_string()
+            ))
+        );
+
+        let mut msg = w045_call("ApplyGatewayConfig");
+        msg.append_all((true,));
+        let mut exclusions = Exclusions::in_memory();
+        assert_eq!(
+            w045_run(
+                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &publisher,
+            ),
+            Some(ControlOutcome::UnknownMethod(
+                "expected ApplyGatewayConfig(json: s)".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn pause_resume_only_on_transition_and_ring_survives_resume() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, path) = w045_audit();
+        let (publisher, lane) = w045_subscribed();
+        let mut ring = Ring::with_default_cap();
+
+        // Resume while never paused: no publish, no audit.
+        pause(false, &mut awareness, &audit, &mut ring, &publisher);
+        assert!(lane.is_empty());
+        assert!(
+            w045_audit_json(&path).is_empty(),
+            "no-op resume writes no audit line"
+        );
+
+        pause(true, &mut awareness, &audit, &mut ring, &publisher);
+        // Lockdown evidence enters the ring even while user-paused.
+        ring.push(w045_ring_event());
+        // Resume: the ring is NOT cleared on the way back up.
+        pause(false, &mut awareness, &audit, &mut ring, &publisher);
+        assert!(!awareness.paused());
+        assert_eq!(ring.len(), 1, "resume must preserve ring evidence");
+        // A second resume is a no-op (no extra audit line or event).
+        pause(false, &mut awareness, &audit, &mut ring, &publisher);
+
+        let events = lane.drain();
+        assert_eq!(events.len(), 2, "only the two real transitions publish");
+        let anima_channel::EventPayload::PresenceChanged(paused) = &events[0].data else {
+            panic!("expected PresenceChanged payload");
+        };
+        assert_eq!((paused.subject.as_str(), paused.state.as_str()), ("awareness", "paused"));
+        let anima_channel::EventPayload::PresenceChanged(resumed) = &events[1].data else {
+            panic!("expected PresenceChanged payload");
+        };
+        assert_eq!(
+            (resumed.subject.as_str(), resumed.state.as_str()),
+            ("awareness", "resumed")
+        );
+
+        let lines = w045_audit_json(&path);
+        let audit_events: Vec<&str> = lines.iter().map(|v| v["event"].as_str().unwrap()).collect();
+        assert_eq!(
+            audit_events,
+            vec!["awareness: paused (kill switch)", "awareness: resumed"]
+        );
+        assert!(lines.iter().all(|v| v["source"] == "system"));
+    }
+
+    #[test]
+    fn set_source_idempotent_no_event_but_still_audits_and_names_are_exact() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, path) = w045_audit();
+        let (publisher, lane) = w045_subscribed();
+
+        // Arming an already-armed source: ok, audited, but no presence event.
+        let reply = set_source_json("media", true, &mut awareness, &audit, &publisher);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"],
+            true
+        );
+        assert!(lane.is_empty(), "no transition -> no presence event");
+
+        // Disarm (real transition -> one event), then disarm again (no event).
+        let reply = set_source_json("media", false, &mut awareness, &audit, &publisher);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"],
+            true
+        );
+        assert_eq!(lane.drain().len(), 1);
+        let reply = set_source_json("media", false, &mut awareness, &audit, &publisher);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"],
+            true
+        );
+        assert!(lane.is_empty(), "repeated disarm publishes nothing");
+        assert!(!awareness.effective_armed(Source::Media));
+
+        // Every accepted call audits, even idempotent ones.
+        let lines = w045_audit_json(&path);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|v| v["source"] == "media"));
+
+        // Names are exact: case, surrounding space, and empty are unknown,
+        // leave state untouched, and publish nothing.
+        for bad in ["Power", "POWER", " power", ""] {
+            let reply = set_source_json(bad, false, &mut awareness, &audit, &publisher);
+            let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(v["ok"], false, "{bad:?} must be rejected");
+            assert!(
+                v["error"].as_str().unwrap().contains("expected one of: sleep, lock"),
+                "error lists valid names, got: {v}"
+            );
+        }
+        assert!(awareness.effective_armed(Source::Power));
+        assert!(lane.is_empty());
+        assert_eq!(w045_audit_json(&path).len(), 3, "rejections write no audit line");
+    }
+
+    #[test]
+    fn get_status_with_all_sources_disarmed_reports_flags_without_paused() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, _path) = w045_audit();
+        let publisher = w045_publisher();
+        for src in Source::ALL {
+            let reply = set_source_json(src.name(), false, &mut awareness, &audit, &publisher);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"],
+                true,
+                "{} must be accepted",
+                src.name()
+            );
+        }
+        let wake = WakeFacts::new();
+        let text = get_status_json(&StatusContext {
+            awareness: &awareness,
+            ring_count: 0,
+            audit_path: "/tmp/a\"quoted\\path.jsonl",
+            session_bus: false,
+            system_bus: false,
+            audit_pruned: u64::MAX,
+            wake: &wake,
+        });
+        let v: serde_json::Value = serde_json::from_str(&text).expect("quotes escaped, valid JSON");
+        for src in Source::ALL {
+            assert_eq!(v["sources"][src.name()], false, "{} flag disarmed", src.name());
+        }
+        // Per-source disarm is not the kill switch / lockdown.
+        assert_eq!(v["paused"], false);
+        assert_eq!(v["paused_by"], "");
+        assert_eq!(v["audit_path"], "/tmp/a\"quoted\\path.jsonl");
+        assert_eq!(v["audit_pruned"], serde_json::json!(u64::MAX));
+        assert_eq!(v["ring_count"], 0);
+    }
+
+    #[test]
+    fn set_excluded_apps_failure_via_dispatch_writes_no_audit() {
+        let mut awareness = Awareness::new();
+        let (audit, _dir, path) = w045_audit();
+        let publisher = w045_publisher();
+        let mut exclusions = Exclusions::in_memory();
+
+        let mut msg = w045_call("SetExcludedApps");
+        msg.append_all((r#"["my bank"]"#.to_string(),));
+        let outcome = w045_run(
+            &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+            &publisher,
+        )
+        .expect("dispatch");
+        let ControlOutcome::ReplyString(s) = outcome else {
+            panic!("expected ReplyString, got {outcome:?}");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&s).unwrap()["ok"],
+            true
+        );
+        let lines = w045_audit_json(&path);
+        assert_eq!(lines.len(), 1, "successful set audits exactly once");
+        assert_eq!(lines[0]["event"], "screen: excluded apps updated");
+        assert!(
+            lines[0]["detail"].as_str().unwrap().contains("1 user exclusion(s)"),
+            "audit detail counts user entries, got: {lines:?}"
+        );
+
+        // Invalid JSON: ok:false reply, no new audit line, old list intact.
+        let mut msg = w045_call("SetExcludedApps");
+        msg.append_all(("not json".to_string(),));
+        let outcome = w045_run(
+            &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+            &publisher,
+        )
+        .expect("dispatch");
+        let ControlOutcome::ReplyString(s) = outcome else {
+            panic!("expected ReplyString, got {outcome:?}");
+        };
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(w045_audit_json(&path).len(), 1, "failed set must not audit");
+        assert!(exclusions.is_excluded("My Bank Portal"));
+    }
+}

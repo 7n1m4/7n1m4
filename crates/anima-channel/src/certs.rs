@@ -665,3 +665,165 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w100_tests {
+    use super::*;
+
+    #[test]
+    fn tdd_missing_dir_reports_no_certs_and_no_ca() {
+        let tmp = tempfile::tempdir().unwrap();
+        let absent = tmp.path().join("not-created");
+        assert!(!certs_exist(&absent));
+        assert_eq!(ca_cert_pem(&absent), None);
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(!certs_exist(&empty));
+        assert_eq!(ca_cert_pem(&empty), None);
+        for f in [CA_CERT_FILE, CA_KEY_FILE, CERT_FILE] {
+            fs::write(empty.join(f), "x").unwrap();
+            assert!(!certs_exist(&empty), "missing KEY_FILE must be false");
+        }
+        fs::write(empty.join(KEY_FILE), "x").unwrap();
+        assert!(certs_exist(&empty));
+    }
+
+    #[test]
+    fn tdd_rustls_parsers_reject_garbage_and_parse_generated() {
+        assert!(rustls_certs("not a pem").is_empty());
+        assert!(rustls_certs("").is_empty());
+        assert!(rustls_key("not a pem").is_none());
+        assert!(rustls_key("").is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let b = get_or_create_certs(tmp.path(), &["localhost".to_string()]).unwrap();
+        assert_eq!(rustls_certs(&b.cert_pem).len(), 1);
+        assert_eq!(rustls_certs(&b.ca_cert_pem).len(), 1);
+        let chained = format!("{}{}", b.cert_pem, b.ca_cert_pem);
+        assert_eq!(rustls_certs(&chained).len(), 2);
+        assert!(rustls_key(&b.key_pem).is_some());
+        // A cert PEM is not a private key and a key PEM is not a cert.
+        assert!(rustls_key(&b.cert_pem).is_none());
+        assert!(rustls_certs(&b.key_pem).is_empty());
+    }
+
+    #[test]
+    fn tdd_server_config_errors_on_missing_key_or_mismatched_pair() {
+        crate::install_default_crypto_provider();
+        let tmp = tempfile::tempdir().unwrap();
+        let b = get_or_create_certs(tmp.path(), &["localhost".to_string()]).unwrap();
+        assert!(server_config(&b.cert_pem, "garbage").is_err());
+        assert!(server_config("", &b.key_pem).is_err());
+        assert!(server_config(&b.cert_pem, &b.key_pem).is_ok());
+        // Unrelated fresh key does not match cert.
+        let other = KeyPair::generate().unwrap();
+        assert!(server_config(&b.cert_pem, &other.serialize_pem()).is_err());
+        let cfg = server_config(&b.cert_pem, &b.key_pem).unwrap();
+        assert!(cfg.alpn_protocols.is_empty());
+    }
+
+    #[test]
+    fn tdd_certs_error_display_and_source() {
+        let io_e = CertsError::from(io::Error::new(io::ErrorKind::NotFound, "missing store"));
+        assert_eq!(io_e.to_string(), "cert store I/O: missing store");
+        assert!(std::error::Error::source(&io_e).is_some());
+        assert!(matches!(io_e, CertsError::Io(_)));
+        // Mint variant via a real rcgen failure: unparsable key PEM.
+        let rc_err = KeyPair::from_pem("not a pem").unwrap_err();
+        let mint = CertsError::from(rc_err);
+        let s = mint.to_string();
+        assert!(s.starts_with("certificate minting: "), "{s}");
+        assert!(std::error::Error::source(&mint).is_some());
+        assert!(matches!(mint, CertsError::Mint(_)));
+    }
+
+    #[test]
+    fn tdd_tlv_and_spki_reject_garbage_shapes() {
+        assert_eq!(tlv(&[]), None);
+        assert_eq!(tlv(&[0x30]), None);
+        assert_eq!(tlv(&[0x30, 0x80, 0x00]), None); // indefinite length
+        assert_eq!(tlv(&[0x30, 0x85, 0, 0, 0, 0, 0]), None); // >4 length bytes
+        assert_eq!(tlv(&[0x30, 0x05, 0x00]), None); // truncated body
+        let (tag, range, total) = tlv(&[0x02, 0x01, 0x2a]).unwrap();
+        assert_eq!(tag, 0x02);
+        assert_eq!(&[0x02, 0x01, 0x2a][range], [0x2a]);
+        assert_eq!(total, 3);
+        // long-form length
+        let (tag2, range2, total2) = tlv(&[0x04, 0x81, 0x02, 0xaa, 0xbb]).unwrap();
+        assert_eq!((tag2, range2, total2), (0x04, 3..5, 5));
+        assert_eq!(spki_from_cert_der(&[]), None);
+        assert_eq!(spki_from_cert_der(&[0x31, 0x00]), None); // not SEQUENCE
+        assert_eq!(spki_from_cert_der(&[0x30, 0x00]), None);
+        assert_eq!(spki_from_cert_der(&[0x30, 0x03, 0x02, 0x01, 0x01]), None);
+    }
+
+    #[test]
+    fn tdd_ca_matches_key_false_for_garbage_and_other_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = get_or_create_certs(tmp.path(), &["localhost".to_string()]).unwrap();
+        let own = KeyPair::from_pem(&fs::read_to_string(tmp.path().join(CA_KEY_FILE)).unwrap()).unwrap();
+        assert!(ca_cert_matches_key(&b.ca_cert_pem, &own));
+        assert!(!ca_cert_matches_key("garbage", &own));
+        assert!(!ca_cert_matches_key("", &own));
+        let other = KeyPair::generate().unwrap();
+        assert!(!ca_cert_matches_key(&b.ca_cert_pem, &other));
+    }
+
+    #[test]
+    fn tdd_duplicate_unsorted_domains_normalized_and_reused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let first = get_or_create_certs(dir, &["b.example".to_string(), "a.example".to_string(), "b.example".to_string()]).unwrap();
+        assert_eq!(first.domains, vec!["a.example".to_string(), "b.example".to_string()]);
+        assert_eq!(sidecar_domains(dir), Some(first.domains.clone()));
+        // Same set in different order/duplication reuses.
+        let second = get_or_create_certs(dir, &["b.example".to_string(), "a.example".to_string()]).unwrap();
+        assert!(!second.generated && !second.ca_generated);
+        assert_eq!(first.cert_pem, second.cert_pem);
+        // ca_cert_pem loads exactly minted CA.
+        assert_eq!(ca_cert_pem(dir), Some(first.ca_cert_pem.clone()));
+    }
+
+    #[test]
+    fn tdd_corrupt_sidecar_remints_leaf_reusing_ca() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let domains = vec!["localhost".to_string()];
+        let first = get_or_create_certs(dir, &domains).unwrap();
+        for corrupt in ["not json", "{\"a\":1}", "[1,2]", "\"localhost\""] {
+            fs::write(dir.join(DOMAINS_FILE), corrupt).unwrap();
+            assert_eq!(sidecar_domains(dir), None);
+            let renewed = get_or_create_certs(dir, &domains).unwrap();
+            assert!(renewed.generated, "corrupt sidecar {corrupt:?} must remint leaf");
+            assert!(!renewed.ca_generated);
+            assert_eq!(renewed.ca_cert_pem, first.ca_cert_pem);
+            assert_eq!(sidecar_domains(dir), Some(domains.clone()));
+        }
+    }
+
+    #[test]
+    fn tdd_corrupt_ca_key_remints_ca_and_leaf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let domains = vec!["localhost".to_string()];
+        let first = get_or_create_certs(dir, &domains).unwrap();
+        fs::write(dir.join(CA_KEY_FILE), "-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n").unwrap();
+        let second = get_or_create_certs(dir, &domains).unwrap();
+        assert!(second.ca_generated);
+        assert!(second.generated);
+        assert_ne!(second.ca_cert_pem, first.ca_cert_pem);
+        // Result is self-consistent and reusable.
+        let key = KeyPair::from_pem(&fs::read_to_string(dir.join(CA_KEY_FILE)).unwrap()).unwrap();
+        assert!(ca_cert_matches_key(&second.ca_cert_pem, &key));
+        let third = get_or_create_certs(dir, &domains).unwrap();
+        assert!(!third.ca_generated && !third.generated);
+    }
+
+    #[test]
+    fn tdd_get_or_create_on_file_as_dir_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a-file");
+        fs::write(&file, "x").unwrap();
+        let res = get_or_create_certs(&file, &["localhost".to_string()]);
+        assert!(matches!(res, Err(CertsError::Io(_))));
+    }
+}

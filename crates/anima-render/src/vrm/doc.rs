@@ -389,3 +389,124 @@ pub struct VrmMtoon1 {
     #[serde(default, rename = "alphaCutoff")]
     pub alpha_cutoff: Option<f32>,
 }
+
+#[cfg(test)]
+mod tdd_w132_tests {
+    use super::*;
+
+    fn human(json: &str) -> Humanoid {
+        let h: Humanoid = serde_json::from_str(json).unwrap();
+        h
+    }
+
+    #[test]
+    fn empty_doc_extracts_nothing() {
+        let doc = gltf::Gltf::from_slice(b"{\"asset\":{\"version\":\"2.0\"}}")
+            .unwrap()
+            .document;
+        let e = VrmExtensions::extract(&doc);
+        assert!(e.vrm0.is_none());
+        assert!(e.vrm1.is_none());
+        assert!(e.spring_bone1.is_none());
+        assert!(e.mtoon1.is_empty());
+    }
+
+    #[test]
+    fn extract_vrm1_happy_expression_and_humanbones() {
+        let json = r#"{"asset":{"version":"2.0"},
+            "extensions":{"VRMC_vrm":{
+                "humanoid":{"humanBones":{"hips":{"node":0},"leftFoot":{"node":3}}},
+                "expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0}],"isBinary":true}}}
+            }}}"#;
+        let doc = gltf::Gltf::from_slice(json.as_bytes()).unwrap().document;
+        let e = VrmExtensions::extract(&doc);
+        let v1 = e.vrm1.as_ref().unwrap();
+        assert_eq!(v1.humanoid.bones.len(), 2);
+        assert_eq!(v1.humanoid.bones.get("hips"), Some(&0));
+        assert_eq!(v1.humanoid.bones.get("leftFoot"), Some(&3));
+        let happy = &v1.expressions.preset["happy"];
+        assert!(happy.is_binary);
+        assert_eq!(happy.morph_target_binds.len(), 1);
+        assert_eq!(happy.morph_target_binds[0].node, 0);
+        assert_eq!(happy.morph_target_binds[0].index, 0);
+        assert!(e.vrm0.is_none() && e.spring_bone1.is_none());
+        assert!(e.mtoon1.is_empty());
+    }
+
+    #[test]
+    fn extract_vrm0_material_spring_and_mtoon_per_material() {
+        let json = r#"{"asset":{"version":"2.0"},
+            "materials":[
+                {"extensions":{"VRMC_materials_mtoon":{"baseColorFactor":[1.0,0.0,0.0,1.0],"rimLightingMix":0.5}}},
+                {"pbrMetallicRoughness":{}}
+            ],
+            "extensions":{"VRM":{
+                "humanoid":{"humanBones":[{"bone":"hips","node":0}]},
+                "materialProperties":[{"shader":"VRM/MToon","floatProperties":{"toonMap":2.0}}],
+                "blendShapeMaster":{"blendShapeGroups":[{"name":"aa","isPreset":true,"binds":[{"mesh":1,"index":2}]}]},
+                "secondaryAnimation":{"boneGroups":[{"name":"hair","bones":[5,6],"stiffness":1.5}]}
+            }}}"#;
+        let doc = gltf::Gltf::from_slice(json.as_bytes()).unwrap().document;
+        let e = VrmExtensions::extract(&doc);
+        let v0 = e.vrm0.as_ref().unwrap();
+        assert_eq!(v0.humanoid.bones.get("hips"), Some(&0));
+        assert_eq!(v0.material_properties[0].shader, "VRM/MToon");
+        assert_eq!(v0.material_properties[0].float_properties.get("toonMap"), Some(&2.0));
+        assert_eq!(v0.blend_shape_master.blend_shape_groups[0].name, "aa");
+        assert!(v0.blend_shape_master.blend_shape_groups[0].is_preset);
+        assert_eq!(v0.blend_shape_master.blend_shape_groups[0].binds[0].mesh, 1);
+        assert_eq!(v0.blend_shape_master.blend_shape_groups[0].binds[0].index, 2);
+        let sec = v0.secondary_animation.as_ref().unwrap();
+        assert_eq!(sec.spring_groups[0].bones, vec![5, 6]);
+        assert_eq!(sec.spring_groups[0].stiffness, 1.5);
+        assert_eq!(e.mtoon1.len(), 2);
+        let m0 = e.mtoon1[0].as_ref().unwrap();
+        assert_eq!(m0.base_color.as_deref(), Some(&[1.0, 0.0, 0.0, 1.0][..]));
+        assert_eq!(m0.rim_mix, Some(0.5));
+        assert!(e.mtoon1[1].is_none());
+    }
+
+    #[test]
+    fn bone_map_object_with_bone_field_and_skips_stretch() {
+        // keyed by index, bone name inside; stretch entries skipped by key
+        let h = human(r#"{"humanBones":{"0":{"bone":"hips","node":0},"1":{"bone":"spine","node":1},"armStretch":{"node":9},"legStretch":{"node":10},"feetSpacing":{"node":11}}}"#);
+        assert_eq!(h.bones.len(), 2);
+        assert_eq!(h.bones.get("hips"), Some(&0));
+        assert_eq!(h.bones.get("spine"), Some(&1));
+        assert!(!h.bones.contains_key("armStretch"));
+    }
+
+    #[test]
+    fn bone_map_object_invalid_bone_type_falls_back_to_key() {
+        let h = human(r#"{"humanBones":{"hips":{"bone":42,"node":7},"spine":{"node":"bad"},"head":"notobject"}}"#);
+        // non-string bone -> key used; missing/non-object entries dropped
+        assert_eq!(h.bones.len(), 1);
+        assert_eq!(h.bones.get("hips"), Some(&7));
+    }
+
+    #[test]
+    fn bone_map_array_form_skips_incomplete_entries() {
+        let h = human(r#"{"humanBones":[{"bone":"hips","node":0},{"bone":"spine"},{"node":2},{"bone":"head","node":4},"junk"]}"#);
+        assert_eq!(h.bones.len(), 2);
+        assert_eq!(h.bones.get("hips"), Some(&0));
+        assert_eq!(h.bones.get("head"), Some(&4));
+    }
+
+    #[test]
+    fn bone_map_non_map_scalar_and_missing_give_empty() {
+        assert!(human(r#"{"humanBones":42}"#).bones.is_empty());
+        assert!(human(r#"{}"#).bones.is_empty());
+        assert!(human(r#"{"humanBones":null}"#).bones.is_empty());
+    }
+
+    #[test]
+    fn extract_invalid_extension_value_is_none_not_panic() {
+        // VRMC_vrm present but humanBones is scalar handled by de_bone_map;
+        // malformed springs (springs not array) -> from_value fails -> None
+        let json = r#"{"asset":{"version":"2.0"},"extensions":{"VRMC_springBone":{"springs":42},"VRMC_vrm":{"humanBones":42}}}"#;
+        let doc = gltf::Gltf::from_slice(json.as_bytes()).unwrap().document;
+        let e = VrmExtensions::extract(&doc);
+        assert!(e.spring_bone1.is_none());
+        assert!(e.vrm1.as_ref().unwrap().humanoid.bones.is_empty());
+    }
+}

@@ -366,3 +366,244 @@ mod tests {
         unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
     }
 }
+
+#[cfg(test)]
+mod tdd_w157_tests {
+    use super::*;
+    use crate::contract::ffi::{airi_render_handle, kind};
+    use std::ffi::c_void;
+
+    // No model ever loads in these tests, so the platform callbacks are
+    // never invoked; a null ctx is therefore safe.
+    unsafe extern "C" fn noop_register(_ctx: *mut c_void, _w: u32, _h: u32) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn noop_release(_ctx: *mut c_void, _id: u32) {}
+
+    fn make_spine_renderer() -> SpineNativeRenderer {
+        let registry = TextureRegistry::new(noop_register, noop_release, std::ptr::null_mut());
+        SpineNativeRenderer::create(registry)
+    }
+
+    /// A handle no backend table contains (id never minted).
+    fn bogus_handle(id: u64) -> airi_render_handle {
+        airi_render_handle {
+            id,
+            texture_id: 0,
+        }
+    }
+
+    fn err_text<T>(result: anyhow::Result<T>, what: &str) -> String {
+        match result {
+            Ok(_) => panic!("{what} on an unknown handle must fail"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[test]
+    fn backend_kind_debug_strings_and_wire_indices() {
+        // BackendKind has no Display impl; Debug is its string form.
+        let cases = [
+            (BackendKind::Vrm, "Vrm", 0),
+            (BackendKind::Spine, "Spine", 1),
+            (BackendKind::Mmd, "Mmd", 2),
+            (BackendKind::Live2d, "Live2d", 3),
+        ];
+        for (kind_value, debug, wire) in cases {
+            assert_eq!(format!("{kind_value:?}"), debug);
+            assert_eq!(kind_value.to_wire(), wire);
+            assert_eq!(BackendKind::from_wire(wire), Some(kind_value));
+        }
+        assert_eq!(BackendKind::from_wire(-1), None);
+        assert_eq!(BackendKind::from_wire(4), None);
+        assert_eq!(BackendKind::from_wire(99), None);
+    }
+
+    #[test]
+    fn spine_native_error_display_strings_for_both_variants() {
+        let missing = SpineNativeError::MissingRuntime(
+            "the vendored spine-cpp line was not compiled into this crate",
+        );
+        assert_eq!(
+            missing.to_string(),
+            "spine runtime is not available: the vendored spine-cpp line was not compiled into this crate"
+        );
+        let load = SpineNativeError::Load(anyhow::anyhow!("malformed bundle: bad json"));
+        assert_eq!(load.to_string(), "spine load failed: malformed bundle: bad json");
+        // Usable as a std error through dynamic dispatch, message intact.
+        let boxed: Box<dyn std::error::Error> =
+            Box::new(SpineNativeError::MissingRuntime("nope"));
+        assert_eq!(boxed.to_string(), "spine runtime is not available: nope");
+    }
+
+    #[test]
+    fn spine_native_error_from_anyhow_preserves_message() {
+        let err: SpineNativeError = anyhow::anyhow!("bundle vanished mid-load").into();
+        match &err {
+            SpineNativeError::Load(inner) => {
+                assert_eq!(inner.to_string(), "bundle vanished mid-load");
+            }
+            other => panic!("expected Load, got {other:?}"),
+        }
+        assert_eq!(
+            err.to_string(),
+            "spine load failed: bundle vanished mid-load"
+        );
+        let empty: SpineNativeError = anyhow::anyhow!("").into();
+        assert_eq!(empty.to_string(), "spine load failed: ");
+    }
+
+    #[test]
+    fn created_spine_renderer_reports_spine_kind_and_availability() {
+        let renderer = make_spine_renderer();
+        assert_eq!(renderer.kind(), BackendKind::Spine);
+        assert_eq!(
+            <SpineNativeRenderer as RendererBackend>::kind(&renderer),
+            BackendKind::Spine
+        );
+        assert_eq!(renderer.kind().to_wire(), kind::SPINE);
+        assert!(renderer.is_available());
+        assert!(<SpineNativeRenderer as RendererBackend>::is_available(
+            &renderer
+        ));
+    }
+
+    #[test]
+    fn unknown_handle_is_rejected_by_every_sink_getter_and_query() {
+        let mut renderer = make_spine_renderer();
+        let bogus = bogus_handle(u64::MAX);
+        let stamp = CueStamp {
+            seq: 7,
+            ts_ms: 1_700_000_000_000,
+        };
+
+        let err = err_text(renderer.set_lip_sync(bogus, 0.5), "set_lip_sync");
+        assert!(
+            err.contains("airi_render_set_lip_sync failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(
+            renderer.set_emotion(bogus, "happy", "emotion", 0.5, stamp),
+            "set_emotion",
+        );
+        assert!(
+            err.contains("airi_render_set_emotion failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.set_ambient_phase(bogus, 0.25), "set_ambient_phase");
+        assert!(
+            err.contains("airi_render_set_ambient_phase failed:")
+                && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.lip_sync(bogus), "lip_sync");
+        assert!(
+            err.contains("airi_render_get_lip_sync failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.emotion(bogus), "emotion");
+        assert!(
+            err.contains("airi_render_get_emotion failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.ambient_phase(bogus), "ambient_phase");
+        assert!(
+            err.contains("airi_render_get_ambient_phase failed:")
+                && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.pages(bogus), "pages");
+        assert!(
+            err.contains("airi_render_pages failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.render(bogus, 1.0 / 60.0), "render");
+        assert!(
+            err.contains("airi_render_render failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+        let err = err_text(renderer.set_options(bogus, r#"{"animationSpeed":2}"#), "set_options");
+        assert!(
+            err.contains("airi_render_set_options failed:") && err.contains("unknown handle"),
+            "{err}"
+        );
+
+        // A never-minted small id is rejected the same way.
+        let err = err_text(
+            renderer.set_lip_sync(bogus_handle(999), 0.5),
+            "set_lip_sync with id 999",
+        );
+        assert!(err.contains("unknown handle"), "{err}");
+    }
+
+    #[test]
+    fn dispose_of_unknown_handle_is_ok_and_idempotent() {
+        let mut renderer = make_spine_renderer();
+        for handle in [bogus_handle(u64::MAX), bogus_handle(999), bogus_handle(0)] {
+            renderer.dispose(handle).expect("dispose unknown handle");
+            renderer
+                .dispose(handle)
+                .expect("dispose unknown handle again");
+            // Disposing an unknown handle does not mint or validate it:
+            // the sinks still fail loudly afterwards.
+            let err = err_text(
+                renderer.set_lip_sync(handle, 0.5),
+                "set_lip_sync after dispose",
+            );
+            assert!(err.contains("unknown handle"), "{err}");
+        }
+    }
+
+    #[test]
+    fn load_of_missing_bundle_is_a_load_error() {
+        let mut renderer = make_spine_renderer();
+        let err = match renderer.load("/nonexistent/spine/model.bundle") {
+            Ok(_) => panic!("a missing bundle must not load"),
+            Err(err) => err,
+        };
+        match &err {
+            SpineNativeError::Load(inner) => {
+                assert!(inner.to_string().contains("cannot read bundle"), "{inner}");
+            }
+            other => panic!("expected Load, got {other:?}"),
+        }
+        assert!(err.to_string().starts_with("spine load failed:"), "{err}");
+    }
+
+    #[test]
+    fn load_with_uncompiled_kind_maps_to_missing_runtime() {
+        // Wire kind 99 has no native backend; the renderer surfaces the
+        // backend's loud refusal as a typed MissingRuntime.
+        let registry = TextureRegistry::new(noop_register, noop_release, std::ptr::null_mut());
+        let backend = RenderBackend::create(99, registry);
+        let mut renderer = SpineNativeRenderer::create_with_backend(backend);
+        let err = match renderer.load("/nonexistent/spine/model.bundle") {
+            Ok(_) => panic!("an uncompiled kind must not load"),
+            Err(err) => err,
+        };
+        match &err {
+            SpineNativeError::MissingRuntime(msg) => {
+                assert_eq!(
+                    *msg,
+                    "the vendored spine-cpp line was not compiled into this crate"
+                );
+            }
+            other => panic!("expected MissingRuntime, got {other:?}"),
+        }
+        assert_eq!(
+            err.to_string(),
+            "spine runtime is not available: the vendored spine-cpp line was not compiled into this crate"
+        );
+
+        // The trait surface forwards the same loud message as anyhow.
+        let registry = TextureRegistry::new(noop_register, noop_release, std::ptr::null_mut());
+        let mut trait_renderer =
+            SpineNativeRenderer::create_with_backend(RenderBackend::create(99, registry));
+        let err = err_text(
+            RendererBackend::load(&mut trait_renderer, "/nonexistent/spine/model.bundle"),
+            "trait load",
+        );
+        assert!(err.contains("spine runtime is not available:"), "{err}");
+    }
+}

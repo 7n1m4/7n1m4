@@ -738,3 +738,261 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &next.load_model().await.unwrap()));
     }
 }
+
+#[cfg(test)]
+mod tdd_w031_tests {
+    use super::*;
+    use anima_llm::{ChatMessage, ImagePart};
+
+    fn text_request() -> ChatRequest {
+        ChatRequest::new(
+            PROVIDER_ID,
+            vec![ChatMessage::text(Role::User, "hi")],
+        )
+    }
+
+    fn err_message(err: &LlmError) -> String {
+        match err {
+            LlmError::Provider(msg)
+            | LlmError::InvalidConfig(msg)
+            | LlmError::UnsupportedProvider(msg) => msg.clone(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn exported_constants_have_spec_values() {
+        assert_eq!(PROVIDER_ID, "llama-cpp-local");
+        assert_eq!(DEFAULT_CONTEXT_SIZE, 2048);
+        assert_eq!(DEFAULT_TEMPERATURE, 0.8);
+        assert_eq!(DEFAULT_MAX_TOKENS, 512);
+        assert_eq!(DEFAULT_GPU_LAYERS, 0);
+        assert_eq!(DEFAULT_SEED, 0x5EED_5EED);
+    }
+
+    #[test]
+    fn config_custom_fields_roundtrip_and_unknown_keys_are_ignored() {
+        let mut config = LocalLlmConfig::new("/models/custom.gguf");
+        config.context_size = 8192;
+        config.temperature = 0.0;
+        config.max_tokens = 1;
+        config.gpu_layers = -1;
+        config.seed = 7;
+        let mut value = serde_json::to_value(&config).expect("serialize");
+        value
+            .as_object_mut()
+            .expect("config serializes as object")
+            .insert(
+                "someFutureKey".to_string(),
+                serde_json::json!("ignored"),
+            );
+        let roundtrip: LocalLlmConfig =
+            serde_json::from_value(value).expect("unknown keys must be tolerated");
+        assert_eq!(roundtrip, config);
+        assert_eq!(roundtrip.gpu_layers, -1);
+        assert_eq!(roundtrip.temperature, 0.0);
+    }
+
+    #[test]
+    fn config_deserialize_requires_camel_case_fields() {
+        assert!(
+            serde_json::from_str::<LocalLlmConfig>(r#"{"modelPath":"x.gguf"}"#).is_err(),
+            "missing required fields must be rejected, not defaulted"
+        );
+        let snake = r#"{
+            "model_path": "x.gguf",
+            "context_size": 2048,
+            "temperature": 0.8,
+            "max_tokens": 512,
+            "gpu_layers": 0,
+            "seed": 1
+        }"#;
+        assert!(
+            serde_json::from_str::<LocalLlmConfig>(snake).is_err(),
+            "snake_case keys do not satisfy the camelCase wire contract"
+        );
+    }
+
+    #[test]
+    fn config_equality_distinguishes_every_field() {
+        // `shared()` reuses a provider only when configs compare equal, so
+        // every field must participate in PartialEq.
+        let base = LocalLlmConfig::new("/models/base.gguf");
+        let mut mutated = base.clone();
+        mutated.model_path = "/models/other.gguf".to_string();
+        assert_ne!(mutated, base);
+        let mut mutated = base.clone();
+        mutated.context_size += 1;
+        assert_ne!(mutated, base);
+        let mut mutated = base.clone();
+        mutated.temperature = 0.9;
+        assert_ne!(mutated, base);
+        let mut mutated = base.clone();
+        mutated.max_tokens += 1;
+        assert_ne!(mutated, base);
+        let mut mutated = base.clone();
+        mutated.gpu_layers = 3;
+        assert_ne!(mutated, base);
+        let mut mutated = base.clone();
+        mutated.seed += 1;
+        assert_ne!(mutated, base);
+        assert_eq!(base.clone(), base);
+    }
+
+    #[test]
+    fn model_stem_edge_paths_fall_back_or_strip() {
+        let stem = |path: &str| LlamaChatProvider::new(LocalLlmConfig::new(path)).model_stem();
+        assert_eq!(stem("/"), PROVIDER_ID);
+        assert_eq!(stem(".."), PROVIDER_ID);
+        assert_eq!(stem("model"), "model");
+        assert_eq!(stem("Model.GGUF"), "Model");
+        assert_eq!(stem("/m/archive.tar.gguf"), "archive.tar");
+        assert_eq!(stem("relative/dir/model.gguf"), "model");
+        assert_eq!(stem("/m/モデル.gguf"), "モデル");
+        assert_eq!(stem("/m/model.gguf/"), "model");
+    }
+
+    #[test]
+    fn provider_id_config_accessor_and_debug_before_load() {
+        let config = LocalLlmConfig::new("/models/debug-me.gguf");
+        let provider = LlamaChatProvider::new(config.clone());
+        assert_eq!(provider.id(), PROVIDER_ID);
+        assert_eq!(provider.config(), &config);
+        let debug = format!("{provider:?}");
+        assert!(debug.contains("LlamaChatProvider"), "debug was: {debug}");
+        assert!(
+            debug.contains("model_loaded: false"),
+            "fresh provider must not claim a loaded model: {debug}"
+        );
+        assert!(
+            debug.contains("/models/debug-me.gguf"),
+            "debug must expose the configured path: {debug}"
+        );
+    }
+
+    #[test]
+    fn debug_reports_model_unloaded_when_cache_mutex_poisoned() {
+        let provider = LlamaChatProvider::new(LocalLlmConfig::new("/models/p.gguf"));
+        let cache = provider.model.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = cache.lock().expect("lock before poisoning");
+            panic!("poison the model cache mutex on purpose");
+        });
+        assert!(handle.join().is_err());
+        let debug = format!("{provider:?}");
+        assert!(
+            debug.contains("model_loaded: false"),
+            "poisoned cache must degrade to false, not panic: {debug}"
+        );
+    }
+
+    #[test]
+    fn shared_reuses_same_config_and_replaces_different_config() {
+        let a = LocalLlmConfig::new("/models/shared-a.gguf");
+        let first = LlamaChatProvider::shared(a.clone());
+        let again = LlamaChatProvider::shared(a);
+        assert!(Arc::ptr_eq(&first, &again), "equal config must reuse the warm provider");
+        let other_config = LocalLlmConfig::new("/models/shared-b.gguf");
+        let replaced = LlamaChatProvider::shared(other_config.clone());
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        assert_eq!(replaced.config(), &other_config);
+    }
+
+    #[test]
+    fn sampler_selection_more_non_finite_and_signed_zero_edges() {
+        assert_eq!(select_sampler(f64::NEG_INFINITY), SamplerSelection::Greedy);
+        assert_eq!(select_sampler(-0.0), SamplerSelection::Greedy);
+        assert_eq!(select_sampler(-1e-300), SamplerSelection::Greedy);
+        assert_eq!(select_sampler(1e-300), SamplerSelection::Temperature);
+        assert_eq!(select_sampler(f64::MAX), SamplerSelection::Temperature);
+    }
+
+    #[test]
+    fn send_chunk_delivers_chunk_then_reports_dropped_receiver() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(send_chunk(&tx, ChatChunk::text("hello")));
+        let delivered = rx.try_recv().expect("chunk delivered").expect("text chunk");
+        assert_eq!(delivered.delta, "hello");
+        assert_eq!(delivered.finish_reason, None);
+        drop(rx);
+        assert!(!send_chunk(&tx, ChatChunk::finish("stop")));
+    }
+
+    #[test]
+    fn send_error_delivers_error_variant_to_receiver() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        send_error(&tx, LlmError::Provider("boom".to_string()));
+        let delivered = rx.try_recv().expect("error delivered");
+        match delivered {
+            Err(LlmError::Provider(msg)) => assert_eq!(msg, "boom"),
+            other => panic!("expected Provider error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_whitespace_only_model_path() {
+        let provider = LlamaChatProvider::new(LocalLlmConfig::new("  \t  "));
+        let err = provider
+            .stream(text_request())
+            .await
+            .err()
+            .expect("whitespace-only path must be rejected");
+        assert!(matches!(err, LlmError::InvalidConfig(_)), "got {err:?}");
+        assert!(err_message(&err).contains("model path is empty"), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_directory_instead_of_model_file() {
+        let dir = std::env::temp_dir();
+        let provider =
+            LlamaChatProvider::new(LocalLlmConfig::new(dir.to_string_lossy().into_owned()));
+        let err = provider
+            .stream(text_request())
+            .await
+            .err()
+            .expect("a directory is not a model file");
+        assert!(matches!(err, LlmError::InvalidConfig(_)), "got {err:?}");
+        let msg = err_message(&err);
+        assert!(msg.contains("model file not found"), "got {msg}");
+        assert!(msg.contains(&dir.to_string_lossy().into_owned()), "got {msg}");
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_images_before_path_validation() {
+        let image = ImagePart {
+            mime_type: "image/png".to_string(),
+            data_b64: "AAAA".to_string(),
+        };
+        let mut request = text_request();
+        request.messages.push(ChatMessage::with_images(
+            Role::User,
+            "",
+            vec![image],
+        ));
+        // Empty path would normally yield InvalidConfig; the image check
+        // runs first and must win so images are never silently dropped.
+        let provider = LlamaChatProvider::new(LocalLlmConfig::new(""));
+        let err = provider
+            .stream(request)
+            .await
+            .err()
+            .expect("image input must be rejected");
+        assert!(
+            matches!(err, LlmError::UnsupportedProvider(_)),
+            "image rejection must take precedence, got {err:?}"
+        );
+        assert!(
+            err_message(&err).contains("image input is not supported"),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn models_falls_back_to_provider_id_for_root_path() {
+        let provider = LlamaChatProvider::new(LocalLlmConfig::new("/"));
+        let models = provider.models().await.expect("models");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, PROVIDER_ID);
+        assert_eq!(models[0].owned_by.as_deref(), Some("local"));
+    }
+}

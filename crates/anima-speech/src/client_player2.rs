@@ -129,3 +129,394 @@ impl SpeechSynthesizer for Player2Client {
         Ok(one_shot(bytes::Bytes::from(bytes)))
     }
 }
+
+#[cfg(test)]
+mod tdd_w017_tests {
+    use super::*;
+    use crate::test_http::{MockHttpServer, MockResponse};
+    use base64::Engine as _;
+    use futures_util::StreamExt as _;
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn client(base_url: String) -> Player2Client {
+        Player2Client {
+            id: "player2-test".to_string(),
+            base_url,
+            voice: "configured-voice".to_string(),
+            game_key: "airi".to_string(),
+            extra: Map::new(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn audio_json(bytes: &[u8]) -> String {
+        serde_json::json!({ "data": b64(bytes) }).to_string()
+    }
+
+    async fn collect(stream: AudioStream) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut stream = stream;
+        while let Some(item) = stream.next().await {
+            out.extend_from_slice(&item.expect("audio chunk should be Ok"));
+        }
+        out
+    }
+
+    #[test]
+    fn id_returns_configured_id() {
+        let c = client("http://localhost:4315/v1/".to_string());
+        assert_eq!(c.id(), "player2-test");
+        let mut c2 = client("http://x".to_string());
+        c2.id = "other-id".to_string();
+        assert_eq!(c2.id(), "other-id");
+    }
+
+    #[test]
+    fn full_url_with_trailing_slash() {
+        let c = client("http://localhost:4315/v1/".to_string());
+        assert_eq!(c.full_url(), "http://localhost:4315/v1/tts/speak");
+    }
+
+    #[test]
+    fn full_url_without_trailing_slash() {
+        let c = client("http://localhost:4315/v1".to_string());
+        assert_eq!(c.full_url(), "http://localhost:4315/v1/tts/speak");
+    }
+
+    #[test]
+    fn full_url_trims_surrounding_whitespace() {
+        let c = client("  http://localhost:4315/v1/  ".to_string());
+        assert_eq!(c.full_url(), "http://localhost:4315/v1/tts/speak");
+    }
+
+    #[test]
+    fn full_url_root_base() {
+        let c = client("http://127.0.0.1:4315".to_string());
+        assert_eq!(c.full_url(), "http://127.0.0.1:4315/tts/speak");
+    }
+
+    #[tokio::test]
+    async fn empty_text_is_invalid_config_and_sends_nothing() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+        let c = client(server.base_url());
+        for text in ["", "   ", "\t\n"] {
+            let err = c
+                .synthesize(text, "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("empty text must error");
+            assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty text")), "{err:?}");
+        }
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn happy_path_defaults_headers_body_and_bytes() {
+        let payload = [0u8, 1, 2, 250, 255];
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&payload))]).await;
+        let c = client(server.base_url());
+        let stream = c
+            .synthesize("hello world", "", &SynthesizeOptions::default())
+            .await
+            .expect("synthesize should succeed");
+        assert_eq!(collect(stream).await, payload);
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 1);
+        let req = &reqs[0];
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/tts/speak");
+        assert_eq!(req.header("player2-game-key"), Some("airi"));
+        assert_eq!(req.header("content-type"), Some("application/json"));
+        let body = req.body_json();
+        assert_eq!(body["play_in_app"], Value::Bool(false));
+        assert_eq!(body["speed"], serde_json::json!(1.0));
+        assert_eq!(body["text"], "hello world");
+        assert_eq!(body["voice_ids"], serde_json::json!(["configured-voice"]));
+        assert!(body.get("audio_format").is_none());
+    }
+
+    #[tokio::test]
+    async fn happy_path_with_voice_arg_format_speed_and_extra() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[9, 8]))]).await;
+        let mut c = client(format!("{}/v1", server.base_url()));
+        c.game_key = "my-game".to_string();
+        let mut extra = Map::new();
+        extra.insert("locale".to_string(), Value::String("en".to_string()));
+        c.extra = extra;
+        let mut opts = SynthesizeOptions {
+            speed: Some(1.5),
+            response_format: Some(crate::types::AudioFormat::Wav),
+            ..Default::default()
+        };
+        opts.extra
+            .insert("emotion".to_string(), Value::String("calm".to_string()));
+        let stream = c
+            .synthesize("hi", "  spoken-voice  ", &opts)
+            .await
+            .expect("ok");
+        assert_eq!(collect(stream).await, vec![9, 8]);
+        let reqs = server.requests();
+        let req = &reqs[0];
+        assert_eq!(req.path, "/v1/tts/speak");
+        assert_eq!(req.header("player2-game-key"), Some("my-game"));
+        let body = req.body_json();
+        assert_eq!(body["audio_format"], "wav");
+        assert_eq!(body["speed"], serde_json::json!(1.5));
+        assert_eq!(body["voice_ids"], serde_json::json!(["spoken-voice"]));
+        assert_eq!(body["locale"], "en");
+        assert_eq!(body["emotion"], "calm");
+    }
+
+    #[tokio::test]
+    async fn whitespace_voice_arg_falls_back_to_configured_trimmed() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+        let mut c = client(server.base_url());
+        c.voice = "  cfg-voice  ".to_string();
+        let _ = c
+            .synthesize("hi", "   ", &SynthesizeOptions::default())
+            .await
+            .expect("ok");
+        assert_eq!(
+            server.requests()[0].body_json()["voice_ids"],
+            serde_json::json!(["cfg-voice"])
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_voice_arg_and_blank_configured_yields_empty_voice_ids() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+        let mut c = client(server.base_url());
+        c.voice = "   ".to_string();
+        let _ = c
+            .synthesize("hi", "", &SynthesizeOptions::default())
+            .await
+            .expect("ok");
+        assert_eq!(
+            server.requests()[0].body_json()["voice_ids"],
+            serde_json::json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_extra_keys_skipped_and_core_fields_not_overridden() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+        let mut c = client(server.base_url());
+        for k in ["game_key", "secret_access_key", "region", "extra_body", "app_id"] {
+            c.extra.insert(k.to_string(), Value::String("LEAK".to_string()));
+        }
+        c.extra.insert("text".to_string(), Value::String("override".to_string()));
+        c.extra.insert("play_in_app".to_string(), Value::Bool(true));
+        c.extra.insert("custom".to_string(), Value::String("kept".to_string()));
+        let mut opts = SynthesizeOptions::default();
+        opts.extra.insert("speed".to_string(), serde_json::json!(9.9));
+        opts.extra.insert("custom2".to_string(), Value::String("kept2".to_string()));
+        let _ = c.synthesize("real text", "v", &opts).await.expect("ok");
+        let body = server.requests()[0].body_json();
+        for k in ["game_key", "secret_access_key", "region", "extra_body", "app_id"] {
+            assert!(body.get(k).is_none(), "blocked key {k} leaked: {body}");
+        }
+        // Body built before extra insertion uses entry().or_insert, so core fields win.
+        assert_eq!(body["text"], "real text");
+        assert_eq!(body["play_in_app"], Value::Bool(false));
+        assert_eq!(body["speed"], serde_json::json!(1.0));
+        assert_eq!(body["custom"], "kept");
+        assert_eq!(body["custom2"], "kept2");
+    }
+
+    #[tokio::test]
+    async fn every_response_format_maps_to_audio_format() {
+        for (fmt, expected) in [
+            (crate::types::AudioFormat::Mp3, "mp3"),
+            (crate::types::AudioFormat::Opus, "opus"),
+            (crate::types::AudioFormat::Aac, "aac"),
+            (crate::types::AudioFormat::Flac, "flac"),
+            (crate::types::AudioFormat::Wav, "wav"),
+            (crate::types::AudioFormat::Pcm, "pcm"),
+        ] {
+            let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+            let c = client(server.base_url());
+            let opts = SynthesizeOptions {
+                response_format: Some(fmt),
+                ..Default::default()
+            };
+            let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
+            assert_eq!(
+                server.requests()[0].body_json()["audio_format"],
+                Value::String(expected.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_finite_speed_falls_back_to_one() {
+        for speed in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+            let c = client(server.base_url());
+            let opts = SynthesizeOptions {
+                speed: Some(speed),
+                ..Default::default()
+            };
+            let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
+            assert_eq!(server.requests()[0].body_json()["speed"], serde_json::json!(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_and_negative_speed_pass_through() {
+        for (speed, expected) in [(0.0f32, 0.0f64), (-0.5f32, -0.5f64), (2.0f32, 2.0f64)] {
+            let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
+            let c = client(server.base_url());
+            let opts = SynthesizeOptions {
+                speed: Some(speed),
+                ..Default::default()
+            };
+            let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
+            assert_eq!(
+                server.requests()[0].body_json()["speed"].as_f64(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_base64_data_yields_empty_audio() {
+        let server =
+            MockHttpServer::start([MockResponse::json(200, "{\"data\":\"\"}")]).await;
+        let c = client(server.base_url());
+        let stream = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .expect("empty data is valid base64");
+        assert_eq!(collect(stream).await, Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn status_401_and_500_are_provider_errors_with_body() {
+        for (status, body_text) in [(401u16, "bad game key"), (500u16, "server exploded")] {
+            let server = MockHttpServer::start([MockResponse::text(status, body_text)]).await;
+            let c = client(server.base_url());
+            let err = c
+                .synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("must error");
+            match err {
+                SpeechError::Provider(msg) => {
+                    assert!(msg.contains(&status.to_string()), "{msg}");
+                    assert!(msg.contains(body_text), "{msg}");
+                    assert!(msg.contains("player2-test"), "{msg}");
+                }
+                other => panic!("expected Provider, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn status_404_is_provider_error() {
+        let server = MockHttpServer::start([MockResponse::empty(404)]).await;
+        let c = client(server.base_url());
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("must error");
+        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("404")), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn malformed_json_response_is_provider_error() {
+        for bad in ["not json", "", "{\"data\":", "<html>oops</html>"] {
+            let server = MockHttpServer::start([MockResponse::json(200, bad)]).await;
+            let c = client(server.base_url());
+            let err = c
+                .synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("must error");
+            assert!(
+                matches!(&err, SpeechError::Provider(m) if m.contains("non-JSON")),
+                "{bad:?} -> {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_non_string_data_is_provider_error() {
+        for payload in [
+            "{}",
+            "{\"other\":\"AQ==\"}",
+            "{\"data\":123}",
+            "{\"data\":null}",
+            "{\"data\":[1,2]}",
+            "[]",
+            "\"just a string\"",
+        ] {
+            let server = MockHttpServer::start([MockResponse::json(200, payload)]).await;
+            let c = client(server.base_url());
+            let err = c
+                .synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("must error");
+            assert!(
+                matches!(&err, SpeechError::Provider(m) if m.contains("missing string field `data`")),
+                "{payload} -> {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_base64_data_is_provider_error() {
+        for bad in ["!!!not-base64!!!", "====", "a b c", "AQ"] {
+            let payload = serde_json::json!({ "data": bad }).to_string();
+            let server = MockHttpServer::start([MockResponse::json(200, payload)]).await;
+            let c = client(server.base_url());
+            let err = c
+                .synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("must error");
+            assert!(
+                matches!(&err, SpeechError::Provider(m) if m.contains("not valid base64")),
+                "{bad:?} -> {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn drop_connection_is_transport_error() {
+        let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
+        let c = client(server.base_url());
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("must error");
+        assert!(matches!(err, SpeechError::Transport(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn unsupported_fields_in_options_are_ignored() {
+        let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[7]))]).await;
+        let c = client(server.base_url());
+        let opts = SynthesizeOptions {
+            model: Some("some-model".to_string()),
+            pitch: Some(0.5),
+            style: Some(0.5),
+            stability: Some(0.5),
+            similarity_boost: Some(0.5),
+            speaker_boost: Some(true),
+            intonation: Some(0.5),
+            volume: Some(0.5),
+            ..Default::default()
+        };
+        let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
+        let body = server.requests()[0].body_json();
+        for k in ["model", "pitch", "style", "stability", "similarity_boost", "speaker_boost", "intonation", "volume"] {
+            assert!(body.get(k).is_none(), "ignored option {k} present: {body}");
+        }
+    }
+}

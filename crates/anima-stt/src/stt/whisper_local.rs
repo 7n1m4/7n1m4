@@ -690,3 +690,420 @@ mod tests {
         eprintln!("live transcription output: {text:?}");
     }
 }
+
+#[cfg(test)]
+mod tdd_w040_tests {
+    use super::*;
+
+    /// Serializes async tests that set/remove `AIRI_QT_WHISPER_SKIP_DOWNLOAD`.
+    static ASYNC_SKIP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Serializes sync tests that set/remove `AIRI_QT_WHISPER_MODEL`.
+    static SYNC_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static TEMP_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "airi-whisper-tdd-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn req(samples: Vec<i16>, sample_rate: u32) -> SttRequest {
+        SttRequest {
+            pcm_s16le: samples,
+            sample_rate,
+            language: None,
+            model: None,
+            prompt: None,
+        }
+    }
+
+    /// Sets the model env var and resolves, retrying if a parallel test in
+    /// the pre-existing suite (which mutates the same var unguarded) raced us.
+    fn resolve_with_model_env(value: &str) -> PathBuf {
+        for _ in 0..100 {
+            std::env::set_var(WHISPER_MODEL_ENV, value);
+            let resolved = resolve_model_path(None).unwrap();
+            if std::env::var_os(WHISPER_MODEL_ENV).map(|v| v == value).unwrap_or(false) {
+                return resolved;
+            }
+        }
+        panic!("{WHISPER_MODEL_ENV} kept changing under parallel tests");
+    }
+
+    fn poisoned_client() -> WhisperLocalClient {
+        let client = WhisperLocalClient::new(None);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = client.ctx.lock().unwrap();
+            panic!("poison whisper ctx mutex for test");
+        }));
+        assert!(result.is_err());
+        client
+    }
+
+    // -- s16_to_f32 --------------------------------------------------------
+
+    #[test]
+    fn s16_to_f32_empty_input_is_empty() {
+        assert!(s16_to_f32(&[]).is_empty());
+    }
+
+    #[test]
+    fn s16_to_f32_known_samples_are_exact() {
+        // Exact powers-of-two fractions pin the 32768.0 divisor (not 32767.0).
+        let out = s16_to_f32(&[1, -1, 16384, -16384, 8192, -32768, 32767]);
+        assert_eq!(out[0], 1.0 / 32768.0);
+        assert_eq!(out[1], -1.0 / 32768.0);
+        assert_eq!(out[2], 0.5);
+        assert_eq!(out[3], -0.5);
+        assert_eq!(out[4], 0.25);
+        assert_eq!(out[5], -1.0);
+        assert_eq!(out[6], 32767.0 / 32768.0);
+    }
+
+    #[test]
+    fn s16_to_f32_preserves_length_range_and_order_over_sweep() {
+        let samples: Vec<i16> = (-32768..=32767).step_by(997).collect();
+        let out = s16_to_f32(&samples);
+        assert_eq!(out.len(), samples.len());
+        assert!(out.iter().all(|v| (-1.0..1.0).contains(v)));
+        assert!(out.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    // -- check_request -----------------------------------------------------
+
+    #[test]
+    fn check_request_empty_takes_precedence_over_wrong_rate() {
+        // Empty blob AND wrong rate: the empty error must win (branch order).
+        let err = check_request(&req(Vec::new(), 8_000)).unwrap_err();
+        assert!(matches!(&err, SttError::Config(msg) if msg.contains("empty")));
+    }
+
+    #[test]
+    fn check_request_rejects_near_miss_rates_with_rate_in_message() {
+        for rate in [0u32, 8000, 15999, 16001, 22050, 44100, 48000] {
+            let err = check_request(&req(vec![0; 16], rate)).unwrap_err();
+            assert!(
+                matches!(&err, SttError::Config(msg) if msg.contains(&format!("{rate} Hz"))),
+                "rate {rate} error should name the rate, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_request_accepts_single_sample_at_16khz() {
+        assert!(check_request(&req(vec![123], crate::SAMPLE_RATE_HZ)).is_ok());
+    }
+
+    // -- hex_lower / constants / model_path --------------------------------
+
+    #[test]
+    fn hex_lower_known_vectors() {
+        assert_eq!(hex_lower(&[]), "");
+        assert_eq!(hex_lower(&[0x00, 0xff, 0x10, 0xab]), "00ff10ab");
+        assert_eq!(hex_lower(&[0xde, 0xad, 0xbe, 0xef]), "deadbeef");
+    }
+
+    #[test]
+    fn public_constants_match_the_documented_contract() {
+        assert!(WHISPER_MODEL_URL.starts_with("https://"));
+        assert!(WHISPER_MODEL_URL.ends_with("/ggml-base.en.bin"));
+        assert!(WHISPER_MODEL_REL_PATH.ends_with("ggml-base.en.bin"));
+        assert_eq!(WHISPER_MODEL_ENV, "AIRI_QT_WHISPER_MODEL");
+        assert_eq!(WHISPER_SKIP_DOWNLOAD_ENV, "AIRI_QT_WHISPER_SKIP_DOWNLOAD");
+    }
+
+    #[test]
+    fn model_path_ends_with_rel_path() {
+        let path = model_path().unwrap();
+        assert!(path.ends_with(WHISPER_MODEL_REL_PATH), "got {path:?}");
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            "ggml-base.en.bin"
+        );
+    }
+
+    // -- resolve_model_path env branches ------------------------------------
+
+    #[test]
+    fn resolve_explicit_wins_over_env_override() {
+        let _guard = SYNC_ENV_LOCK.lock().unwrap();
+        std::env::set_var(WHISPER_MODEL_ENV, "/tmp/env-should-not-win.bin");
+        let explicit = PathBuf::from("/tmp/explicit-wins.bin");
+        let resolved = resolve_model_path(Some(&explicit)).unwrap();
+        std::env::remove_var(WHISPER_MODEL_ENV);
+        assert_eq!(resolved, explicit);
+    }
+
+    #[test]
+    fn resolve_empty_env_falls_back_to_cache_path() {
+        let _guard = SYNC_ENV_LOCK.lock().unwrap();
+        let resolved = resolve_with_model_env("");
+        std::env::remove_var(WHISPER_MODEL_ENV);
+        assert_eq!(resolved, model_path().unwrap());
+    }
+
+    #[test]
+    fn resolve_env_override_is_used_verbatim_including_relative() {
+        let _guard = SYNC_ENV_LOCK.lock().unwrap();
+        let resolved = resolve_with_model_env("relative/model.gguf");
+        std::env::remove_var(WHISPER_MODEL_ENV);
+        assert_eq!(resolved, PathBuf::from("relative/model.gguf"));
+    }
+
+    // -- WhisperRunConfig / run_config / with_language ----------------------
+
+    #[test]
+    fn default_n_threads_is_within_clamped_bounds() {
+        let n = default_n_threads();
+        assert!((1..=8).contains(&n), "n_threads {n} out of 1..=8");
+    }
+
+    #[test]
+    fn run_config_with_neither_language_keeps_none_and_defaults() {
+        let client = WhisperLocalClient::new(None);
+        let cfg = client.run_config(None);
+        let expected = WhisperRunConfig::default();
+        assert_eq!(cfg.language, None);
+        assert_eq!(cfg.n_threads, expected.n_threads);
+        assert_eq!(
+            (cfg.translate, cfg.no_context, cfg.suppress_blank),
+            (false, true, true)
+        );
+    }
+
+    #[test]
+    fn run_config_propagates_translate_and_request_language() {
+        let mut client = WhisperLocalClient::new(None).with_language("zh");
+        client.translate = true;
+        let cfg = client.run_config(Some("en"));
+        assert!(cfg.translate);
+        assert_eq!(cfg.language.as_deref(), Some("en"));
+        // Other fields still come from Default, not from the client.
+        assert!(cfg.no_context && cfg.suppress_blank);
+    }
+
+    #[test]
+    fn with_language_overwrites_and_keeps_empty_string() {
+        let client = WhisperLocalClient::new(None).with_language("en".to_string());
+        assert_eq!(client.run_config(None).language.as_deref(), Some("en"));
+        let client = client.with_language("");
+        // Empty string is Some(""), distinct from auto-detect None.
+        assert_eq!(client.run_config(None).language.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn run_config_clone_equality_and_mutation() {
+        let cfg = WhisperRunConfig {
+            language: Some("en".into()),
+            ..WhisperRunConfig::default()
+        };
+        assert_eq!(cfg.clone(), cfg);
+        let mut other = cfg.clone();
+        other.n_threads += 1;
+        assert_ne!(other, cfg);
+    }
+
+    #[test]
+    fn to_params_accepts_none_and_empty_language() {
+        let _ = WhisperRunConfig::default().to_params();
+        let _ = WhisperRunConfig {
+            language: Some(String::new()),
+            ..WhisperRunConfig::default()
+        }
+        .to_params();
+    }
+
+    // -- Debug / poisoned mutex ---------------------------------------------
+
+    #[test]
+    fn debug_shows_fields_and_unloaded_state() {
+        let client =
+            WhisperLocalClient::new(Some(PathBuf::from("/tmp/x/model.bin"))).with_language("en");
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("WhisperLocalClient"), "got {dbg}");
+        assert!(dbg.contains("/tmp/x/model.bin"), "got {dbg}");
+        assert!(dbg.contains("\"en\""), "got {dbg}");
+        assert!(dbg.contains("model_loaded: false"), "got {dbg}");
+    }
+
+    #[test]
+    fn debug_after_mutex_poison_reports_unloaded_without_panicking() {
+        let client = poisoned_client();
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("model_loaded: false"), "got {dbg}");
+    }
+
+    #[test]
+    fn load_context_on_poisoned_mutex_is_config_error() {
+        let client = poisoned_client();
+        let err = client.load_context(Path::new("anything.bin")).unwrap_err();
+        assert!(matches!(&err, SttError::Config(msg) if msg.contains("poisoned")));
+    }
+
+    // -- context_for_path loader contract -----------------------------------
+
+    #[test]
+    fn context_for_path_loader_sees_exact_path_and_error_leaves_cache_empty() {
+        let mut cache: Option<(PathBuf, Arc<i32>)> = None;
+        let seen: Arc<std::sync::Mutex<Option<PathBuf>>> = Arc::new(std::sync::Mutex::new(None));
+        let seen2 = Arc::clone(&seen);
+        let err = context_for_path(
+            &mut cache,
+            Path::new("some/dir/model.bin"),
+            |path| {
+                *seen2.lock().unwrap() = Some(path.to_path_buf());
+                Err(SttError::Config("load failed".into()))
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(&err, SttError::Config(m) if m == "load failed"));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(PathBuf::from("some/dir/model.bin"))
+        );
+        assert!(cache.is_none(), "failed load must not populate the cache");
+    }
+
+    #[test]
+    fn context_for_path_hit_never_calls_loader() {
+        let mut cache: Option<(PathBuf, Arc<i32>)> = None;
+        let first = context_for_path(&mut cache, Path::new("a.bin"), |_| Ok(41)).unwrap();
+        let again = context_for_path(&mut cache, Path::new("a.bin"), |_| {
+            Err(SttError::Config("loader must not run on a hit".into()))
+        })
+        .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(*again, 41);
+    }
+
+    // -- ensure_model_at: cache hit beats skip-download; error creates nothing
+
+    #[tokio::test]
+    async fn ensure_model_at_cache_hit_even_when_download_disabled() {
+        let _guard = ASYNC_SKIP_LOCK.lock().await;
+        let dir = unique_temp_dir("cache-hit-skip");
+        let path = dir.join("empty.bin");
+        std::fs::write(&path, b"").unwrap(); // exists-but-empty still counts as hit
+        std::env::set_var(WHISPER_SKIP_DOWNLOAD_ENV, "1");
+        let resolved = ensure_model_at(&path).await;
+        std::env::remove_var(WHISPER_SKIP_DOWNLOAD_ENV);
+        assert_eq!(resolved.unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ensure_model_at_download_disabled_carries_path_and_creates_nothing() {
+        let _guard = ASYNC_SKIP_LOCK.lock().await;
+        let dir = unique_temp_dir("skip-creates-nothing");
+        let path = dir.join("sub/dir/missing.bin");
+        std::env::set_var(WHISPER_SKIP_DOWNLOAD_ENV, "1");
+        let result = ensure_model_at(&path).await;
+        std::env::remove_var(WHISPER_SKIP_DOWNLOAD_ENV);
+        assert!(matches!(&result, Err(WhisperModelError::DownloadDisabled(p)) if *p == path));
+        assert!(!dir.join("sub").exists(), "skip path must not create dirs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -- WhisperModelError display ------------------------------------------
+
+    #[test]
+    fn whisper_model_error_display_carries_details() {
+        assert!(WhisperModelError::NoDataDir.to_string().contains("data dir"));
+        let disabled =
+            WhisperModelError::DownloadDisabled(PathBuf::from("/tmp/m.bin")).to_string();
+        assert!(disabled.contains("/tmp/m.bin"), "got {disabled}");
+        assert!(
+            disabled.contains("AIRI_QT_WHISPER_SKIP_DOWNLOAD"),
+            "got {disabled}"
+        );
+        assert!(WhisperModelError::ModelTooSmall(7).to_string().contains("7 bytes"));
+        assert!(WhisperModelError::Load("bad header".into())
+            .to_string()
+            .contains("bad header"));
+        let make_io = || std::io::Error::new(std::io::ErrorKind::NotFound, "boom");
+        let create = WhisperModelError::CreateModel {
+            path: PathBuf::from("/tmp/c.bin"),
+            source: make_io(),
+        }
+        .to_string();
+        assert!(create.contains("/tmp/c.bin") && create.contains("boom"), "got {create}");
+        let write = WhisperModelError::WriteModel {
+            path: PathBuf::from("/tmp/w.bin"),
+            source: make_io(),
+        }
+        .to_string();
+        assert!(write.contains("/tmp/w.bin") && write.contains("boom"), "got {write}");
+    }
+
+    // -- transcribe_pcm precedence (offline, no real model) ------------------
+
+    #[tokio::test]
+    async fn transcribe_wrong_rate_fails_before_model_resolution() {
+        let client = WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/model.bin")));
+        let err = client
+            .transcribe_pcm(req(vec![0; 16], 8_000))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, SttError::Config(m) if m.contains("8000 Hz")),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcribe_req_model_missing_wins_over_existing_client_model() {
+        let dir = unique_temp_dir("req-missing");
+        let client_model = dir.join("client-model.bin");
+        std::fs::write(&client_model, b"garbage").unwrap();
+        let client = WhisperLocalClient::new(Some(client_model));
+        let mut r = req(vec![0; 1600], crate::SAMPLE_RATE_HZ);
+        r.model = Some("/definitely/missing/req-model.bin".into());
+        let err = client.transcribe_pcm(r).await.unwrap_err();
+        assert!(
+            matches!(&err, SttError::Config(m) if m.contains("not found") && m.contains("req-model.bin")),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn transcribe_req_model_existing_garbage_wins_over_missing_client_model() {
+        let dir = unique_temp_dir("req-garbage");
+        let req_model = dir.join("req-model.bin");
+        std::fs::write(&req_model, b"garbage-not-a-ggml-model").unwrap();
+        let client = WhisperLocalClient::new(Some(PathBuf::from(
+            "/definitely/missing/client-model.bin",
+        )));
+        let mut r = req(vec![0; 1600], crate::SAMPLE_RATE_HZ);
+        r.model = Some(req_model.to_string_lossy().into_owned());
+        let err = client.transcribe_pcm(r).await.unwrap_err();
+        assert!(
+            matches!(&err, SttError::Config(m) if m.contains("failed to load whisper model") && m.contains("req-model.bin")),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn transcribe_existing_garbage_client_model_fails_load_not_download() {
+        let dir = unique_temp_dir("client-garbage");
+        let model = dir.join("client-model.bin");
+        std::fs::write(&model, b"garbage-not-a-ggml-model").unwrap();
+        let client = WhisperLocalClient::new(Some(model.clone()));
+        let err = client
+            .transcribe_pcm(req(vec![0; 1600], crate::SAMPLE_RATE_HZ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, SttError::Config(m) if m.contains("failed to load whisper model") && m.contains("client-model.bin")),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

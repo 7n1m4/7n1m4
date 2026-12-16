@@ -1605,3 +1605,655 @@ mod tests {
         assert!(zip_read(&tampered).is_err());
     }
 }
+
+#[cfg(test)]
+mod tdd_w080_tests {
+    use super::*;
+    use anima_store::{MessageRepo, ProviderRepo, SessionRepo, SummaryRepo};
+
+    fn w_db(dir: &tempfile::TempDir) -> anima_store::Database {
+        anima_store::Database::open(&dir.path().join("w080.sqlite")).expect("open db")
+    }
+
+    fn w_count(db: &anima_store::Database, sql: &str) -> i64 {
+        db.with_connection(|conn| {
+            let n: i64 = conn.query_row(sql, [], |r| r.get::<_, i64>(0))?;
+            Ok::<i64, anyhow::Error>(n)
+        })
+        .expect("count")
+    }
+
+    fn w_seed_msg(db: &anima_store::Database, sid: &str, mid: &str, content: &str) {
+        SessionRepo::new(db.clone())
+            .create(sid, "w080")
+            .expect("session");
+        MessageRepo::new(db.clone())
+            .insert(&anima_store::StoredMessage {
+                id: mid.into(),
+                session_id: sid.into(),
+                role: "user".into(),
+                content: content.into(),
+                created_at: 1000,
+                metadata: serde_json::json!({}),
+            })
+            .expect("message");
+    }
+
+    fn w_manifest(version: u64, secrets: bool) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "format": "airi-vault",
+            "version": version,
+            "created_at": 12345i64,
+            "includes_secrets": secrets,
+            "domains": [],
+            "counts": {},
+        }))
+        .expect("manifest json")
+    }
+
+    fn w_archive(files: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        zip_stored(&refs).expect("zip")
+    }
+
+    fn w_cd_offset(archive: &[u8], name_len: usize) -> usize {
+        archive.len() - 22 - 46 - name_len
+    }
+
+    fn w_long_payload(seed: u32) -> Vec<u8> {
+        (0..200u32)
+            .map(|i| ((i.wrapping_mul(53).wrapping_add(seed)) % 251) as u8)
+            .collect()
+    }
+
+    fn w_data_url(ext: &str, bytes: &[u8]) -> String {
+        format!(
+            "data:image/{ext};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
+    }
+
+    // ---- zip writer name validation / roundtrip edges ----
+
+    #[test]
+    fn w080_zip_stored_rejects_empty_absolute_and_traversal_names() {
+        for bad in ["", "/abs.txt", "../escape.txt", "a/../b.txt", "..", "a/../../b"] {
+            assert!(zip_stored(&[(bad, b"x".as_slice())]).is_err(), "name {bad:?}");
+        }
+    }
+
+    #[test]
+    fn w080_zip_stored_allows_dot_like_but_not_dotdot_segments() {
+        let archive = zip_stored(&[
+            (".../file.txt", b"a".as_slice()),
+            ("a/..hidden", b"b".as_slice()),
+            ("a/./c.txt", b"c".as_slice()),
+        ])
+        .expect("dot-like names allowed");
+        let read = zip_read(&archive).expect("read");
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[1].name, "a/..hidden");
+    }
+
+    #[test]
+    fn w080_zip_empty_archive_roundtrips_and_inspect_rejects_it() {
+        let archive = zip_stored(&[]).expect("empty zip");
+        assert!(zip_read(&archive).expect("read empty").is_empty());
+        assert!(inspect_archive(&archive).is_err());
+    }
+
+    #[test]
+    fn w080_zip_read_rejects_garbage_and_truncated() {
+        assert!(zip_read(b"this is definitely not a zip archive at all......").is_err());
+        assert!(zip_read(b"short").is_err());
+        let archive = zip_stored(&[("a.txt", b"hello".as_slice())]).expect("zip");
+        assert!(zip_read(&archive[..10]).is_err());
+        assert!(zip_read(&archive[..archive.len() - 5]).is_err());
+        assert!(zip_read(&archive[..archive.len() - 22]).is_err());
+    }
+
+    #[test]
+    fn w080_zip_read_rejects_bad_crc_and_non_stored_method() {
+        let archive = zip_stored(&[("a.txt", b"hello world".as_slice())]).expect("zip");
+        let cd = w_cd_offset(&archive, 5);
+        // Flip first payload byte (local header 30 + name 5).
+        let mut bad_crc = archive.clone();
+        bad_crc[35] ^= 0xFF;
+        let err = zip_read(&bad_crc).err().expect("crc");
+        assert!(err.to_string().contains("CRC"), "{err}");
+        // Patch central-directory method (+10) to deflate (8).
+        let mut bad_method = archive.clone();
+        bad_method[cd + 10..cd + 12].copy_from_slice(&8u16.to_le_bytes());
+        let err = zip_read(&bad_method).err().expect("method");
+        assert!(err.to_string().contains("compression"), "{err}");
+    }
+
+    #[test]
+    fn w080_zip_read_rejects_bad_signatures_and_oversized_entry() {
+        let archive = zip_stored(&[("a.txt", b"hello".as_slice())]).expect("zip");
+        let cd = w_cd_offset(&archive, 5);
+        let mut bad_cd = archive.clone();
+        bad_cd[cd] = b'X';
+        assert!(zip_read(&bad_cd).is_err());
+        let mut bad_local = archive.clone();
+        bad_local[0] = b'X';
+        assert!(zip_read(&bad_local).is_err());
+        // Declare an entry size (central +24) far beyond the buffer.
+        let mut oversized = archive.clone();
+        oversized[cd + 24..cd + 28].copy_from_slice(&999_999u32.to_le_bytes());
+        assert!(zip_read(&oversized).is_err());
+        // Corrupt local name length (+26) so data range runs past EOF.
+        let mut bad_local_len = archive.clone();
+        bad_local_len[26..28].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        assert!(zip_read(&bad_local_len).is_err());
+    }
+
+    #[test]
+    fn w080_zip_read_rejects_non_utf8_and_traversal_names() {
+        let archive = zip_stored(&[("abcd", b"hello".as_slice())]).expect("zip");
+        let cd = w_cd_offset(&archive, 4);
+        let mut non_utf8 = archive.clone();
+        non_utf8[cd + 46] = 0xFF;
+        assert!(zip_read(&non_utf8).is_err());
+        let mut traversal = archive.clone();
+        traversal[cd + 46..cd + 50].copy_from_slice(b"../a");
+        let err = zip_read(&traversal).err().expect("traversal");
+        assert!(err.to_string().contains("rejected"), "{err}");
+    }
+
+    #[test]
+    fn w080_crc32_empty_and_fnv1a_known_vectors() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+
+    #[test]
+    fn w080_civil_from_days_known_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(18_628), (2021, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    // ---- manifest / inspect validation ----
+
+    #[test]
+    fn w080_inspect_rejects_missing_malformed_and_wrong_format_manifest() {
+        assert!(inspect_archive(&w_archive(vec![("x.txt".into(), b"hi".to_vec())])).is_err());
+        let malformed = w_archive(vec![("manifest.json".into(), b"{not json".to_vec())]);
+        assert!(inspect_archive(&malformed).is_err());
+        let wrong = w_archive(vec![(
+            "manifest.json".into(),
+            serde_json::to_vec(&serde_json::json!({"format":"other","version":1})).unwrap(),
+        )]);
+        assert!(inspect_archive(&wrong).is_err());
+        let no_format = w_archive(vec![(
+            "manifest.json".into(),
+            serde_json::to_vec(&serde_json::json!({"version":1})).unwrap(),
+        )]);
+        assert!(inspect_archive(&no_format).is_err());
+    }
+
+    #[test]
+    fn w080_inspect_defaults_missing_manifest_fields_and_keeps_future_version() {
+        let minimal = w_archive(vec![(
+            "manifest.json".into(),
+            serde_json::to_vec(&serde_json::json!({"format":"airi-vault"})).unwrap(),
+        )]);
+        let report = inspect_archive(&minimal).expect("inspect minimal");
+        assert_eq!(report.version, 0);
+        assert_eq!(report.created_at, None);
+        assert!(!report.includes_secrets);
+        assert!(report.domains.is_empty());
+        assert_eq!(report.session_count, 0);
+
+        let future = w_archive(vec![("manifest.json".into(), w_manifest(99, true))]);
+        let report = inspect_archive(&future).expect("inspect future");
+        assert_eq!(report.version, 99);
+        assert!(report.includes_secrets);
+        assert_eq!(report.created_at, Some(12345));
+    }
+
+    #[test]
+    fn w080_inspect_messages_without_sessions_and_non_array_sessions() {
+        let msgs_only = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            (
+                "chats/messages.json".into(),
+                serde_json::to_vec(&serde_json::json!([{"id":"m1"},{"id":"m2"}])).unwrap(),
+            ),
+        ]);
+        let report = inspect_archive(&msgs_only).expect("inspect");
+        assert_eq!(report.message_count, 2);
+        assert_eq!(report.session_count, 0);
+        // No chats domain row is synthesized from messages alone.
+        assert!(report.domains.is_empty());
+
+        let non_array = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            ("chats/sessions.json".into(), b"{}".to_vec()),
+            ("chats/messages.json".into(), b"[]".to_vec()),
+        ]);
+        let report = inspect_archive(&non_array).expect("inspect non-array");
+        assert_eq!(report.session_count, 0);
+        assert_eq!(report.domains.len(), 1);
+        assert_eq!(report.domains[0]["id"], "chats");
+    }
+
+    #[test]
+    fn w080_inspect_rejects_malformed_domain_json_but_tolerates_bad_card_manifest() {
+        for name in [
+            "chats/sessions.json",
+            "chats/messages.json",
+            "memory/summaries.json",
+            "memory/journal_entries.json",
+            "memory/memory_embeddings.json",
+            "providers/providers.json",
+        ] {
+            let archive = w_archive(vec![
+                ("manifest.json".into(), w_manifest(1, false)),
+                (name.into(), b"not json".to_vec()),
+            ]);
+            assert!(inspect_archive(&archive).is_err(), "{name}");
+        }
+        let bad_cards = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            ("characters/manifest.json".into(), b"not json".to_vec()),
+            ("characters/cards/one.json".into(), b"{} ".to_vec()),
+        ]);
+        let report = inspect_archive(&bad_cards).expect("card manifest tolerated");
+        assert!(report.companion_names.is_empty());
+        assert_eq!(report.domains[0]["entries"], 1);
+    }
+
+    // ---- selection / partial export / secret handling ----
+
+    #[test]
+    fn w080_selection_parse_is_case_sensitive_and_dedups() {
+        let s = VaultSelection::parse(&["Chats", "CHATS", "chats", "chats", ""]);
+        assert!(s.chats);
+        assert!(!s.memory && !s.providers && !s.characters);
+        let empty = VaultSelection::parse(&[]);
+        assert!(!empty.chats && !empty.memory && !empty.providers && !empty.characters);
+    }
+
+    #[test]
+    fn w080_collect_empty_selection_has_only_manifest_and_commits_noop() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        w_seed_msg(&db, "s1", "m1", "hello");
+        let archive = collect_archive(&db, &[], VaultSelection::parse(&[])).expect("collect");
+        let entries = zip_read(&archive).expect("read");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "manifest.json");
+        let report = inspect_archive(&archive).expect("inspect");
+        assert!(report.domains.is_empty());
+        assert!(!report.includes_secrets);
+
+        let dir2 = tempfile::tempdir().expect("dir2");
+        let db2 = w_db(&dir2);
+        let commit = commit_archive(&db2, &archive).expect("commit");
+        assert_eq!(commit.sessions_inserted, 0);
+        assert!(commit.applied.is_empty() && commit.not_applied.is_empty());
+    }
+
+    #[test]
+    fn w080_collect_chats_only_excludes_secrets_and_memory() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        w_seed_msg(&db, "s1", "m1", "hello");
+        ProviderRepo::new(db.clone())
+            .upsert(&anima_store::StoredProvider {
+                id: "p1".into(),
+                kind: anima_store::ProviderKind::OpenAiCompatible,
+                config: serde_json::json!({"api_key": "sk-w080-secret-999"}),
+                enabled: true,
+                updated_at: 1000,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: true,
+            })
+            .expect("provider");
+        SummaryRepo::new(db.clone())
+            .insert(&StoredSummary {
+                id: "sum1".into(),
+                day: "2026-01-01".into(),
+                content: "daily".into(),
+                source_session_ids: vec!["s1".into()],
+                token_estimate: 3,
+                created_at: 1000,
+                character_id: None,
+                universe_id: None,
+            })
+            .expect("summary");
+
+        let chats_only = VaultSelection {
+            characters: false,
+            chats: true,
+            memory: false,
+            providers: false,
+        };
+        let archive = collect_archive(&db, &[], chats_only).expect("collect chats");
+        let text = String::from_utf8_lossy(&archive);
+        assert!(!text.contains("sk-w080-secret-999"), "secret leaked without providers");
+        assert!(!text.contains("summaries.json"), "memory leaked into chats-only");
+        let report = inspect_archive(&archive).expect("inspect");
+        assert!(!report.includes_secrets);
+        assert_eq!(report.session_count, 1);
+
+        // Providers-selected export DOES carry the credential (stores are plain).
+        let with_secrets = collect_archive(
+            &db,
+            &[],
+            VaultSelection {
+                characters: false,
+                chats: false,
+                memory: false,
+                providers: true,
+            },
+        )
+        .expect("collect providers");
+        assert!(String::from_utf8_lossy(&with_secrets).contains("sk-w080-secret-999"));
+        assert!(inspect_archive(&with_secrets).expect("inspect").includes_secrets);
+        // Committing it applies nothing and reports the domain as not applied.
+        let dir2 = tempfile::tempdir().expect("dir2");
+        let db2 = w_db(&dir2);
+        let commit = commit_archive(&db2, &with_secrets).expect("commit providers");
+        assert!(commit.applied.is_empty());
+        assert_eq!(commit.not_applied, vec!["providers".to_string()]);
+        assert_eq!(ProviderRepo::new(db2).list().expect("list").len(), 0);
+    }
+
+    // ---- commit validation / idempotency / existing-row-wins ----
+
+    #[test]
+    fn w080_commit_rejects_missing_malformed_and_wrong_manifest_without_writes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        assert!(commit_archive(&db, &w_archive(vec![("x.txt".into(), b"hi".to_vec())])).is_err());
+        let malformed = w_archive(vec![("manifest.json".into(), b"nope".to_vec())]);
+        assert!(commit_archive(&db, &malformed).is_err());
+        let wrong = w_archive(vec![(
+            "manifest.json".into(),
+            serde_json::to_vec(&serde_json::json!({"format":"nope"})).unwrap(),
+        )]);
+        assert!(commit_archive(&db, &wrong).is_err());
+        assert_eq!(w_count(&db, "select count(*) from sessions"), 0);
+    }
+
+    #[test]
+    fn w080_commit_rejects_malformed_chats_and_memory_without_partial_writes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let bad_sessions = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            ("chats/sessions.json".into(), b"bad".to_vec()),
+        ]);
+        assert!(commit_archive(&db, &bad_sessions).is_err());
+        let bad_summary = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            ("memory/summaries.json".into(), b"bad".to_vec()),
+        ]);
+        assert!(commit_archive(&db, &bad_summary).is_err());
+        // Rollback / pre-validation: nothing landed from either attempt.
+        assert_eq!(w_count(&db, "select count(*) from sessions"), 0);
+        assert_eq!(w_count(&db, "select count(*) from summaries"), 0);
+    }
+
+    #[test]
+    fn w080_commit_memory_only_and_existing_rows_win() {
+        let src_dir = tempfile::tempdir().expect("src");
+        let src = w_db(&src_dir);
+        SummaryRepo::new(src.clone())
+            .insert(&StoredSummary {
+                id: "sum1".into(),
+                day: "2026-01-01".into(),
+                content: "archive content".into(),
+                source_session_ids: vec![],
+                token_estimate: 5,
+                created_at: 1000,
+                character_id: None,
+                universe_id: None,
+            })
+            .expect("seed summary");
+        let archive = collect_archive(
+            &src,
+            &[],
+            VaultSelection {
+                characters: false,
+                chats: false,
+                memory: true,
+                providers: false,
+            },
+        )
+        .expect("collect memory");
+
+        let dst_dir = tempfile::tempdir().expect("dst");
+        let dst = w_db(&dst_dir);
+        SummaryRepo::new(dst.clone())
+            .insert(&StoredSummary {
+                id: "sum1".into(),
+                day: "2026-01-01".into(),
+                content: "original wins".into(),
+                source_session_ids: vec![],
+                token_estimate: 9,
+                created_at: 999,
+                character_id: None,
+                universe_id: None,
+            })
+            .expect("pre-seed");
+
+        let first = commit_archive(&dst, &archive).expect("commit");
+        assert_eq!(first.summaries_inserted, 0, "INSERT OR IGNORE must skip existing id");
+        assert_eq!(first.applied, vec!["memory".to_string()]);
+        assert_eq!(first.sessions_inserted, 0);
+        let content: String = dst
+            .with_connection(|conn| {
+                let c: String = conn.query_row(
+                    "select content from summaries where id='sum1'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok::<String, anyhow::Error>(c)
+            })
+            .expect("read summary");
+        assert_eq!(content, "original wins");
+    }
+
+    #[test]
+    fn w080_commit_characters_only_is_not_applied_and_journal_roundtrips() {
+        let src_dir = tempfile::tempdir().expect("src");
+        let src = w_db(&src_dir);
+        let journal_id = anima_store::JournalRepo::new(src.clone())
+            .append("note", "a memorable journal entry", None)
+            .expect("append journal");
+        // Characters domain present alongside memory via hand-built archive.
+        let archive = w_archive(vec![
+            ("manifest.json".into(), w_manifest(1, false)),
+            ("characters/cards/c.json".into(), b"{}".to_vec()),
+            (
+                "memory/journal_entries.json".into(),
+                serde_json::to_vec(&vec![serde_json::json!({
+                    "id": journal_id, "kind": "note", "content": "a memorable journal entry",
+                    "embedding": null, "created_at": 1000i64, "updated_at": 1000i64,
+                    "character_id": null, "universe_id": null,
+                })])
+                .unwrap(),
+            ),
+        ]);
+        let dst_dir = tempfile::tempdir().expect("dst");
+        let dst = w_db(&dst_dir);
+        let first = commit_archive(&dst, &archive).expect("commit");
+        assert_eq!(first.journal_entries_inserted, 1);
+        assert_eq!(first.not_applied, vec!["characters".to_string()]);
+        let second = commit_archive(&dst, &archive).expect("recommit");
+        assert_eq!(second.journal_entries_inserted, 0, "re-import must be idempotent");
+        assert_eq!(w_count(&dst, "select count(*) from journal_entries"), 1);
+    }
+
+    // ---- stats card scanning edges ----
+
+    #[test]
+    fn w080_stats_counts_nested_and_uppercase_cards_ignores_other_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let nested = dir.path().join("sub/deep");
+        std::fs::create_dir_all(&nested).expect("mkdir");
+        std::fs::write(dir.path().join("A.PNG"), b"not really a png").expect("png");
+        std::fs::write(nested.join("b.JSON"), b"{}").expect("json");
+        std::fs::write(dir.path().join("notes.txt"), b"ignore me").expect("txt");
+        std::fs::write(dir.path().join("noext"), b"ignore me too").expect("noext");
+        let missing = dir.path().join("does-not-exist");
+        let st = stats(&db, &[dir.path().to_path_buf(), missing]).expect("stats");
+        let chars = st.domains.iter().find(|d| d.id == "characters").expect("chars domain");
+        assert_eq!(chars.count, 2);
+        assert!(chars.bytes > 0);
+        let (_, counts) = stats_with_counts(&db, &[]).expect("counts");
+        assert_eq!(counts.messages, 0);
+        assert_eq!(counts.summaries, 0);
+        assert_eq!(counts.journal_entries, 0);
+    }
+
+    #[test]
+    fn w080_collect_skips_missing_dirs_and_unparseable_cards() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        std::fs::write(dir.path().join("broken.json"), b"not a card").expect("broken");
+        std::fs::write(dir.path().join("junk.png"), b"not a png").expect("junk");
+        let archive = collect_archive(
+            &db,
+            &[dir.path().to_path_buf(), dir.path().join("missing")],
+            VaultSelection {
+                characters: true,
+                chats: false,
+                memory: false,
+                providers: false,
+            },
+        )
+        .expect("collect");
+        let report = inspect_archive(&archive).expect("inspect");
+        assert!(report.companion_names.is_empty());
+        assert!(report.domains.iter().all(|d| d["id"] != "characters"));
+    }
+
+    // ---- scrub edge cases ----
+
+    #[test]
+    fn w080_scrub_ignores_tiny_and_malformed_image_spans() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let tiny = "see data:image/png;base64,aGVsbG8= here";
+        // >64 chars of base64 alphabet but impossible length (65 % 4 == 1).
+        let invalid = format!("data:image/png;base64,{}", "A".repeat(65));
+        w_seed_msg(&db, "s1", "m1", tiny);
+        w_seed_msg(&db, "s2", "m2", &invalid);
+        let bg = dir.path().join("bg");
+        let report = scrub_session_media(&db, &bg, &[], false).expect("scrub");
+        assert_eq!(report.images_found, 0);
+        assert_eq!(report.bytes_extracted, 0);
+        assert_eq!(report.sessions_scanned, 0);
+        assert_eq!(report.backup_path, None);
+        assert!(!bg.join("scrub-backups").exists());
+        let msgs = MessageRepo::new(db.clone()).list_all().expect("list");
+        assert!(msgs.iter().any(|m| m.content.contains("aGVsbG8=")));
+        assert!(msgs.iter().any(|m| m.content.contains("data:image/png;base64,AAAA")));
+        // A no-op pass still records a scrub run.
+        assert_eq!(w_count(&db, "select count(*) from scrub_runs"), 1);
+    }
+
+    #[test]
+    fn w080_scrub_on_empty_db_creates_backup_and_records_run() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let bg = dir.path().join("bg");
+        let report = scrub_session_media(&db, &bg, &[], true).expect("scrub");
+        assert_eq!(report.images_found, 0);
+        let backup = report.backup_path.expect("backup path");
+        assert!(std::path::Path::new(&backup).exists());
+        assert_eq!(w_count(&db, "select count(*) from scrub_runs"), 1);
+    }
+
+    #[test]
+    fn w080_scrub_sanitizes_hostile_and_empty_extensions() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let payload = w_long_payload(7);
+        let hostile = w_data_url("x/../../evil", &payload);
+        let empty_ext = w_data_url("---", &w_long_payload(9));
+        w_seed_msg(&db, "s1", "m1", &hostile);
+        w_seed_msg(&db, "s2", "m2", &empty_ext);
+        let bg = dir.path().join("bg");
+        let report = scrub_session_media(&db, &bg, &[], false).expect("scrub");
+        assert_eq!(report.images_found, 2);
+        let msgs = MessageRepo::new(db.clone()).list_all().expect("list");
+        for m in &msgs {
+            assert!(!m.content.contains(".."), "traversal leaked: {}", m.content);
+            assert!(!m.content.contains("data:image"), "payload left: {}", m.content);
+        }
+        let hostile_msg = msgs.iter().find(|m| m.session_id == "s1").expect("s1 msg");
+        assert!(hostile_msg.content.contains(".xevil)"), "{}", hostile_msg.content);
+        let empty_msg = msgs.iter().find(|m| m.session_id == "s2").expect("s2 msg");
+        assert!(empty_msg.content.contains(".bin)"), "{}", empty_msg.content);
+        // Extracted files live inside scrubbed/, never outside it.
+        let scrubbed = bg.join("scrubbed");
+        assert_eq!(std::fs::read_dir(&scrubbed).expect("scrubbed").count(), 2);
+        assert!(!bg.join("evil").exists());
+    }
+
+    #[test]
+    fn w080_scrub_uppercase_extension_is_lowercased_and_duplicates_dedup_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = w_db(&dir);
+        let payload = w_long_payload(3);
+        let url = w_data_url("PNG", &payload);
+        w_seed_msg(&db, "s1", "m1", &format!("a {url} b"));
+        w_seed_msg(&db, "s2", "m2", &format!("c {url} d"));
+        let bg = dir.path().join("bg");
+        let report = scrub_session_media(&db, &bg, &[], false).expect("scrub");
+        assert_eq!(report.images_found, 2);
+        assert_eq!(report.bytes_extracted, (payload.len() * 2) as u64);
+        assert_eq!(report.sessions_scanned, 2);
+        let scrubbed = bg.join("scrubbed");
+        let files: Vec<_> = std::fs::read_dir(&scrubbed)
+            .expect("dir")
+            .flatten()
+            .collect();
+        assert_eq!(files.len(), 1, "same bytes must map to one content-addressed file");
+        assert_eq!(files[0].path().extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(std::fs::read(files[0].path()).expect("bytes"), payload);
+    }
+
+    #[test]
+    fn w080_base64_image_spans_edges() {
+        assert!(base64_image_spans("no images here").is_empty());
+        assert!(base64_image_spans("data:image/png").is_empty());
+        assert!(base64_image_spans("data:image/png;base64").is_empty());
+        assert!(base64_image_spans("data:image/png;utf8,QUJDRA==").is_empty());
+        let long = base64::engine::general_purpose::STANDARD.encode(w_long_payload(1));
+        let content = format!("x data:image/PNG;base64,{long} y");
+        let spans = base64_image_spans(&content);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].2, "png");
+        assert_eq!(&content[spans[0].0..spans[0].0 + 11], "data:image/");
+        // A tiny span is skipped but scanning resumes after it.
+        let mixed = format!("data:image/png;base64,aGVsbG8= mid data:image/gif;base64,{long}");
+        let spans = base64_image_spans(&mixed);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].2, "gif");
+    }
+
+    #[test]
+    fn w080_payload_range_of_present_and_absent_marker() {
+        let content = "xx data:image/png;base64,QUJD yy";
+        let start = content.find("data:image/").expect("start");
+        let end = content.find(" yy").expect("end");
+        let range = payload_range_of(content, start, end).expect("range");
+        assert_eq!(&content[range.0..range.1], "QUJD");
+        let no_marker = "data:image/png;utf8,QUJD";
+        assert!(payload_range_of(no_marker, 0, no_marker.len()).is_none());
+    }
+}

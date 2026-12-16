@@ -1322,3 +1322,128 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w096_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tctx() -> RpcContext {
+        RpcContext::new("127.0.0.1", 6121)
+    }
+
+    fn empty() -> Arc<RendererHandlers> {
+        Arc::new(RendererHandlers::new())
+    }
+
+    #[test]
+    fn exact_match_non_renderer_handler_dispatches_and_unknown_core_action_errors() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "core.status".to_string(),
+            Box::new(|method: &str, payload: &Value| {
+                Ok(json!({ "method": method, "payload": payload }))
+            }),
+        );
+        let handlers = Arc::new(handlers);
+        let out = RpcRegistry::dispatch(&tctx(), "core.status", &json!({"verbose": true}), &handlers).unwrap();
+        assert_eq!(out["method"], json!("core.status"));
+        assert_eq!(out["payload"], json!({"verbose": true}));
+
+        let err = RpcRegistry::dispatch(&tctx(), "core.other", &json!({}), &handlers).unwrap_err();
+        assert_eq!(err.code(), "rpc_unknown_method");
+        assert!(err.message().contains("core.other"));
+    }
+
+    #[test]
+    fn blocking_handler_past_deadline_is_typed_timeout() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "renderer.".to_string(),
+            Box::new(|_: &str, _: &Value| {
+                let (_tx, rx) = std::sync::mpsc::channel::<()>();
+                let _ = rx.recv();
+                unreachable!()
+            }),
+        );
+        // Registered under the sub-method "" used by "renderer." dispatch.
+        let handlers = Arc::new(handlers);
+        let err = RpcRegistry::dispatch_with_deadline(
+            &tctx(),
+            "renderer.",
+            &json!({}),
+            &handlers,
+            Some(Duration::from_millis(50)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "rpc_handler_timeout");
+        assert!(err.message().contains("50ms"), "message was: {}", err.message());
+    }
+
+    #[test]
+    fn bad_topic_in_mixed_unsubscribe_list_leaves_lane_unchanged() {
+        let c = tctx();
+        RpcRegistry::dispatch(&c, EVENT_SUBSCRIBE, &json!({"topics": ["lip_sync.rms", "emotion.tag"]}), &empty()).unwrap();
+        let err = RpcRegistry::dispatch(
+            &c,
+            EVENT_UNSUBSCRIBE,
+            &json!({"topics": ["lip_sync.rms", "bogus.topic"]}),
+            &empty(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "rpc_bad_topic");
+        assert!(err.message().contains("bogus.topic"));
+        assert_eq!(
+            c.event_lane().subscribed_topics(),
+            vec![EventTopic::LipSyncRms, EventTopic::EmotionTag],
+            "parse failure must be atomic: valid prefix topic not removed"
+        );
+    }
+
+    #[test]
+    fn duplicate_topics_collapse_and_full_vocabulary_subscribes() {
+        let c = tctx();
+        let out = RpcRegistry::dispatch(
+            &c,
+            EVENT_SUBSCRIBE,
+            &json!({"topics": ["token.delta", "token.delta", "status.changed"]}),
+            &empty(),
+        )
+        .unwrap();
+        assert_eq!(out["topics"], json!(["token.delta", "status.changed"]));
+
+        let all: Vec<Value> = EventTopic::ALL.iter().map(|t| json!(t.as_str())).collect();
+        let out = RpcRegistry::dispatch(&c, EVENT_SUBSCRIBE, &json!({"topics": all}), &empty()).unwrap();
+        let arr = out["topics"].as_array().unwrap();
+        assert_eq!(arr.len(), EventTopic::ALL.len());
+        for t in EventTopic::ALL {
+            assert!(arr.contains(&json!(t.as_str())), "missing {}", t.as_str());
+        }
+    }
+
+    #[test]
+    fn rpc_error_display_and_error_trait_carry_code_prefix() {
+        let err = RpcError::handler_timeout(Duration::from_millis(250));
+        let rendered = err.to_string();
+        assert_eq!(rendered, format!("{}: {}", err.code(), err.message()));
+        assert!(rendered.starts_with("rpc_handler_timeout: "));
+        let boxed: Box<dyn std::error::Error> = Box::new(err.clone());
+        assert!(boxed.to_string().contains("250ms"));
+        assert_eq!(err, RpcError::handler_timeout(Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn for_session_preserves_identity_and_starts_non_decreasing_clock() {
+        let parent = RpcContext::new("db.local", 6122);
+        let child = parent.for_session();
+        assert_eq!(child.hostname(), "db.local");
+        assert_eq!(child.port(), 6122);
+        assert!(child.session_started_ms() >= parent.session_started_ms());
+        assert!(child.event_lane().subscribed_topics().is_empty());
+
+        let cfg = RpcRegistry::dispatch(&child, "gateway.config", &Value::Null, &empty()).unwrap();
+        assert_eq!(cfg["hostname"], json!("db.local"));
+        assert_eq!(cfg["port"], json!(6122));
+        assert!(cfg.get("authToken").is_none(), "config reply must never leak token");
+    }
+}

@@ -3736,3 +3736,117 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w092_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn heartbeat_ping_omits_optional_pong_fields() {
+        let ping = HeartbeatData { kind: HeartbeatKind::Ping, message: None, at: None };
+        let v = serde_json::to_value(&ping).unwrap();
+        assert_eq!(v, serde_json::json!({"kind": "ping"}));
+        let pong: HeartbeatData = serde_json::from_value(serde_json::json!({"kind":"pong","message":"💛","at":42})).unwrap();
+        assert_eq!(pong.kind, HeartbeatKind::Pong);
+        assert_eq!(pong.message.as_deref(), Some("💛"));
+        assert_eq!(pong.at, Some(42));
+        // Unknown kind is a wire error, not a silent default.
+        assert!(serde_json::from_str::<HeartbeatData>(r#"{"kind":"nope"}"#).is_err());
+    }
+
+    #[test]
+    fn persona_prompt_join_order_and_unknown_field_rejection() {
+        let p: PersonaPrompt = serde_json::from_str(r#"{"nickname":"Nia","systemPrompt":"SYS","description":"","greetings":["hi",""],"actingDirectives":["","ACT"]}"#).unwrap();
+        // Fixed order: system, nickname prefix; empty description/directive skipped, empty greeting kept as "- ".
+        assert_eq!(p.join(), "SYS\nNickname: Nia\nGreetings / Dialog Starters:\n- hi\n- \nACT");
+        // deny_unknown_fields: daemon-owned injection keys fail at boundary.
+        assert!(serde_json::from_str::<PersonaPrompt>(r#"{"system":"injected"}"#).is_err());
+        assert!(serde_json::from_str::<PersonaPrompt>(r#"{"a2ui":"injected"}"#).is_err());
+        let empty: PersonaPrompt = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.join(), "");
+        assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn chat_send_legacy_defaults_and_null_attachments() {
+        let legacy: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s1","content":"hi"}"#).unwrap();
+        assert!(!legacy.gen_ui && !legacy.trigger_only);
+        assert!(legacy.attachments.is_empty() && legacy.persona.is_none() && legacy.tools_enabled.is_none());
+        let v = serde_json::to_value(&legacy).unwrap();
+        assert_eq!(v, serde_json::json!({"sessionId":"s1","content":"hi"}));
+        let null_att: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s","content":"x","attachments":null}"#).unwrap();
+        assert!(null_att.attachments.is_empty());
+        let with_att: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s","content":"x","attachments":[{"mimeType":"image/png","data":"AA==","fileName":"a.png"}]}"#).unwrap();
+        assert_eq!(with_att.attachments.len(), 1);
+        assert_eq!(with_att.attachments[0].mime_type, "image/png");
+        assert_eq!(with_att.attachments[0].file_name.as_deref(), Some("a.png"));
+        let round: ChatSendRequest = serde_json::from_value(serde_json::to_value(&with_att).unwrap()).unwrap();
+        assert_eq!(round, with_att);
+        // Missing required content/session is an error.
+        assert!(serde_json::from_str::<ChatSendRequest>(r#"{"sessionId":"s"}"#).is_err());
+    }
+
+    #[test]
+    fn event_topic_fromstr_display_and_classification() {
+        for t in EventTopic::ALL {
+            assert_eq!(EventTopic::from_str(t.as_str()).unwrap(), *t);
+            assert_eq!(t.to_string(), t.as_str());
+            assert_ne!(t.is_realtime(), t.is_control());
+            let s = serde_json::to_string(t).unwrap();
+            assert_eq!(s, format!("\"{}\"", t.as_str()));
+            assert_eq!(serde_json::from_str::<EventTopic>(&s).unwrap(), *t);
+        }
+        assert!(EventTopic::from_str("token_delta").is_err());
+        assert!(EventTopic::from_str("").is_err());
+        assert!(EventTopic::from_str("TOKEN.DELTA").is_err());
+    }
+
+    #[test]
+    fn server_rpc_error_frame_roundtrip_and_event_wrap() {
+        let frame = GatewayServerFrame::Rpc {
+            action: "runtime.ping".into(), ok: false, data: None,
+            error: Some(RpcErrorObject { code: "rpc_unknown_method".into(), message: "unknown".into() }),
+            id: Some(serde_json::json!(7)),
+        };
+        let v = serde_json::to_value(&frame).unwrap();
+        assert_eq!(v["type"], "rpc");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"]["code"], "rpc_unknown_method");
+        assert!(v.get("data").is_none());
+        assert_eq!(serde_json::from_value::<GatewayServerFrame>(v).unwrap(), frame);
+
+        let ev = GatewayEvent::new(EventTopic::TokenDelta, EventPayload::TokenDelta(TokenDeltaData {
+            session_id: "s".into(), message_id: "m".into(), delta: "hi".into(), index: 0,
+            final_: true, seq: 3, ts_ms: 9, reason: Some("complete".into()),
+        })).with_id(serde_json::json!("turn-1"));
+        let wrapped = GatewayServerFrame::event(ev.clone());
+        let v2 = serde_json::to_value(&wrapped).unwrap();
+        assert_eq!(v2["type"], "event");
+        assert_eq!(v2["topic"], "token.delta");
+        assert_eq!(v2["id"], "turn-1");
+        assert_eq!(v2["data"]["final"], true);
+        assert_eq!(v2["data"]["reason"], "complete");
+        assert_eq!(serde_json::from_value::<GatewayServerFrame>(v2).unwrap(), wrapped);
+        assert_eq!(ev.data.topic(), EventTopic::TokenDelta);
+    }
+
+    #[test]
+    fn gateway_client_frame_rejects_unknown_type_and_rpc_defaults() {
+        assert!(serde_json::from_str::<GatewayClientFrame>(r#"{"type":"bogus"}"#).is_err());
+        let rpc: GatewayClientFrame = serde_json::from_str(r#"{"type":"rpc","action":"runtime.ping"}"#).unwrap();
+        match rpc {
+            GatewayClientFrame::Rpc { action, payload, id } => {
+                assert_eq!(action, "runtime.ping");
+                assert!(payload.is_none() && id.is_none());
+            }
+            _ => panic!("expected rpc"),
+        }
+        // Error frame requires the error object.
+        assert!(serde_json::from_str::<GatewayServerFrame>(r#"{"type":"error"}"#).is_err());
+        let err: GatewayServerFrame = serde_json::from_str(r#"{"type":"error","error":{"code":"invalid_token","message":"bad"}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&err).unwrap()["error"]["code"], "invalid_token");
+        let ping_reply: RuntimePingReply = serde_json::from_str(r#"{"pong":true,"time":10,"uptimeSeconds":3}"#).unwrap();
+        assert_eq!(serde_json::to_value(&ping_reply).unwrap(), serde_json::json!({"pong":true,"time":10,"uptimeSeconds":3}));
+    }
+}

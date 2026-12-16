@@ -2612,3 +2612,164 @@ mod wire_format_tests {
         assert_eq!(airi["rwkv"]["recommendedTopP"], 0.9);
     }
 }
+
+#[cfg(test)]
+mod tdd_w067_tests {
+    use super::*;
+
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    fn flat_card_json(name: &str) -> Vec<u8> {
+        serde_json::json!({
+            "name": name,
+            "description": "desc",
+            "first_mes": "hello",
+            "nickname": "Nick",
+            "alternate_greetings": ["alt1"]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn parse_card_json_flat_ok() {
+        let card = parse_card_json(&flat_card_json("Alice")).expect("flat parses");
+        assert_eq!(card.spec, CardSpec::V2);
+        assert_eq!(card.spec_version, None);
+    }
+
+    #[test]
+    fn parse_card_json_wrapped_v3_ok() {
+        let json = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {"name": "Bob", "description": "d"}
+        })
+        .to_string();
+        let card = parse_card_json(json.as_bytes()).expect("wrapped parses");
+        assert_eq!(card.spec, CardSpec::V3);
+        assert_eq!(card.spec_version.as_deref(), Some("3.0"));
+        assert_eq!(card.name(), "Bob");
+    }
+
+    #[test]
+    fn parse_card_json_errors() {
+        assert!(parse_card_json(b"not json").is_err());
+        assert!(parse_card_json(b"").is_err());
+        assert!(parse_card_json(br#"{"description":"no name"}"#).is_err());
+        assert!(parse_card_json(br#"{"spec":"bogus","data":{"name":"X"}}"#).is_err());
+        assert!(parse_card_json(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn card_name_nickname_and_alt_greetings() {
+        let card = parse_card_json(&flat_card_json("Alice")).unwrap();
+        assert_eq!(card.name(), "Alice");
+        assert_eq!(card.nickname(), Some("Nick"));
+        assert_eq!(card.alternate_greetings(), &["alt1".to_string()]);
+        let no_nick = parse_card_json(br#"{"name":"N"}"#).unwrap();
+        assert_eq!(no_nick.name(), "N");
+        assert_eq!(no_nick.nickname(), None);
+        assert!(no_nick.alternate_greetings().is_empty());
+    }
+
+    #[test]
+    fn card_spec_as_str_and_display() {
+        assert_eq!(CardSpec::V2.as_str(), "chara_card_v2");
+        assert_eq!(CardSpec::V3.as_str(), "chara_card_v3");
+        assert_eq!(CardSpec::V2.to_string(), "chara_card_v2");
+        assert_eq!(format!("{}", CardSpec::V3), "chara_card_v3");
+    }
+
+    #[test]
+    fn card_to_json_bytes_roundtrip() {
+        let original = parse_card_json(br#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"Carol","description":"d","nickname":"Caz","tags":["t1"]}}"#).unwrap();
+        let bytes = card_to_json_bytes(&original).expect("serialize");
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["spec"], "chara_card_v3");
+        assert_eq!(parsed["spec_version"], "3.0");
+        let reparsed = parse_card_json(&bytes).expect("roundtrip parses");
+        assert_eq!(reparsed, original);
+        assert_eq!(reparsed.name(), "Carol");
+        assert_eq!(reparsed.nickname(), Some("Caz"));
+    }
+
+    #[test]
+    fn token_limit_variants() {
+        let known = |max_tokens: Option<f64>| AiriGenerationKnown {
+            max_tokens,
+            ..Default::default()
+        };
+        assert_eq!(known(Some(128.0)).token_limit(), Some(128));
+        assert_eq!(known(Some(1.0)).token_limit(), Some(1));
+        assert_eq!(known(Some(0.0)).token_limit(), None);
+        assert_eq!(known(Some(-5.0)).token_limit(), None);
+        assert_eq!(known(Some(12.5)).token_limit(), None);
+        assert_eq!(known(None).token_limit(), None);
+        assert_eq!(known(Some(f64::from(u32::MAX))).token_limit(), Some(u32::MAX));
+        assert_eq!(known(Some(f64::from(u32::MAX) + 1.0)).token_limit(), None);
+        assert_eq!(known(Some(f64::NAN)).token_limit(), None);
+        assert_eq!(known(Some(f64::INFINITY)).token_limit(), None);
+    }
+
+    #[test]
+    fn match_card_keyword_case_variants() {
+        assert_eq!(match_card_keyword("ccv3"), Some(true));
+        assert_eq!(match_card_keyword("CCV3"), Some(true));
+        assert_eq!(match_card_keyword("CcV3"), Some(true));
+        assert_eq!(match_card_keyword("  ccv3  "), Some(true));
+        assert_eq!(match_card_keyword("chara"), Some(false));
+        assert_eq!(match_card_keyword("CHARA"), Some(false));
+        assert_eq!(match_card_keyword("\tChArA "), Some(false));
+        assert_eq!(match_card_keyword("ccv2"), None);
+        assert_eq!(match_card_keyword(""), None);
+        assert_eq!(match_card_keyword("chara_extra"), None);
+        assert_eq!(match_card_keyword("ccv3x"), None);
+    }
+
+    #[test]
+    fn decode_card_payload_base64_and_raw_fallback() {
+        let raw = flat_card_json("Dave");
+        let raw_str = std::str::from_utf8(&raw).unwrap();
+        // Raw JSON fallback (also may fail base64 then fall back).
+        let card = decode_card_payload(raw_str).expect("raw fallback parses");
+        assert_eq!(card.name(), "Dave");
+        // Base64 standard.
+        let encoded = B64.encode(&raw);
+        let card = decode_card_payload(&encoded).expect("base64 parses");
+        assert_eq!(card.name(), "Dave");
+        assert_eq!(card.nickname(), Some("Nick"));
+        // Garbage that is neither base64 JSON nor raw JSON.
+        assert!(decode_card_payload("!!!not json!!!").is_err());
+        assert!(decode_card_payload("").is_err());
+        // Valid base64 of invalid JSON errors (does not silently fall back to success).
+        let bad = B64.encode(b"not json at all");
+        assert!(decode_card_payload(&bad).is_err());
+    }
+
+    #[test]
+    fn extract_card_from_png_errors() {
+        assert!(extract_card_from_png(b"").is_err());
+        assert!(extract_card_from_png(b"not a png at all").is_err());
+        // PNG signature only, truncated.
+        assert!(extract_card_from_png(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).is_err());
+    }
+
+    #[test]
+    fn extract_card_from_png_no_card_chunk() {
+        // Valid 1x1 PNG (IHDR+IDAT+IEND), no text chunks.
+        let png: [u8; 69] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+        let err = extract_card_from_png(&png).expect_err("no card chunk must error");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("no character card chunk"), "msg: {msg}");
+    }
+
+    #[test]
+    fn extract_card_from_png_with_chara_chunk() {
+        // Valid 1x1 PNG with a base64 chara tEXt chunk, correct CRCs.
+        let png: [u8; 227] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x92, 0x74, 0x45, 0x58, 0x74, 0x63, 0x68, 0x61, 0x72, 0x61, 0x00, 0x65, 0x79, 0x4a, 0x75, 0x59, 0x57, 0x31, 0x6c, 0x49, 0x6a, 0x6f, 0x69, 0x52, 0x58, 0x5a, 0x6c, 0x49, 0x69, 0x77, 0x69, 0x5a, 0x47, 0x56, 0x7a, 0x59, 0x33, 0x4a, 0x70, 0x63, 0x48, 0x52, 0x70, 0x62, 0x32, 0x34, 0x69, 0x4f, 0x69, 0x4a, 0x6b, 0x5a, 0x58, 0x4e, 0x6a, 0x49, 0x69, 0x77, 0x69, 0x5a, 0x6d, 0x6c, 0x79, 0x63, 0x33, 0x52, 0x66, 0x62, 0x57, 0x56, 0x7a, 0x49, 0x6a, 0x6f, 0x69, 0x61, 0x47, 0x56, 0x73, 0x62, 0x47, 0x38, 0x69, 0x4c, 0x43, 0x4a, 0x75, 0x61, 0x57, 0x4e, 0x72, 0x62, 0x6d, 0x46, 0x74, 0x5a, 0x53, 0x49, 0x36, 0x49, 0x6b, 0x35, 0x70, 0x59, 0x32, 0x73, 0x69, 0x4c, 0x43, 0x4a, 0x68, 0x62, 0x48, 0x52, 0x6c, 0x63, 0x6d, 0x35, 0x68, 0x64, 0x47, 0x56, 0x66, 0x5a, 0x33, 0x4a, 0x6c, 0x5a, 0x58, 0x52, 0x70, 0x62, 0x6d, 0x64, 0x7a, 0x49, 0x6a, 0x70, 0x62, 0x49, 0x6d, 0x46, 0x73, 0x64, 0x44, 0x45, 0x69, 0x58, 0x58, 0x30, 0x3d, 0xb5, 0x3a, 0xfc, 0x41, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+        let card = extract_card_from_png(&png).expect("png card extracts");
+        assert_eq!(card.name(), "Eve");
+        assert_eq!(card.nickname(), Some("Nick"));
+    }
+}

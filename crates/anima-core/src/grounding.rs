@@ -895,3 +895,410 @@ mod tests {
         assert_eq!(assemble(Vec::<GroundingBlock>::new(), 7000), "");
     }
 }
+
+#[cfg(test)]
+mod tdd_w077_tests {
+    use super::*;
+
+    fn kg_item(object: &str) -> SemanticMemoryItem {
+        SemanticMemoryItem {
+            is_kg_claim: true,
+            subject: Some("Ada".into()),
+            predicate: Some("likes".into()),
+            object: Some(object.into()),
+            content: "ignored when triple is complete".into(),
+            ..SemanticMemoryItem::default()
+        }
+    }
+
+    #[test]
+    fn budget_from_usize_keeps_default_per_block_cap() {
+        assert_eq!(DEFAULT_MAX_TOTAL_CHARS, 7000);
+        assert_eq!(DEFAULT_MAX_PER_BLOCK_CHARS, 2500);
+        assert_eq!(
+            GroundingBudget::from(123usize),
+            GroundingBudget {
+                max_total_chars: 123,
+                max_per_block_chars: 2500,
+            }
+        );
+        assert_eq!(
+            GroundingBudget::default(),
+            GroundingBudget {
+                max_total_chars: 7000,
+                max_per_block_chars: 2500,
+            }
+        );
+    }
+
+    #[test]
+    fn verbatim_formatters_preserve_empty_text_exactly() {
+        assert_eq!(format_short_term_memory_block(""), "");
+        assert_eq!(format_lifetime_memory_block(""), "");
+        assert_eq!(format_intrusion_block(""), "");
+        assert_eq!(format_intrusion_block("  spaced  \nline"), "  spaced  \nline");
+        assert!(format_environmental_block("").ends_with("\n---\n"));
+        assert!(format_director_scratchpad_block("").ends_with("\n---\n"));
+        assert!(format_vlm_block("").ends_with("\n---\n"));
+        assert_eq!(
+            format_grounding_block(&GroundingBlock::Intrusion {
+                text: String::new(),
+            }),
+            ""
+        );
+    }
+
+    #[test]
+    fn recent_topics_join_rounding_and_empty() {
+        let out = format_recent_topics_block(&[
+            RecentTopicItem {
+                topic: "gardening".into(),
+                weight: 0.999,
+            },
+            RecentTopicItem {
+                topic: "music".into(),
+                weight: -0.5,
+            },
+            RecentTopicItem {
+                topic: "code".into(),
+                weight: 123.456,
+            },
+        ]);
+        assert!(out.ends_with("gardening (weight: 1.00), music (weight: -0.50), code (weight: 123.46)"), "{out}");
+        let empty = format_recent_topics_block(&[]);
+        assert!(empty.ends_with("\n---\n"), "{empty:?}");
+        assert!(!empty.contains("(weight:"), "{empty}");
+    }
+
+    #[test]
+    fn salience_elevated_empty_deltas_and_layer_numbering() {
+        let empty = SalienceMetrics {
+            late_layer_deltas: vec![],
+            late_layer_mean: 0.0,
+            hot: false,
+        };
+        let out = format_salience_telemetry_block(&empty);
+        assert!(out.contains("= ; mean Δcos = 0.000; verdict=elevated."), "{out}");
+        let many = SalienceMetrics {
+            late_layer_deltas: vec![0.0, 0.1, 0.2, 0.3, 0.4],
+            late_layer_mean: -0.5,
+            hot: false,
+        };
+        let out = format_salience_telemetry_block(&many);
+        assert!(out.contains("L9=0.000 L10=0.100 L11=0.200 L12=0.300 L13=0.400"), "{out}");
+        assert!(out.contains("mean Δcos = -0.500; verdict=elevated."), "{out}");
+        assert!(!out.contains("verdict=hot"), "{out}");
+    }
+
+    #[test]
+    fn build_messages_preserves_order_duplicates_and_empty() {
+        assert!(build_grounding_messages(&[]).is_empty());
+        let blocks = vec![
+            GroundingBlock::ShortTermMemory {
+                context: "dup".into(),
+            },
+            GroundingBlock::Intrusion {
+                text: "mid".into(),
+            },
+            GroundingBlock::ShortTermMemory {
+                context: "dup".into(),
+            },
+        ];
+        assert_eq!(
+            build_grounding_messages(&blocks),
+            vec!["dup".to_string(), "mid".to_string(), "dup".to_string()]
+        );
+    }
+
+    #[test]
+    fn semantic_kg_by_kind_only_and_incomplete_triple_falls_back_to_content() {
+        let by_kind = SemanticMemoryItem {
+            kind: Some("kg_claim".into()),
+            content: "kind-claim-body".into(),
+            ..SemanticMemoryItem::default()
+        };
+        let partial = SemanticMemoryItem {
+            is_kg_claim: true,
+            subject: Some("Ada".into()),
+            predicate: Some(String::new()),
+            object: Some("tea".into()),
+            content: "partial-body".into(),
+            ..SemanticMemoryItem::default()
+        };
+        let out = format_semantic_memories_block(&[by_kind, partial]);
+        assert!(out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• kind-claim-body\n• partial-body"), "{out}");
+        assert!(!out.contains("[EPISODIC"), "{out}");
+        assert!(!out.contains("[VERBATIM"), "{out}");
+    }
+
+    #[test]
+    fn semantic_kg_date_label_precedence_and_fallbacks() {
+        let mut labelled = kg_item("labelled");
+        labelled.date_info = Some(GroundingDateInfo {
+            formatted_label: Some("25 Nov 2026".into()),
+        });
+        labelled.timestamp = Some("2026-01-02T03:04:00Z".into());
+        let mut empty_label = kg_item("empty-label");
+        empty_label.date_info = Some(GroundingDateInfo {
+            formatted_label: Some(String::new()),
+        });
+        empty_label.timestamp = Some("2026-03-04T05:06:00Z".into());
+        let mut empty_ts = kg_item("empty-ts");
+        empty_ts.timestamp = Some(String::new());
+        let mut no_t_ts = kg_item("date-only");
+        no_t_ts.timestamp = Some("2026-05-06".into());
+        let out = format_semantic_memories_block(&[labelled, empty_label, empty_ts, no_t_ts]);
+        assert!(out.contains("• Ada ➔ likes ➔ labelled [25 Nov 2026]"), "{out}");
+        assert!(out.contains("• Ada ➔ likes ➔ empty-label [2026-03-04]"), "{out}");
+        assert!(out.contains("• Ada ➔ likes ➔ empty-ts\n"), "{out}");
+        assert!(out.contains("• Ada ➔ likes ➔ date-only [2026-05-06]"), "{out}");
+        assert!(!out.contains("2026-01-02"), "{out}");
+    }
+
+    #[test]
+    fn semantic_episodic_only_has_no_section_header_and_defaults() {
+        let out = format_semantic_memories_block(&[
+            SemanticMemoryItem {
+                content: "hello-ep".into(),
+                ..SemanticMemoryItem::default()
+            },
+            SemanticMemoryItem {
+                kind: Some(String::new()),
+                title: Some(String::new()),
+                content: "second-ep".into(),
+                ..SemanticMemoryItem::default()
+            },
+        ]);
+        assert!(out.ends_with("\n---\n[JOURNAL] Memory\nhello-ep\n\n[JOURNAL] Memory\nsecond-ep"), "{out}");
+        assert!(!out.contains("[EPISODIC"), "{out}");
+        assert!(!out.contains("[VERBATIM"), "{out}");
+        assert!(!out.contains("[CONFIRMED"), "{out}");
+    }
+
+    #[test]
+    fn semantic_kg_section_first_preserving_input_order_within_sections() {
+        let ep1 = SemanticMemoryItem {
+            kind: Some("journal".into()),
+            content: "first-ep".into(),
+            ..SemanticMemoryItem::default()
+        };
+        let ep2 = SemanticMemoryItem {
+            kind: Some("raw".into()),
+            content: "second-ep".into(),
+            ..SemanticMemoryItem::default()
+        };
+        let out = format_semantic_memories_block(&[ep1, kg_item("kg1"), ep2, kg_item("kg2")]);
+        let kg_at = out.find("[CONFIRMED KNOWLEDGE GRAPH FACTS]").unwrap();
+        let kg1_at = out.find("kg1").unwrap();
+        let kg2_at = out.find("kg2").unwrap();
+        let verbatim_at = out.find("[VERBATIM DIALOGUE MEMORIES]").unwrap();
+        let ep1_at = out.find("first-ep").unwrap();
+        let ep2_at = out.find("second-ep").unwrap();
+        assert!(kg_at < kg1_at && kg1_at < kg2_at && kg2_at < verbatim_at, "{out}");
+        assert!(verbatim_at < ep1_at && ep1_at < ep2_at, "{out}");
+        // Dialogue detection is case-sensitive: "Raw" renders [RAW] but
+        // does not trigger the verbatim header.
+        let out2 = format_semantic_memories_block(&[
+            kg_item("x"),
+            SemanticMemoryItem {
+                kind: Some("Raw".into()),
+                content: "caps-ep".into(),
+                ..SemanticMemoryItem::default()
+            },
+        ]);
+        assert!(out2.contains("[EPISODIC & JOURNAL MEMORIES]\n[RAW] Memory\ncaps-ep"), "{out2}");
+        assert!(!out2.contains("[VERBATIM"), "{out2}");
+        // assistant_turn is also dialogue.
+        let out3 = format_semantic_memories_block(&[
+            kg_item("x"),
+            SemanticMemoryItem {
+                kind: Some("assistant_turn".into()),
+                content: "reply-ep".into(),
+                ..SemanticMemoryItem::default()
+            },
+        ]);
+        assert!(out3.contains("[VERBATIM DIALOGUE MEMORIES]\n[ASSISTANT_TURN]"), "{out3}");
+    }
+
+    #[test]
+    fn semantic_episodic_meta_fallbacks_and_no_fallback_on_invalid_timestamp() {
+        let created_fallback = SemanticMemoryItem {
+            kind: Some("journal".into()),
+            content: "a-body".into(),
+            timestamp: Some(String::new()),
+            created_at: Some("2026-11-25T09:30:00Z".into()),
+            sub_goal: Some(String::new()),
+            ..SemanticMemoryItem::default()
+        };
+        let invalid_ts = SemanticMemoryItem {
+            kind: Some("journal".into()),
+            content: "b-body".into(),
+            timestamp: Some("garbage-date".into()),
+            created_at: Some("2026-11-25T09:30:00Z".into()),
+            ..SemanticMemoryItem::default()
+        };
+        let subgoal_only = SemanticMemoryItem {
+            kind: Some("journal".into()),
+            content: "c-body".into(),
+            sub_goal: Some("goal".into()),
+            ..SemanticMemoryItem::default()
+        };
+        let out = format_semantic_memories_block(&[created_fallback, invalid_ts, subgoal_only]);
+        assert!(out.contains("[JOURNAL] Memory [2026-11-25 09:30]\na-body"), "{out}");
+        assert!(out.contains("[JOURNAL] Memory\nb-body"), "{out}");
+        assert!(out.contains("[JOURNAL] Memory (Sub-goal: \"goal\")\nc-body"), "{out}");
+        assert_eq!(out.matches("[2026-11-25 09:30]").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn semantic_duplicates_preserved_and_empty_input_has_no_sections() {
+        let item = SemanticMemoryItem {
+            kind: Some("journal".into()),
+            content: "dup-content".into(),
+            ..SemanticMemoryItem::default()
+        };
+        let out = format_semantic_memories_block(&[item.clone(), item]);
+        assert_eq!(out.matches("dup-content").count(), 2, "{out}");
+        let empty = format_semantic_memories_block(&[]);
+        assert!(empty.ends_with("\n---\n"), "{empty:?}");
+        assert!(!empty.contains("[CONFIRMED"), "{empty}");
+        assert!(!empty.contains("[EPISODIC"), "{empty}");
+        assert!(!empty.contains("[VERBATIM"), "{empty}");
+    }
+
+    #[test]
+    fn date_meta_iso_offsets_convert_to_utc() {
+        assert_eq!(format_date_meta("2026-11-25T09:30:00Z").as_deref(), Some("2026-11-25 09:30"));
+        assert_eq!(format_date_meta("2026-11-25T09:30:00+02:00").as_deref(), Some("2026-11-25 07:30"));
+        assert_eq!(format_date_meta("2026-11-25T09:30:00+0200").as_deref(), Some("2026-11-25 07:30"));
+        assert_eq!(format_date_meta("2026-11-25T09:30:00-05:00").as_deref(), Some("2026-11-25 14:30"));
+        assert_eq!(format_date_meta("2026-11-25T01:30:00+02:00").as_deref(), Some("2026-11-24 23:30"));
+        assert_eq!(format_date_meta("2026-11-25T09:30").as_deref(), Some("2026-11-25 09:30"));
+        assert_eq!(parse_iso_minute("2026-11-25T24:00:00Z"), None);
+        assert_eq!(parse_iso_minute("2026-11-25T09:60:00Z"), None);
+        assert_eq!(parse_iso_minute("2026-11-25T9:30"), None);
+        assert_eq!(parse_iso_minute("2026-11-25T09-30:00"), None);
+        assert_eq!(parse_iso_minute("2026/11/25T09:30:00"), None);
+    }
+
+    #[test]
+    fn date_meta_epoch_date_only_and_invalid_inputs() {
+        assert_eq!(format_date_meta("0").as_deref(), Some("1970-01-01 00:00"));
+        assert_eq!(format_date_meta(" 1704067200000 ").as_deref(), Some("2024-01-01 00:00"));
+        assert_eq!(format_date_meta("-60000").as_deref(), Some("1969-12-31 23:59"));
+        assert_eq!(iso_minute(0).as_deref(), Some("1970-01-01 00:00"));
+        assert_eq!(iso_minute(-1).as_deref(), Some("1969-12-31 23:59"));
+        assert_eq!(format_date_meta("2024-02-29").as_deref(), Some("2024-02-29 00:00"));
+        assert_eq!(parse_date_only("2024-02-29").as_deref(), Some("2024-02-29 00:00"));
+        assert_eq!(parse_date_only("2024-2-29"), None);
+        assert_eq!(parse_date_only("2024/02/29"), None);
+        assert_eq!(parse_date_only("2024-XX-29"), None);
+        assert_eq!(format_date_meta("not-a-date"), None);
+        assert_eq!(format_date_meta(""), None);
+    }
+
+    #[test]
+    fn civil_roundtrip_and_truncate_chars_unicode_boundaries() {
+        for (y, m, d) in [(1970, 1, 1), (2024, 2, 29), (2000, 2, 29), (1900, 3, 1), (2026, 11, 25)] {
+            assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
+        }
+        assert_eq!(truncate_chars("héllo", 0), "");
+        assert_eq!(truncate_chars("héllo", 2), "hé");
+        assert_eq!(truncate_chars("héllo", 99), "héllo");
+        assert_eq!(truncate_chars("", 5), "");
+        assert_eq!(truncate_chars("😀😀", 1), "😀");
+        assert_eq!(truncate_chars("😀😀", 2), "😀😀");
+    }
+
+    #[test]
+    fn budget_per_block_exact_boundary_zero_cap_and_total_200_vs_201() {
+        // Exactly at the per-block cap (in chars, not bytes) is not truncated.
+        let exact = assemble(
+            &[GroundingBlock::ShortTermMemory {
+                context: "é".repeat(11),
+            }],
+            GroundingBudget {
+                max_total_chars: 7000,
+                max_per_block_chars: 11,
+            },
+        );
+        assert_eq!(exact, "é".repeat(11));
+        // Zero per-block cap keeps only the marker.
+        let zero_cap = assemble(
+            &[GroundingBlock::ShortTermMemory {
+                context: "abc".into(),
+            }],
+            GroundingBudget {
+                max_total_chars: 7000,
+                max_per_block_chars: 0,
+            },
+        );
+        assert_eq!(zero_cap, "\n[...truncated to fit budget]");
+        // Zero total drops everything.
+        assert_eq!(
+            assemble(
+                &[GroundingBlock::ShortTermMemory {
+                    context: "abc".into(),
+                }],
+                0usize,
+            ),
+            ""
+        );
+        // 200 cannot fit the total marker; 201 can, exactly.
+        assert_eq!(
+            assemble(
+                &[GroundingBlock::ShortTermMemory {
+                    context: "x".repeat(500),
+                }],
+                200usize,
+            ),
+            ""
+        );
+        let at_201 = assemble(
+            &[GroundingBlock::ShortTermMemory {
+                context: "x".repeat(500),
+            }],
+            201usize,
+        );
+        assert_eq!(at_201.chars().count(), 201);
+        assert!(at_201.ends_with("\n[...truncated to fit total budget]"), "{at_201:?}");
+        let kept = at_201.chars().take_while(|c| *c == 'x').count();
+        assert_eq!(kept + "\n[...truncated to fit total budget]".chars().count(), 201);
+    }
+
+    #[test]
+    fn budget_remaining_zero_breaks_and_empty_messages() {
+        assert!(budget_grounding_messages(&[], 0, 0).is_empty());
+        assert!(budget_grounding_messages(&[], 7000, 2500).is_empty());
+        // First block consumes 1 + 2 join chars = whole budget of 3, so the
+        // second block is dropped even though it is tiny.
+        assert_eq!(
+            budget_grounding_messages(&["a".to_string(), "b".to_string()], 3, 7000),
+            vec!["a".to_string()]
+        );
+        // Budget of 4 fits both 1-char blocks plus their join.
+        assert_eq!(
+            budget_grounding_messages(&["a".to_string(), "b".to_string()], 4, 7000),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        // A small first block keeps its content; a huge later block is
+        // total-truncated to exactly fill the remaining budget.
+        let out = assemble(
+            &[
+                GroundingBlock::ShortTermMemory {
+                    context: "a".repeat(10),
+                },
+                GroundingBlock::ShortTermMemory {
+                    context: "b".repeat(1000),
+                },
+            ],
+            GroundingBudget {
+                max_total_chars: 300,
+                max_per_block_chars: 7000,
+            },
+        );
+        assert_eq!(out.chars().count(), 300);
+        assert!(out.starts_with(&"a".repeat(10)), "{out:?}");
+        assert!(out.ends_with("\n[...truncated to fit total budget]"), "{out:?}");
+    }
+}

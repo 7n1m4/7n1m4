@@ -375,3 +375,219 @@ mod tests {
         assert_eq!(log.prune_on_start(now), 0);
     }
 }
+
+#[cfg(test)]
+mod tdd_w061_tests {
+    use super::*;
+
+    const DAY_MS_W061: u64 = 24 * 3600 * 1000;
+
+    #[test]
+    fn now_ms_is_plausible_and_non_decreasing_w061() {
+        let before = now_ms();
+        let after = now_ms();
+        assert!(before > 1_000_000_000_000, "before={before}");
+        assert!(after >= before, "{after} < {before}");
+        // Sanity upper bound: not far-future garbage (2026-12-16 ~1.79e12)
+        assert!(after < 3_000_000_000_000, "after={after}");
+    }
+
+    #[test]
+    fn retention_constant_is_seven_days_w061() {
+        assert_eq!(RETENTION_MS, 7 * DAY_MS_W061);
+        assert!(default_audit_path().is_some());
+    }
+
+    #[test]
+    fn prune_empty_and_blank_only_contents_w061() {
+        let (kept, dropped) = prune_contents("", 1_800_000_000_000);
+        assert_eq!(kept, "");
+        assert_eq!(dropped, 0);
+        let (kept, dropped) = prune_contents("\n  \n", 1_800_000_000_000);
+        assert_eq!(kept, "\n  \n");
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn prune_non_numeric_ts_lines_survive_w061() {
+        let now = 1_800_000_000_000u64;
+        let old = now - 30 * DAY_MS_W061;
+        let contents = format!(
+            "{{\"ts_ms\":\"{old}\",\"event\":\"string-ts\"}}\n\
+             {{\"ts_ms\":-5,\"event\":\"neg-ts\"}}\n\
+             {{\"ts_ms\":1.5,\"event\":\"float-ts\"}}\n\
+             {{\"ts_ms\":null,\"event\":\"null-ts\"}}\n\
+             {{\"ts_ms\":{old},\"event\":\"numeric-old\"}}\n"
+        );
+        let (kept, dropped) = prune_contents(&contents, now);
+        assert_eq!(dropped, 1);
+        for ev in ["string-ts", "neg-ts", "float-ts", "null-ts"] {
+            assert!(kept.contains(ev), "missing {ev} in {kept}");
+        }
+        assert!(!kept.contains("numeric-old"));
+        assert_eq!(kept.lines().count(), 4);
+    }
+
+    #[test]
+    fn prune_non_object_json_lines_survive_w061() {
+        let contents = "123\n\"hello\"\n[1,2]\nnull\ntrue\n";
+        let (kept, dropped) = prune_contents(contents, u64::MAX);
+        assert_eq!(dropped, 0);
+        assert_eq!(kept, contents);
+    }
+
+    #[test]
+    fn prune_saturating_near_u64_max_w061() {
+        // ts near MAX: ts+RETENTION would wrap without saturating_add.
+        let contents = format!(
+            "{{\"ts_ms\":{},\"event\":\"max\"}}\n{{\"ts_ms\":0,\"event\":\"epoch\"}}\n",
+            u64::MAX
+        );
+        let (kept, dropped) = prune_contents(&contents, u64::MAX);
+        assert_eq!(dropped, 1, "only epoch line aged out: {kept}");
+        assert!(kept.contains("max"));
+        assert!(!kept.contains("epoch"));
+    }
+
+    #[test]
+    fn prune_preserves_order_and_no_trailing_newline_input_w061() {
+        let now = 1_800_000_000_000u64;
+        let old = now - 9 * DAY_MS_W061;
+        let contents = format!(
+            "{{\"ts_ms\":{now},\"event\":\"a\"}}\n{{\"ts_ms\":{old},\"event\":\"b\"}}\n{{\"ts_ms\":{now},\"event\":\"c\"}}"
+        );
+        let (kept, dropped) = prune_contents(&contents, now);
+        assert_eq!(dropped, 1);
+        let events: Vec<&str> = kept.lines().collect();
+        assert_eq!(events.len(), 2);
+        assert!(events[0].contains("\"a\"") && events[1].contains("\"c\""));
+        assert!(kept.ends_with('\n'));
+    }
+
+    #[test]
+    fn open_disabled_when_parent_is_file_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        let log = AuditLog::open(blocker.join("audit.jsonl"));
+        assert!(!log.enabled);
+        // append/prune on disabled log are no-ops (no panic, no file)
+        log.append("s", "e", "d");
+        assert_eq!(log.prune_on_start(1_800_000_000_000), 0);
+        assert!(!blocker.join("audit.jsonl").exists());
+    }
+
+    #[test]
+    fn open_creates_nested_audit_dir_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/c/audit.jsonl");
+        let log = AuditLog::open(path.clone());
+        assert!(log.enabled);
+        assert!(dir.path().join("a/b/c").is_dir());
+        log.append("src", "evt", "det");
+        let v: serde_json::Value =
+            serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
+        assert_eq!(v["source"], "src");
+        assert_eq!(v["event"], "evt");
+        assert_eq!(v["detail"], "det");
+        assert!(v["ts_ms"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn append_disabled_log_writes_nothing_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nope.jsonl");
+        let log = AuditLog { path: path.clone(), enabled: false };
+        log.append("s", "e", "d");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn append_to_unwritable_path_does_not_panic_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        // enabled=true but open_private will fail (parent is a file)
+        let log = AuditLog { path: blocker.join("audit.jsonl"), enabled: true };
+        log.append("s", "e", "d");
+        assert!(!blocker.join("audit.jsonl").exists());
+    }
+
+    #[test]
+    fn prune_on_start_notfound_returns_zero_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(dir.path().join("missing.jsonl"));
+        assert_eq!(log.prune_on_start(1_800_000_000_000), 0);
+        assert!(!dir.path().join("missing.jsonl").exists());
+    }
+
+    #[test]
+    fn prune_on_start_when_path_is_directory_returns_zero_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("adir");
+        fs::create_dir(&sub).unwrap();
+        let log = AuditLog::open(sub.clone());
+        // read_to_string on a dir errors (not NotFound) -> 0, dir untouched
+        assert_eq!(log.prune_on_start(1_800_000_000_000), 0);
+        assert!(sub.is_dir());
+    }
+
+    #[test]
+    fn prune_on_start_no_drops_leaves_file_untouched_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let now = 1_800_000_000_000u64;
+        let fresh = format!("{{\"ts_ms\":{now},\"event\":\"fresh\"}}\n");
+        fs::write(&path, &fresh).unwrap();
+        let log = AuditLog::open(path.clone());
+        assert_eq!(log.prune_on_start(now), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), fresh);
+        // no prune-tmp left behind
+        assert!(!path.with_extension("jsonl.prune-tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_private_append_preserves_and_truncate_clears_w061() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.jsonl");
+        fs::write(&path, "seed\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        {
+            let mut f = open_private(&path, true).unwrap();
+            f.write_all(b"more\n").unwrap();
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "seed\nmore\n");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        {
+            let mut f = open_private(&path, false).unwrap();
+            f.write_all(b"only\n").unwrap();
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "only\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_private_creates_new_file_0600_w061() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.jsonl");
+        let _f = open_private(&path, true).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn open_private_missing_parent_is_error_w061() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-such-dir/x.jsonl");
+        let err = open_private(&path, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+}

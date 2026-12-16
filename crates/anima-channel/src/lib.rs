@@ -138,3 +138,66 @@ pub const DEFAULT_PORT: u16 = 6121;
 pub fn install_default_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
+
+#[cfg(test)]
+mod tdd_w091_tests {
+    use super::*;
+
+    #[test]
+    fn install_default_crypto_provider_is_idempotent_and_sets_default() {
+        // Repeated startup calls must not panic (install_default returns
+        // Err once a provider is set, which the helper deliberately ignores)
+        // and must leave a process-wide provider installed.
+        install_default_crypto_provider();
+        install_default_crypto_provider();
+        install_default_crypto_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("default crypto provider must be installed");
+        // aws-lc-rs provider carries the TLS 1.3 / common cipher suites.
+        assert!(!provider.cipher_suites.is_empty());
+        assert!(provider
+            .cipher_suites
+            .iter()
+            .any(|suite| format!("{:?}", suite).contains("TLS13")));
+    }
+
+    #[test]
+    fn reexported_port_and_dispatch_constants_match_contract() {
+        assert_eq!(DEFAULT_PORT, 6121);
+        assert_eq!(PROTOCOL, "airi-channel/1");
+        assert_eq!(APP_NAME, "anima-daemon");
+        assert_eq!(OP_TEXT, 0x1);
+        assert_eq!(OP_CLOSE, 0x8);
+        assert_eq!(OP_PING, 0x9);
+        assert_eq!(OP_PONG, 0xA);
+    }
+
+    #[test]
+    fn reexported_ws_helpers_encode_and_accept() {
+        // RFC 6455 §1.3 sample nonce -> known accept value.
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+        // Unmasked server text frame: FIN|opcode, short length, raw payload.
+        let encoded = encode_frame(OP_TEXT, b"hi", None);
+        assert_eq!(encoded, vec![0x81u8, 2, b'h', b'i']);
+        // Frame re-export constructs with FIN/opcode/payload fields.
+        let frame = Frame { fin: true, opcode: OP_PING, payload: vec![1, 2, 3] };
+        assert!(frame.fin);
+        assert_eq!(frame.opcode, OP_PING);
+        assert_eq!(frame.payload, vec![1, 2, 3]);
+        assert_eq!(encode_frame(frame.opcode, &frame.payload, None)[0], 0x80 | OP_PING);
+    }
+
+    #[test]
+    fn reexported_event_bus_default_capacity_is_applied() {
+        assert_eq!(DEFAULT_LANE_CAPACITY, 256);
+        assert_eq!(EventBus::new(7).lane_capacity(), 7);
+        assert_eq!(EventBus::with_defaults().lane_capacity(), DEFAULT_LANE_CAPACITY);
+        // Distinct capacities are retained per instance (no shared global).
+        let a = EventBus::new(1);
+        let b = EventBus::new(99);
+        assert_eq!(a.lane_capacity(), 1);
+        assert_eq!(b.lane_capacity(), 99);
+    }
+}

@@ -115,3 +115,115 @@ impl McpToolResult {
             .join("\n")
     }
 }
+
+#[cfg(test)]
+mod tdd_w109_tests {
+    use super::*;
+
+    fn result(content: Vec<McpToolContent>) -> McpToolResult {
+        McpToolResult {
+            content,
+            structured_content: None,
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn text_joins_multiple_text_blocks_with_newline() {
+        let r = result(vec![
+            McpToolContent::Text("hello".into()),
+            McpToolContent::Text("world".into()),
+        ]);
+        assert_eq!(r.text(), "hello\nworld");
+    }
+
+    #[test]
+    fn text_filters_out_non_text_blocks() {
+        let r = result(vec![
+            McpToolContent::Text("first".into()),
+            McpToolContent::Other {
+                content_type: "image".into(),
+                raw: serde_json::json!({"type": "image", "data": "abc"}),
+            },
+            McpToolContent::Text("last".into()),
+            McpToolContent::Other {
+                content_type: "unknown".into(),
+                raw: serde_json::json!({"foo": 1}),
+            },
+        ]);
+        assert_eq!(r.text(), "first\nlast");
+        // Non-text payloads retained verbatim alongside.
+        assert_eq!(r.content.len(), 4);
+    }
+
+    #[test]
+    fn text_empty_content_is_empty_string() {
+        assert_eq!(result(vec![]).text(), "");
+    }
+
+    #[test]
+    fn text_only_non_text_blocks_is_empty_and_single_text_has_no_separator() {
+        let only_other = result(vec![McpToolContent::Other {
+            content_type: "resource".into(),
+            raw: serde_json::json!({"type": "resource", "uri": "file:///x"}),
+        }]);
+        assert_eq!(only_other.text(), "");
+        let single = result(vec![McpToolContent::Text("solo".into())]);
+        assert_eq!(single.text(), "solo");
+    }
+
+    #[test]
+    fn text_preserves_embedded_newlines_and_empty_text_blocks() {
+        // Empty string block still participates in join (produces a separator).
+        let r = result(vec![
+            McpToolContent::Text("a\nb".into()),
+            McpToolContent::Text(String::new()),
+            McpToolContent::Text("c".into()),
+        ]);
+        assert_eq!(r.text(), "a\nb\n\nc");
+    }
+
+    #[test]
+    fn descriptor_and_result_fields_match_wire_shapes_and_constants() {
+        // Descriptor: bare name, optional description, object-shaped schema.
+        let mut schema = Map::new();
+        schema.insert(
+            "type".to_string(),
+            serde_json::json!("object"),
+        );
+        schema.insert(
+            "properties".to_string(),
+            serde_json::json!({"path": {"type": "string"}}),
+        );
+        let desc = McpToolDescriptor {
+            name: "read_file".to_string(),
+            description: Some("Read a file".to_string()),
+            input_schema: schema.clone(),
+        };
+        assert_eq!(desc.name, "read_file");
+        assert_eq!(desc.description.as_deref(), Some("Read a file"));
+        assert_eq!(desc.input_schema["type"], serde_json::json!("object"));
+        assert_eq!(desc.input_schema["properties"]["path"]["type"], serde_json::json!("string"));
+        let bare = McpToolDescriptor { name: "ping".to_string(), description: None, input_schema: Map::new() };
+        assert_eq!(bare.description, None);
+        assert!(bare.input_schema.is_empty());
+
+        // Result flags / structured content surfaced verbatim (isError is not an error here).
+        let err = McpToolResult {
+            content: vec![McpToolContent::Text("boom".into())],
+            structured_content: Some(serde_json::json!({"code": 42})),
+            is_error: true,
+        };
+        assert!(err.is_error);
+        assert_eq!(err.text(), "boom");
+        assert_eq!(err.structured_content, Some(serde_json::json!({"code": 42})));
+
+        // Protocol constants consumers rely on.
+        assert_eq!(MCP_PROTOCOL_VERSION, "2024-11-05");
+        assert_eq!(TOOL_NAME_SEPARATOR, "::");
+        assert_eq!(CLIENT_NAME, "airi-mcp");
+        assert_eq!(DEFAULT_REQUEST_TIMEOUT, std::time::Duration::from_secs(5));
+        let info = McpServerInfo { name: "srv".into(), version: "1.2.3".into() };
+        assert_eq!(format!("{}@{}", info.name, info.version), "srv@1.2.3");
+    }
+}

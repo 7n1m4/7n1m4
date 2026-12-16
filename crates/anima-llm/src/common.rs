@@ -412,3 +412,139 @@ mod tests {
         assert_eq!(tools[1]["type"], "function");
     }
 }
+
+#[cfg(test)]
+mod tdd_w023_tests {
+    use super::*;
+
+    fn def(id: &str) -> &'static ProviderDef {
+        crate::ProviderRegistry::new().get(id).unwrap()
+    }
+
+    fn config(json: serde_json::Value) -> ProviderConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn request(system: Option<&str>, messages: Vec<ChatMessage>) -> ChatRequest {
+        ChatRequest {
+            model: "m".into(),
+            messages,
+            system: system.map(str::to_owned),
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            tools: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn blank_base_url_override_falls_back_to_registry_default() {
+        let cfg = config(serde_json::json!({"base_url": "  "}));
+        assert_eq!(
+            effective_base_url(def("deepseek"), &cfg).unwrap(),
+            "https://api.deepseek.com"
+        );
+    }
+
+    #[test]
+    fn missing_base_url_and_invalid_cloudflare_account_are_errors() {
+        let err = effective_base_url(def("openai-compatible"), &ProviderConfig::default())
+            .unwrap_err();
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m.contains("base_url is required")));
+        let cfg = config(serde_json::json!({"account_id": "bad id!"}));
+        let err = effective_base_url(def("cloudflare-workers-ai"), &cfg).unwrap_err();
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m.contains("account_id")));
+    }
+
+    #[test]
+    fn api_key_required_blank_and_keyless_branches() {
+        assert!(matches!(
+            resolve_api_key(def("openai"), &ProviderConfig::default()).unwrap_err(),
+            LlmError::InvalidConfig(m) if m.contains("api_key is required")
+        ));
+        let blank = config(serde_json::json!({"api_key": "  "}));
+        assert_eq!(resolve_api_key(def("ollama"), &blank).unwrap(), None);
+        let keyed = config(serde_json::json!({"api_key": "sk-test"}));
+        assert_eq!(
+            resolve_api_key(def("openai"), &keyed).unwrap(),
+            Some("sk-test".to_string())
+        );
+    }
+
+    #[test]
+    fn tool_schema_parse_success_and_invalid_json_error() {
+        let ok = ToolSpec::new("t", "d", r#"{"type":"object"}"#);
+        assert_eq!(parse_tool_schema(&ok).unwrap(), serde_json::json!({"type":"object"}));
+        let bad = ToolSpec::new("badtool", "d", "{not json");
+        let err = parse_tool_schema(&bad).unwrap_err();
+        assert!(matches!(&err, LlmError::InvalidConfig(m)
+            if m.contains("badtool") && m.contains("parameters_schema")));
+    }
+
+    #[test]
+    fn effective_system_explicit_wins_blank_falls_back_to_joined_messages() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "one"),
+            ChatMessage::text(Role::User, "hi"),
+            ChatMessage::text(Role::System, "two"),
+        ];
+        assert_eq!(
+            effective_system(&request(Some("explicit"), msgs.clone())),
+            Some("explicit".to_string())
+        );
+        assert_eq!(
+            effective_system(&request(Some("  "), msgs.clone())),
+            Some("one\n\ntwo".to_string())
+        );
+        assert_eq!(effective_system(&request(None, vec![ChatMessage::text(Role::User, "hi")])), None);
+        let req = request(None, msgs);
+        let kept = non_system_messages(&req);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content, "hi");
+    }
+
+    #[test]
+    fn tool_input_preserves_object_and_wraps_malformed_or_nonobject() {
+        assert_eq!(tool_input(""), serde_json::json!({}));
+        assert_eq!(tool_input("  "), serde_json::json!({}));
+        assert_eq!(tool_input(r#"{"x":1}"#), serde_json::json!({"x": 1}));
+        assert_eq!(tool_input("[1,2]"), serde_json::json!({"raw_arguments": "[1,2]"}));
+        assert_eq!(tool_input("{bad"), serde_json::json!({"raw_arguments": "{bad"}));
+    }
+
+    #[test]
+    fn anthropic_and_gemini_tool_call_blocks_use_tool_input() {
+        let mut msg = ChatMessage::text(Role::Assistant, "");
+        msg.tool_calls.push(crate::types::ToolCall {
+            id: Some("c1".into()),
+            name: "echo".into(),
+            arguments: r#"{"text":"hi"}"#.into(),
+        });
+        assert_eq!(
+            anthropic_content(&msg)[0],
+            serde_json::json!({"type":"tool_use","id":"c1","name":"echo","input":{"text":"hi"}})
+        );
+        let gemini = gemini_parts(&msg);
+        assert_eq!(gemini[0]["functionCall"]["name"], "echo");
+        assert_eq!(gemini[0]["functionCall"]["args"], serde_json::json!({"text": "hi"}));
+        assert_eq!(gemini[0]["functionCall"]["id"], "c1");
+    }
+
+    #[test]
+    fn openai_messages_system_prepend_skipped_when_system_message_present() {
+        let wire = openai_messages(
+            Some("sys".into()),
+            vec![ChatMessage::text(Role::User, "hi")],
+        );
+        assert_eq!(wire[0], serde_json::json!({"role": "system", "content": "sys"}));
+        let deduped = openai_messages(
+            Some("sys".into()),
+            vec![
+                ChatMessage::text(Role::System, "already"),
+                ChatMessage::text(Role::User, "hi"),
+            ],
+        );
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0]["content"], "already");
+    }
+}

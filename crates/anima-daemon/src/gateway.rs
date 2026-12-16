@@ -13309,3 +13309,409 @@ mod tests {
         assert!(err.contains("too large"), "{err}");
     }
 }
+
+#[cfg(test)]
+mod tdd_w044_tests {
+    use super::*;
+
+    fn cursor_offset(value: &serde_json::Value) -> usize {
+        match list_cursor(value) {
+            ListCursor::Offset(n) => n,
+            ListCursor::Keyset(..) => usize::MAX,
+        }
+    }
+
+    #[test]
+    fn history_metadata_strips_only_attachment_data() {
+        let metadata = serde_json::json!({
+            "attachments": [
+                {"data": "aGVsbG8=", "mimeType": "image/png", "fileName": "a.png"},
+                {"data": "d29ybGQ=", "mimeType": "image/jpeg"},
+                "not-an-object"
+            ],
+            "other": {"data": "keep-me"},
+            "count": 2
+        });
+        let stripped = history_metadata_without_attachment_data(&metadata);
+        assert_eq!(
+            stripped,
+            serde_json::json!({
+                "attachments": [
+                    {"mimeType": "image/png", "fileName": "a.png"},
+                    {"mimeType": "image/jpeg"},
+                    "not-an-object"
+                ],
+                "other": {"data": "keep-me"},
+                "count": 2
+            })
+        );
+        // Input is cloned, never mutated in place.
+        assert_eq!(metadata["attachments"][0]["data"], "aGVsbG8=");
+        // Non-array `attachments` and non-object metadata pass through untouched.
+        let odd = serde_json::json!({"attachments": {"data": "x"}});
+        assert_eq!(history_metadata_without_attachment_data(&odd), odd);
+        let scalar = serde_json::json!("plain");
+        assert_eq!(history_metadata_without_attachment_data(&scalar), scalar);
+    }
+
+    #[test]
+    fn session_export_reply_boundary_and_over_limit() {
+        let budget = SESSION_EXPORT_MAX_DATA_BYTES as usize;
+        // Serialized form of a bare string is the payload plus two quotes:
+        // exactly at the budget fits, one byte over is rejected.
+        let at_budget = serde_json::Value::String("x".repeat(budget - 2));
+        assert_eq!(session_export_reply(at_budget.clone()), Ok(at_budget));
+        let over = serde_json::Value::String("x".repeat(budget - 1));
+        let err =
+            session_export_reply(over).expect_err("over-budget export must be rejected");
+        assert!(err.contains("transport limit"), "{err}");
+        assert!(err.contains(&SESSION_EXPORT_MAX_DATA_BYTES.to_string()), "{err}");
+        let small = serde_json::json!({"jsonl": "{}\n"});
+        assert_eq!(session_export_reply(small.clone()), Ok(small));
+    }
+
+    #[test]
+    fn vault_archive_bytes_and_reply_caps() {
+        assert_eq!(vault_archive_bytes("  aGVsbG8=\n").unwrap(), b"hello");
+        let err = vault_archive_bytes("   ").expect_err("blank archive must fail");
+        assert_eq!(err, "missing archive");
+        let err = vault_archive_bytes("!!!not-base64!!!").expect_err("bad base64 must fail");
+        assert_eq!(err, "invalid base64 archive");
+        // Pre-decode length cap fires before any huge allocation is attempted.
+        let max_encoded = (VAULT_ARCHIVE_MAX_BYTES.saturating_mul(4) / 3 + 4) as usize;
+        let err = vault_archive_bytes(&"A".repeat(max_encoded + 1))
+            .expect_err("oversized encoded archive must fail");
+        assert!(err.contains("exceeds"), "{err}");
+        // Reply guard: whole serialized frame must fit the transport cap.
+        let small = serde_json::json!({"archive": "aGVsbG8="});
+        assert_eq!(vault_archive_reply(&small).unwrap(), small);
+        let big = serde_json::Value::String("x".repeat(VAULT_ARCHIVE_FRAME_LIMIT_BYTES as usize));
+        let err = vault_archive_reply(&big).expect_err("over-limit reply must fail");
+        assert!(err.contains("transport limit"), "{err}");
+    }
+
+    #[test]
+    fn require_actions_and_hostname_classification_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        // Missing file fails closed with the typed actions-disabled prefix.
+        let err = require_actions(&config, "127.0.0.1").expect_err("missing config must deny");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
+        assert!(err.contains("allowActions"), "{err}");
+        let write = |contents: &str| std::fs::write(&config, contents).unwrap();
+        write("not json");
+        assert!(require_actions(&config, "127.0.0.1")
+            .expect_err("invalid JSON must deny")
+            .starts_with(ACTIONS_DISABLED_PREFIX));
+        // String "true" is not literal JSON true.
+        write(r#"{"allowActions": "true"}"#);
+        assert!(require_actions(&config, "127.0.0.1").is_err());
+        write(r#"{"allowActions": true}"#);
+        assert!(require_actions(&config, "127.0.0.1").is_ok());
+        assert!(require_actions(&config, "localhost.").is_ok());
+        // Non-loopback needs the second opt-in, also literal true only.
+        let err = require_actions(&config, "host.tailnet.ts.net")
+            .expect_err("remote without opt-in must deny");
+        assert!(err.contains("allowRemoteActions"), "{err}");
+        write(r#"{"allowActions": true, "allowRemoteActions": "yes"}"#);
+        assert!(require_actions(&config, "host.tailnet.ts.net").is_err());
+        write(r#"{"allowActions": true, "allowRemoteActions": true}"#);
+        assert!(require_actions(&config, "host.tailnet.ts.net").is_ok());
+        // Hostname helpers: wildcards never become cert SANs; trailing-dot and
+        // padded loopback names still classify as loopback, empty does not.
+        assert!(hostname_sans("0.0.0.0").is_empty());
+        assert!(hostname_sans("::").is_empty());
+        assert_eq!(hostname_sans("host.example"), vec!["host.example".to_string()]);
+        assert!(is_loopback_hostname("localhost."));
+        assert!(is_loopback_hostname("  127.0.0.1  "));
+        assert!(!is_loopback_hostname(""));
+        assert!(!is_loopback_hostname("256.256.256.256"));
+    }
+
+    #[test]
+    fn mcp_acp_deadline_check_success_and_worker_death() {
+        let deadline = McpAcpDeadline::new(Duration::from_secs(60));
+        assert!(!deadline.expired());
+        assert_eq!(deadline.check(Ok(7)), Ok(7));
+        assert_eq!(
+            deadline.check(Err::<i32, String>("boom".to_string())),
+            Err("boom".to_string())
+        );
+        deadline.expired_flag.store(true, Ordering::SeqCst);
+        assert!(deadline.expired());
+        // Once expired, even a successful result is replaced by the deadline error.
+        assert_eq!(
+            deadline.check(Ok(7)),
+            Err("MCP/ACP handler exceeded server deadline".to_string())
+        );
+        // Fast worker results pass through the deadline wrapper untouched.
+        let ok = with_mcp_acp_deadline(Duration::from_secs(10), |d| {
+            assert!(!d.expired());
+            Ok(serde_json::json!({"ran": true}))
+        })
+        .unwrap();
+        assert_eq!(ok, serde_json::json!({"ran": true}));
+        // A panicking worker closes the channel and is reported, not hung on.
+        let err = with_mcp_acp_deadline(Duration::from_secs(10), |_| panic!("worker boom"))
+            .expect_err("dead worker must fail");
+        assert_eq!(err, "MCP/ACP handler worker died");
+    }
+
+    #[test]
+    fn bounded_timeouts_clamp_client_values() {
+        let deadline = McpAcpDeadline::new(Duration::from_secs(3600));
+        let margin = Duration::from_secs(10);
+        // Explicit client timeout inside budget is honored exactly.
+        assert_eq!(
+            bounded_client_timeout(&serde_json::json!({"timeout": 7}), &deadline, margin),
+            Duration::from_secs(7)
+        );
+        // Missing or garbage timeout falls back to the 5s default.
+        assert_eq!(
+            bounded_client_timeout(&serde_json::json!({}), &deadline, margin),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            bounded_client_timeout(&serde_json::json!({"timeout": "x"}), &deadline, margin),
+            Duration::from_secs(5)
+        );
+        // Oversized timeout is clamped to the remaining budget minus margin.
+        let clamped =
+            bounded_client_timeout(&serde_json::json!({"timeout": u64::MAX}), &deadline, margin);
+        assert!(clamped <= Duration::from_secs(3590), "{clamped:?}");
+        assert!(clamped > Duration::from_secs(3500), "{clamped:?}");
+        // ACP prompt timeout: explicit wins, absent uses the crate default.
+        assert_eq!(
+            acp_prompt_deadline(&serde_json::json!({"prompt_timeout": 12}), &deadline),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            acp_prompt_deadline(&serde_json::json!({}), &deadline),
+            anima_acp::DEFAULT_PROMPT_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn acp_session_id_and_cwd_precedence() {
+        // Snake key wins when both spellings are present.
+        let both = serde_json::json!({"session_id": "snake", "sessionId": "camel"});
+        assert_eq!(acp_session_id(&both), "snake");
+        assert_eq!(acp_session_id(&serde_json::json!({"sessionId": "camel"})), "camel");
+        assert_eq!(acp_session_id(&serde_json::json!({})), "");
+        assert_eq!(acp_session_id(&serde_json::json!({"session_id": 42})), "");
+        assert_eq!(
+            acp_cwd(&serde_json::json!({"cwd": "/tmp/work"})),
+            Some(PathBuf::from("/tmp/work"))
+        );
+        assert_eq!(acp_cwd(&serde_json::json!({"cwd": 42})), None);
+        assert_eq!(acp_cwd(&serde_json::json!({})), None);
+        let deadline = McpAcpDeadline::new(Duration::from_secs(3600));
+        let value = serde_json::json!({
+            "command": "codex-acp",
+            "args": ["--flag", 3, "value"],
+            "permission_policy": "prompt",
+            "env": {"TOKEN": "secret", "COUNT": 1},
+            "timeout": 9,
+        });
+        let spec = acp_agent_spec(&value, &deadline);
+        assert_eq!(spec.command, "codex-acp");
+        assert_eq!(spec.args, vec!["--flag".to_string(), "value".to_string()]);
+        assert_eq!(spec.permission_policy, anima_acp::PermissionPolicy::Prompt);
+        assert_eq!(spec.env, Some(vec![("TOKEN".to_string(), "secret".to_string())]));
+        assert_eq!(spec.request_timeout, Duration::from_secs(9));
+        assert_eq!(spec.prompt_timeout, anima_acp::DEFAULT_PROMPT_TIMEOUT);
+        // Policy mapping: auto-read narrows, anything else (incl. missing) is auto-all.
+        for (raw, expected) in [
+            ("auto-read", anima_acp::PermissionPolicy::AutoRead),
+            ("auto-all", anima_acp::PermissionPolicy::AutoAll),
+            ("bogus", anima_acp::PermissionPolicy::AutoAll),
+        ] {
+            let v = serde_json::json!({"command": "x", "permission_policy": raw});
+            assert_eq!(acp_agent_spec(&v, &deadline).permission_policy, expected, "{raw}");
+        }
+        let bare = serde_json::json!({});
+        let spec = acp_agent_spec(&bare, &deadline);
+        assert_eq!(spec.permission_policy, anima_acp::PermissionPolicy::AutoAll);
+        assert_eq!(spec.command, "");
+        assert_eq!(spec.env, None);
+    }
+
+    #[test]
+    fn parse_env_forms_and_mcp_client_missing_locators() {
+        // Object form drops non-string values.
+        let mut pairs = parse_env(&serde_json::json!({"env": {"B": "2", "A": 1, "C": "3"}}))
+            .expect("object env");
+        pairs.sort();
+        assert_eq!(
+            pairs,
+            vec![("B".to_string(), "2".to_string()), ("C".to_string(), "3".to_string())]
+        );
+        // Array form: only 2-tuples and object entries contribute.
+        let pairs = parse_env(&serde_json::json!({
+            "env": [["K", "V"], ["only"], ["A", "B", "extra"], {"X": "Y"}, 42]
+        }))
+        .expect("array env");
+        assert_eq!(
+            pairs,
+            vec![("K".to_string(), "V".to_string()), ("X".to_string(), "Y".to_string())]
+        );
+        // Empty / all-invalid / absent env is None, never Some(empty).
+        assert_eq!(parse_env(&serde_json::json!({"env": {}})), None);
+        assert_eq!(parse_env(&serde_json::json!({"env": {"A": 1}})), None);
+        assert_eq!(parse_env(&serde_json::json!({})), None);
+        assert_eq!(parse_env(&serde_json::json!({"env": "nope"})), None);
+        // Missing locators fail before any process/network spawn.
+        let err = build_mcp_client(&serde_json::json!({}), "http")
+            .err()
+            .expect("http without url must fail");
+        assert!(err.contains("missing url"), "{err}");
+        let err = build_mcp_client(&serde_json::json!({"url": ""}), "streamable-http")
+            .err()
+            .expect("empty url must fail");
+        assert!(err.contains("missing url"), "{err}");
+        let err = build_mcp_client(&serde_json::json!({}), "stdio")
+            .err()
+            .expect("stdio without command must fail");
+        assert!(err.contains("missing command"), "{err}");
+    }
+
+    #[test]
+    fn stmm_clamp_and_scope_edges() {
+        assert_eq!(stmm_clamp_i64(None), 0);
+        assert_eq!(stmm_clamp_i64(Some(&serde_json::json!(-5))), -5);
+        assert_eq!(stmm_clamp_i64(Some(&serde_json::json!(u64::MAX))), i64::MAX);
+        assert_eq!(stmm_clamp_i64(Some(&serde_json::json!(1.5))), 0);
+        assert_eq!(stmm_clamp_i64(Some(&serde_json::json!("7"))), 0);
+        assert_eq!(stmm_clamp_i64(Some(&serde_json::json!(true))), 0);
+        // Both spellings accepted; snake wins over camel.
+        let scope = stmm_scope(&serde_json::json!({"characterId": "c1", "universe_id": "u1"})).unwrap();
+        assert_eq!(scope.character_id.as_deref(), Some("c1"));
+        assert_eq!(scope.universe_id.as_deref(), Some("u1"));
+        // Blank snake key trims to absent and does NOT fall back to camel.
+        let scope = stmm_scope(&serde_json::json!({"character_id": "  ", "characterId": "c1"})).unwrap();
+        assert_eq!(scope.character_id, None);
+        // Cap counts chars, not bytes: 128 multibyte chars fit, 129 do not.
+        let ok128 = "é".repeat(128);
+        let scope = stmm_scope(&serde_json::json!({"character_id": ok128})).unwrap();
+        assert_eq!(scope.character_id.as_deref().map(str::len), Some(256));
+        let err = stmm_scope(&serde_json::json!({"character_id": "é".repeat(129)}))
+            .expect_err("129-char scope must fail");
+        assert_eq!(err, "invalid character_id");
+        let err = stmm_scope(&serde_json::json!({"universeId": "u".repeat(129)}))
+            .expect_err("129-char universe must fail");
+        assert_eq!(err, "invalid universe_id");
+    }
+
+    #[test]
+    fn stmm_upsert_block_validates_and_clamps() {
+        let ids: Vec<serde_json::Value> = (0..40).map(|n| serde_json::json!(format!("s{n}"))).collect();
+        let block = stmm_upsert_block(&serde_json::json!({
+            "id": "  day1  ",
+            "day": "2026-01-02",
+            "content": "summary body",
+            "tokenEstimate": u64::MAX,
+            "createdAt": -3,
+            "sourceSessionIds": ids,
+            "characterId": "c1",
+        }))
+        .unwrap();
+        assert_eq!(block.id, "day1");
+        assert_eq!(block.token_estimate, i64::MAX);
+        assert_eq!(block.created_at, -3);
+        assert_eq!(block.source_session_ids.len(), STMM_UPSERT_MAX_SOURCE_SESSION_IDS);
+        assert_eq!(block.source_session_ids[0], "s0");
+        assert_eq!(block.character_id.as_deref(), Some("c1"));
+        assert_eq!(block.universe_id, None);
+        // Negative token estimate clamps to zero; non-string ids are dropped.
+        let block = stmm_upsert_block(&serde_json::json!({
+            "id": "d", "day": "2026-01-02", "content": "x",
+            "tokenEstimate": -9, "sourceSessionIds": ["a", 7, "b"]
+        }))
+        .unwrap();
+        assert_eq!(block.token_estimate, 0);
+        assert_eq!(block.source_session_ids, vec!["a".to_string(), "b".to_string()]);
+        let base = |patch: serde_json::Value| {
+            let mut v = serde_json::json!({"id": "d", "day": "2026-01-02", "content": "x"});
+            for (key, value) in patch.as_object().unwrap() {
+                v.as_object_mut().unwrap().insert(key.clone(), value.clone());
+            }
+            stmm_upsert_block(&v)
+        };
+        assert_eq!(base(serde_json::json!({"id": "  "})).unwrap_err(), "missing id");
+        assert!(base(serde_json::json!({"id": "i".repeat(STMM_UPSERT_MAX_ID_BYTES + 1)}))
+            .unwrap_err()
+            .contains("id exceeds cap"));
+        for bad_day in ["2026-1-02", "2026/01/02", "202a-01-02", "2026-01-0a"] {
+            assert_eq!(
+                base(serde_json::json!({"day": bad_day})).unwrap_err(),
+                "invalid day format, expected YYYY-MM-DD",
+                "{bad_day}"
+            );
+        }
+        assert_eq!(base(serde_json::json!({"content": "   "})).unwrap_err(), "missing content");
+        assert!(base(serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)}))
+            .unwrap_err()
+            .contains("content exceeds cap"));
+        assert_eq!(
+            base(serde_json::json!({"character_id": "c".repeat(129)})).unwrap_err(),
+            "invalid character_id"
+        );
+    }
+
+    #[test]
+    fn list_cursor_shapes_and_limit_i64() {
+        assert_eq!(cursor_offset(&serde_json::json!({})), 0);
+        assert_eq!(cursor_offset(&serde_json::json!({"cursor": 3})), 3);
+        assert_eq!(cursor_offset(&serde_json::json!({"cursor": -1})), 0);
+        assert_eq!(cursor_offset(&serde_json::json!({"cursor": "3"})), 0);
+        // Partial keyset object is not a keyset cursor: falls back to offset 0.
+        assert_eq!(cursor_offset(&serde_json::json!({"cursor": {"updatedAt": 9}})), 0);
+        match list_cursor(&serde_json::json!({"cursor": {"updatedAt": 9, "rowId": 4}})) {
+            ListCursor::Keyset(updated_at, rowid) => assert_eq!((updated_at, rowid), (9, 4)),
+            ListCursor::Offset(_) => panic!("expected keyset cursor"),
+        }
+        match list_cursor(&serde_json::json!({"cursor": {"updated_at": 9, "rowid": 4}})) {
+            ListCursor::Keyset(updated_at, rowid) => assert_eq!((updated_at, rowid), (9, 4)),
+            ListCursor::Offset(_) => panic!("expected keyset cursor for snake keys"),
+        }
+        // Negative keyset fields are preserved (as_i64, not as_u64).
+        match list_cursor(&serde_json::json!({"cursor": {"updatedAt": -5, "rowId": -1}})) {
+            ListCursor::Keyset(updated_at, rowid) => assert_eq!((updated_at, rowid), (-5, -1)),
+            ListCursor::Offset(_) => panic!("expected keyset cursor with negative fields"),
+        }
+        let rows = vec![("a", 10_i64, 1_i64), ("b", 20_i64, 2_i64)];
+        assert_eq!(
+            list_next_cursor(&rows),
+            Some(serde_json::json!({"updatedAt": 20, "rowId": 2}))
+        );
+        assert_eq!(list_next_cursor::<&str>(&[]), None);
+        assert_eq!(limit_i64(5), 5);
+        assert_eq!(limit_i64(usize::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn normalize_settings_shape_only_for_hearing_vision() {
+        let hearing = normalize_settings_shape(
+            "hearing",
+            serde_json::json!({
+                "speechProviderSettings": null,
+                "transcriptionProviderSettings": {"engine": "whisper"},
+                "activeAdvanced": "keep",
+                "other": null
+            }),
+        );
+        assert_eq!(hearing["speechProviderSettings"], serde_json::json!({}));
+        assert_eq!(hearing["transcriptionProviderSettings"], serde_json::json!({"engine": "whisper"}));
+        assert_eq!(hearing["activeAdvanced"], serde_json::json!("keep"));
+        assert_eq!(hearing["other"], serde_json::Value::Null);
+        let vision = normalize_settings_shape("vision", serde_json::json!({}));
+        for field in SETTINGS_OBJECT_FIELDS {
+            assert_eq!(vision[*field], serde_json::json!({}), "{field}");
+        }
+        // Other sections and non-object payloads are returned untouched.
+        let chat = serde_json::json!({"speechProviderSettings": null});
+        assert_eq!(normalize_settings_shape("chat", chat.clone()), chat);
+        let scalar = serde_json::json!("text");
+        assert_eq!(normalize_settings_shape("hearing", scalar.clone()), scalar);
+    }
+}

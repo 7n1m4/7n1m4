@@ -418,3 +418,788 @@ pub fn build_tts_client_with_voice(
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w002_tests {
+    use super::*;
+    use crate::client_unspeech::UnspeechBackend;
+    use std::collections::HashSet;
+
+    static RICH_DEF: TtsProviderDef = TtsProviderDef {
+        id: "rich-test",
+        name: "Rich Test",
+        kind: TtsProviderKind::OpenAiCompatible,
+        default_base_url: "https://def.example/v1/",
+        default_model: "def-model",
+        default_voice: "def-voice",
+        requires_api_key: false,
+        status: TtsStatus::Ported,
+        note: "rich note",
+        alias_of: None,
+    };
+
+    static EMPTY_DEF: TtsProviderDef = TtsProviderDef {
+        id: "empty-test",
+        name: "Empty Test",
+        kind: TtsProviderKind::OpenAiCompatible,
+        default_base_url: "",
+        default_model: "",
+        default_voice: "",
+        requires_api_key: true,
+        status: TtsStatus::Ported,
+        note: "empty note",
+        alias_of: None,
+    };
+
+    fn cfg_with(id: &str, kind: Option<TtsProviderKind>) -> TtsProviderConfig {
+        TtsProviderConfig {
+            id: id.to_owned(),
+            kind,
+            ..Default::default()
+        }
+    }
+
+    fn invalid_msg(
+        res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>,
+    ) -> String {
+        match res {
+            Err(SpeechError::InvalidConfig(m)) => m,
+            Err(other) => panic!("expected InvalidConfig, got {other:?}"),
+            Ok(_) => panic!("expected InvalidConfig, got Ok"),
+        }
+    }
+
+    fn unsupported_msg(
+        res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>,
+    ) -> String {
+        match res {
+            Err(SpeechError::UnsupportedProvider(m)) => m,
+            Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
+            Ok(_) => panic!("expected UnsupportedProvider, got Ok"),
+        }
+    }
+
+    fn built_id(res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>) -> String {
+        match res {
+            Ok(client) => client.id().to_owned(),
+            Err(e) => panic!("expected built client, got {e:?}"),
+        }
+    }
+
+    // ---- catalog / find_tts_provider ----
+
+    #[test]
+    fn catalog_has_26_unique_ids() {
+        assert_eq!(TTS_PROVIDER_DEFS.len(), 26);
+        let ids: HashSet<&str> = TTS_PROVIDER_DEFS.iter().map(|d| d.id).collect();
+        assert_eq!(ids.len(), TTS_PROVIDER_DEFS.len());
+    }
+
+    #[test]
+    fn catalog_entries_have_names_notes_and_models() {
+        for d in TTS_PROVIDER_DEFS {
+            assert!(!d.id.is_empty(), "empty id");
+            assert!(!d.name.is_empty(), "empty name for {}", d.id);
+            assert!(!d.default_model.is_empty(), "empty model for {}", d.id);
+            assert!(!d.note.is_empty(), "empty note for {}", d.id);
+        }
+    }
+
+    #[test]
+    fn alias_targets_exist_in_catalog() {
+        let mut alias_count = 0;
+        for d in TTS_PROVIDER_DEFS {
+            if let Some(target) = d.alias_of {
+                alias_count += 1;
+                assert!(
+                    find_tts_provider(target).is_some(),
+                    "{} aliases missing {target}",
+                    d.id
+                );
+            }
+        }
+        assert!(alias_count >= 3, "expected several aliases, got {alias_count}");
+    }
+
+    #[test]
+    fn unsupported_status_matches_unsupported_kind() {
+        for d in TTS_PROVIDER_DEFS {
+            assert_eq!(
+                d.status == TtsStatus::Unsupported,
+                d.kind == TtsProviderKind::Unsupported,
+                "status/kind mismatch for {}",
+                d.id
+            );
+        }
+    }
+
+    #[test]
+    fn find_returns_exact_def_fields_for_known_ids() {
+        let openai = find_tts_provider("openai-audio-speech").expect("openai def");
+        assert_eq!(openai.name, "OpenAI");
+        assert_eq!(openai.kind, TtsProviderKind::OpenAiCompatible);
+        assert_eq!(openai.default_base_url, "https://api.openai.com/v1/");
+        assert_eq!(openai.default_model, "tts-1");
+        assert_eq!(openai.default_voice, "alloy");
+        assert!(openai.requires_api_key);
+        assert_eq!(openai.status, TtsStatus::Ported);
+
+        let noop = find_tts_provider("speech-noop").expect("noop def");
+        assert_eq!(noop.kind, TtsProviderKind::Noop);
+        assert!(!noop.requires_api_key);
+
+        let polly = find_tts_provider("aws-polly-tts").expect("polly def");
+        assert_eq!(polly.kind, TtsProviderKind::Polly);
+        assert_eq!(polly.status, TtsStatus::Partial);
+        assert!(polly.requires_api_key);
+        assert_eq!(polly.default_voice, "Ivy");
+
+        let byo = find_tts_provider("openai-compatible-audio-speech").expect("byo def");
+        assert_eq!(byo.default_base_url, "");
+        assert!(!byo.requires_api_key);
+        assert_eq!(byo.alias_of, Some("openai-audio-speech"));
+
+        let eleven = find_tts_provider("elevenlabs").expect("elevenlabs def");
+        assert_eq!(eleven.kind, TtsProviderKind::ElevenLabsNative);
+        assert_eq!(eleven.default_model, "eleven_multilingual_v2");
+
+        let ms = find_tts_provider("microsoft-speech").expect("microsoft def");
+        assert_eq!(ms.kind, TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft));
+    }
+
+    #[test]
+    fn find_is_case_sensitive_and_does_not_trim() {
+        assert!(find_tts_provider("OpenAI-Audio-Speech").is_none());
+        assert!(find_tts_provider(" openai-audio-speech").is_none());
+        assert!(find_tts_provider("openai-audio-speech ").is_none());
+        assert!(find_tts_provider("").is_none());
+        assert!(find_tts_provider("no-such-provider").is_none());
+    }
+
+    #[test]
+    fn find_returns_reference_into_static_catalog() {
+        let found: &'static TtsProviderDef =
+            find_tts_provider("voicevox").expect("voicevox def");
+        let expected = TTS_PROVIDER_DEFS
+            .iter()
+            .find(|d| d.id == "voicevox")
+            .expect("catalog entry");
+        assert_eq!(found.id, expected.id);
+        assert_eq!(found.name, expected.name);
+        assert_eq!(found.kind, expected.kind);
+        assert_eq!(found.status, expected.status);
+        assert_eq!(found.default_base_url, "http://localhost:50021/");
+        assert_eq!(found.default_model, expected.default_model);
+        assert_eq!(found.default_voice, expected.default_voice);
+    }
+
+    // ---- TtsProviderConfig basics ----
+
+    #[test]
+    fn default_config_is_empty() {
+        let cfg = TtsProviderConfig::default();
+        assert_eq!(cfg.id, "");
+        assert_eq!(cfg.kind, None);
+        assert_eq!(cfg.api_key, None);
+        assert_eq!(cfg.base_url, None);
+        assert_eq!(cfg.model, None);
+        assert_eq!(cfg.voice, None);
+        assert!(cfg.extra.is_empty());
+    }
+
+    #[test]
+    fn cloned_config_is_independent() {
+        let mut cfg = cfg_with("elevenlabs", None);
+        cfg.api_key = Some("original".to_owned());
+        let mut clone = cfg.clone();
+        clone.api_key = Some("changed".to_owned());
+        clone.extra
+            .insert("region".to_owned(), serde_json::json!("eu-west-1"));
+        assert_eq!(cfg.api_key.as_deref(), Some("original"));
+        assert!(!cfg.extra.contains_key("region"));
+        assert_eq!(clone.id, "elevenlabs");
+    }
+
+    // ---- serde: TtsProviderKind / UnspeechBackend / TtsStatus ----
+
+    #[test]
+    fn kind_serializes_to_kebab_case_and_round_trips() {
+        let cases: &[(TtsProviderKind, &str)] = &[
+            (TtsProviderKind::OpenAiCompatible, "open-ai-compatible"),
+            (TtsProviderKind::ElevenLabsNative, "eleven-labs-native"),
+            (TtsProviderKind::VoicevoxFamily, "voicevox-family"),
+            (TtsProviderKind::Player2, "player2"),
+            (TtsProviderKind::Minimax, "minimax"),
+            (TtsProviderKind::MimoAudio, "mimo-audio"),
+            (TtsProviderKind::GeminiNative, "gemini-native"),
+            (TtsProviderKind::OpenRouterAudio, "open-router-audio"),
+            (TtsProviderKind::Polly, "polly"),
+            (TtsProviderKind::KokoroLocal, "kokoro-local"),
+            (TtsProviderKind::Unsupported, "unsupported"),
+            (TtsProviderKind::Noop, "noop"),
+        ];
+        for (kind, wire) in cases {
+            let encoded = serde_json::to_string(kind).expect("serialize kind");
+            assert_eq!(encoded, format!("\"{wire}\""));
+            let decoded: TtsProviderKind =
+                serde_json::from_str(&encoded).expect("deserialize kind");
+            assert_eq!(decoded, *kind);
+        }
+    }
+
+    #[test]
+    fn unspeech_proxy_kind_round_trips_each_backend() {
+        let cases: &[(UnspeechBackend, &str)] = &[
+            (UnspeechBackend::Microsoft, "microsoft"),
+            (UnspeechBackend::Deepgram, "deepgram"),
+            (UnspeechBackend::Alibaba, "alibaba"),
+            (UnspeechBackend::Volcengine, "volcengine"),
+        ];
+        for (backend, wire) in cases {
+            let kind = TtsProviderKind::UnspeechProxy(*backend);
+            let encoded = serde_json::to_string(&kind).expect("serialize unspeech kind");
+            assert_eq!(encoded, format!("{{\"unspeech-proxy\":\"{wire}\"}}"));
+            let decoded: TtsProviderKind =
+                serde_json::from_str(&encoded).expect("deserialize unspeech kind");
+            assert_eq!(decoded, kind);
+            assert_eq!(backend.model_prefix(), *wire);
+        }
+    }
+
+    #[test]
+    fn kind_deserialize_rejects_unknown_and_non_kebab_names() {
+        for bad in [
+            "\"bogus\"",
+            "\"OpenAiCompatible\"",
+            "\"openai-compatible\"",
+            "\"OPENAI-COMPATIBLE\"",
+            "\"\"",
+            "42",
+            "{\"unspeech-proxy\":\"bogus\"}",
+        ] {
+            assert!(
+                serde_json::from_str::<TtsProviderKind>(bad).is_err(),
+                "expected rejection of {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_variants_are_distinct() {
+        let all = [TtsStatus::Ported, TtsStatus::Partial, TtsStatus::Unsupported];
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(i == j, a == b);
+            }
+        }
+    }
+
+    // ---- merged_base_url ----
+
+    #[test]
+    fn merged_base_url_prefers_trimmed_explicit_value() {
+        let cfg = TtsProviderConfig {
+            base_url: Some("  https://example.org/v1/  ".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            merged_base_url(&cfg, Some(&RICH_DEF)).as_deref(),
+            Some("https://example.org/v1/")
+        );
+        // Explicit wins even without a def.
+        assert_eq!(
+            merged_base_url(&cfg, None).as_deref(),
+            Some("https://example.org/v1/")
+        );
+    }
+
+    #[test]
+    fn merged_base_url_falls_back_to_nonempty_def_default() {
+        for blank in [None, Some(String::new()), Some(" \t ".to_owned())] {
+            let cfg = TtsProviderConfig {
+                base_url: blank,
+                ..Default::default()
+            };
+            assert_eq!(
+                merged_base_url(&cfg, Some(&RICH_DEF)).as_deref(),
+                Some("https://def.example/v1/")
+            );
+        }
+    }
+
+    #[test]
+    fn merged_base_url_is_none_when_explicit_and_def_are_blank() {
+        for (blank, def) in [
+            (None, Some(&EMPTY_DEF)),
+            (Some(String::new()), Some(&EMPTY_DEF)),
+            (Some("  ".to_owned()), Some(&EMPTY_DEF)),
+            (None, None),
+            (Some(String::new()), None),
+            (Some("  ".to_owned()), None),
+        ] {
+            let cfg = TtsProviderConfig {
+                base_url: blank,
+                ..Default::default()
+            };
+            assert_eq!(merged_base_url(&cfg, def), None);
+        }
+    }
+
+    // ---- merged_model ----
+
+    #[test]
+    fn merged_model_prefers_trimmed_explicit_value() {
+        let cfg = TtsProviderConfig {
+            model: Some("  custom-model  ".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            merged_model(&cfg, Some(&RICH_DEF)).as_deref(),
+            Some("custom-model")
+        );
+        assert_eq!(merged_model(&cfg, None).as_deref(), Some("custom-model"));
+    }
+
+    #[test]
+    fn merged_model_falls_back_to_def_default_when_unset() {
+        let cfg = TtsProviderConfig::default();
+        assert_eq!(
+            merged_model(&cfg, Some(&RICH_DEF)).as_deref(),
+            Some("def-model")
+        );
+        // Real catalog def.
+        let eleven = find_tts_provider("elevenlabs");
+        assert_eq!(
+            merged_model(&cfg, eleven).as_deref(),
+            Some("eleven_multilingual_v2")
+        );
+    }
+
+    #[test]
+    fn merged_model_blank_explicit_suppresses_def_default() {
+        // Pins current behavior: an explicit blank model trims to empty and
+        // filters out instead of falling through to the def default.
+        for blank in ["", "   ", "\t"] {
+            let cfg = TtsProviderConfig {
+                model: Some(blank.to_owned()),
+                ..Default::default()
+            };
+            assert_eq!(merged_model(&cfg, Some(&RICH_DEF)), None);
+        }
+    }
+
+    #[test]
+    fn merged_model_is_none_without_explicit_or_def_model() {
+        let cfg = TtsProviderConfig::default();
+        assert_eq!(merged_model(&cfg, None), None);
+        assert_eq!(merged_model(&cfg, Some(&EMPTY_DEF)), None);
+    }
+
+    // ---- merged_voice ----
+
+    #[test]
+    fn merged_voice_prefers_config_voice() {
+        let cfg = TtsProviderConfig {
+            voice: Some("  cfg-voice  ".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(merged_voice(&cfg, Some(&RICH_DEF), "call-voice"), "cfg-voice");
+        assert_eq!(merged_voice(&cfg, None, ""), "cfg-voice");
+    }
+
+    #[test]
+    fn merged_voice_uses_call_voice_when_config_voice_blank() {
+        for blank in [None, Some(String::new()), Some("   ".to_owned())] {
+            let cfg = TtsProviderConfig {
+                voice: blank,
+                ..Default::default()
+            };
+            assert_eq!(
+                merged_voice(&cfg, Some(&RICH_DEF), "  call-voice  "),
+                "call-voice"
+            );
+            assert_eq!(merged_voice(&cfg, None, "call-voice"), "call-voice");
+        }
+    }
+
+    #[test]
+    fn merged_voice_falls_back_to_def_then_empty() {
+        let cfg = TtsProviderConfig::default();
+        assert_eq!(merged_voice(&cfg, Some(&RICH_DEF), "  "), "def-voice");
+        assert_eq!(merged_voice(&cfg, Some(&EMPTY_DEF), ""), "");
+        assert_eq!(merged_voice(&cfg, None, ""), "");
+        assert_eq!(merged_voice(&cfg, None, "   "), "");
+    }
+
+    // ---- build_tts_client: kind resolution + credential/base validation ----
+
+    #[test]
+    fn unknown_id_without_kind_is_invalid_config() {
+        let msg = invalid_msg(build_tts_client(cfg_with("no-such-id", None)));
+        assert_eq!(msg, "unknown speech provider id: no-such-id");
+    }
+
+    #[test]
+    fn empty_id_without_kind_is_invalid_config() {
+        let msg = invalid_msg(build_tts_client(cfg_with("", None)));
+        assert_eq!(msg, "unknown speech provider id: ");
+    }
+
+    #[test]
+    fn required_api_key_missing_or_blank_is_rejected() {
+        for key in [None, Some(String::new()), Some("   ".to_owned())] {
+            let mut cfg = cfg_with("openai-audio-speech", None);
+            cfg.api_key = key;
+            let msg = invalid_msg(build_tts_client(cfg));
+            assert_eq!(
+                msg,
+                "API key required for speech provider openai-audio-speech"
+            );
+        }
+    }
+
+    #[test]
+    fn required_key_check_uses_catalog_def_even_with_explicit_kind() {
+        // Explicit kind does not bypass the catalog-derived key requirement.
+        let msg = invalid_msg(build_tts_client(cfg_with(
+            "openai-audio-speech",
+            Some(TtsProviderKind::OpenAiCompatible),
+        )));
+        assert!(msg.starts_with("API key required for speech provider"), "{msg}");
+
+        // Even an explicit Noop kind is gated by the def's requirement.
+        let msg = invalid_msg(build_tts_client(cfg_with(
+            "openai-audio-speech",
+            Some(TtsProviderKind::Noop),
+        )));
+        assert!(msg.starts_with("API key required for speech provider"), "{msg}");
+    }
+
+    #[test]
+    fn provider_without_key_requirement_builds_without_key() {
+        // voicevox (catalog) requires no key.
+        assert_eq!(built_id(build_tts_client(cfg_with("voicevox", None))), "voicevox");
+        // airi-audio-server likewise, via its catalog default base URL.
+        assert_eq!(
+            built_id(build_tts_client(cfg_with("airi-audio-server", None))),
+            "airi-audio-server"
+        );
+    }
+
+    #[test]
+    fn openai_compatible_without_any_base_url_is_rejected() {
+        // Unknown id + explicit kind: no def, no base configured.
+        let msg = invalid_msg(build_tts_client(cfg_with(
+            "custom-openai",
+            Some(TtsProviderKind::OpenAiCompatible),
+        )));
+        assert_eq!(msg, "base_url required for custom-openai");
+
+        // Catalog BYO entry with an empty default base URL.
+        let msg = invalid_msg(build_tts_client(cfg_with(
+            "openai-compatible-audio-speech",
+            None,
+        )));
+        assert_eq!(msg, "base_url required for openai-compatible-audio-speech");
+
+        // A blank base_url does not rescue it.
+        let mut cfg = cfg_with("custom-openai", Some(TtsProviderKind::OpenAiCompatible));
+        cfg.base_url = Some("   ".to_owned());
+        assert_eq!(
+            invalid_msg(build_tts_client(cfg)),
+            "base_url required for custom-openai"
+        );
+    }
+
+    #[test]
+    fn openai_compatible_with_base_url_builds() {
+        let mut cfg = cfg_with("custom-openai", Some(TtsProviderKind::OpenAiCompatible));
+        cfg.base_url = Some("  http://localhost:9999/v1/  ".to_owned());
+        assert_eq!(built_id(build_tts_client(cfg)), "custom-openai");
+
+        let mut cfg = cfg_with("openai-compatible-audio-speech", None);
+        cfg.base_url = Some("http://127.0.0.1:1234/v1/".to_owned());
+        assert_eq!(
+            built_id(build_tts_client(cfg)),
+            "openai-compatible-audio-speech"
+        );
+    }
+
+    #[test]
+    fn explicit_kind_with_unknown_id_bypasses_catalog_lookup() {
+        // No def => no key requirement; family hardcoded fallbacks apply.
+        let mut cfg = cfg_with("totally-custom", Some(TtsProviderKind::ElevenLabsNative));
+        cfg.api_key = Some("  key-123  ".to_owned());
+        assert_eq!(built_id(build_tts_client(cfg)), "totally-custom");
+
+        let cfg = cfg_with("totally-custom", Some(TtsProviderKind::VoicevoxFamily));
+        assert_eq!(built_id(build_tts_client(cfg)), "totally-custom");
+    }
+
+    // ---- build_tts_client: per-kind arms ----
+
+    #[tokio::test]
+    async fn noop_from_catalog_builds_and_emits_empty_wav() {
+        use futures_util::StreamExt as _;
+        let client = build_tts_client(cfg_with("speech-noop", None))
+            .expect("noop builds");
+        assert_eq!(client.id(), "speech-noop");
+        let stream = client
+            .synthesize("hello", "", &crate::types::SynthesizeOptions::default())
+            .await
+            .expect("noop synthesize");
+        let chunks: Vec<_> = stream.collect().await;
+        assert_eq!(chunks.len(), 1);
+        let bytes = chunks.into_iter().next().expect("one chunk").expect("chunk ok");
+        assert_eq!(bytes.len(), 44, "empty WAV is header only");
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn noop_with_explicit_kind_and_unknown_id_builds() {
+        assert_eq!(
+            built_id(build_tts_client(cfg_with(
+                "my-silence",
+                Some(TtsProviderKind::Noop)
+            ))),
+            "my-silence"
+        );
+    }
+
+    #[test]
+    fn unsupported_from_catalog_includes_def_note() {
+        let msg = unsupported_msg(build_tts_client(cfg_with("moss-nano-local", None)));
+        assert!(msg.starts_with("moss-nano-local: "), "{msg}");
+        assert!(msg.contains("In-process adapter"), "{msg}");
+    }
+
+    #[test]
+    fn unsupported_with_unknown_id_uses_fallback_note() {
+        let msg = unsupported_msg(build_tts_client(cfg_with(
+            "ghost-provider",
+            Some(TtsProviderKind::Unsupported),
+        )));
+        assert_eq!(msg, "ghost-provider: no port exists");
+    }
+
+    #[test]
+    fn explicit_remote_family_fallbacks_build_with_unknown_id() {
+        let kinds = [
+            TtsProviderKind::ElevenLabsNative,
+            TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft),
+            TtsProviderKind::UnspeechProxy(UnspeechBackend::Deepgram),
+            TtsProviderKind::UnspeechProxy(UnspeechBackend::Alibaba),
+            TtsProviderKind::UnspeechProxy(UnspeechBackend::Volcengine),
+            TtsProviderKind::VoicevoxFamily,
+            TtsProviderKind::Player2,
+            TtsProviderKind::Minimax,
+            TtsProviderKind::MimoAudio,
+            TtsProviderKind::GeminiNative,
+            TtsProviderKind::OpenRouterAudio,
+        ];
+        for kind in kinds {
+            let mut cfg = cfg_with("custom-remote", Some(kind));
+            cfg.api_key = Some("test-key".to_owned());
+            assert_eq!(
+                built_id(build_tts_client(cfg)),
+                "custom-remote",
+                "kind {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_remote_providers_build_with_key() {
+        for id in [
+            "elevenlabs",
+            "microsoft-speech",
+            "deepgram-tts",
+            "alibaba-cloud-model-studio",
+            "volcengine",
+            "minimax-speech",
+            "mimo-audio-speech",
+            "google-gemini-audio-speech",
+            "openrouter-audio-speech",
+            "comet-api-speech",
+            "xai-audio-speech",
+        ] {
+            let mut cfg = cfg_with(id, None);
+            cfg.api_key = Some("test-key".to_owned());
+            assert_eq!(built_id(build_tts_client(cfg)), id, "id {id}");
+        }
+    }
+
+    #[test]
+    fn player2_game_key_extra_variants_build() {
+        // String game_key.
+        let mut cfg = cfg_with("player2-speech", None);
+        cfg.extra.insert("game_key".to_owned(), serde_json::json!("my-game"));
+        assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
+
+        // Missing game_key (defaults internally).
+        assert_eq!(
+            built_id(build_tts_client(cfg_with("player2-speech", None))),
+            "player2-speech"
+        );
+
+        // Non-string game_key falls back internally.
+        let mut cfg = cfg_with("player2-speech", None);
+        cfg.extra.insert("game_key".to_owned(), serde_json::json!(42));
+        assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
+    }
+
+    #[test]
+    fn kokoro_local_builds_or_reports_missing_model() {
+        // With an explicit voice seed. Depending on the environment the
+        // default model may be absent with auto-download disabled, which
+        // surfaces as a Provider error rather than a config error.
+        let cfg = cfg_with("kokoro-local", None);
+        match build_tts_client_with_voice(cfg, "af_heart") {
+            Ok(client) => assert_eq!(client.id(), "kokoro-local"),
+            Err(SpeechError::Provider(m)) => {
+                assert!(m.contains("kokoro"), "{m}");
+            }
+            Err(other) => panic!("expected Ok or kokoro Provider error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_tts_client_with_voice_accepts_call_voice_seed() {
+        let mut cfg = cfg_with("openai-audio-speech", None);
+        cfg.api_key = Some("test-key".to_owned());
+        assert_eq!(
+            built_id(build_tts_client_with_voice(cfg.clone(), "  alloy  ")),
+            "openai-audio-speech"
+        );
+        assert_eq!(
+            built_id(build_tts_client_with_voice(cfg, "")),
+            "openai-audio-speech"
+        );
+    }
+
+    // ---- build_tts_client: Polly arm ----
+
+    fn polly_catalog_cfg() -> TtsProviderConfig {
+        let mut cfg = cfg_with("aws-polly-tts", None);
+        cfg.api_key = Some("AKIDEXAMPLE".to_owned());
+        cfg
+    }
+
+    #[test]
+    fn polly_requires_secret_access_key() {
+        // Missing secret.
+        let msg = invalid_msg(build_tts_client(polly_catalog_cfg()));
+        assert!(
+            msg.contains("extra.secret_access_key"),
+            "{msg}"
+        );
+
+        // Blank secret.
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("   "));
+        assert!(invalid_msg(build_tts_client(cfg)).contains("extra.secret_access_key"));
+
+        // Non-string secret.
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!(123));
+        assert!(invalid_msg(build_tts_client(cfg)).contains("extra.secret_access_key"));
+    }
+
+    #[test]
+    fn polly_with_secret_builds_with_region_variants() {
+        // No region (defaults internally).
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
+        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
+
+        // Blank region (defaults internally).
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
+        cfg.extra.insert("region".to_owned(), serde_json::json!("  "));
+        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
+
+        // Explicit padded region; non-string region also defaults.
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("  s3cr3t  "));
+        cfg.extra
+            .insert("region".to_owned(), serde_json::json!(" eu-west-1 "));
+        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
+
+        let mut cfg = polly_catalog_cfg();
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
+        cfg.extra.insert("region".to_owned(), serde_json::json!(7));
+        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
+    }
+
+    #[test]
+    fn polly_catalog_key_requirement_precedes_secret_check() {
+        // No api_key at all: the API-key error wins over the secret error.
+        let mut cfg = cfg_with("aws-polly-tts", None);
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
+        let msg = invalid_msg(build_tts_client(cfg));
+        assert_eq!(msg, "API key required for speech provider aws-polly-tts");
+    }
+
+    #[test]
+    fn polly_explicit_kind_unknown_id_needs_secret_but_not_key() {
+        let mut cfg = cfg_with("my-polly", Some(TtsProviderKind::Polly));
+        // No def => no api_key requirement; secret still demanded.
+        assert!(invalid_msg(build_tts_client(cfg.clone())).contains("extra.secret_access_key"));
+        cfg.extra
+            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
+        assert_eq!(built_id(build_tts_client(cfg)), "my-polly");
+    }
+
+    // ---- whole-catalog sweep ----
+
+    #[test]
+    fn every_catalog_entry_builds_or_reports_unsupported() {
+        for def in TTS_PROVIDER_DEFS {
+            let mut extra = serde_json::Map::new();
+            extra.insert(
+                "secret_access_key".to_owned(),
+                serde_json::json!("test-secret"),
+            );
+            extra.insert("region".to_owned(), serde_json::json!("us-east-1"));
+            let cfg = TtsProviderConfig {
+                id: def.id.to_owned(),
+                kind: None,
+                api_key: Some("test-key".to_owned()),
+                base_url: Some("http://127.0.0.1:9/v1/".to_owned()),
+                model: None,
+                voice: None,
+                extra,
+            };
+            let res = build_tts_client(cfg);
+            match def.kind {
+                TtsProviderKind::Unsupported => {
+                    let msg = unsupported_msg(res);
+                    assert_eq!(msg, format!("{}: {}", def.id, def.note));
+                }
+                TtsProviderKind::KokoroLocal => match res {
+                    Ok(client) => assert_eq!(client.id(), def.id),
+                    Err(SpeechError::Provider(m)) => {
+                        assert!(m.contains("kokoro"), "{}: {m}", def.id);
+                    }
+                    Err(other) => {
+                        panic!("{}: expected Ok/Provider, got {other:?}", def.id);
+                    }
+                },
+                _ => {
+                    let client = res.unwrap_or_else(|e| {
+                        panic!("{}: expected Ok, got {e:?}", def.id);
+                    });
+                    assert_eq!(client.id(), def.id);
+                }
+            }
+        }
+    }
+}

@@ -379,3 +379,295 @@ mod tests {
         assert_eq!(anima_store::SessionRepo::new(db).list().unwrap().len(), 1);
     }
 }
+
+#[cfg(test)]
+mod tdd_w064_tests {
+    use super::*;
+    use anima_llm::{ChatChunk, ChatMessage, ChatRequest, ChatStream, ModelInfo, Role};
+    use std::collections::HashSet;
+    use tempfile::tempdir;
+
+    fn test_core() -> (tempfile::TempDir, AppCore, anima_store::Database) {
+        let dir = tempdir().unwrap();
+        let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
+        let core = AppCore::new(db.clone());
+        (dir, core, db)
+    }
+
+    struct EchoProvider {
+        reply: String,
+        fail: bool,
+        seen: Arc<Mutex<Vec<ChatRequest>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl anima_llm::ChatProvider for EchoProvider {
+        fn id(&self) -> &str {
+            "echo"
+        }
+        async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+            Ok(vec![ModelInfo {
+                id: "echo-model".to_string(),
+                owned_by: None,
+            }])
+        }
+        async fn stream(
+            &self,
+            req: ChatRequest,
+        ) -> Result<ChatStream, anima_llm::LlmError> {
+            self.seen.lock().unwrap().push(req);
+            if self.fail {
+                return Err(anima_llm::LlmError::Provider("echo boom".to_string()));
+            }
+            let chunks = vec![
+                Ok(ChatChunk::text(self.reply.clone())),
+                Ok(ChatChunk::finish("stop")),
+            ];
+            Ok(Box::pin(futures_util::stream::iter(chunks)))
+        }
+    }
+
+    fn register_echo(core: &AppCore, reply: &str, fail: bool) -> Arc<Mutex<Vec<ChatRequest>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        core.providers.lock().unwrap().insert(
+            "echo".to_string(),
+            Arc::new(EchoProvider {
+                reply: reply.to_string(),
+                fail,
+                seen: seen.clone(),
+            }),
+        );
+        seen
+    }
+
+    #[test]
+    fn subscribe_receives_session_created_and_late_subscriber_misses_it() {
+        let (_d, core, _db) = test_core();
+        let mut rx = core.subscribe();
+        let s = core.create_session("Alpha").unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CoreEvent::SessionCreated { ref id }) if id == &s.id
+        ));
+        let mut late = core.subscribe();
+        assert!(late.try_recv().is_err());
+    }
+
+    #[test]
+    fn cloned_core_shares_bus_providers_and_settings_db() {
+        let (_d, core, _db) = test_core();
+        let clone = core.clone();
+        let mut rx = clone.subscribe();
+        let s = core.create_session("Shared").unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CoreEvent::SessionCreated { ref id }) if id == &s.id
+        ));
+        core.settings()
+            .save("tdd/key", &serde_json::json!({"v": 7}))
+            .unwrap();
+        let loaded: serde_json::Value = clone.settings().load_opt("tdd/key").unwrap().unwrap();
+        assert_eq!(loaded["v"], 7);
+    }
+
+    #[test]
+    fn settings_save_load_delete_and_event() {
+        let (_d, core, _db) = test_core();
+        let mut rx = core.subscribe();
+        let store = core.settings();
+        assert_eq!(store.load_opt::<String>("tdd/missing").unwrap(), None);
+        store.save("tdd/name", &"suki".to_string()).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CoreEvent::SettingsChanged { ref key }) if key == "tdd/name"
+        ));
+        assert_eq!(
+            store.load_opt::<String>("tdd/name").unwrap().as_deref(),
+            Some("suki")
+        );
+        // Overwrite replaces, does not accumulate.
+        store.save("tdd/name", &"rin".to_string()).unwrap();
+        assert_eq!(
+            store.load_opt::<String>("tdd/name").unwrap().as_deref(),
+            Some("rin")
+        );
+        assert!(store.delete("tdd/name").unwrap());
+        assert!(!store.delete("tdd/name").unwrap());
+        assert_eq!(store.load_opt::<String>("tdd/name").unwrap(), None);
+    }
+
+    #[test]
+    fn provider_repo_upsert_get_list_and_update_in_place() {
+        let (_d, core, _db) = test_core();
+        let repo = core.provider_repo();
+        assert!(repo.list().unwrap().is_empty());
+        assert!(repo.get("p1").unwrap().is_none());
+        let row = anima_store::StoredProvider {
+            id: "p1".to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({"baseUrl": "http://x"}),
+            enabled: true,
+            updated_at: 0,
+            instance_id: String::new(),
+            label: "Primary".to_string(),
+            is_primary: true,
+        };
+        repo.upsert(&row).unwrap();
+        let got = repo.get("p1").unwrap().unwrap();
+        assert_eq!(got.kind, anima_store::ProviderKind::OpenAiCompatible);
+        assert_eq!(got.config["baseUrl"], "http://x");
+        assert!(got.enabled && got.is_primary);
+        assert_eq!(got.label, "Primary");
+        assert!(got.updated_at > 0);
+        let mut updated = got.clone();
+        updated.enabled = false;
+        updated.label = "Renamed".to_string();
+        repo.upsert(&updated).unwrap();
+        let list = repo.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].enabled);
+        assert_eq!(list[0].label, "Renamed");
+    }
+
+    #[test]
+    fn create_session_persists_title_unique_ids_and_events() {
+        let (_d, core, db) = test_core();
+        let mut rx = core.subscribe();
+        let a = core.create_session("First").unwrap();
+        let b = core.create_session("Second").unwrap();
+        assert_ne!(a.id, b.id);
+        assert!(!a.id.is_empty() && !b.id.is_empty());
+        let listed = anima_store::SessionRepo::new(db).list().unwrap();
+        assert_eq!(listed.len(), 2);
+        let titles: HashSet<&str> = listed.iter().map(|s| s.title.as_str()).collect();
+        assert!(titles.contains("First") && titles.contains("Second"));
+        assert!(matches!(rx.try_recv(), Ok(CoreEvent::SessionCreated { ref id }) if id == &a.id));
+        assert!(matches!(rx.try_recv(), Ok(CoreEvent::SessionCreated { ref id }) if id == &b.id));
+    }
+
+    #[test]
+    fn append_user_turn_variants_persist_in_order_without_extra_sessions() {
+        let (_d, core, db) = test_core();
+        let first = core.append_user_turn_with_session("s1", "one").unwrap();
+        let second = core.append_user_turn_with_session("s1", "two").unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.metadata, serde_json::json!({}));
+        assert_eq!(first.role, "user");
+        assert!(second.created_at >= first.created_at);
+        let msgs = anima_store::MessageRepo::new(db.clone()).list("s1").unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content, "one");
+        assert_eq!(msgs[1].content, "two");
+        assert_eq!(anima_store::SessionRepo::new(db).list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn append_with_attachments_preserves_count_order_and_empty_case() {
+        use anima_channel::wire::AttachmentDescriptor;
+        let (_d, core, db) = test_core();
+        let empty = core
+            .append_user_turn_with_attachments("sx", "plain", &[])
+            .unwrap();
+        assert_eq!(empty.metadata["attachments"], serde_json::json!([]));
+        let mk = |name: &str| AttachmentDescriptor {
+            mime_type: "image/png".into(),
+            data: format!("data-{name}"),
+            file_name: Some(name.to_string()),
+            url: None,
+        };
+        let atts = vec![mk("a.png"), mk("b.png")];
+        core.append_user_turn_with_attachments("sx", "pics", &atts)
+            .unwrap();
+        let msgs = anima_store::MessageRepo::new(db).list("sx").unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].metadata["attachments"].as_array().unwrap().len(), 2);
+        assert_eq!(msgs[1].metadata["attachments"][0]["data"], "data-a.png");
+        assert_eq!(msgs[1].metadata["attachments"][1]["data"], "data-b.png");
+        assert_eq!(msgs[1].metadata["attachments"][1]["fileName"], "b.png");
+    }
+
+    #[tokio::test]
+    async fn stream_chat_missing_provider_errors_naming_it() {
+        let (_d, core, _db) = test_core();
+        let req = ChatRequest::new(
+            "m",
+            vec![ChatMessage::text(Role::User, "hi")],
+        );
+        let err = match core.stream_chat("nope", req).await {
+            Ok(_) => panic!("expected missing-provider error"),
+            Err(e) => e,
+        };
+        assert!(
+            format!("{err:#}").contains("provider not registered: nope"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_chat_routes_request_to_registered_provider_and_streams_reply() {
+        let (_d, core, _db) = test_core();
+        let seen = register_echo(&core, "hello back", false);
+        let req = ChatRequest::new(
+            "echo-model",
+            vec![ChatMessage::text(Role::User, "ping")],
+        );
+        let mut stream = core.stream_chat("echo", req).await.unwrap();
+        let mut text = String::new();
+        let mut finish = None;
+        while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+            let chunk = chunk.unwrap();
+            text.push_str(&chunk.delta);
+            if chunk.finish_reason.is_some() {
+                finish = chunk.finish_reason;
+            }
+        }
+        assert_eq!(text, "hello back");
+        assert_eq!(finish.as_deref(), Some("stop"));
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].model, "echo-model");
+        assert_eq!(recorded[0].messages[0].content, "ping");
+        assert_eq!(recorded[0].messages[0].role, Role::User);
+    }
+
+    #[tokio::test]
+    async fn stream_chat_propagates_provider_error_and_records_attempt() {
+        let (_d, core, _db) = test_core();
+        let seen = register_echo(&core, "unused", true);
+        let req = ChatRequest::new("m", vec![ChatMessage::text(Role::User, "hi")]);
+        let err = match core.stream_chat("echo", req).await {
+            Ok(_) => panic!("expected provider error"),
+            Err(e) => e,
+        };
+        assert!(format!("{err:#}").contains("echo boom"), "got {err:#}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn now_ms_is_positive_and_non_decreasing() {
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let mut prev = 0i64;
+        for _ in 0..100 {
+            let t = now_ms();
+            assert!(t >= prev, "now_ms went backwards: {t} < {prev}");
+            assert!(t >= before);
+            prev = t;
+        }
+    }
+
+    #[test]
+    fn new_id_and_new_card_id_are_unique_nonempty_and_disjoint() {
+        let ids: HashSet<String> = (0..2000).map(|_| new_id()).collect();
+        let cards: HashSet<String> = (0..2000).map(|_| new_card_id()).collect();
+        assert_eq!(ids.len(), 2000);
+        assert_eq!(cards.len(), 2000);
+        assert!(ids.iter().all(|i| !i.is_empty()));
+        assert!(cards.iter().all(|i| !i.is_empty()));
+        assert!(ids.is_disjoint(&cards));
+        // No whitespace/format-breaking chars in minted ids.
+        assert!(ids.iter().chain(&cards).all(|i| !i.contains(char::is_whitespace)));
+    }
+}

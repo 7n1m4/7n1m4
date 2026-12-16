@@ -1201,3 +1201,330 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod tdd_w153_tests {
+    use super::*;
+
+    fn w153_close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn w153_evaluate_curve_empty_short_and_point_only() {
+        assert!(evaluate_curve(&[], 0.0).is_none());
+        assert!(evaluate_curve(&[2.0], 2.0).is_none());
+        // A lone initial point holds its value at every time.
+        let point_only = [2.0, 7.0];
+        assert!(w153_close(evaluate_curve(&point_only, -10.0).unwrap(), 7.0));
+        assert!(w153_close(evaluate_curve(&point_only, 2.0).unwrap(), 7.0));
+        assert!(w153_close(evaluate_curve(&point_only, 99.0).unwrap(), 7.0));
+    }
+
+    #[test]
+    fn w153_evaluate_curve_unknown_and_truncated_segments_fall_back() {
+        // Unknown segment kind (99) terminates evaluation at the last point.
+        assert!(w153_close(
+            evaluate_curve(&[0.0, 4.0, 99.0, 1.0, 9.0], 0.5).unwrap(),
+            4.0
+        ));
+        // Truncated Bezier payload (needs 6 floats after the tag).
+        assert!(w153_close(
+            evaluate_curve(&[0.0, 4.0, 1.0, 1.0, 9.0], 10.0).unwrap(),
+            4.0
+        ));
+        // Truncated Stepped and InverseStepped payloads (need 2 after tag).
+        assert!(w153_close(
+            evaluate_curve(&[0.0, 4.0, 2.0, 1.0], 10.0).unwrap(),
+            4.0
+        ));
+        assert!(w153_close(
+            evaluate_curve(&[0.0, 4.0, 3.0, 1.0], 10.0).unwrap(),
+            4.0
+        ));
+    }
+
+    #[test]
+    fn w153_evaluate_curve_descending_and_negative_linear_exact() {
+        let falling = [0.0, 10.0, 0.0, 4.0, -6.0];
+        assert!(w153_close(evaluate_curve(&falling, 1.0).unwrap(), 6.0));
+        assert!(w153_close(evaluate_curve(&falling, 2.0).unwrap(), 2.0));
+        assert!(w153_close(evaluate_curve(&falling, 3.0).unwrap(), -2.0));
+        assert!(w153_close(evaluate_curve(&falling, 4.0).unwrap(), -6.0));
+        assert!(w153_close(evaluate_curve(&falling, -1.0).unwrap(), 10.0));
+        let crossing_zero = [1.0, -2.0, 0.0, 3.0, 6.0];
+        assert!(w153_close(
+            evaluate_curve(&crossing_zero, 1.5).unwrap(),
+            0.0
+        ));
+        assert!(w153_close(evaluate_curve(&crossing_zero, 2.0).unwrap(), 2.0));
+    }
+
+    #[test]
+    fn w153_evaluate_curve_bezier_after_linear_continues() {
+        // Linear (0,0)->(1,10), then Bezier to (4,20): at t=2.5, u=0.5
+        // gives B_t=2.5 and B_v=0.125*10+0.375*10+0.375*20+0.125*20=15.
+        let segs = [0.0, 0.0, 0.0, 1.0, 10.0, 1.0, 2.0, 10.0, 3.0, 20.0, 4.0, 20.0];
+        assert!(w153_close(evaluate_curve(&segs, 1.0).unwrap(), 10.0));
+        assert!(w153_close(evaluate_curve(&segs, 2.5).unwrap(), 15.0));
+        assert!(w153_close(evaluate_curve(&segs, 4.0).unwrap(), 20.0));
+        assert!(w153_close(evaluate_curve(&segs, 9.0).unwrap(), 20.0));
+    }
+
+    #[test]
+    fn w153_parse_motion_json_malformed_errors() {
+        assert!(parse_motion_json(b"").is_err());
+        assert!(parse_motion_json(b"not json").is_err());
+        assert!(parse_motion_json(b"{").is_err());
+        assert!(parse_motion_json(b"[1, 2").is_err());
+    }
+
+    #[test]
+    fn w153_parse_motion_json_minimal_and_missing_meta_defaults() {
+        for bytes in [b"{}".as_slice(), b"null".as_slice(), b"[]".as_slice()] {
+            let motion = parse_motion_json(bytes).unwrap();
+            assert_eq!(motion.duration, 0.0);
+            assert!(!motion.is_loop);
+            assert_eq!(motion.fps, 30.0);
+            assert!(motion.curves.is_empty());
+            assert!(motion.evaluate("Parameter", "ParamAngleX", 0.0).is_none());
+        }
+    }
+
+    #[test]
+    fn w153_parse_motion_json_skips_invalid_curves_and_filters_segments() {
+        let bytes = br#"{
+            "Curves": [
+                {"Target":"Parameter","Segments":[0,0,0,1,1]},
+                {"Target":"Parameter","Id":"ParamShort","Segments":[0]},
+                {"Target":"Parameter","Id":"ParamNoSeg"},
+                {"Id":"ParamMixed","Segments":[0,"x",0,0,2,null,10]},
+                {"Target":"Model","Id":"ParamAngleX","Segments":[0,1,0,1,3]}
+            ]
+        }"#;
+        let motion = parse_motion_json(bytes).unwrap();
+        assert_eq!(motion.curves.len(), 2);
+        // Missing Target defaults to "Parameter"; non-numbers are dropped,
+        // leaving [0,0,0,2,10] so t=1 is the midpoint 5.
+        assert!(w153_close(
+            motion.evaluate("Parameter", "ParamMixed", 1.0).unwrap(),
+            5.0
+        ));
+        assert!(motion.evaluate("Parameter", "ParamShort", 0.0).is_none());
+        assert!(motion.evaluate("Parameter", "ParamNoSeg", 0.0).is_none());
+        // A custom target is keyed verbatim, not under "Parameter".
+        assert!(w153_close(
+            motion.evaluate("Model", "ParamAngleX", 0.5).unwrap(),
+            2.0
+        ));
+        assert!(motion.evaluate("Parameter", "ParamAngleX", 0.5).is_none());
+    }
+
+    #[test]
+    fn w153_parse_motion_json_ignores_non_numeric_meta_and_last_duplicate_wins() {
+        let bytes = br#"{
+            "Meta": {"Duration": "2", "Loop": "yes", "Fps": "60"},
+            "Curves": [
+                {"Target":"Parameter","Id":"ParamX","Segments":[0,0,0,1,1]},
+                {"Target":"Parameter","Id":"ParamX","Segments":[0,5,0,1,9]}
+            ]
+        }"#;
+        let motion = parse_motion_json(bytes).unwrap();
+        assert_eq!(motion.duration, 0.0);
+        assert!(!motion.is_loop);
+        assert_eq!(motion.fps, 30.0);
+        assert_eq!(motion.curves.len(), 1);
+        assert!(w153_close(
+            motion.evaluate("Parameter", "ParamX", 0.0).unwrap(),
+            5.0
+        ));
+    }
+
+    #[test]
+    fn w153_motion_evaluate_point_only_and_case_sensitive_keys() {
+        let mut motion = Motion {
+            duration: 1.0,
+            is_loop: false,
+            fps: 30.0,
+            curves: BTreeMap::new(),
+        };
+        motion.curves.insert(
+            ("Parameter".to_string(), "ParamAngleX".to_string()),
+            MotionCurve {
+                target: "Parameter".to_string(),
+                id: "ParamAngleX".to_string(),
+                segments: vec![1.0, 4.0],
+            },
+        );
+        assert!(w153_close(
+            motion.evaluate("Parameter", "ParamAngleX", 0.0).unwrap(),
+            4.0
+        ));
+        assert!(w153_close(
+            motion.evaluate("Parameter", "ParamAngleX", 99.0).unwrap(),
+            4.0
+        ));
+        assert!(motion.evaluate("parameter", "ParamAngleX", 1.0).is_none());
+        assert!(motion.evaluate("Parameter", "paramanglex", 1.0).is_none());
+    }
+
+    #[test]
+    fn w153_options_empty_whitespace_shadow_and_explicit_flags() {
+        assert_eq!(
+            Live2dOptions::from_json(Some("")).unwrap(),
+            Live2dOptions::default()
+        );
+        assert_eq!(
+            Live2dOptions::from_json(Some("  \n\t ")).unwrap(),
+            Live2dOptions::default()
+        );
+        assert!(Live2dOptions::default().shadow_enabled());
+        assert!(!Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": false}"#))
+            .unwrap()
+            .shadow_enabled());
+        assert!(Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": true}"#))
+            .unwrap()
+            .shadow_enabled());
+
+        let opts = Live2dOptions::from_json(Some(
+            r#"{"live2dIdleAnimationEnabled": false, "live2dAutoBlinkEnabled": false,
+                "live2dForceAutoBlinkEnabled": true, "live2dFollowSpeed": 0.0,
+                "someUnknownField": 123}"#,
+        ))
+        .unwrap();
+        assert!(!opts.live2d_idle_animation_enabled);
+        assert!(!opts.live2d_auto_blink_enabled);
+        assert!(opts.live2d_force_auto_blink_enabled);
+        assert_eq!(opts.live2d_follow_speed, 0.0);
+
+        let opts = Live2dOptions::from_json(Some(r#"{"live2dFollowSpeed": 1.0}"#)).unwrap();
+        assert_eq!(opts.live2d_follow_speed, 1.0);
+    }
+
+    #[test]
+    fn w153_options_from_json_rejects_bad_field_types() {
+        assert!(Live2dOptions::from_json(Some(r#"{"live2dMaxFps": -1}"#)).is_err());
+        assert!(Live2dOptions::from_json(Some(r#"{"live2dMaxFps": null}"#)).is_err());
+        assert!(Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": "yes"}"#)).is_err());
+        assert!(Live2dOptions::from_json(Some("5")).is_err());
+    }
+
+    #[test]
+    fn w153_blink_dip_boundaries_quarters_and_midpoint() {
+        assert_eq!(ParamEvaluator::blink_dip(0.0), 1.0);
+        assert_eq!(ParamEvaluator::blink_dip(-0.5), 1.0);
+        assert_eq!(ParamEvaluator::blink_dip(0.18), 1.0);
+        assert_eq!(ParamEvaluator::blink_dip(100.0), 1.0);
+        // Smoothstep quarters and the fully-closed midpoint.
+        assert!(w153_close(ParamEvaluator::blink_dip(0.045), 0.5));
+        assert!(w153_close(ParamEvaluator::blink_dip(0.09), 0.0));
+        assert!(w153_close(ParamEvaluator::blink_dip(0.135), 0.5));
+        let early = ParamEvaluator::blink_dip(0.02);
+        let later = ParamEvaluator::blink_dip(0.06);
+        assert!(early > later && later > ParamEvaluator::blink_dip(0.09));
+    }
+
+    #[test]
+    fn w153_set_lip_sync_sanitizes_negative_and_non_finite() {
+        let mut ev = ParamEvaluator::default();
+        ev.set_lip_sync(0.75);
+        assert_eq!(ev.lip_sync_weight, 0.75);
+        ev.set_lip_sync(-2.0);
+        assert_eq!(ev.lip_sync_weight, 0.0);
+        ev.set_lip_sync(f32::NAN);
+        assert_eq!(ev.lip_sync_weight, 0.0);
+        ev.set_lip_sync(f32::INFINITY);
+        assert_eq!(ev.lip_sync_weight, 0.0);
+        ev.set_lip_sync(f32::NEG_INFINITY);
+        assert_eq!(ev.lip_sync_weight, 0.0);
+        // Large finite weights are preserved; range clamping is eval_params' job.
+        ev.set_lip_sync(5.0);
+        assert_eq!(ev.lip_sync_weight, 5.0);
+    }
+
+    #[test]
+    fn w153_set_emotion_trims_lowercases_and_sanitizes_intensity() {
+        let mut ev = ParamEvaluator::default();
+        ev.set_emotion("  NEUTRAL ", f32::NAN);
+        assert_eq!(ev.emotion_tag, "neutral");
+        assert_eq!(ev.emotion_intensity, 0.0);
+        assert!(ev.expression_fading_out);
+
+        ev.expression_fade_out_elapsed = 9.0;
+        ev.set_emotion("  HaPpY ", 2.0);
+        assert_eq!(ev.emotion_tag, "happy");
+        assert_eq!(ev.emotion_intensity, 1.0);
+        assert!(!ev.expression_fading_out);
+
+        ev.set_emotion("Sad", -1.0);
+        assert_eq!(ev.emotion_tag, "sad");
+        assert_eq!(ev.emotion_intensity, 0.0);
+
+        ev.expression_fade_out_elapsed = 9.0;
+        ev.set_emotion("   ", f32::INFINITY);
+        assert_eq!(ev.emotion_tag, "");
+        assert_eq!(ev.emotion_intensity, 0.0);
+        assert!(ev.expression_fading_out);
+        assert_eq!(ev.expression_fade_out_elapsed, 0.0);
+    }
+
+    #[test]
+    fn w153_set_ambient_phase_clamps_and_sanitizes() {
+        let mut ev = ParamEvaluator::default();
+        ev.set_ambient_phase(0.25);
+        assert_eq!(ev.ambient_phase, 0.25);
+        ev.set_ambient_phase(2.0);
+        assert_eq!(ev.ambient_phase, 1.0);
+        ev.set_ambient_phase(-1.0);
+        assert_eq!(ev.ambient_phase, 0.0);
+        ev.set_ambient_phase(f32::NAN);
+        assert_eq!(ev.ambient_phase, 0.0);
+        ev.set_ambient_phase(f32::INFINITY);
+        assert_eq!(ev.ambient_phase, 0.0);
+        ev.set_ambient_phase(f32::NEG_INFINITY);
+        assert_eq!(ev.ambient_phase, 0.0);
+    }
+
+    #[test]
+    fn w153_motion_time_negative_duration_and_negative_time_wrap() {
+        assert_eq!(motion_time(-2.0, true, 5.0), 0.0);
+        assert_eq!(motion_time(-2.0, false, 5.0), 0.0);
+        assert_eq!(motion_time(2.0, false, -3.0), -3.0);
+        assert_eq!(motion_time(2.0, true, -0.5), 1.5);
+        assert_eq!(motion_time(2.0, true, 4.0), 0.0);
+    }
+
+    #[test]
+    fn w153_eval_params_nonfinite_and_negative_delta_do_not_advance_time() {
+        let model = Live2dModel {
+            moc_bytes: Vec::new(),
+            textures: Vec::new(),
+            expressions: std::collections::HashMap::new(),
+            idle_motion: None,
+            lip_sync_params: Vec::new(),
+            eye_blink_params: Vec::new(),
+        };
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_idle_animation_enabled: false,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        let mut ev = ParamEvaluator {
+            time_seconds: 7.0,
+            ..ParamEvaluator::default()
+        };
+        let mut params = vec![
+            ("ParamAngleX".to_string(), -30.0, 30.0, -99.0, 123.0),
+            ("ParamBreath".to_string(), 0.0, 1.0, 0.25, 123.0),
+        ];
+        ev.eval_params(&model, &options, f32::NAN, &mut params);
+        assert_eq!(ev.time_seconds, 7.0);
+        assert_eq!(params[0].4, -30.0);
+        assert_eq!(params[1].4, 0.25);
+        ev.eval_params(&model, &options, -5.0, &mut params);
+        assert_eq!(ev.time_seconds, 7.0);
+        ev.eval_params(&model, &options, f32::INFINITY, &mut params);
+        assert_eq!(ev.time_seconds, 7.0);
+    }
+}

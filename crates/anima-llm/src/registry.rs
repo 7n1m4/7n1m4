@@ -476,3 +476,114 @@ impl ProviderRegistry {
         PROVIDER_DEFS.iter().map(|d| d.id)
     }
 }
+
+#[cfg(test)]
+mod tdd_w024_tests {
+    use super::*;
+
+    #[test]
+    fn lookup_by_id_returns_known_defs_and_kinds() {
+        let r = ProviderRegistry::new();
+        let openai = r.get("openai").expect("openai present");
+        assert_eq!(openai.kind, LlmProviderKind::OpenAiCompatible);
+        assert_eq!(openai.base_url, Some("https://api.openai.com/v1"));
+        assert_eq!(r.get("anthropic").unwrap().kind, LlmProviderKind::Anthropic);
+        assert_eq!(
+            r.get("google-generative-ai").unwrap().kind,
+            LlmProviderKind::GoogleGemini
+        );
+        assert_eq!(
+            r.get("amazon-bedrock").unwrap().kind,
+            LlmProviderKind::AwsBedrock
+        );
+        assert_eq!(r.get("ollama").unwrap().kind, LlmProviderKind::LocalServer);
+    }
+
+    #[test]
+    fn missing_and_case_sensitive_ids_return_none() {
+        let r = ProviderRegistry::new();
+        assert!(r.get("does-not-exist").is_none());
+        assert!(r.get("OpenAI").is_none());
+        assert!(r.get("").is_none());
+    }
+
+    #[test]
+    fn catalog_has_45_unique_nonempty_ids_matching_len() {
+        let r = ProviderRegistry::new();
+        assert_eq!(r.len(), 45);
+        assert!(!r.is_empty());
+        assert_eq!(r.all().len(), 45);
+        let ids: Vec<_> = r.ids().collect();
+        assert_eq!(ids.len(), 45);
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!id.is_empty());
+            assert!(!ids[..i].contains(id), "duplicate id {id}");
+        }
+        // Default registry is stateless-equivalent.
+        assert_eq!(ProviderRegistry.len(), 45);
+    }
+
+    #[test]
+    fn aliases_point_at_existing_canonical_rows() {
+        let r = ProviderRegistry::new();
+        for d in r.all() {
+            if let Some(target) = d.alias_of {
+                let canon = r.get(target).expect("alias target exists");
+                assert_ne!(canon.id, d.id);
+                assert!(canon.alias_of.is_none(), "alias chain via {}", d.id);
+            }
+        }
+        assert_eq!(r.get("azure-ai-foundry").unwrap().alias_of, Some("azure-openai"));
+        assert_eq!(r.get("byteplus").unwrap().alias_of, None);
+    }
+
+    #[test]
+    fn credential_schemas_required_api_key_match_kind() {
+        let r = ProviderRegistry::new();
+        // Hosted OpenAI-compatible requires api_key; local ollama does not.
+        assert!(r.get("openai").unwrap().credential.requires_api_key());
+        assert!(!r.get("ollama").unwrap().credential.requires_api_key());
+        assert!(!r.get("pollinations").unwrap().credential.requires_api_key());
+        let schema = CredentialSchema::openai_standard();
+        assert!(schema.field("api_key").unwrap().secret);
+        assert!(schema.field("api_key").unwrap().required);
+        assert!(!schema.field("base_url").unwrap().required);
+        assert!(schema.field("model").unwrap().required);
+        assert!(schema.field("account_id").is_none());
+        // Generic compatible requires base_url too.
+        let compat = r.get("openai-compatible").unwrap();
+        assert!(compat.credential.field("base_url").unwrap().required);
+        assert!(compat.base_url.is_none());
+        // Local engine has no credential surface.
+        assert!(CredentialSchema::local_engine().fields.is_empty());
+        assert!(!CredentialSchema::local_engine().requires_api_key());
+    }
+
+    #[test]
+    fn compat_flags_chat_vs_no_chat_and_bedrock_cloudflare_fields() {
+        let r = ProviderRegistry::new();
+        let openai = r.get("openai").unwrap();
+        assert!(openai.compat.chat && openai.compat.streaming && openai.compat.tools);
+        assert!(openai.compat.models_endpoint);
+        let bedrock = r.get("amazon-bedrock").unwrap();
+        assert!(!bedrock.compat.chat);
+        assert!(bedrock.compat.note.is_some());
+        assert!(bedrock
+            .credential
+            .field("aws_secret_access_key")
+            .unwrap()
+            .secret);
+        let cf = r.get("cloudflare-workers-ai").unwrap();
+        assert!(cf.credential.field("account_id").unwrap().required);
+        // Every chat:false row carries an explanatory note; wire rows may not.
+        for d in r.all() {
+            if !d.compat.chat && d.id != "llama-cpp-local" {
+                assert!(d.compat.note.is_some(), "no_chat row {} lacks note", d.id);
+            }
+        }
+        // llama-cpp-local: streaming native, but no tools/models endpoint.
+        let llama = r.get("llama-cpp-local").unwrap();
+        assert!(!llama.compat.chat && llama.compat.streaming);
+        assert!(!llama.compat.tools && !llama.compat.models_endpoint);
+    }
+}

@@ -137,3 +137,149 @@ pub struct RenderFrame {
     /// The posed geometry for this tick.
     pub geometry: FrameGeometry,
 }
+#[cfg(test)]
+mod tdd_w161_tests {
+    use super::*;
+
+    #[test]
+    fn from_wire_known_values_decode_exactly() {
+        assert_eq!(BlendMode::from_wire(0), BlendMode::Normal);
+        assert_eq!(BlendMode::from_wire(1), BlendMode::Additive);
+        assert_eq!(BlendMode::from_wire(2), BlendMode::Multiply);
+        assert_eq!(BlendMode::from_wire(3), BlendMode::Screen);
+    }
+
+    #[test]
+    fn from_wire_unknown_values_fall_back_to_normal() {
+        for v in [-1, -2, 4, 5, 255, i32::MIN, i32::MAX] {
+            assert_eq!(BlendMode::from_wire(v), BlendMode::Normal, "wire={v}");
+        }
+    }
+
+    #[test]
+    fn to_wire_preserves_frozen_integer_values() {
+        assert_eq!(BlendMode::Normal.to_wire(), 0);
+        assert_eq!(BlendMode::Additive.to_wire(), 1);
+        assert_eq!(BlendMode::Multiply.to_wire(), 2);
+        assert_eq!(BlendMode::Screen.to_wire(), 3);
+    }
+
+    #[test]
+    fn blend_mode_wire_roundtrip_for_all_variants() {
+        for m in [
+            BlendMode::Normal,
+            BlendMode::Additive,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+        ] {
+            assert_eq!(BlendMode::from_wire(m.to_wire()), m);
+        }
+    }
+
+    #[test]
+    fn blend_mode_and_texture_format_default_to_first_variant() {
+        assert_eq!(BlendMode::default(), BlendMode::Normal);
+        assert_eq!(TextureFormat::default(), TextureFormat::Rgba8);
+        assert_eq!(TextureFormat::Rgba8 as u8, 0);
+    }
+
+    #[test]
+    fn default_frame_is_empty_but_structurally_valid() {
+        let frame = RenderFrame::default();
+        assert!(frame.pages.is_empty());
+        assert!(frame.geometry.vertices.is_empty());
+        assert!(frame.geometry.indices.is_empty());
+        assert!(frame.geometry.draws.is_empty());
+        assert_eq!(frame, RenderFrame::default());
+    }
+
+    #[test]
+    fn vertex_and_draw_command_defaults_are_zeroed() {
+        let v = Vertex::default();
+        assert_eq!((v.x, v.y, v.z, v.u, v.v), (0.0, 0.0, 0.0, 0.0, 0.0));
+        let d = DrawCommand::default();
+        assert_eq!(d.page, 0);
+        assert_eq!(d.blend, BlendMode::Normal);
+        assert_eq!(d.alpha, 0.0);
+        assert_eq!((d.vertex_offset, d.vertex_count), (0, 0));
+        assert_eq!((d.index_offset, d.index_count), (0, 0));
+    }
+
+    #[test]
+    fn texture_payload_carries_fields_and_clones_independently() {
+        let p = TexturePayload {
+            name: "atlas".to_string(),
+            width: 2,
+            height: 1,
+            format: TextureFormat::Rgba8,
+            premultiplied_alpha: true,
+            pixels: vec![255, 0, 0, 128, 0, 255, 0, 255],
+        };
+        assert_eq!(p.pixels.len(), (p.width * p.height * 4) as usize);
+        let mut q = p.clone();
+        assert_eq!(p, q);
+        q.pixels[0] = 0;
+        q.premultiplied_alpha = false;
+        assert_eq!(p.pixels[0], 255);
+        assert!(p.premultiplied_alpha);
+        assert_ne!(p, q);
+    }
+
+    #[test]
+    fn frame_with_geometry_retains_buffers_and_draw_order() {
+        let frame = RenderFrame {
+            pages: vec![TexturePayload {
+                name: "page0".to_string(),
+                width: 1,
+                height: 1,
+                format: TextureFormat::Rgba8,
+                premultiplied_alpha: false,
+                pixels: vec![0, 0, 0, 0],
+            }],
+            geometry: FrameGeometry {
+                vertices: vec![
+                    Vertex { x: 1.0, y: 2.0, z: 0.0, u: 0.5, v: 0.5 },
+                    Vertex::default(),
+                    Vertex::default(),
+                ],
+                indices: vec![0, 1, 2],
+                draws: vec![DrawCommand {
+                    page: 0,
+                    blend: BlendMode::Additive,
+                    alpha: 0.75,
+                    vertex_offset: 0,
+                    vertex_count: 3,
+                    index_offset: 0,
+                    index_count: 3,
+                }],
+            },
+        };
+        assert_eq!(frame.pages.len(), 1);
+        assert_eq!(frame.pages[0].name, "page0");
+        assert_eq!(frame.geometry.vertices[0].x, 1.0);
+        assert_eq!(frame.geometry.indices, vec![0, 1, 2]);
+        let draw = &frame.geometry.draws[0];
+        assert_eq!(draw.blend.to_wire(), 1);
+        assert_eq!(draw.alpha, 0.75);
+        assert_eq!(draw.vertex_count, 3);
+        assert_eq!(draw.index_count, 3);
+        // Clone is deep: mutating a copy does not affect the original.
+        let mut cloned = frame.clone();
+        cloned.geometry.draws[0].blend = BlendMode::Screen;
+        assert_eq!(frame.geometry.draws[0].blend, BlendMode::Additive);
+    }
+
+    #[test]
+    fn vertex_equality_distinguishes_uv_and_position() {
+        let base = Vertex { x: 0.0, y: 0.0, z: 0.0, u: 0.0, v: 0.0 };
+        assert_eq!(base, Vertex::default());
+        assert_ne!(
+            base,
+            Vertex { u: 1.0, ..base }
+        );
+        assert_ne!(
+            base,
+            Vertex { z: -1.0, ..base }
+        );
+    }
+}

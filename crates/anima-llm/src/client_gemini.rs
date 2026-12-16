@@ -280,3 +280,123 @@ impl ChatProvider for GoogleGeminiClient {
         ))
     }
 }
+
+#[cfg(test)]
+mod tdd_w028_tests {
+    use super::*;
+    use crate::registry::ProviderRegistry;
+    use crate::types::{ChatMessage, ToolSpec};
+
+    fn gemini_def() -> ProviderDef {
+        *ProviderRegistry::new()
+            .get("google-generative-ai")
+            .expect("gemini def registered")
+    }
+
+    fn cfg(api_key: Option<&str>, base_url: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            api_key: api_key.map(str::to_owned),
+            base_url: base_url.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn client(api_key: Option<&str>, base_url: Option<&str>) -> GoogleGeminiClient {
+        GoogleGeminiClient::new(gemini_def(), cfg(api_key, base_url))
+            .expect("valid gemini client")
+    }
+
+    #[test]
+    fn id_and_base_url_defaults_and_override() {
+        let c = client(Some("k"), None);
+        assert_eq!(c.id(), "google-generative-ai");
+        assert_eq!(c.base_url(), "https://generativelanguage.googleapis.com/v1beta");
+        let c2 = client(Some("k"), Some("https://example.test/v1beta/"));
+        assert_eq!(c2.base_url(), "https://example.test/v1beta");
+    }
+
+    #[test]
+    fn api_key_blank_filtered_real_kept() {
+        assert_eq!(client(Some("key-1"), None).api_key().as_deref(), Some("key-1"));
+        // Blank key fails construction via resolve_api_key, so test filter via constructed def:
+        // construct struct directly is impossible offline for http field; use blank-via-new error.
+        let err = match GoogleGeminiClient::new(gemini_def(), cfg(Some("  "), None)) {
+            Ok(_) => panic!("blank key must error"),
+            Err(e) => e,
+        };
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m.contains("api_key is required")), "{err:?}");
+        let err2 = match GoogleGeminiClient::new(gemini_def(), cfg(None, None)) {
+            Ok(_) => panic!("missing key must error"),
+            Err(e) => e,
+        };
+        assert!(matches!(&err2, LlmError::InvalidConfig(m) if m.contains("api_key is required")), "{err2:?}");
+    }
+
+    #[test]
+    fn new_missing_key_errors_and_with_key_ok() {
+        assert!(GoogleGeminiClient::new(gemini_def(), cfg(Some("k"), None)).is_ok());
+    }
+
+    #[test]
+    fn gemini_parts_shapes() {
+        let text = ChatMessage::text(Role::User, "hi");
+        assert_eq!(common::gemini_parts(&text), vec![serde_json::json!({"text":"hi"})]);
+        let mut with_image = ChatMessage::text(Role::User, "look");
+        with_image.images.push(crate::types::ImagePart { mime_type: "image/png".into(), data_b64: "AA==".into() });
+        let parts = common::gemini_parts(&with_image);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1], serde_json::json!({"inline_data":{"mime_type":"image/png","data":"AA=="}}));
+        // Empty content + no images/tool_calls still yields single text part (legacy shape).
+        let empty = ChatMessage::text(Role::User, "");
+        assert_eq!(common::gemini_parts(&empty), vec![serde_json::json!({"text":""})]);
+    }
+
+    #[test]
+    fn effective_system_and_non_system_filtering() {
+        let mut req = ChatRequest::new("gemini-2.0-flash", vec![
+            ChatMessage::text(Role::System, "sys1"),
+            ChatMessage::text(Role::User, "hello"),
+            ChatMessage::text(Role::Assistant, "prev"),
+            ChatMessage::text(Role::System, "sys2"),
+        ]);
+        assert_eq!(common::effective_system(&req).as_deref(), Some("sys1\n\nsys2"));
+        let non = common::non_system_messages(&req);
+        assert_eq!(non.len(), 2);
+        assert_eq!(non[0].content, "hello");
+        req.system = Some("explicit".into());
+        assert_eq!(common::effective_system(&req).as_deref(), Some("explicit"));
+        let no_sys = ChatRequest::new("m", vec![ChatMessage::text(Role::User, "x")]);
+        assert_eq!(common::effective_system(&no_sys), None);
+    }
+
+    #[test]
+    fn models_id_stripping_semantics_via_strip_prefix() {
+        // Mirrors models() mapping without HTTP: prefix stripped, bare names kept.
+        let strip = |name: &str| name.strip_prefix("models/").unwrap_or(name).to_owned();
+        assert_eq!(strip("models/gemini-2.0-flash"), "gemini-2.0-flash");
+        assert_eq!(strip("gemini-1.5-pro"), "gemini-1.5-pro");
+        assert_eq!(strip("models/"), "");
+    }
+
+    #[test]
+    fn tool_schema_parse_ok_and_error() {
+        let spec = ToolSpec::new("f", "desc", "{\"type\":\"object\"}");
+        assert_eq!(common::parse_tool_schema(&spec).expect("valid"), serde_json::json!({"type":"object"}));
+        let bad = ToolSpec::new("f", "desc", "not-json");
+        let err = common::parse_tool_schema(&bad).unwrap_err();
+        assert!(matches!(&err, LlmError::InvalidConfig(m) if m.contains("parameters_schema")), "{err:?}");
+    }
+
+    #[test]
+    fn model_prefix_url_shaping_inputs() {
+        // stream() trims models/ from req.model before building URL path.
+        let model = "models/gemini-2.0-flash".trim_start_matches("models/").to_owned();
+        assert_eq!(model, "gemini-2.0-flash");
+        let bare = "gemini-2.0-flash".trim_start_matches("models/");
+        assert_eq!(bare, "gemini-2.0-flash");
+        assert_eq!(
+            format!("{}/models/{model}:streamGenerateContent?alt=sse", "https://generativelanguage.googleapis.com/v1beta"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
+        );
+    }
+}

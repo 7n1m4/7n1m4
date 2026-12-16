@@ -652,3 +652,205 @@ pub struct SetSessionConfigOptionResult {
     /// The raw `result` object, for fields this struct does not model.
     pub raw: Value,
 }
+
+#[cfg(test)]
+mod tdd_w106_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn permission_policy_as_str_display_and_default() {
+        assert_eq!(PermissionPolicy::default(), PermissionPolicy::Prompt);
+        assert_eq!(PermissionPolicy::Prompt.as_str(), "prompt");
+        assert_eq!(PermissionPolicy::AutoRead.as_str(), "auto-read");
+        assert_eq!(PermissionPolicy::AutoAll.as_str(), "auto-all");
+        assert_eq!(format!("{}", PermissionPolicy::AutoRead), "auto-read");
+        assert_eq!(format!("{}", PermissionPolicy::AutoAll), "auto-all");
+    }
+
+    #[test]
+    fn stop_reason_from_wire_known_and_unknown_preserved() {
+        assert_eq!(StopReason::from_wire("end_turn"), StopReason::EndTurn);
+        assert_eq!(StopReason::from_wire("max_tokens"), StopReason::MaxTokens);
+        assert_eq!(
+            StopReason::from_wire("max_turn_requests"),
+            StopReason::MaxTurnRequests
+        );
+        assert_eq!(StopReason::from_wire("refusal"), StopReason::Refusal);
+        assert_eq!(StopReason::from_wire("cancelled"), StopReason::Cancelled);
+        let future = StopReason::from_wire("some_future_reason");
+        assert_eq!(future, StopReason::Other("some_future_reason".to_string()));
+        assert_eq!(future.as_str(), "some_future_reason");
+        assert_eq!(format!("{}", StopReason::Cancelled), "cancelled");
+        assert_eq!(StopReason::EndTurn.as_str(), "end_turn");
+    }
+
+    #[test]
+    fn tool_kind_and_status_deserialize_snake_case_and_unknown_other() {
+        let read: ToolKind = serde_json::from_value(json!("read")).unwrap();
+        assert_eq!(read, ToolKind::Read);
+        assert_eq!(read.as_str(), "read");
+        let switch: ToolKind = serde_json::from_value(json!("switch_mode")).unwrap();
+        assert_eq!(switch, ToolKind::SwitchMode);
+        assert_eq!(switch.as_str(), "switch_mode");
+        let unknown: ToolKind = serde_json::from_value(json!("teleport")).unwrap();
+        assert_eq!(unknown, ToolKind::Other);
+        assert_eq!(unknown.as_str(), "other");
+        let in_progress: ToolCallStatus =
+            serde_json::from_value(json!("in_progress")).unwrap();
+        assert_eq!(in_progress, ToolCallStatus::InProgress);
+        let failed: ToolCallStatus = serde_json::from_value(json!("failed")).unwrap();
+        assert_eq!(failed, ToolCallStatus::Failed);
+        let unknown_status: ToolCallStatus =
+            serde_json::from_value(json!("paused")).unwrap();
+        assert_eq!(unknown_status, ToolCallStatus::Other);
+    }
+
+    #[test]
+    fn tool_call_deserializes_camelcase_fields_and_tolerates_unknown() {
+        let tc: ToolCall = serde_json::from_value(json!({
+            "toolCallId": "call-1",
+            "title": "Read file",
+            "name": "read_file",
+            "kind": "read",
+            "status": "in_progress",
+            "content": [{"type": "content", "content": {"type": "text", "text": "hi"}}],
+            "rawInput": {"path": "/tmp/x"},
+            "rawOutput": null,
+            "brandNewField": [1, 2, 3]
+        }))
+        .unwrap();
+        assert_eq!(tc.tool_call_id, "call-1");
+        assert_eq!(tc.title, "Read file");
+        assert_eq!(tc.name.as_deref(), Some("read_file"));
+        assert_eq!(tc.kind, Some(ToolKind::Read));
+        assert_eq!(tc.status, Some(ToolCallStatus::InProgress));
+        assert_eq!(tc.content.len(), 1);
+        assert_eq!(tc.content[0]["content"]["text"], "hi");
+        assert_eq!(tc.raw_input, Some(json!({"path": "/tmp/x"})));
+        assert_eq!(tc.raw_output, None);
+    }
+
+    #[test]
+    fn tool_call_and_update_default_missing_fields() {
+        let tc: ToolCall = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(tc, ToolCall::default());
+        assert!(tc.tool_call_id.is_empty() && tc.content.is_empty());
+        let upd: ToolCallUpdate =
+            serde_json::from_value(json!({"toolCallId": "c9", "status": "completed"}))
+                .unwrap();
+        assert_eq!(upd.tool_call_id, "c9");
+        assert_eq!(upd.status, Some(ToolCallStatus::Completed));
+        assert_eq!(upd.title, None);
+        assert_eq!(upd.kind, None);
+        assert_eq!(upd.content, None);
+        // Unknown status within update also maps to Other, not an error.
+        let upd2: ToolCallUpdate =
+            serde_json::from_value(json!({"toolCallId": "c9", "status": "mystery"}))
+                .unwrap();
+        assert_eq!(upd2.status, Some(ToolCallStatus::Other));
+    }
+
+    #[test]
+    fn content_block_from_value_text_other_and_missing_type() {
+        assert_eq!(
+            ContentBlock::from_value(&json!({"type": "text", "text": "hello"})),
+            ContentBlock::Text {
+                text: "hello".to_string()
+            }
+        );
+        // Missing text field defaults to empty string rather than panicking.
+        assert_eq!(
+            ContentBlock::from_value(&json!({"type": "text"})),
+            ContentBlock::Text {
+                text: String::new()
+            }
+        );
+        let img = json!({"type": "image", "mimeType": "image/png", "data": "AA=="});
+        assert_eq!(
+            ContentBlock::from_value(&img),
+            ContentBlock::Other {
+                block_type: "image".to_string(),
+                raw: img.clone()
+            }
+        );
+        let no_type = json!({"data": 42});
+        match ContentBlock::from_value(&no_type) {
+            ContentBlock::Other { block_type, raw } => {
+                assert_eq!(block_type, "unknown");
+                assert_eq!(raw, no_type);
+            }
+            other => panic!("expected Other, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_update_kind_and_agent_text_branches() {
+        let chunk = ContentChunk {
+            content: ContentBlock::Text {
+                text: "partial".to_string(),
+            },
+            message_id: Some("m1".to_string()),
+        };
+        let agent = SessionUpdate::AgentMessageChunk(chunk.clone());
+        assert_eq!(agent.update_kind(), "agent_message_chunk");
+        assert_eq!(agent.agent_text(), Some("partial"));
+        assert_eq!(
+            SessionUpdate::UserMessageChunk(chunk).update_kind(),
+            "user_message_chunk"
+        );
+        assert_eq!(
+            SessionUpdate::AgentThoughtChunk(ContentChunk {
+                content: ContentBlock::Text { text: "t".into() },
+                message_id: None,
+            })
+            .update_kind(),
+            "agent_thought_chunk"
+        );
+        // Non-text agent chunk yields no text.
+        let img_chunk = SessionUpdate::AgentMessageChunk(ContentChunk {
+            content: ContentBlock::Other {
+                block_type: "image".into(),
+                raw: json!({"type": "image"}),
+            },
+            message_id: None,
+        });
+        assert_eq!(img_chunk.agent_text(), None);
+        // Tool/plan/other updates have no agent text; Other preserves tag.
+        assert_eq!(SessionUpdate::ToolCall(ToolCall::default()).update_kind(), "tool_call");
+        assert_eq!(
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::default()).update_kind(),
+            "tool_call_update"
+        );
+        assert_eq!(SessionUpdate::Plan(json!({"entries": []})).update_kind(), "plan");
+        assert_eq!(SessionUpdate::Plan(json!(null)).agent_text(), None);
+        let other = SessionUpdate::Other {
+            update: "future_kind".to_string(),
+            raw: json!({"sessionUpdate": "future_kind", "x": 1}),
+        };
+        assert_eq!(other.update_kind(), "future_kind");
+        assert_eq!(other.agent_text(), None);
+    }
+
+    #[test]
+    fn constants_and_session_config_value_shapes() {
+        assert_eq!(ACP_PROTOCOL_VERSION, 1);
+        assert_eq!(CLIENT_NAME, "airi-acp");
+        assert_eq!(DEFAULT_REQUEST_TIMEOUT, std::time::Duration::from_secs(10));
+        assert_eq!(DEFAULT_PROMPT_TIMEOUT, std::time::Duration::from_secs(300));
+        // SessionConfigValue is a plain Rust enum (no serde derive); pin its
+        // distinct payloads so a variant swap would fail loudly.
+        assert_ne!(
+            SessionConfigValue::ValueId("model-x".to_string()),
+            SessionConfigValue::Boolean(true)
+        );
+        assert_eq!(
+            SessionConfigValue::ValueId("model-x".to_string()),
+            SessionConfigValue::ValueId("model-x".to_string())
+        );
+        assert_eq!(SessionConfigValue::Boolean(false), SessionConfigValue::Boolean(false));
+        // SessionId is a plain String alias.
+        let sid: SessionId = "s-123".to_string();
+        assert_eq!(sid, "s-123");
+    }
+}

@@ -137,3 +137,125 @@ mod tests {
         assert_eq!(o32.text, format!("media: {status32}"));
     }
 }
+
+#[cfg(test)]
+mod tdd_w053_tests {
+    use super::*;
+    use dbus::{arg::Variant, Message};
+    use std::collections::HashMap;
+
+    fn props_msg(interface: &str, member: &str, arg0: &str, status: &str) -> Message {
+        let mut props: PropMap = HashMap::new();
+        props.insert(
+            "PlaybackStatus".to_string(),
+            Variant(Box::new(status.to_string()) as Box<dyn dbus::arg::RefArg>),
+        );
+        let mut msg = Message::new_signal(
+            "/org/mpris/MediaPlayer2/player",
+            interface,
+            member,
+        )
+        .expect("signal");
+        msg.append_all((arg0.to_string(), props, Vec::<String>::new()));
+        msg
+    }
+
+    #[test]
+    fn truncate32_boundaries_exact() {
+        assert_eq!(truncate32(""), "");
+        assert_eq!(truncate32("short"), "short");
+        let exactly = "a".repeat(32);
+        assert_eq!(truncate32(&exactly), exactly);
+        assert!(!truncate32(&exactly).ends_with('…'));
+        let long = "b".repeat(33);
+        assert_eq!(truncate32(&long), format!("{}…", "b".repeat(32)));
+        let longer = "c".repeat(100);
+        assert_eq!(truncate32(&longer).chars().count(), 33);
+        // Multibyte counted by chars, not bytes.
+        let mb = "é".repeat(32);
+        assert_eq!(truncate32(&mb), mb);
+        assert_eq!(truncate32(&"é".repeat(33)), format!("{}…", "é".repeat(32)));
+    }
+
+    #[test]
+    fn status_standard_arms_preserved_verbatim() {
+        for status in ["Playing", "Paused", "Stopped"] {
+            let msg = props_msg(
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                PLAYER_INTERFACE,
+                status,
+            );
+            let o = parse(&msg).expect("parse");
+            assert_eq!(o.text, format!("media: {status}"));
+            assert_eq!(o.source, Source::Media);
+            assert_eq!(o.lockdown, None);
+        }
+    }
+
+    #[test]
+    fn status_other_arm_truncates_and_keeps_short() {
+        let short = props_msg(
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            PLAYER_INTERFACE,
+            "Buffering",
+        );
+        assert_eq!(parse(&short).expect("parse").text, "media: Buffering");
+        let long_status = "X".repeat(40);
+        let long = props_msg(
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            PLAYER_INTERFACE,
+            &long_status,
+        );
+        assert_eq!(
+            parse(&long).expect("parse").text,
+            format!("media: {}…", "X".repeat(32))
+        );
+        // Case-sensitive: lowercase is the other arm, kept as-is (short).
+        let lower = props_msg(
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            PLAYER_INTERFACE,
+            "playing",
+        );
+        assert_eq!(parse(&lower).expect("parse").text, "media: playing");
+    }
+
+    #[test]
+    fn parse_none_on_non_properties_changed_member() {
+        let msg = props_msg(
+            "org.freedesktop.DBus.Properties",
+            "SomethingElse",
+            PLAYER_INTERFACE,
+            "Playing",
+        );
+        assert!(parse(&msg).is_none());
+    }
+
+    #[test]
+    fn parse_none_on_wrong_interface_and_missing_status() {
+        let wrong_iface = props_msg(
+            "org.freedesktop.DBus.Other",
+            "PropertiesChanged",
+            PLAYER_INTERFACE,
+            "Playing",
+        );
+        assert!(parse(&wrong_iface).is_none());
+        // Correct signal but no PlaybackStatus property.
+        let mut props: PropMap = HashMap::new();
+        props.insert(
+            "Volume".to_string(),
+            Variant(Box::new(0.5f64) as Box<dyn dbus::arg::RefArg>),
+        );
+        let mut msg = Message::new_signal(
+            "/org/mpris/MediaPlayer2/player",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("signal");
+        msg.append_all((PLAYER_INTERFACE.to_string(), props, Vec::<String>::new()));
+        assert!(parse(&msg).is_none());
+    }
+}

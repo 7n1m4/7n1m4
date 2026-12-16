@@ -366,3 +366,174 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod tdd_w047_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn source_name_roundtrip_for_all_sources_and_rejects_noncanonical() {
+        for s in Source::ALL {
+            assert_eq!(Source::from_name(s.name()), Some(s), "name({s:?}) must roundtrip");
+        }
+        // from_name is exact-match: case, whitespace, and partial names miss.
+        for bad in ["", "Sleep", "SLEEP", " sleep", "sleep ", "slee", "lock\n", "Media", "units2"] {
+            assert_eq!(Source::from_name(bad), None, "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn source_names_are_distinct_and_all_covers_seven() {
+        assert_eq!(Source::ALL.len(), 7);
+        let names: HashSet<&str> = Source::ALL.iter().map(|s| s.name()).collect();
+        assert_eq!(names.len(), 7, "every source name must be unique");
+        let variants: HashSet<Source> = Source::ALL.iter().copied().collect();
+        assert_eq!(variants.len(), 7, "ALL must contain each variant exactly once");
+    }
+
+    #[test]
+    fn default_matches_new_fresh_state() {
+        let a = Awareness::default();
+        assert!(!a.paused());
+        assert!(!a.user_paused());
+        assert_eq!(a.paused_by(), "");
+        assert!(!a.lockdown_active());
+        for s in Source::ALL {
+            assert!(a.effective_armed(s), "{} fresh via Default must be armed", s.name());
+        }
+        assert_eq!(a.sources_json(), Awareness::new().sources_json());
+    }
+
+    #[test]
+    fn lockdown_begin_duplicate_reason_is_single_entry_and_end_clears_once() {
+        let mut a = Awareness::new();
+        assert!(a.lockdown_begin(LockdownReason::Sleep), "first begin starts lockdown");
+        assert!(!a.lockdown_begin(LockdownReason::Sleep), "re-begin must not restart");
+        assert!(!a.lockdown_begin(LockdownReason::Sleep));
+        // One end clears the single stored entry fully.
+        assert!(a.lockdown_end(LockdownReason::Sleep));
+        assert!(!a.lockdown_active());
+        assert!(a.effective_armed(Source::Network));
+        assert!(!a.paused());
+    }
+
+    #[test]
+    fn lockdown_end_on_fresh_state_and_absent_reason_is_noop() {
+        let mut a = Awareness::new();
+        // Ending a lockdown that never began reports false and changes nothing.
+        assert!(!a.lockdown_end(LockdownReason::Locked));
+        assert!(!a.lockdown_end(LockdownReason::Sleep));
+        assert!(!a.lockdown_active());
+        assert!(!a.paused());
+        assert_eq!(a.paused_by(), "");
+        for s in Source::ALL {
+            assert!(a.effective_armed(s));
+        }
+        // Ending the *other* reason while only one is active is also a no-op.
+        assert!(a.lockdown_begin(LockdownReason::Locked));
+        assert!(!a.lockdown_end(LockdownReason::Sleep));
+        assert!(a.lockdown_active());
+        assert_eq!(a.paused_by(), "lockdown");
+        assert!(!a.effective_armed(Source::Screen));
+    }
+
+    #[test]
+    fn lockdown_two_reasons_in_either_end_order_requires_both_cleared() {
+        for (first_end, second_end) in [
+            (LockdownReason::Sleep, LockdownReason::Locked),
+            (LockdownReason::Locked, LockdownReason::Sleep),
+        ] {
+            let mut a = Awareness::new();
+            assert!(a.lockdown_begin(LockdownReason::Sleep));
+            assert!(!a.lockdown_begin(LockdownReason::Locked));
+            // Clearing one of two reasons never ends lockdown / re-arms.
+            assert!(!a.lockdown_end(first_end));
+            assert!(a.lockdown_active());
+            assert!(a.paused());
+            for s in Source::ALL {
+                assert!(!a.effective_armed(s), "{} must stay disarmed with one reason left", s.name());
+            }
+            assert!(a.lockdown_end(second_end));
+            assert!(!a.lockdown_active());
+            assert!(!a.paused());
+            for s in Source::ALL {
+                assert!(a.effective_armed(s));
+            }
+        }
+    }
+
+    #[test]
+    fn pause_idempotent_and_user_paused_accessor_tracks_flag() {
+        let mut a = Awareness::new();
+        assert!(!a.user_paused());
+        // pause(false) on an unpaused state is a no-change, not an error.
+        assert!(!a.pause(false));
+        assert!(!a.user_paused());
+        assert!(a.pause(true));
+        assert!(a.user_paused());
+        // Re-pausing reports no change and stays paused.
+        assert!(!a.pause(true));
+        assert!(a.user_paused());
+        assert!(a.paused());
+        assert_eq!(a.paused_by(), "user");
+        assert!(a.pause(false));
+        assert!(!a.user_paused());
+        assert!(!a.pause(false));
+    }
+
+    #[test]
+    fn sources_json_reflects_per_source_flags_not_effective_state_and_exact_keys() {
+        let mut a = Awareness::new();
+        a.set_source(Source::Power, false);
+        a.set_source(Source::Units, false);
+        a.pause(true);
+        a.lockdown_begin(LockdownReason::Locked);
+        // Effective state is fully off, but sources_json reports the
+        // per-source armed flags (user toggles), per its contract.
+        let v = a.sources_json();
+        let obj = v.as_object().expect("sources_json must be an object");
+        assert_eq!(obj.len(), 7, "exactly the seven source keys");
+        for s in Source::ALL {
+            let expected = !matches!(s, Source::Power | Source::Units);
+            assert_eq!(
+                v[s.name()],
+                serde_json::json!(expected),
+                "{} in sources_json must reflect armed flag, not effective state",
+                s.name()
+            );
+        }
+        assert!(!a.effective_armed(Source::Media), "pause+lockdown disarms effectively");
+        // Toggling a source while paused still updates sources_json and
+        // takes effect once unpaused and unlocked.
+        assert!(a.set_source(Source::Power, true));
+        assert_eq!(a.sources_json()["power"], serde_json::json!(true));
+        assert!(!a.effective_armed(Source::Power));
+        a.pause(false);
+        a.lockdown_end(LockdownReason::Locked);
+        assert!(a.effective_armed(Source::Power));
+        assert!(!a.effective_armed(Source::Units));
+    }
+
+    #[test]
+    fn every_source_index_is_independent_under_exhaustive_disarm() {
+        // Walk ALL: disarming each in turn must flip exactly that source.
+        let mut a = Awareness::new();
+        for target in Source::ALL {
+            assert!(a.set_source(target, false), "{} initial disarm must report change", target.name());
+            for s in Source::ALL {
+                let expected = a.sources_json()[s.name()] == serde_json::json!(true);
+                assert_eq!(a.effective_armed(s), expected, "{} after disarming {}", s.name(), target.name());
+            }
+        }
+        // All disarmed: paused() is still false (pause/lockdown are separate).
+        assert!(!a.paused());
+        assert_eq!(a.paused_by(), "");
+        // Re-arming all restores full effective arming.
+        for s in Source::ALL {
+            assert!(a.set_source(s, true));
+        }
+        for s in Source::ALL {
+            assert!(a.effective_armed(s));
+        }
+    }
+}

@@ -598,3 +598,150 @@ mod tests {
         assert!(response.ends_with("\r\n\r\n"));
     }
 }
+
+#[cfg(test)]
+mod tdd_w093_tests {
+    use super::*;
+
+    fn decode_all(bytes: &[u8], max: u64) -> Result<Vec<Frame>, DecodeError> {
+        let mut d = FrameDecoder::new(max);
+        d.push(bytes);
+        let mut out = Vec::new();
+        while let Some(f) = d.next_frame()? {
+            out.push(f);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn accept_key_matches_rfc6455_example() {
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[test]
+    fn masked_and_extended_length_frames_roundtrip() {
+        let payload = vec![b'a'; 200];
+        let wire = encode_frame(OP_TEXT, &payload, Some([1, 2, 3, 4]));
+        assert_eq!(wire[1], 0x80 | 126);
+        let frames = decode_all(&wire, MAX_WS_PAYLOAD_BYTES).expect("decode");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].opcode, OP_TEXT);
+        assert!(frames[0].fin);
+        assert_eq!(frames[0].payload, payload);
+    }
+
+    #[test]
+    fn decoder_rejects_reserved_bits_and_invalid_64bit_length() {
+        // RSV1 set on a text frame.
+        assert_eq!(
+            decode_all(&[0xC1, 0x00], 1024),
+            Err(DecodeError::ReservedBits)
+        );
+        // 127-length form with MSB set.
+        let mut bad = vec![0x81, 127];
+        bad.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            decode_all(&bad, 1024),
+            Err(DecodeError::InvalidLength)
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_oversized_and_invalid_control_frames() {
+        let big = encode_frame(OP_TEXT, b"hello", None);
+        assert_eq!(
+            decode_all(&big, 4),
+            Err(DecodeError::FrameTooLarge { len: 5, max: 4 })
+        );
+        // Fragmented ping (FIN=0).
+        assert_eq!(
+            decode_all(&[0x09, 0x00], 1024),
+            Err(DecodeError::InvalidControlFrame)
+        );
+        // Ping with 126-byte payload exceeds control limit.
+        let ping = encode_frame(OP_PING, &[0u8; 126], None);
+        assert_eq!(
+            decode_all(&ping, 1024),
+            Err(DecodeError::InvalidControlFrame)
+        );
+    }
+
+    #[test]
+    fn decoder_handles_split_feeds_and_fragmented_message() {
+        let mut d = FrameDecoder::new(1024);
+        // Non-FIN text "he" then FIN continuation "llo", fed byte-wise.
+        let mut wire = encode_frame(OP_TEXT, b"he", None);
+        wire[0] = OP_TEXT; // clear FIN
+        wire.extend_from_slice(&encode_frame(OP_CONTINUATION, b"llo", None));
+        for &b in &wire {
+            d.push(&[b]);
+        }
+        let f1 = d.next_frame().expect("f1").expect("complete f1");
+        assert!(!f1.fin && f1.opcode == OP_TEXT && f1.payload == b"he");
+        let f2 = d.next_frame().expect("f2").expect("complete f2");
+        assert!(f2.fin && f2.opcode == OP_CONTINUATION && f2.payload == b"llo");
+        assert!(d.next_frame().expect("empty").is_none());
+    }
+
+    #[test]
+    fn upgrade_rejects_bad_method_version_and_headers() {
+        let base = |method: &str, version: &str, key: &str| -> Vec<u8> {
+            format!(
+                "{method} /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: {version}\r\n\r\n"
+            )
+            .into_bytes()
+        };
+        assert_eq!(
+            parse_upgrade_request(&base("POST", "13", "x")),
+            Err(UpgradeError::MethodNotGet)
+        );
+        assert_eq!(
+            parse_upgrade_request(&base("GET", "8", "x")),
+            Err(UpgradeError::UnsupportedVersion("8".to_string()))
+        );
+        assert_eq!(
+            parse_upgrade_request(&base("GET", "13", "")),
+            Err(UpgradeError::BadHeader("sec-websocket-key"))
+        );
+        // Malformed header line (no colon) and non-UTF8.
+        assert_eq!(
+            parse_upgrade_request(b"GET /ws HTTP/1.1\r\nBadLine\r\n\r\n"),
+            Err(UpgradeError::MalformedRequest)
+        );
+        assert_eq!(
+            parse_upgrade_request(&[0xff, 0xfe]),
+            Err(UpgradeError::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn upgrade_parses_case_insensitive_headers_and_lookup() {
+        let raw = b"GET /chat HTTP/1.1\r\nhOsT: example\r\nUPGRADE: WebSocket\r\nConnection: keep-alive, UPGRADE\r\nSec-WebSocket-Key: abc\r\nsec-websocket-version: 13\r\nX-Trace: 1\r\n\r\n";
+        let req = parse_upgrade_request(raw).expect("valid upgrade");
+        assert_eq!(req.path, "/chat");
+        assert_eq!(req.header("HOST"), Some("example"));
+        assert_eq!(req.header("Upgrade"), Some("WebSocket"));
+        assert_eq!(req.websocket_key(), Some("abc"));
+        assert_eq!(req.header("missing"), None);
+    }
+
+    #[test]
+    fn upgrade_response_and_limits_are_consistent() {
+        let resp = upgrade_response("XYZ");
+        let text = std::str::from_utf8(&resp).expect("utf8");
+        assert!(text.contains("Upgrade: websocket\r\n"));
+        assert!(text.contains("Connection: Upgrade\r\n"));
+        assert!(text.contains("Sec-WebSocket-Accept: XYZ\r\n"));
+        assert_eq!(MAX_HTTP_HEADER_BYTES, 16 * 1024);
+        assert_eq!(MAX_WS_PAYLOAD_BYTES, 1024 * 1024);
+        // 127-length encoding path (payload > u16::MAX would be huge; use header check via 66000 bytes in-memory).
+        let payload = vec![7u8; 66_000];
+        let wire = encode_frame(OP_BINARY, &payload, None);
+        assert_eq!(wire[1] & 0x7f, 127);
+        let frames = decode_all(&wire, u64::MAX).expect("decode big");
+        assert_eq!(frames[0].payload.len(), 66_000);
+    }
+}

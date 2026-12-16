@@ -68,3 +68,89 @@ pub use types::{
     McpInitializeResult, McpServerInfo, McpToolContent, McpToolDescriptor, McpToolResult,
     CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION, TOOL_NAME_SEPARATOR,
 };
+
+#[cfg(test)]
+mod tdd_w107_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn root_constants_match_wire_values() {
+        assert_eq!(MCP_PROTOCOL_VERSION, "2024-11-05");
+        assert_eq!(crate::TOOL_NAME_SEPARATOR, "::");
+        assert_eq!(CLIENT_NAME, "airi-mcp");
+        assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(JSONRPC_METHOD_NOT_FOUND, -32601);
+        assert_eq!(SESSION_ID_HEADER, "Mcp-Session-Id");
+        assert_eq!(ACCEPT_HEADER_VALUE, "application/json, text/event-stream");
+        assert_eq!(
+            DEFAULT_REGISTRY_BASE_URL,
+            "https://registry.modelcontextprotocol.io/v0.1/servers"
+        );
+    }
+
+    #[test]
+    fn reexported_tool_types_construct_and_text_joins() {
+        let result = McpToolResult {
+            content: vec![
+                McpToolContent::Text("hello".to_string()),
+                McpToolContent::Other {
+                    content_type: "image".to_string(),
+                    raw: serde_json::json!({"type": "image"}),
+                },
+                McpToolContent::Text("world".to_string()),
+            ],
+            structured_content: Some(serde_json::json!({"ok": true})),
+            is_error: false,
+        };
+        assert_eq!(result.text(), "hello\nworld");
+        assert_eq!(result.content.len(), 3);
+
+        let tool = crate::McpToolDescriptor {
+            name: "echo".to_string(),
+            description: None,
+            input_schema: serde_json::json!({"type": "object"}).as_object().unwrap().clone(),
+        };
+        assert_eq!(tool.name, "echo");
+        assert!(tool.description.is_none());
+    }
+
+    #[test]
+    fn reexported_error_display_and_kind() {
+        let err = McpError::JsonRpc {
+            code: JSONRPC_METHOD_NOT_FOUND,
+            message: "no such method".to_string(),
+            data: None,
+        };
+        assert_eq!(err.to_string(), "JSON-RPC error -32601: no such method");
+        assert!(matches!(crate::McpError::Closed, McpError::Closed));
+        assert_eq!(
+            McpError::Transport("pipe broken".to_string()).to_string(),
+            "MCP transport error: pipe broken"
+        );
+    }
+
+    #[test]
+    fn reexported_initialize_types_and_registry_entry() {
+        let init = crate::McpInitializeResult {
+            protocol_version: MCP_PROTOCOL_VERSION.to_string(),
+            capabilities: serde_json::json!({}),
+            server_info: Some(McpServerInfo {
+                name: "srv".to_string(),
+                version: "1.0".to_string(),
+            }),
+            raw: serde_json::json!({"protocolVersion": "2024-11-05"}),
+        };
+        assert_eq!(init.server_info.unwrap().name, "srv");
+
+        // RegistryEntry is re-exported and constructible via crate root.
+        let entry = crate::RegistryEntry {
+            name: "io.github.acme/widgets-mcp".to_string(),
+            description: "widgets".to_string(),
+            url: "https://example.com/widgets".to_string(),
+            version: Some("1.2.3".to_string()),
+        };
+        assert_eq!(entry.name, "io.github.acme/widgets-mcp");
+        assert_eq!(entry.version.as_deref(), Some("1.2.3"));
+    }
+}

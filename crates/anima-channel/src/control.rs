@@ -88,3 +88,95 @@ pub struct GatewayControlApply {
     )]
     pub tls_config: Option<serde_json::Value>,
 }
+
+#[cfg(test)]
+mod tdd_w097_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apply_missing_fields_are_none() {
+        let v: GatewayControlApply = serde_json::from_str("{}").unwrap();
+        assert_eq!(v.websocket_tls_config, None);
+        assert_eq!(v.tls_config, None);
+        assert_eq!(v.auth_token, None);
+        assert_eq!(v.hostname, None);
+    }
+
+    #[test]
+    fn apply_null_tls_is_some_null_distinct_from_missing() {
+        let v: GatewayControlApply =
+            serde_json::from_str(r#"{"websocketTlsConfig":null,"tlsConfig":null}"#).unwrap();
+        assert_eq!(v.websocket_tls_config, Some(serde_json::Value::Null));
+        assert_eq!(v.tls_config, Some(serde_json::Value::Null));
+    }
+
+    #[test]
+    fn apply_present_tls_values_are_some_value() {
+        let v: GatewayControlApply = serde_json::from_str(
+            r#"{"websocketTlsConfig":{},"tlsConfig":{"cert":"x","key":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(v.websocket_tls_config, Some(json!({})));
+        assert_eq!(v.tls_config, Some(json!({"cert":"x","key":true})));
+        // Non-object present values also enable (Some), per deserialize_some.
+        let v2: GatewayControlApply =
+            serde_json::from_str(r#"{"websocketTlsConfig":"on"}"#).unwrap();
+        assert_eq!(v2.websocket_tls_config, Some(json!("on")));
+    }
+
+    #[test]
+    fn apply_serialize_skips_none_but_keeps_some_null() {
+        let absent = GatewayControlApply {
+            websocket_tls_config: None,
+            auth_token: None,
+            hostname: None,
+            tls_config: None,
+        };
+        assert_eq!(serde_json::to_value(&absent).unwrap(), json!({}));
+        let null_tls = GatewayControlApply {
+            websocket_tls_config: Some(serde_json::Value::Null),
+            auth_token: None,
+            hostname: Some("127.0.0.1".into()),
+            tls_config: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&null_tls).unwrap(),
+            json!({"websocketTlsConfig": null, "hostname": "127.0.0.1"})
+        );
+        // Round-trip: serialized Some(null) reads back as Some(null), not None.
+        let back: GatewayControlApply =
+            serde_json::from_value(serde_json::to_value(&null_tls).unwrap()).unwrap();
+        assert_eq!(back.websocket_tls_config, Some(serde_json::Value::Null));
+        assert_eq!(back.hostname.as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn apply_invalid_json_and_wrong_types_error() {
+        assert!(serde_json::from_str::<GatewayControlApply>(r#"{"websocketTlsConfig":}"#).is_err());
+        assert!(serde_json::from_str::<GatewayControlApply>(r#"{"authToken":123}"#).is_err());
+        assert!(serde_json::from_str::<GatewayControlApply>("not json").is_err());
+        assert!(serde_json::from_str::<GatewayControlApply>("[1,2]").is_err());
+    }
+
+    #[test]
+    fn status_optional_fields_default_and_null_are_none() {
+        let base = r#"{"hostname":"127.0.0.1","port":6121,"tlsEnabled":false,"bound":true,"authToken":"tok"}"#;
+        let v: GatewayControlStatus = serde_json::from_str(base).unwrap();
+        assert_eq!(v.last_error, None);
+        assert_eq!(v.adopted_from, None);
+        assert_eq!(v.ca_cert_path, None);
+        assert_eq!(v.port, 6121);
+        assert!(!v.tls_enabled && v.bound);
+        let with_vals = r#"{"hostname":"h","port":1,"tlsEnabled":true,"bound":false,"lastError":"boom","adoptedFrom":"/a","caCertPath":null,"authToken":"t"}"#;
+        let v2: GatewayControlStatus = serde_json::from_str(with_vals).unwrap();
+        assert_eq!(v2.last_error.as_deref(), Some("boom"));
+        assert_eq!(v2.adopted_from.as_deref(), Some("/a"));
+        assert_eq!(v2.ca_cert_path, None);
+        // Status always serializes option keys as explicit null (no skip).
+        let s = serde_json::to_value(&v).unwrap();
+        assert_eq!(s["lastError"], json!(null));
+        assert_eq!(s["caCertPath"], json!(null));
+        assert!(serde_json::from_str::<GatewayControlStatus>(r#"{"hostname":"h"}"#).is_err());
+    }
+}

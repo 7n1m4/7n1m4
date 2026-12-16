@@ -281,3 +281,147 @@ mod tests {
         assert!(guard.path().exists());
     }
 }
+
+#[cfg(test)]
+mod tdd_w084_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir {
+        path: PathBuf,
+    }
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "airi-w084-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn held_pid(probe: Probe) -> u32 {
+        match probe {
+            Probe::HeldBy(pid) => pid,
+            Probe::Stale => panic!("expected HeldBy, got Stale"),
+        }
+    }
+
+    #[test]
+    fn pid_alive_self_true_and_dead_pid_false() {
+        assert!(pid_alive(std::process::id()));
+        if !Path::new("/proc").is_dir() {
+            return;
+        }
+        assert!(!pid_alive(99999999), "nonexistent pid must be dead");
+        assert!(!pid_alive(0), "pid 0 has no /proc entry");
+    }
+
+    #[test]
+    fn probe_lock_covers_live_dead_unparseable_empty_and_missing() {
+        let dir = TestDir::new("probe");
+        let lock = dir.path().join(LOCK_FILE_NAME);
+        let self_pid = std::process::id();
+
+        // Missing file: read fails, fail safe to HeldBy(0).
+        assert_eq!(held_pid(probe_lock(&lock)), 0);
+
+        // Live pid, including surrounding whitespace/newline (trim + parse).
+        fs::write(&lock, format!("  {self_pid}\n")).unwrap();
+        assert_eq!(held_pid(probe_lock(&lock)), self_pid);
+
+        // Unparseable and empty contents: fail safe to HeldBy(0).
+        fs::write(&lock, "not-a-pid").unwrap();
+        assert_eq!(held_pid(probe_lock(&lock)), 0);
+        fs::write(&lock, "").unwrap();
+        assert_eq!(held_pid(probe_lock(&lock)), 0);
+        fs::write(&lock, "  \n").unwrap();
+        assert_eq!(held_pid(probe_lock(&lock)), 0);
+
+        // Provably dead pid: Stale (only where /proc can prove it).
+        if Path::new("/proc").is_dir() {
+            fs::write(&lock, "99999999\n").unwrap();
+            match probe_lock(&lock) {
+                Probe::Stale => {}
+                Probe::HeldBy(pid) => panic!("expected Stale for dead pid, got HeldBy({pid})"),
+            }
+        }
+        // Probing never creates or removes the lock file.
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn acquire_empty_lock_fails_safe_with_pid_zero() {
+        let dir = TestDir::new("empty-lock");
+        let lock = dir.path().join(LOCK_FILE_NAME);
+        fs::write(&lock, "").unwrap();
+        match acquire(dir.path()) {
+            Err(SingleInstanceError::AlreadyRunning { pid, lock_path }) => {
+                assert_eq!(pid, 0);
+                assert_eq!(lock_path, lock);
+            }
+            other => panic!("expected AlreadyRunning(pid 0) for empty lock, got {other:?}"),
+        }
+        // Fail-safe path must not overwrite the existing lock.
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "");
+    }
+
+    #[test]
+    fn acquire_lock_path_is_a_directory_fails_safe_with_pid_zero() {
+        let dir = TestDir::new("lock-is-dir");
+        let lock = dir.path().join(LOCK_FILE_NAME);
+        fs::create_dir_all(&lock).unwrap();
+        // create_new reports AlreadyExists, the read-back probe fails
+        // (unreadable as a file), so acquire fails safe as HeldBy(0).
+        match acquire(dir.path()) {
+            Err(SingleInstanceError::AlreadyRunning { pid, lock_path }) => {
+                assert_eq!(pid, 0);
+                assert_eq!(lock_path, lock);
+            }
+            other => panic!("expected AlreadyRunning(pid 0) for unreadable lock, got {other:?}"),
+        }
+        assert!(lock.is_dir(), "probe/acquire must not remove the lock path");
+    }
+
+    #[test]
+    fn acquire_replaces_whitespace_padded_dead_pid_and_writes_newline_terminated_pid() {
+        if !Path::new("/proc").is_dir() {
+            return;
+        }
+        let dir = TestDir::new("stale-whitespace");
+        let lock = dir.path().join(LOCK_FILE_NAME);
+        fs::write(&lock, "  99999999\n").unwrap();
+        let guard = acquire(dir.path()).unwrap();
+        assert_eq!(guard.path(), lock.as_path());
+        assert_eq!(guard.path().file_name().unwrap(), LOCK_FILE_NAME);
+        let contents = fs::read_to_string(guard.path()).unwrap();
+        assert_eq!(contents.trim(), std::process::id().to_string());
+        assert!(contents.ends_with('\n'), "lock must be newline terminated: {contents:?}");
+        drop(guard);
+        assert!(!lock.exists(), "dropping the guard removes the replacement lock");
+    }
+
+    #[test]
+    fn default_lock_dir_is_airi_slint_under_data_dir_or_temp_dir() {
+        let dir = default_lock_dir();
+        assert_eq!(dir.file_name().unwrap(), "airi-slint");
+        let expected_parent = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
+        assert_eq!(dir.parent(), Some(expected_parent.as_path()));
+        assert_eq!(dir, expected_parent.join("airi-slint"));
+    }
+}

@@ -46,3 +46,113 @@ impl VrmDocument {
         })
     }
 }
+
+#[cfg(test)]
+mod tdd_w131_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_temp_path(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "tdd_w131_{}_{}_{}.vrm",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn err_chain_text(err: &anyhow::Error) -> String {
+        err.chain()
+            .map(|e| e.to_string().to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    #[test]
+    fn load_nonexistent_path_errors_with_io_not_found() {
+        let path = unique_temp_path("missing");
+        assert!(!path.exists());
+        let err = VrmDocument::load(&path).expect_err("missing file must fail");
+        let text = err_chain_text(&err);
+        assert!(
+            text.contains("no such file") || text.contains(&path.to_string_lossy().to_lowercase()),
+            "expected io not-found or path in error, got: {text}"
+        );
+    }
+
+    #[test]
+    fn load_invalid_non_glb_file_errors() {
+        let path = unique_temp_path("invalid");
+        std::fs::write(&path, b"this is definitely not a gltf or glb file").unwrap();
+        let result = VrmDocument::load(&path);
+        let _ = std::fs::remove_file(&path);
+        let err = result.expect_err("invalid content must fail to parse");
+        let text = err_chain_text(&err);
+        assert!(
+            text.contains("magic")
+                || text.contains("expected")
+                || text.contains("invalid")
+                || text.contains("gltf")
+                || text.contains("json"),
+            "expected parse/magic/json wording, got: {text}"
+        );
+    }
+
+    #[test]
+    fn load_directory_path_errors() {
+        let dir = std::env::temp_dir();
+        let err = VrmDocument::load(&dir)
+            .expect_err("directory path must fail to import");
+        let text = err_chain_text(&err);
+        assert!(
+            text.contains("is a directory")
+                || text.contains("no such file")
+                || text.contains("invalid")
+                || text.contains("magic")
+                || text.contains("expected"),
+            "expected io/parse error for directory, got: {text}"
+        );
+    }
+
+    #[test]
+    fn load_minimal_glb_with_no_buffers_yields_empty_blob_and_default_extensions() {
+        let json = serde_json::json!({ "asset": { "version": "2.0" } });
+        let glb = gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: serde_json::to_vec(&json).unwrap().into(),
+            bin: None,
+        };
+        let path = unique_temp_path("minimal");
+        std::fs::write(&path, glb.to_vec().unwrap()).unwrap();
+        let doc = VrmDocument::load(PathBuf::from(&path))
+            .expect("minimal valid glb must load via PathBuf");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(doc.gltf.as_json().asset.version, "2.0");
+        assert_eq!(doc.gltf.nodes().count(), 0);
+        assert_eq!(doc.gltf.meshes().count(), 0);
+        assert!(doc.blob.is_empty(), "no buffers must give empty blob");
+        assert!(doc.extensions.vrm0.is_none());
+        assert!(doc.extensions.vrm1.is_none());
+        assert!(doc.extensions.spring_bone1.is_none());
+        assert!(doc.extensions.mtoon1.is_empty());
+    }
+
+    #[test]
+    fn load_accepts_str_path_argument() {
+        // `impl AsRef<Path>` also accepts `&str`; a missing str path must surface
+        // the same io error rather than a type-level rejection.
+        let path = unique_temp_path("str_arg");
+        let name = path.to_str().unwrap().to_owned();
+        let err = VrmDocument::load(name.as_str())
+            .expect_err("missing str path must fail");
+        let text = err_chain_text(&err);
+        assert!(text.contains("no such file") || text.contains("tdd_w131_str_arg"), "got: {text}");
+    }
+}

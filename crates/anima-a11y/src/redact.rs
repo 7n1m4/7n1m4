@@ -304,3 +304,154 @@ mod tests {
         assert_eq!(redact("café—sk-aaa…ghp_bbb✔"), "café—***…***✔");
     }
 }
+
+#[cfg(test)]
+mod tdd_w120_tests {
+    use super::redact;
+
+    #[test]
+    fn bare_pattern_at_eof_without_token_is_replaced() {
+        assert_eq!(redact("api_key"), "***");
+        assert_eq!(redact("pre api_key"), "pre ***");
+        assert_eq!(redact("token="), "***");
+        assert_eq!(redact("Bearer "), "***");
+        assert_eq!(redact("Basic "), "***");
+        assert_eq!(redact("sk-"), "***");
+        assert_eq!(redact("authtoken"), "***");
+    }
+
+    #[test]
+    fn pattern_followed_immediately_by_terminator_has_empty_token() {
+        assert_eq!(redact("sk- rest"), "*** rest");
+        assert_eq!(redact("token= rest"), "*** rest");
+        assert_eq!(redact("api_key: rest"), "***: rest");
+        assert_eq!(redact("(api_key)"), "(***)");
+    }
+
+    #[test]
+    fn token_alphabet_bytes_are_all_consumed() {
+        // Every documented token byte: alnum plus - . _ ~ + / =
+        assert_eq!(redact("sk-Aa09-._~+/=Zz rest"), "*** rest");
+        assert_eq!(redact("Bearer abcDEF012-._~+/= end"), "*** end");
+        assert_eq!(redact("token=abc== rest"), "*** rest");
+    }
+
+    #[test]
+    fn token_stops_at_each_non_token_punctuation() {
+        for (input, want) in [
+            ("sk-abc,rest", "***,rest"),
+            ("sk-abc:rest", "***:rest"),
+            ("sk-abc;rest", "***;rest"),
+            ("sk-abc]rest", "***]rest"),
+            ("sk-abc}rest", "***}rest"),
+            ("sk-abc@rest", "***@rest"),
+            ("sk-abc#rest", "***#rest"),
+            ("sk-abc!rest", "***!rest"),
+            ("sk-abc?rest", "***?rest"),
+            ("sk-abc&rest", "***&rest"),
+        ] {
+            assert_eq!(redact(input), want, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn digit_before_pattern_blocks_but_underscore_allows() {
+        assert_eq!(redact("9sk-abc123"), "9sk-abc123");
+        assert_eq!(redact("9ghp_abc"), "9ghp_abc");
+        assert_eq!(redact("_sk-abc123"), "_***");
+        assert_eq!(redact("_ghp_abc"), "_***");
+        assert_eq!(redact("a9token=abc"), "a9token=abc");
+    }
+
+    #[test]
+    fn secrets_separated_by_single_terminator_are_each_redacted() {
+        assert_eq!(redact("sk-aaa,sk-bbb"), "***,***");
+        assert_eq!(redact("ghp_aaa;ghp_bbb"), "***;***");
+        assert_eq!(redact("(sk-aa)(sk-bb)"), "(***)(***)");
+    }
+
+    #[test]
+    fn mixed_case_auth_scheme_and_github_pat() {
+        assert_eq!(redact("bAsIc dXNlcg== end"), "*** end");
+        assert_eq!(redact("GITHUB_PAT_abc123 end"), "*** end");
+        assert_eq!(redact("GitHub_Pat_abc123 end"), "*** end");
+    }
+
+    #[test]
+    fn redaction_preserves_surrounding_multibyte_and_emoji() {
+        assert_eq!(redact("🔑 sk-abc123 🔑"), "🔑 *** 🔑");
+        assert_eq!(redact("café sk-aaa✔"), "café ***✔");
+        assert_eq!(redact("✔ghp_bbb end"), "✔*** end");
+    }
+}
+
+#[cfg(test)]
+mod tdd_w120_step2_tests {
+    use super::redact;
+
+    #[test]
+    fn empty_input_yields_empty_output() {
+        assert_eq!(redact(""), "");
+    }
+
+    #[test]
+    fn pattern_word_alone_without_token() {
+        // match_pattern_at matches with zero token bytes after it, so a bare
+        // announced pattern collapses to the marker.
+        assert_eq!(redact("sk-"), "***");
+        assert_eq!(redact("ghp_"), "***");
+        assert_eq!(redact("api_key"), "***");
+        // "password" is deliberately NOT in PATTERNS: passes through verbatim.
+        assert_eq!(redact("password"), "password");
+        assert_eq!(redact("PASSWORD=hunter2"), "PASSWORD=hunter2");
+    }
+
+    #[test]
+    fn secret_equals_sign_at_end_of_input() {
+        assert_eq!(redact("token="), "***");
+        assert_eq!(redact("lead token="), "lead ***");
+        assert_eq!(redact("token= rest"), "*** rest");
+    }
+
+    #[test]
+    fn two_secrets_separated_by_dot_space_and_comma() {
+        // '.' is inside the token alphabet, so it is consumed by the first
+        // token; the following space ends it and the second secret matches.
+        assert_eq!(redact("ghp_x. sk-y"), "*** ***");
+        assert_eq!(redact("ghp_x,sk-y"), "***,***");
+        assert_eq!(redact("sk-a;ghp_b"), "***;***");
+    }
+
+    #[test]
+    fn uppercase_keyword_in_sentence_form() {
+        assert_eq!(redact("the BEARER abcdef123 token was shown"), "the *** token was shown");
+        assert_eq!(redact("AUTHORIZATION: Basic dXNlcjpwYXNz end"), "AUTHORIZATION: *** end");
+    }
+
+    #[test]
+    fn newline_and_tab_inside_token_terminate_redaction() {
+        assert_eq!(redact("sk-abc\tdef"), "***\tdef");
+        assert_eq!(redact("sk-abc\ndef"), "***\ndef");
+        assert_eq!(redact("sk-abc\r\ndef"), "***\r\ndef");
+    }
+
+    #[test]
+    fn alnum_prefix_blocks_but_underscore_and_dash_allow() {
+        // is_boundary_before: a preceding ASCII alphanumeric blocks the match.
+        assert_eq!(redact("xsk-abcdef"), "xsk-abcdef");
+        assert_eq!(redact("ask-abcdef"), "ask-abcdef");
+        // '_' and '-' are not alphanumeric, hence valid boundaries.
+        assert_eq!(redact("x_sk-abcdef"), "x_***");
+        assert_eq!(redact("x-sk-abcdef"), "x-***");
+        assert_eq!(redact("-sk-abcdef"), "-***");
+    }
+
+    #[test]
+    fn very_long_token_is_fully_redacted() {
+        let token = "A".repeat(10_000);
+        let input = format!("pre sk-{token} post");
+        let out = redact(&input);
+        assert_eq!(out, "pre *** post");
+        assert_eq!(out.len(), 3 + 4 + 5);
+    }
+}

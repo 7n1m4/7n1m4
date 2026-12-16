@@ -1091,3 +1091,320 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w050_tests {
+    use crate::core::CoreService;
+
+    use super::cached_is_configured;
+    use super::config_hash;
+    use super::load_states;
+    use super::record_validation;
+    use super::should_merge_state;
+    use super::state;
+    use super::ProviderValidationState;
+    use super::SETTINGS_KEY;
+
+    fn core_at(dir: &tempfile::TempDir) -> CoreService {
+        CoreService::open(Some(dir.path().to_path_buf()))
+    }
+
+    fn mk_state(
+        instance_id: &str,
+        is_configured: bool,
+        config: &serde_json::Value,
+        last_validated: Option<i64>,
+    ) -> ProviderValidationState {
+        ProviderValidationState {
+            instance_id: instance_id.to_string(),
+            is_configured,
+            validated: true,
+            validation_bypassed: false,
+            hash: config_hash(config),
+            last_validated,
+        }
+    }
+
+    fn seed(core: &CoreService, blob: &serde_json::Value) {
+        anima_store::SettingsRepo::new(core.db().expect("daemon db handle"))
+            .set(SETTINGS_KEY, blob)
+            .expect("seed validation blob");
+    }
+
+    fn raw_blob(core: &CoreService) -> serde_json::Value {
+        anima_store::SettingsRepo::new(core.db().expect("daemon db handle"))
+            .get(SETTINGS_KEY)
+            .expect("settings read")
+            .expect("validation blob exists")
+    }
+
+    /// An unavailable core fails closed with "core unavailable" on every
+    /// DB-backed path, but `force` short-circuits before any DB read, so a
+    /// forced revalidation still answers `None` instead of erroring.
+    #[test]
+    fn unavailable_core_fails_closed_but_force_bypasses_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the db path makes `open` unavailable, not panicking.
+        std::fs::create_dir_all(dir.path().join("airi.sqlite")).unwrap();
+        let core = CoreService::open(Some(dir.path().to_path_buf()));
+        assert!(!core.available());
+        let config = serde_json::json!({ "model": "m" });
+
+        assert_eq!(load_states(&core).unwrap_err(), "core unavailable");
+        assert_eq!(state(&core, "openai:*").unwrap_err(), "core unavailable");
+        assert_eq!(
+            cached_is_configured(&core, "openai:*", &config, false).unwrap_err(),
+            "core unavailable"
+        );
+        assert_eq!(
+            record_validation(&core, "openai:*", &config, true, true, false).unwrap_err(),
+            "core unavailable"
+        );
+        // Force never reads the blob, so unavailability cannot fail it.
+        assert_eq!(
+            cached_is_configured(&core, "openai:*", &config, true).unwrap(),
+            None
+        );
+    }
+
+    /// A non-object blob is a hard error (not an empty cache) and propagates
+    /// unchanged through `state` and the cache short-circuit.
+    #[test]
+    fn non_object_blob_is_an_error_for_load_state_and_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let config = serde_json::json!({ "model": "m" });
+        for blob in [
+            serde_json::json!([]),
+            serde_json::json!("nope"),
+            serde_json::json!(42),
+            serde_json::json!(true),
+        ] {
+            seed(&core, &blob);
+            assert_eq!(
+                load_states(&core).unwrap_err(),
+                "invalid provider validation settings",
+                "blob shape: {blob}"
+            );
+            assert_eq!(
+                state(&core, "openai:*").unwrap_err(),
+                "invalid provider validation settings",
+                "state() must propagate, blob shape: {blob}"
+            );
+            assert_eq!(
+                cached_is_configured(&core, "openai:*", &config, false).unwrap_err(),
+                "invalid provider validation settings",
+                "cached_is_configured must propagate, blob shape: {blob}"
+            );
+        }
+    }
+
+    /// Malformed entries are skipped by the typed view, yet `record` edits the
+    /// blob as raw JSON, so the malformed entries survive the next write
+    /// verbatim instead of being silently dropped with the rewrite.
+    #[test]
+    fn malformed_entries_are_skipped_but_survive_the_next_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let config = serde_json::json!({ "model": "m" });
+        let good = mk_state("good:one", true, &config, Some(1000));
+        let missing_fields = serde_json::json!({ "instanceId": "bad:one" });
+        let wrong_types = serde_json::json!({
+            "instanceId": "bad:two",
+            "isConfigured": "yes",
+            "validated": true,
+            "validationBypassed": false,
+            "hash": { "algorithm": "sha256-v1", "value": "00" },
+        });
+        seed(
+            &core,
+            &serde_json::json!({
+                "good:one": serde_json::to_value(&good).unwrap(),
+                "bad:one": missing_fields.clone(),
+                "bad:two": wrong_types.clone(),
+            }),
+        );
+
+        let loaded = load_states(&core).unwrap();
+        assert_eq!(loaded.len(), 1, "malformed entries must be skipped");
+        assert_eq!(loaded["good:one"], good);
+        assert!(state(&core, "bad:one").unwrap().is_none());
+
+        record_validation(&core, "new:one", &config, false, false, true).unwrap();
+        let raw = raw_blob(&core);
+        assert_eq!(raw["bad:one"], missing_fields, "raw malformed entry preserved");
+        assert_eq!(raw["bad:two"], wrong_types, "raw malformed entry preserved");
+        let loaded = load_states(&core).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.contains_key("new:one"));
+        assert!(!loaded["new:one"].is_configured);
+    }
+
+    /// `load_states` keys by the blob map key, not the entry's inner
+    /// `instanceId`: a mismatched inner id is returned as-is under the map
+    /// key, and the cache lookup follows the map key.
+    #[test]
+    fn states_are_keyed_by_blob_key_not_inner_instance_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let config = serde_json::json!({ "model": "m" });
+        let mismatched = mk_state("inner:other", true, &config, Some(1000));
+        seed(
+            &core,
+            &serde_json::json!({
+                "openai:*": serde_json::to_value(&mismatched).unwrap(),
+            }),
+        );
+
+        let loaded = load_states(&core).unwrap();
+        assert!(loaded.contains_key("openai:*"));
+        assert!(!loaded.contains_key("inner:other"));
+        let found = state(&core, "openai:*").unwrap().expect("entry by map key");
+        assert_eq!(found.instance_id, "inner:other");
+        assert!(state(&core, "inner:other").unwrap().is_none());
+        assert_eq!(
+            cached_is_configured(&core, "openai:*", &config, false).unwrap(),
+            Some(true)
+        );
+    }
+
+    /// The algorithm marker is part of the cache identity: the same digest
+    /// value under a stale marker must not produce a cache hit.
+    #[test]
+    fn algorithm_marker_mismatch_defeats_the_cache_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let config = serde_json::json!({ "model": "m" });
+        record_validation(&core, "openai:*", &config, true, true, false).unwrap();
+        assert_eq!(
+            cached_is_configured(&core, "openai:*", &config, false).unwrap(),
+            Some(true)
+        );
+
+        let mut tampered = raw_blob(&core);
+        tampered["openai:*"]["hash"]["algorithm"] = serde_json::json!("sha256-v0");
+        seed(&core, &tampered);
+
+        let saved = state(&core, "openai:*").unwrap().expect("entry still loads");
+        assert_eq!(saved.hash.algorithm, "sha256-v0");
+        assert_eq!(saved.hash.value, config_hash(&config).value);
+        assert_eq!(
+            cached_is_configured(&core, "openai:*", &config, false).unwrap(),
+            None,
+            "stale algorithm marker must revalidate despite equal digest text"
+        );
+    }
+
+    /// Type tags keep scalar kinds distinct, and array order / container
+    /// shape are semantically significant to the fingerprint.
+    #[test]
+    fn hash_distinguishes_types_array_order_and_shape_confusions() {
+        for (left, right) in [
+            (serde_json::json!({ "v": true }), serde_json::json!({ "v": 1 })),
+            (serde_json::json!({ "v": true }), serde_json::json!({ "v": "true" })),
+            (serde_json::json!({ "v": false }), serde_json::json!({ "v": null })),
+            (serde_json::json!({ "v": false }), serde_json::json!({ "v": 0 })),
+            (serde_json::json!({ "v": "" }), serde_json::json!({ "v": null })),
+            (serde_json::json!(1), serde_json::json!(1.0)),
+            (
+                serde_json::json!({ "t": ["a", "b"] }),
+                serde_json::json!({ "t": ["b", "a"] }),
+            ),
+            (
+                serde_json::json!({ "a": [1, 2] }),
+                serde_json::json!({ "a": { "0": 1, "1": 2 } }),
+            ),
+            (serde_json::json!({}), serde_json::json!([])),
+            (
+                serde_json::json!({ "a": 1 }),
+                serde_json::json!({ "a": 1, "b": null }),
+            ),
+        ] {
+            assert_ne!(
+                config_hash(&left),
+                config_hash(&right),
+                "must differ: {left} vs {right}"
+            );
+        }
+    }
+
+    /// DB-level ordering guard: a future-stamped stored decision silently
+    /// wins; `record_validation` still returns its (unpersisted) local state,
+    /// while other instances continue to record normally.
+    #[test]
+    fn future_stamped_entry_silently_wins_over_record_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let old_config = serde_json::json!({ "model": "old" });
+        let new_config = serde_json::json!({ "model": "new" });
+        let planted = mk_state("openai:*", true, &old_config, Some(9_999_999_999_999));
+        seed(
+            &core,
+            &serde_json::json!({ "openai:*": serde_json::to_value(&planted).unwrap() }),
+        );
+
+        let returned =
+            record_validation(&core, "openai:*", &new_config, false, false, false).unwrap();
+        assert!(!returned.is_configured, "caller sees its attempted decision");
+        assert_eq!(returned.hash, config_hash(&new_config));
+
+        let persisted = state(&core, "openai:*").unwrap().expect("planted entry");
+        assert_eq!(persisted, planted, "older write must be dropped, not merged");
+        assert_eq!(persisted.hash, config_hash(&old_config));
+
+        record_validation(&core, "ollama:local", &new_config, false, false, true).unwrap();
+        assert_eq!(raw_blob(&core).as_object().unwrap().len(), 2);
+        assert_eq!(
+            state(&core, "openai:*").unwrap().unwrap(),
+            planted,
+            "recording a sibling must not disturb the guarded entry"
+        );
+    }
+
+    /// `record` against a non-object blob surfaces the shape error instead of
+    /// clobbering it; the ordering guard cannot order non-object blobs or
+    /// unparseable stamps, so it lets the merge attempt (and its error) happen.
+    #[test]
+    fn record_against_non_object_blob_errors_without_clobbering_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        let config = serde_json::json!({ "model": "m" });
+        let candidate = mk_state("openai:*", true, &config, Some(1));
+        assert!(should_merge_state(&serde_json::json!([]), &candidate));
+        let unparseable = serde_json::json!({ "openai:*": { "lastValidated": "9999" } });
+        assert!(
+            should_merge_state(&unparseable, &candidate),
+            "a string stamp cannot be ordered, so the merge proceeds"
+        );
+
+        seed(&core, &serde_json::json!([]));
+        assert_eq!(
+            record_validation(&core, "openai:*", &config, true, true, false).unwrap_err(),
+            "invalid provider validation settings"
+        );
+        assert_eq!(raw_blob(&core), serde_json::json!([]), "blob left untouched");
+    }
+
+    /// The fingerprint is a pure function of the JSON value: parsing from
+    /// text (key order, whitespace, `\u` escapes, duplicate keys last-wins)
+    /// and constructing programmatically agree exactly.
+    #[test]
+    fn parsed_and_constructed_configs_hash_identically() {
+        let parsed: serde_json::Value = serde_json::from_str(
+            "{ \"nested\": {\"b\": 2, \"a\": \"caf\\u00e9\"}, \"apiKey\": \"sk-\\u0065\" }",
+        )
+        .unwrap();
+        let built = serde_json::json!({
+            "apiKey": "sk-e",
+            "nested": { "a": "café", "b": 2 },
+        });
+        assert_eq!(config_hash(&parsed), config_hash(&built));
+
+        let duplicated: serde_json::Value =
+            serde_json::from_str("{\"model\":\"a\",\"model\":\"b\"}").unwrap();
+        assert_eq!(
+            config_hash(&duplicated),
+            config_hash(&serde_json::json!({ "model": "b" }))
+        );
+    }
+}

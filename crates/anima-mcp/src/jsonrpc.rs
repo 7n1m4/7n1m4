@@ -287,3 +287,92 @@ mod tests {
         assert_eq!(parsed.text(), "");
     }
 }
+
+#[cfg(test)]
+mod tdd_w110_tests {
+    use super::*;
+    use crate::types::McpToolContent;
+    use serde_json::json;
+
+    #[test]
+    fn w110_input_schema_camel_wins_and_null_tools_empty() {
+        let tools = parse_tools_list(&json!({"tools": [
+            {"name": "both", "inputSchema": {"which": "camel"}, "input_schema": {"which": "snake"}},
+            {"name": "arrschema", "inputSchema": [1, 2]}
+        ]}));
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].input_schema["which"], "camel");
+        assert!(tools[1].input_schema.is_empty());
+        assert!(parse_tools_list(&json!({"tools": null})).is_empty());
+        assert!(parse_tools_list(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn w110_tool_result_snake_aliases_and_filtered_structured() {
+        let parsed = parse_tool_result(&json!({
+            "content": "not-an-array",
+            "structured_content": {"k": 1},
+            "is_error": true
+        }));
+        assert!(parsed.content.is_empty());
+        assert_eq!(parsed.structured_content, Some(json!({"k": 1})));
+        assert!(parsed.is_error);
+        // Non-object structuredContent is dropped; non-bool is_error defaults false.
+        let bad = parse_tool_result(&json!({"structuredContent": [1], "isError": "yes"}));
+        assert_eq!(bad.structured_content, None);
+        assert!(!bad.is_error);
+    }
+
+    #[test]
+    fn w110_tool_result_unknown_and_textless_blocks() {
+        let parsed = parse_tool_result(&json!({"content": [
+            {"text": "no type here"},
+            {"type": "text"},
+            {"type": "text", "text": 42}
+        ]}));
+        assert_eq!(parsed.content.len(), 3);
+        match &parsed.content[0] {
+            McpToolContent::Other { content_type, raw } => {
+                assert_eq!(content_type, "unknown");
+                assert_eq!(raw["text"], "no type here");
+            }
+            other => panic!("expected Other, got {other:?}"),
+        }
+        assert_eq!(parsed.content[1], McpToolContent::Text(String::new()));
+        assert_eq!(parsed.content[2], McpToolContent::Text(String::new()));
+    }
+
+    #[test]
+    fn w110_initialize_params_exact_shape() {
+        let params = initialize_params("me", "9");
+        assert_eq!(params, json!({
+            "protocolVersion": crate::types::MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "me", "version": "9"}
+        }));
+    }
+
+    #[test]
+    fn w110_parse_initialize_result_missing_and_partial_fields() {
+        let empty = parse_initialize_result(&json!({}));
+        assert_eq!(empty.protocol_version, "");
+        assert_eq!(empty.capabilities, Value::Null);
+        assert!(empty.server_info.is_none());
+        assert_eq!(empty.raw, json!({}));
+
+        let partial = parse_initialize_result(&json!({
+            "protocolVersion": 2024,
+            "serverInfo": {"version": "2.0"}
+        }));
+        assert_eq!(partial.protocol_version, "");
+        assert!(partial.server_info.is_none());
+
+        let no_version = parse_initialize_result(&json!({
+            "protocolVersion": "v1",
+            "serverInfo": {"name": "svc"}
+        }));
+        let info = no_version.server_info.unwrap();
+        assert_eq!(info.name, "svc");
+        assert_eq!(info.version, "");
+    }
+}

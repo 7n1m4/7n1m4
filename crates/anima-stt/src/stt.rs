@@ -526,3 +526,377 @@ mod tests {
         assert_eq!(req.duration_ms(), 1000);
     }
 }
+
+#[cfg(test)]
+mod tdd_w036_tests {
+    use super::*;
+
+    fn make_req(samples: usize, sample_rate: u32) -> SttRequest {
+        SttRequest {
+            pcm_s16le: vec![0; samples],
+            sample_rate,
+            language: None,
+            model: None,
+            prompt: None,
+        }
+    }
+
+    fn parse_gate_test(text: &str) -> PumpOutput {
+        match text {
+            "started" => PumpOutput {
+                event: None,
+                started: true,
+                completed: false,
+            },
+            other => PumpOutput {
+                event: Some(SttEvent::Final {
+                    text: other.to_string(),
+                }),
+                started: false,
+                completed: false,
+            },
+        }
+    }
+
+    fn parse_ungated_test(text: &str) -> PumpOutput {
+        match text {
+            "interim" => PumpOutput {
+                event: Some(SttEvent::Interim {
+                    text: "hel".to_string(),
+                }),
+                started: false,
+                completed: false,
+            },
+            "oops" => PumpOutput {
+                event: Some(SttEvent::Error {
+                    message: "provider hiccup".to_string(),
+                }),
+                started: false,
+                completed: false,
+            },
+            "final" => PumpOutput {
+                event: Some(SttEvent::Final {
+                    text: "hello".to_string(),
+                }),
+                started: false,
+                completed: false,
+            },
+            "complete" => PumpOutput {
+                event: None,
+                started: false,
+                completed: true,
+            },
+            _ => PumpOutput::IGNORED,
+        }
+    }
+
+    #[test]
+    fn duration_ms_zero_rate_empty_audio_and_truncation() {
+        assert_eq!(make_req(16000, 0).duration_ms(), 0);
+        assert_eq!(make_req(0, 0).duration_ms(), 0);
+        assert_eq!(make_req(0, 16000).duration_ms(), 0);
+        assert_eq!(make_req(15999, 16000).duration_ms(), 999);
+        assert_eq!(make_req(1, 16000).duration_ms(), 0);
+        assert_eq!(make_req(32001, 16000).duration_ms(), 2000);
+        assert_eq!(make_req(22050, 44100).duration_ms(), 500);
+        assert_eq!(make_req(8000, 8000).duration_ms(), 1000);
+    }
+
+    #[test]
+    fn wav_bytes_empty_and_custom_rate_header_fields() {
+        let empty = wav_bytes(&[], 8000);
+        assert_eq!(empty.len(), 44);
+        assert_eq!(&empty[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(empty[4..8].try_into().unwrap()), 36);
+        assert_eq!(u32::from_le_bytes(empty[24..28].try_into().unwrap()), 8000);
+        // byte rate = sample_rate * 2 (mono s16).
+        assert_eq!(u32::from_le_bytes(empty[28..32].try_into().unwrap()), 16000);
+        assert_eq!(u16::from_le_bytes(empty[32..34].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(empty[34..36].try_into().unwrap()), 16);
+        assert_eq!(u32::from_le_bytes(empty[40..44].try_into().unwrap()), 0);
+        assert!(empty[44..].is_empty());
+
+        let wav = wav_bytes(&[-1], 44100);
+        assert_eq!(wav.len(), 46);
+        assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), 88200);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 2);
+        assert_eq!(i16::from_le_bytes([wav[44], wav[45]]), -1);
+    }
+
+    #[test]
+    fn s16le_empty_and_extrema_exact_bytes() {
+        assert!(s16le_bytes(&[]).is_empty());
+        let bytes = s16le_bytes(&[i16::MIN, i16::MAX, 0, -1, 1]);
+        assert_eq!(
+            &bytes[..],
+            &[0x00u8, 0x80, 0xFF, 0x7F, 0x00, 0x00, 0xFF, 0xFF, 0x01, 0x00]
+        );
+    }
+
+    #[test]
+    fn error_display_covers_non_transport_variants() {
+        assert_eq!(
+            SttError::Provider {
+                status: 429,
+                body: "rate limited".to_string(),
+            }
+            .to_string(),
+            "provider returned HTTP 429: rate limited"
+        );
+        assert_eq!(
+            SttError::WebSocket("handshake failed".to_string()).to_string(),
+            "websocket error: handshake failed"
+        );
+        assert_eq!(
+            SttError::Config("missing api key".to_string()).to_string(),
+            "configuration: missing api key"
+        );
+        assert_eq!(
+            SttError::Protocol("bad frame".to_string()).to_string(),
+            "protocol: bad frame"
+        );
+        assert_eq!(
+            SttError::Finished.to_string(),
+            "stream is already finished"
+        );
+        let io_err: SttError = std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad pts").into();
+        assert_eq!(io_err.to_string(), "io: bad pts");
+    }
+
+    #[test]
+    fn stt_event_equality_distinguishes_kind_and_text() {
+        let interim = SttEvent::Interim {
+            text: "same".to_string(),
+        };
+        let final_ev = SttEvent::Final {
+            text: "same".to_string(),
+        };
+        assert_ne!(interim, final_ev);
+        assert_eq!(interim.clone(), interim);
+        assert_ne!(
+            interim,
+            SttEvent::Interim {
+                text: "different".to_string(),
+            }
+        );
+        assert_eq!(
+            SttEvent::Error {
+                message: "boom".to_string(),
+            },
+            SttEvent::Error {
+                message: "boom".to_string(),
+            }
+        );
+        assert_ne!(
+            SttEvent::Error {
+                message: "boom".to_string(),
+            },
+            SttEvent::Error {
+                message: "other".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn pump_output_ignored_is_inert() {
+        let ignored = PumpOutput::IGNORED;
+        assert_eq!((ignored.event, ignored.started, ignored.completed), (None, false, false));
+    }
+
+    #[tokio::test]
+    async fn stream_channels_without_gate_routes_pcm_then_close_and_rejects_after_finish() {
+        let StreamChannels {
+            stream,
+            mut audio_rx,
+            started_tx,
+            started_rx,
+            ..
+        } = stream_channels(false);
+        assert!(started_tx.is_none());
+        assert!(started_rx.is_none());
+
+        stream.send_pcm(&[1, -2, 3]).await.unwrap();
+        match audio_rx.recv().await {
+            Some(StreamCommand::Pcm(samples)) => assert_eq!(samples, vec![1, -2, 3]),
+            _ => panic!("expected Pcm command"),
+        }
+
+        stream.finish().await.unwrap();
+        assert!(matches!(audio_rx.recv().await, Some(StreamCommand::Close)));
+
+        assert!(matches!(
+            stream.finish().await,
+            Err(SttError::Finished)
+        ));
+        assert!(matches!(
+            stream.send_pcm(&[9]).await,
+            Err(SttError::Finished)
+        ));
+        // Debug must not panic and must not leak channel internals.
+        let dbg = format!("{stream:?}");
+        assert!(dbg.contains("SttStream"), "debug output: {dbg}");
+    }
+
+    #[tokio::test]
+    async fn stream_channels_with_gate_starts_closed_and_broadcasts_events() {
+        let StreamChannels {
+            mut stream,
+            events_tx,
+            started_tx,
+            started_rx,
+            ..
+        } = stream_channels(true);
+        assert!(started_tx.is_some());
+        let started_rx = started_rx.expect("gate receiver");
+        assert!(!*started_rx.borrow());
+
+        events_tx
+            .send(SttEvent::Interim {
+                text: "live".to_string(),
+            })
+            .unwrap();
+        let ev = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stream.events.recv(),
+        )
+        .await
+        .expect("event within timeout")
+        .unwrap();
+        assert_eq!(
+            ev,
+            SttEvent::Interim {
+                text: "live".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn send_pcm_after_audio_receiver_dropped_reports_finished() {
+        let StreamChannels { stream, audio_rx, .. } = stream_channels(false);
+        drop(audio_rx);
+        assert!(matches!(
+            stream.send_pcm(&[1, 2]).await,
+            Err(SttError::Finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn gated_pump_flushes_queued_pcm_only_after_started_acknowledgement() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("start".into()));
+            ws.send(Message::Text("started".into())).await.unwrap();
+            // Queued PCM must arrive only now, after the acknowledgement.
+            match ws.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => {
+                    assert_eq!(bytes, s16le_bytes(&[7, -8]).to_vec());
+                }
+                _ => panic!("expected Binary PCM"),
+            }
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("stop".into()));
+            ws.send(Message::Text("hello".into())).await.unwrap();
+        });
+
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+            .await
+            .unwrap();
+        let channels = stream_channels(true);
+        channels.stream.send_pcm(&[7, -8]).await.unwrap();
+        let mut stream = spawn_ws_pump(
+            ws,
+            channels,
+            WsPumpConfig {
+                close_message: "stop".into(),
+                parse: parse_gate_test,
+                pre_text: Some("start".into()),
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            stream.finish().await.unwrap();
+            assert_eq!(
+                stream.events.recv().await.unwrap(),
+                SttEvent::Final {
+                    text: "hello".to_string(),
+                }
+            );
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ungated_pump_forwards_events_ignores_binary_and_stops_on_completed() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            // No pre_text: first frame must be the PCM binary itself.
+            match ws.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => {
+                    assert_eq!(bytes, s16le_bytes(&[1, 2]).to_vec());
+                }
+                _ => panic!("expected Binary PCM"),
+            }
+            ws.send(Message::Text("interim".into())).await.unwrap();
+            // Binary server frames are ignored by the reader pump.
+            ws.send(Message::Binary(vec![9, 9])).await.unwrap();
+            ws.send(Message::Text("oops".into())).await.unwrap();
+            ws.send(Message::Text("unknown-noise".into())).await.unwrap();
+            ws.send(Message::Text("final".into())).await.unwrap();
+            ws.send(Message::Text("complete".into())).await.unwrap();
+            // Reader breaks on completed; writer still honours finish().
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("bye".into()));
+        });
+
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+            .await
+            .unwrap();
+        let mut stream = spawn_ws_pump(
+            ws,
+            stream_channels(false),
+            WsPumpConfig {
+                close_message: "bye".into(),
+                parse: parse_ungated_test,
+                pre_text: None,
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            stream.send_pcm(&[1, 2]).await.unwrap();
+            assert_eq!(
+                stream.events.recv().await.unwrap(),
+                SttEvent::Interim {
+                    text: "hel".to_string(),
+                }
+            );
+            assert_eq!(
+                stream.events.recv().await.unwrap(),
+                SttEvent::Error {
+                    message: "provider hiccup".to_string(),
+                }
+            );
+            assert_eq!(
+                stream.events.recv().await.unwrap(),
+                SttEvent::Final {
+                    text: "hello".to_string(),
+                }
+            );
+            stream.finish().await.unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}

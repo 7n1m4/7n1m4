@@ -2358,3 +2358,554 @@ mod tests {
     #[path = "mmd_vmd_playback.rs"]
     mod mmd_vmd_playback;
 }
+
+#[cfg(test)]
+mod tdd_w159_tests {
+    use super::*;
+    use anima_mmd::{MmdError, VmdBoneKey, VmdMorphKey};
+    use std::path::Path;
+
+    fn assert_quat_near(actual: [f32; 4], expected: [f32; 4]) {
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            assert!((a - e).abs() < 1e-6, "quat {actual:?} != {expected:?}");
+        }
+    }
+
+    fn motion_with(bone_frames: &[u32], morph_frames: &[u32]) -> VmdMotion {
+        VmdMotion {
+            signature: "Vocaloid Motion Data 0002".to_string(),
+            legacy_signature: false,
+            model_name: String::new(),
+            model_name_raw: [0; 20],
+            bones: bone_frames
+                .iter()
+                .map(|&frame| VmdBoneKey {
+                    name: String::new(),
+                    name_raw: [0; 15],
+                    frame,
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    interpolation: [0; 64],
+                })
+                .collect(),
+            morphs: morph_frames
+                .iter()
+                .map(|&frame| VmdMorphKey {
+                    name: String::new(),
+                    name_raw: [0; 15],
+                    frame,
+                    weight: 0.0,
+                })
+                .collect(),
+            camera_count: 0,
+            light_count: 0,
+            shadow_count: 0,
+            trailing_bytes: 0,
+        }
+    }
+
+    // ---- output_size_for_scale -------------------------------------------
+
+    #[test]
+    fn output_size_scale_zero_and_negative_clamp_to_min() {
+        assert_eq!(output_size_for_scale(0.0), 51);
+        assert_eq!(output_size_for_scale(-1.0), 51);
+        assert_eq!(output_size_for_scale(-100.0), 51);
+        assert_eq!(output_size_for_scale(f64::NEG_INFINITY), 51);
+    }
+
+    #[test]
+    fn output_size_scale_at_min_is_51() {
+        // 512 * 0.1 = 51.2 rounds to 51.
+        assert_eq!(output_size_for_scale(0.1), 51);
+    }
+
+    #[test]
+    fn output_size_scale_one_is_default_512() {
+        assert_eq!(output_size_for_scale(1.0), OUTPUT_SIZE);
+    }
+
+    #[test]
+    fn output_size_scale_half_and_double() {
+        assert_eq!(output_size_for_scale(0.5), 256);
+        assert_eq!(output_size_for_scale(2.0), 1024);
+        assert_eq!(output_size_for_scale(0.25), 128);
+    }
+
+    #[test]
+    fn output_size_scale_max_and_huge_clamp_to_2048() {
+        assert_eq!(output_size_for_scale(4.0), 2048);
+        assert_eq!(output_size_for_scale(100.0), 2048);
+        assert_eq!(output_size_for_scale(f64::INFINITY), 2048);
+    }
+
+    #[test]
+    fn output_size_scale_monotonic_non_decreasing() {
+        let scales = [0.1_f64, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0];
+        let sizes: Vec<u32> = scales.iter().map(|&s| output_size_for_scale(s)).collect();
+        for pair in sizes.windows(2) {
+            assert!(pair[0] <= pair[1], "sizes not monotonic: {sizes:?}");
+        }
+        assert_eq!(sizes.first(), Some(&51));
+        assert_eq!(sizes.last(), Some(&2048));
+    }
+
+    #[test]
+    fn output_size_scale_nan_is_zero() {
+        // NaN survives both clamps and saturates to 0 as u32.
+        assert_eq!(output_size_for_scale(f64::NAN), 0);
+    }
+
+    // ---- parse_mmd_model_options ------------------------------------------
+
+    #[test]
+    fn parse_options_none_and_empty_are_defaults() {
+        for input in [None, Some(""), Some("   "), Some("\n\t ")] {
+            let opts = parse_mmd_model_options(input);
+            assert_eq!(opts.output_size, OUTPUT_SIZE, "input {input:?}");
+            assert!(opts.idle_animation_enabled, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn parse_options_garbage_and_non_object_are_defaults() {
+        for input in ["not json", "{", "[]", "42", "\"hi\"", "null", "true"] {
+            let opts = parse_mmd_model_options(Some(input));
+            assert_eq!(opts.output_size, OUTPUT_SIZE, "input {input:?}");
+            assert!(opts.idle_animation_enabled, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn parse_options_scale_only_valid() {
+        let opts = parse_mmd_model_options(Some("{\"mmdRenderScale\": 2.0}"));
+        assert_eq!(opts.output_size, 1024);
+        assert!(opts.idle_animation_enabled);
+
+        let opts = parse_mmd_model_options(Some("{\"mmdRenderScale\": 0.5}"));
+        assert_eq!(opts.output_size, 256);
+    }
+
+    #[test]
+    fn parse_options_scale_zero_clamps_to_min() {
+        let opts = parse_mmd_model_options(Some("{\"mmdRenderScale\": 0}"));
+        assert_eq!(opts.output_size, 51);
+    }
+
+    #[test]
+    fn parse_options_scale_wrong_type_falls_back_to_default() {
+        for input in [
+            "{\"mmdRenderScale\": \"2\"}",
+            "{\"mmdRenderScale\": null}",
+            "{\"mmdRenderScale\": true}",
+            "{\"mmdRenderScale\": [2]}",
+        ] {
+            let opts = parse_mmd_model_options(Some(input));
+            assert_eq!(opts.output_size, OUTPUT_SIZE, "input {input}");
+        }
+    }
+
+    #[test]
+    fn parse_options_huge_scale_clamps_to_max() {
+        let opts = parse_mmd_model_options(Some("{\"mmdRenderScale\": 1000}"));
+        assert_eq!(opts.output_size, 2048);
+    }
+
+    #[test]
+    fn parse_options_idle_false_and_combined() {
+        let opts = parse_mmd_model_options(Some("{\"mmdIdleAnimationEnabled\": false}"));
+        assert_eq!(opts.output_size, OUTPUT_SIZE);
+        assert!(!opts.idle_animation_enabled);
+
+        let opts = parse_mmd_model_options(Some(
+            "{\"mmdRenderScale\": 2.0, \"mmdIdleAnimationEnabled\": false}",
+        ));
+        assert_eq!(opts.output_size, 1024);
+        assert!(!opts.idle_animation_enabled);
+
+        let opts = parse_mmd_model_options(Some("{\"mmdIdleAnimationEnabled\": true}"));
+        assert!(opts.idle_animation_enabled);
+    }
+
+    #[test]
+    fn parse_options_idle_wrong_type_keeps_default_true() {
+        for input in [
+            "{\"mmdIdleAnimationEnabled\": \"false\"}",
+            "{\"mmdIdleAnimationEnabled\": 0}",
+            "{\"mmdIdleAnimationEnabled\": null}",
+        ] {
+            let opts = parse_mmd_model_options(Some(input));
+            assert!(opts.idle_animation_enabled, "input {input}");
+        }
+    }
+
+    // ---- parse_idle_animation_enabled -------------------------------------
+
+    #[test]
+    fn parse_idle_enabled_true_and_false() {
+        assert_eq!(
+            parse_idle_animation_enabled(Some("{\"mmdIdleAnimationEnabled\": true}")),
+            Some(true)
+        );
+        assert_eq!(
+            parse_idle_animation_enabled(Some("{\"mmdIdleAnimationEnabled\": false}")),
+            Some(false)
+        );
+        // Surrounding whitespace is trimmed.
+        assert_eq!(
+            parse_idle_animation_enabled(Some("  {\"mmdIdleAnimationEnabled\": true}  ")),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn parse_idle_enabled_absent_or_invalid_is_none() {
+        assert_eq!(parse_idle_animation_enabled(None), None);
+        assert_eq!(parse_idle_animation_enabled(Some("")), None);
+        assert_eq!(parse_idle_animation_enabled(Some("   ")), None);
+        assert_eq!(parse_idle_animation_enabled(Some("garbage")), None);
+        assert_eq!(parse_idle_animation_enabled(Some("{}")), None);
+        assert_eq!(parse_idle_animation_enabled(Some("[]")), None);
+        assert_eq!(
+            parse_idle_animation_enabled(Some("{\"other\": true}")),
+            None
+        );
+        assert_eq!(
+            parse_idle_animation_enabled(Some("{\"mmdIdleAnimationEnabled\": 1}")),
+            None
+        );
+        assert_eq!(
+            parse_idle_animation_enabled(Some("{\"mmdIdleAnimationEnabled\": \"true\"}")),
+            None
+        );
+    }
+
+    // ---- looks_like_zip ----------------------------------------------------
+
+    #[test]
+    fn looks_like_zip_by_extension_case_insensitive() {
+        assert!(looks_like_zip(Path::new("/nonexistent-w159/model.zip")));
+        assert!(looks_like_zip(Path::new("/nonexistent-w159/model.ZIP")));
+        assert!(looks_like_zip(Path::new("/nonexistent-w159/model.Zip")));
+        assert!(looks_like_zip(Path::new("relative/bundle.zip")));
+    }
+
+    #[test]
+    fn looks_like_zip_nonexistent_non_zip_is_false() {
+        assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.pmx")));
+        assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.vmd")));
+        assert!(!looks_like_zip(Path::new("/nonexistent-w159/model")));
+        assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.zip.pmx")));
+    }
+
+    // ---- MorphSlot candidates / slot_index --------------------------------
+
+    #[test]
+    fn morph_slot_candidates_vowels() {
+        assert_eq!(MorphSlot::VowelA.candidates(), &["あ", "a", "A"]);
+        assert_eq!(MorphSlot::VowelI.candidates(), &["い", "i", "I"]);
+        assert_eq!(MorphSlot::VowelU.candidates(), &["う", "u", "U"]);
+        assert_eq!(MorphSlot::VowelE.candidates(), &["え", "e", "E"]);
+        assert_eq!(MorphSlot::VowelO.candidates(), &["お", "o", "O"]);
+    }
+
+    #[test]
+    fn morph_slot_candidates_blink_family() {
+        assert_eq!(
+            MorphSlot::Blink.candidates(),
+            &["まばたき", "blink", "Blink"]
+        );
+        assert_eq!(
+            MorphSlot::BlinkLeft.candidates(),
+            &["ウィンク", "ウインク", "wink", "Wink"]
+        );
+        assert_eq!(
+            MorphSlot::BlinkRight.candidates(),
+            &["ウィンク右", "ウインク右", "ウィンク2", "wink_r", "Wink_R"]
+        );
+    }
+
+    #[test]
+    fn morph_slot_candidates_expressions() {
+        assert_eq!(
+            MorphSlot::Smile.candidates(),
+            &["笑い", "にこり", "わらい", "smile", "Smile"]
+        );
+        assert_eq!(
+            MorphSlot::Anger.candidates(),
+            &["怒り", "いかり", "anger", "Anger"]
+        );
+        assert_eq!(
+            MorphSlot::Sad.candidates(),
+            &["悲しい", "悲しむ", "sad", "Sad"]
+        );
+        assert_eq!(
+            MorphSlot::Surprise.candidates(),
+            &["驚き", "びっくり", "surprise", "Surprise"]
+        );
+        assert_eq!(
+            MorphSlot::Troubled.candidates(),
+            &["困る", "こまる", "troubled", "Troubled"]
+        );
+        assert_eq!(
+            MorphSlot::Serious.candidates(),
+            &["真面目", "じと目", "serious", "Serious"]
+        );
+    }
+
+    #[test]
+    fn morph_slot_all_slot_index_and_candidates_invariants() {
+        assert_eq!(MorphSlot::ALL.len(), 14);
+        assert_eq!(VOWEL_SLOTS.len(), 5);
+        for (idx, slot) in MorphSlot::ALL.iter().enumerate() {
+            assert_eq!(slot_index(*slot), idx);
+            let candidates = slot.candidates();
+            assert!(!candidates.is_empty(), "slot {slot:?} has no candidates");
+            for candidate in candidates {
+                assert!(!candidate.is_empty(), "slot {slot:?} blank candidate");
+            }
+            // No duplicate name within one slot.
+            for pair in candidates.windows(2) {
+                assert_ne!(pair[0], pair[1], "slot {slot:?} duplicate candidate");
+            }
+        }
+        assert_eq!(slot_index(MorphSlot::VowelA), 0);
+        assert_eq!(slot_index(MorphSlot::VowelO), 4);
+        assert_eq!(slot_index(MorphSlot::Blink), 5);
+        assert_eq!(slot_index(MorphSlot::Smile), 8);
+        assert_eq!(slot_index(MorphSlot::Serious), 13);
+        assert_eq!(&VOWEL_SLOTS[..], &MorphSlot::ALL[..5]);
+    }
+
+    // ---- emotion_preset ----------------------------------------------------
+
+    #[test]
+    fn emotion_preset_happy_angry_surprised() {
+        let happy = emotion_preset("happy").expect("happy preset");
+        assert_eq!(happy.influences, [(MorphSlot::Smile, 0.8f32)].as_slice());
+
+        let angry = emotion_preset("angry").expect("angry preset");
+        assert_eq!(angry.influences, [(MorphSlot::Anger, 0.8f32)].as_slice());
+
+        let surprised = emotion_preset("surprised").expect("surprised preset");
+        assert_eq!(
+            surprised.influences,
+            [(MorphSlot::Surprise, 0.8f32)].as_slice()
+        );
+    }
+
+    #[test]
+    fn emotion_preset_sad_think_awkward() {
+        let sad = emotion_preset("sad").expect("sad preset");
+        assert_eq!(
+            sad.influences,
+            [(MorphSlot::Sad, 0.75f32), (MorphSlot::Troubled, 0.3f32)].as_slice()
+        );
+
+        let think = emotion_preset("think").expect("think preset");
+        assert_eq!(
+            think.influences,
+            [(MorphSlot::Troubled, 0.5f32), (MorphSlot::Serious, 0.4f32)].as_slice()
+        );
+
+        let awkward = emotion_preset("awkward").expect("awkward preset");
+        assert_eq!(
+            awkward.influences,
+            [(MorphSlot::Troubled, 0.6f32), (MorphSlot::Smile, 0.2f32)].as_slice()
+        );
+    }
+
+    #[test]
+    fn emotion_preset_question_curious_neutral() {
+        let question = emotion_preset("question").expect("question preset");
+        assert_eq!(
+            question.influences,
+            [(MorphSlot::Troubled, 0.4f32), (MorphSlot::Surprise, 0.2f32)].as_slice()
+        );
+
+        let curious = emotion_preset("curious").expect("curious preset");
+        assert_eq!(
+            curious.influences,
+            [(MorphSlot::Surprise, 0.35f32), (MorphSlot::Smile, 0.25f32)].as_slice()
+        );
+
+        let neutral = emotion_preset("neutral").expect("neutral preset");
+        assert!(neutral.influences.is_empty());
+    }
+
+    #[test]
+    fn emotion_preset_unknown_and_case_mismatch_is_none() {
+        for tag in ["", "joy", "Happy", "HAPPY", " happy", "happy ", "unknown"] {
+            assert!(emotion_preset(tag).is_none(), "tag {tag:?} should be None");
+        }
+    }
+
+    // ---- MmdNativeError Display / From ------------------------------------
+
+    #[test]
+    fn mmd_native_error_display_load() {
+        let err = MmdNativeError::Load(MmdError::BadMagic);
+        assert_eq!(
+            err.to_string(),
+            "mmd load failed: bad PMX magic (expected \"PMX \")"
+        );
+
+        let err = MmdNativeError::Load(MmdError::Truncated { at: "vertices" });
+        let text = err.to_string();
+        assert!(text.starts_with("mmd load failed: "), "{text}");
+        assert!(text.contains("truncated PMX data while reading vertices"), "{text}");
+    }
+
+    #[test]
+    fn mmd_native_error_display_unsupported_document() {
+        let err = MmdNativeError::UnsupportedDocument("no geometry".to_string());
+        assert_eq!(err.to_string(), "unsupported mmd document: no geometry");
+    }
+
+    #[test]
+    fn mmd_native_error_display_no_vowel_morphs() {
+        let err = MmdNativeError::NoVowelMorphs("model.pmx".to_string());
+        let text = err.to_string();
+        assert!(text.contains("model.pmx has no vowel mouth morphs"), "{text}");
+        assert!(text.contains("lip-sync cannot move the mouth"), "{text}");
+    }
+
+    #[test]
+    fn mmd_native_error_from_mmd_error_is_load() {
+        let err: MmdNativeError = MmdError::BadMagic.into();
+        assert!(matches!(err, MmdNativeError::Load(MmdError::BadMagic)));
+        assert!(err.to_string().contains("mmd load failed"));
+    }
+
+    // ---- slerp --------------------------------------------------------------
+
+    #[test]
+    fn slerp_endpoints_are_identity() {
+        let a = [0.0, 0.0, 0.0, 1.0];
+        let b = [1.0, 0.0, 0.0, 0.0];
+        assert_quat_near(slerp(a, b, 0.0), a);
+        assert_quat_near(slerp(a, b, 1.0), b);
+        // Same quaternion at both ends stays put for any t.
+        assert_quat_near(slerp(a, a, 0.37), a);
+    }
+
+    #[test]
+    fn slerp_midpoint_between_identity_and_x_flip() {
+        let mid = slerp([0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0], 0.5);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert_quat_near(mid, [half, 0.0, 0.0, half]);
+    }
+
+    #[test]
+    fn slerp_shortest_arc_negated_quaternion_is_identity() {
+        // -identity is the same rotation; the shortest arc must not spin.
+        assert_quat_near(
+            slerp([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, -1.0], 0.3),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        assert_quat_near(
+            slerp([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, -1.0], 1.0),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+    }
+
+    // ---- Bezier -------------------------------------------------------------
+
+    #[test]
+    fn bezier_evaluate_endpoints_and_out_of_range_clamping() {
+        let curve = Bezier {
+            x1: 20.0,
+            y1: 80.0,
+            x2: 100.0,
+            y2: 40.0,
+        };
+        assert_eq!(curve.evaluate(0.0), 0.0);
+        assert_eq!(curve.evaluate(1.0), 1.0);
+        assert_eq!(curve.evaluate(-0.5), 0.0);
+        assert_eq!(curve.evaluate(1.5), 1.0);
+    }
+
+    #[test]
+    fn bezier_evaluate_identity_curve_tracks_t() {
+        // Control abscissae equal ordinates, so x(u) == y(u) and the
+        // solved curve must return its input.
+        let curve = Bezier {
+            x1: 20.0,
+            y1: 20.0,
+            x2: 100.0,
+            y2: 100.0,
+        };
+        for t in [0.1f32, 0.25, 0.5, 0.75, 0.9] {
+            let got = curve.evaluate(t);
+            assert!((got - t).abs() < 1e-3, "t={t} got {got}");
+            assert!((0.0..=1.0).contains(&got), "t={t} got {got}");
+        }
+    }
+
+    #[test]
+    fn bezier_evaluate_monotonic_for_identity_curve() {
+        let curve = Bezier {
+            x1: 20.0,
+            y1: 20.0,
+            x2: 100.0,
+            y2: 100.0,
+        };
+        let values: Vec<f32> = [0.1f32, 0.3, 0.5, 0.7, 0.9]
+            .iter()
+            .map(|&t| curve.evaluate(t))
+            .collect();
+        for pair in values.windows(2) {
+            assert!(pair[0] < pair[1], "values not increasing: {values:?}");
+        }
+    }
+
+    #[test]
+    fn bezier_for_channel_reads_4_byte_curve_at_channel_offset() {
+        let mut blob = [0u8; 64];
+        blob[0] = 10;
+        blob[1] = 20;
+        blob[2] = 30;
+        blob[3] = 40;
+        blob[12] = 50;
+        blob[13] = 60;
+        blob[14] = 70;
+        blob[15] = 80;
+        assert_eq!(
+            Bezier::for_channel(&blob, 0),
+            Bezier {
+                x1: 10.0,
+                y1: 20.0,
+                x2: 30.0,
+                y2: 40.0
+            }
+        );
+        assert_eq!(
+            Bezier::for_channel(&blob, 3),
+            Bezier {
+                x1: 50.0,
+                y1: 60.0,
+                x2: 70.0,
+                y2: 80.0
+            }
+        );
+    }
+
+    // ---- motion_duration_seconds -------------------------------------------
+
+    #[test]
+    fn motion_duration_seconds_empty_is_zero() {
+        assert_eq!(motion_duration_seconds(&motion_with(&[], &[])), 0.0);
+    }
+
+    #[test]
+    fn motion_duration_seconds_uses_max_bone_or_morph_frame() {
+        // 30 fps: bone frame 30 alone is one second.
+        assert_eq!(motion_duration_seconds(&motion_with(&[30], &[])), 1.0);
+        // Morph-only motion counts too.
+        assert_eq!(motion_duration_seconds(&motion_with(&[], &[90])), 3.0);
+        // Max across both channels, not last-in-file and not the sum.
+        assert_eq!(motion_duration_seconds(&motion_with(&[30, 90], &[300])), 10.0);
+        assert_eq!(motion_duration_seconds(&motion_with(&[90, 30], &[])), 3.0);
+        assert_eq!(motion_duration_seconds(&motion_with(&[0], &[])), 0.0);
+    }
+}

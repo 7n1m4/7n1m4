@@ -186,3 +186,171 @@ pub(crate) const PHONEME_VOCAB: &[(char, i64)] = &[
     ('\u{0027}', 176),
     ('\u{1D7B}', 177),
 ];
+
+#[cfg(test)]
+mod tdd_w010_tests {
+    use super::PHONEME_VOCAB;
+    use std::collections::HashSet;
+
+    fn lookup(ch: char) -> Option<i64> {
+        PHONEME_VOCAB.iter().find(|&&(c, _)| c == ch).map(|&(_, id)| id)
+    }
+
+    fn char_at_id(id: i64) -> Option<char> {
+        PHONEME_VOCAB.iter().find(|&&(_, i)| i == id).map(|&(c, _)| c)
+    }
+
+    #[test]
+    fn vocab_has_exact_entry_count_and_id_bounds() {
+        assert_eq!(PHONEME_VOCAB.len(), 177);
+        let min_id = PHONEME_VOCAB.first().expect("non-empty vocab").1;
+        let max_id = PHONEME_VOCAB.last().expect("non-empty vocab").1;
+        assert_eq!(min_id, 0);
+        assert_eq!(max_id, 177);
+        for &(_, id) in PHONEME_VOCAB {
+            assert!((0..=177).contains(&id), "id {id} outside 0..=177");
+        }
+    }
+
+    #[test]
+    fn vocab_ids_are_strictly_increasing_with_single_gap_at_174() {
+        for window in PHONEME_VOCAB.windows(2) {
+            assert!(
+                window[1].1 > window[0].1,
+                "ids not strictly increasing: {} then {}",
+                window[0].1,
+                window[1].1
+            );
+        }
+        // Upstream tokenizer ids 0..=173, then 175..=177; 174 is absent.
+        for id in 0..=177 {
+            if id == 174 {
+                assert_eq!(char_at_id(id), None, "id 174 must remain the sole gap");
+            } else {
+                assert!(char_at_id(id).is_some(), "id {id} missing from vocab");
+            }
+        }
+        assert_eq!(PHONEME_VOCAB[173].1, 173);
+        assert_eq!(PHONEME_VOCAB[174].1, 175);
+    }
+
+    #[test]
+    fn vocab_chars_and_ids_are_unique() {
+        let chars: HashSet<char> = PHONEME_VOCAB.iter().map(|&(c, _)| c).collect();
+        let ids: HashSet<i64> = PHONEME_VOCAB.iter().map(|&(_, id)| id).collect();
+        assert_eq!(chars.len(), PHONEME_VOCAB.len(), "duplicate phoneme glyph");
+        assert_eq!(ids.len(), PHONEME_VOCAB.len(), "duplicate token id");
+        // No (char, id) pair may conflict with another for the same char.
+        for &(ch, id) in PHONEME_VOCAB {
+            assert_eq!(lookup(ch), Some(id));
+            assert_eq!(char_at_id(id), Some(ch));
+        }
+    }
+
+    #[test]
+    fn boundary_and_apostrophe_special_tokens() {
+        assert_eq!(lookup('$'), Some(0), "$ is the sentence boundary");
+        assert_eq!(char_at_id(0), Some('$'));
+        assert_eq!(lookup('\''), Some(176), "ASCII apostrophe must be encodable");
+        assert_eq!(char_at_id(176), Some('\''));
+        assert_eq!(lookup(' '), Some(16), "space must be encodable");
+    }
+
+    #[test]
+    fn ascii_punctuation_ids_in_order() {
+        let expected: [(char, i64); 8] = [
+            (';', 1),
+            (':', 2),
+            (',', 3),
+            ('.', 4),
+            ('!', 5),
+            ('?', 6),
+            ('"', 11),
+            ('\'', 176),
+        ];
+        for (ch, id) in expected {
+            assert_eq!(lookup(ch), Some(id), "punctuation {ch:?}");
+        }
+    }
+
+    #[test]
+    fn uppercase_ascii_letters_are_sequential_from_17() {
+        for (offset, ch) in ('A'..='Z').enumerate() {
+            assert_eq!(lookup(ch), Some(17 + offset as i64), "letter {ch}");
+        }
+    }
+
+    #[test]
+    fn lowercase_ascii_letters_are_sequential_from_43() {
+        for (offset, ch) in ('a'..='z').enumerate() {
+            assert_eq!(lookup(ch), Some(43 + offset as i64), "letter {ch}");
+        }
+    }
+
+    #[test]
+    fn key_ipa_phoneme_lookups() {
+        // schwa, ash, eng, theta, esh, ezh, turned-r, primary stress, length mark.
+        assert_eq!(lookup('\u{0259}'), Some(83)); // ə
+        assert_eq!(lookup('\u{00E6}'), Some(72)); // æ
+        assert_eq!(lookup('\u{014B}'), Some(112)); // ŋ
+        assert_eq!(lookup('\u{03B8}'), Some(119)); // θ
+        assert_eq!(lookup('\u{0283}'), Some(131)); // ʃ
+        assert_eq!(lookup('\u{0292}'), Some(147)); // ʒ
+        assert_eq!(lookup('\u{0279}'), Some(123)); // ɹ
+        assert_eq!(lookup('\u{02C8}'), Some(156)); // ˈ primary stress
+        assert_eq!(lookup('\u{02CC}'), Some(157)); // ˌ secondary stress
+        assert_eq!(lookup('\u{02D0}'), Some(158)); // ː length
+        assert_eq!(lookup('\u{02A7}'), Some(133)); // ʧ affricate glyph
+        assert_eq!(lookup('\u{02A4}'), Some(82)); // ɤ
+    }
+
+    #[test]
+    fn unicode_punctuation_and_prosody_marks() {
+        assert_eq!(lookup('\u{00A1}'), Some(7)); // ¡
+        assert_eq!(lookup('\u{00BF}'), Some(8)); // ¿
+        assert_eq!(lookup('\u{2014}'), Some(9)); // — em dash
+        assert_eq!(lookup('\u{2026}'), Some(10)); // … ellipsis
+        assert_eq!(lookup('\u{00AB}'), Some(12)); // «
+        assert_eq!(lookup('\u{00BB}'), Some(13)); // »
+        assert_eq!(lookup('\u{201C}'), Some(14)); // “
+        assert_eq!(lookup('\u{201D}'), Some(15)); // ”
+        assert_eq!(lookup('\u{2193}'), Some(169)); // ↓
+        assert_eq!(lookup('\u{2191}'), Some(170)); // ↑
+        assert_eq!(lookup('\u{2192}'), Some(171)); // →
+    }
+
+    #[test]
+    fn tail_entries_after_gap_are_exact() {
+        assert_eq!(PHONEME_VOCAB[174], ('\u{0329}', 175));
+        assert_eq!(PHONEME_VOCAB[175], ('\'', 176));
+        assert_eq!(PHONEME_VOCAB[176], ('\u{1D7B}', 177));
+    }
+
+    #[test]
+    fn non_vocabulary_characters_are_absent() {
+        // Digits are never spelled phonemically in this table, and symbols
+        // outside the Kokoro set must be skippable by the encoder.
+        for ch in ['0', '1', '9', '#', '@', '%', '&', '*', '(', ')', '-', '+', '=', '~', '`', '/', '\\', '|', '<', '>', '^'] {
+            assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
+        }
+    }
+
+    #[test]
+    fn control_and_non_latin_characters_are_absent() {
+        for ch in ['\t', '\n', '\r', '\u{200D}', '\u{2603}', '\u{4E2D}', '\u{1F600}', '\u{0301}'] {
+            assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
+        }
+    }
+
+    #[test]
+    fn binary_search_by_id_finds_every_entry() {
+        // Consumer-side invariant: table is sorted by id, so binary search works.
+        for &(ch, id) in PHONEME_VOCAB {
+            let idx = PHONEME_VOCAB
+                .binary_search_by_key(&id, |&(_, i)| i)
+                .expect("id must be binary-searchable");
+            assert_eq!(PHONEME_VOCAB[idx], (ch, id));
+        }
+        assert!(PHONEME_VOCAB.binary_search_by_key(&174, |&(_, i)| i).is_err());
+    }
+}

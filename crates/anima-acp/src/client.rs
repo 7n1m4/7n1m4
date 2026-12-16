@@ -2081,3 +2081,168 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w102_tests {
+    use super::*;
+
+    #[test]
+    fn tdd_w102_absolutise_cwd_none_and_relative() {
+        let none = absolutise_cwd(None).expect("current dir");
+        assert!(Path::new(&none).is_absolute());
+        assert!(!none.is_empty());
+        let rel = absolutise_cwd(Some(Path::new("some/relative/dir"))).expect("relative");
+        assert!(Path::new(&rel).is_absolute());
+        assert!(rel.ends_with("some/relative/dir"), "got {rel}");
+        let abs = absolutise_cwd(Some(Path::new("/tmp/acp-w102"))).expect("absolute");
+        assert_eq!(abs, "/tmp/acp-w102");
+    }
+
+    #[test]
+    fn tdd_w102_map_errors_cover_session_and_method_codes() {
+        // map_session_not_found: -32002 -> SessionNotFound, other passes through
+        let res_not_found = Err(AcpError::JsonRpc {
+            code: JSONRPC_RESOURCE_NOT_FOUND,
+            message: "gone".into(),
+            data: None,
+        });
+        assert!(matches!(
+            map_session_not_found(res_not_found, "sess-42"),
+            Err(AcpError::SessionNotFound(id)) if id == "sess-42"
+        ));
+        let ok = Ok(json!({"ok": 1}));
+        assert_eq!(map_session_not_found(ok, "s").unwrap(), json!({"ok": 1}));
+        let other = Err(AcpError::JsonRpc { code: -32603, message: "boom".into(), data: None });
+        assert!(matches!(map_session_not_found(other, "s"), Err(AcpError::JsonRpc { code: -32603, .. })));
+
+        // map_session_error: both mappings + passthrough
+        assert!(matches!(
+            map_session_error(AcpError::JsonRpc { code: JSONRPC_METHOD_NOT_FOUND, message: "m".into(), data: None }, "session/load", "s9"),
+            AcpError::Unsupported { method } if method == "session/load"
+        ));
+        assert!(matches!(
+            map_session_error(AcpError::JsonRpc { code: JSONRPC_RESOURCE_NOT_FOUND, message: "m".into(), data: None }, "session/resume", "s9"),
+            AcpError::SessionNotFound(id) if id == "s9"
+        ));
+        assert!(matches!(
+            map_session_error(AcpError::Closed, "session/load", "s9"),
+            AcpError::Closed
+        ));
+
+        // map_method_not_found: -32601 -> Unsupported, ok passthrough
+        let mapped = map_method_not_found(
+            Err(AcpError::JsonRpc { code: JSONRPC_METHOD_NOT_FOUND, message: "x".into(), data: None }),
+            "session/list",
+        );
+        assert!(matches!(mapped, Err(AcpError::Unsupported { method }) if method == "session/list"));
+        assert_eq!(map_method_not_found(Ok(json!(2)), "m").unwrap(), json!(2));
+    }
+
+    #[test]
+    fn tdd_w102_parse_session_summary_lenient_and_missing_id() {
+        let full = json!({
+            "sessionId": "sess-7", "cwd": "/work", "title": "T",
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "additionalDirectories": ["/a", 42, "/b"]
+        });
+        let s = parse_session_summary(&full).expect("summary");
+        assert_eq!(s.session_id, "sess-7");
+        assert_eq!(s.cwd, "/work");
+        assert_eq!(s.title.as_deref(), Some("T"));
+        assert_eq!(s.updated_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(s.additional_directories, vec!["/a", "/b"], "non-string dirs filtered");
+        assert_eq!(s.raw, full);
+        // missing / non-string sessionId -> None
+        assert!(parse_session_summary(&json!({"cwd": "/x"})).is_none());
+        assert!(parse_session_summary(&json!({"sessionId": 7})).is_none());
+        // minimal: cwd defaults empty, optionals None
+        let min = parse_session_summary(&json!({"sessionId": "s"})).unwrap();
+        assert_eq!(min.cwd, "");
+        assert!(min.title.is_none() && min.updated_at.is_none());
+        assert!(min.additional_directories.is_empty());
+    }
+
+    #[test]
+    fn tdd_w102_parse_session_mode_state_and_setup_result() {
+        let modes = json!({
+            "currentModeId": "plan",
+            "availableModes": [
+                {"id": "plan", "name": "Plan", "description": "d"},
+                {"id": "build"},
+                {"name": "no-id-skipped"}
+            ]
+        });
+        let st = parse_session_mode_state(&modes).expect("mode state");
+        assert_eq!(st.current_mode_id, "plan");
+        assert_eq!(st.available_modes.len(), 2, "mode without id skipped");
+        assert_eq!(st.available_modes[0].id, "plan");
+        assert_eq!(st.available_modes[0].description.as_deref(), Some("d"));
+        assert_eq!(st.available_modes[1].name, "", "name defaults empty");
+        assert!(st.available_modes[1].description.is_none());
+        assert!(parse_session_mode_state(&json!({})).is_none());
+        assert!(parse_session_mode_state(&json!({"currentModeId": 3})).is_none());
+
+        let resp = json!({"modes": modes, "configOptions": [{"id": "model"}]});
+        let setup = parse_session_setup_result(&resp, "sess-1", vec![]);
+        assert_eq!(setup.session_id, "sess-1");
+        assert_eq!(setup.modes.as_ref().unwrap().current_mode_id, "plan");
+        assert_eq!(setup.config_options.as_ref().unwrap().len(), 1);
+        assert_eq!(setup.raw, resp);
+        let bare = parse_session_setup_result(&json!({}), "s2", vec![]);
+        assert!(bare.modes.is_none() && bare.config_options.is_none());
+    }
+
+    #[test]
+    fn tdd_w102_parse_initialize_defaults_and_content_fallback() {
+        // missing protocolVersion -> default; non-numeric also default
+        let p = parse_initialize_result(&json!({}));
+        assert_eq!(p.protocol_version, ACP_PROTOCOL_VERSION);
+        let p2 = parse_initialize_result(&json!({"protocolVersion": "1", "authMethods": [{"id": "a"}]}));
+        assert_eq!(p2.protocol_version, ACP_PROTOCOL_VERSION);
+        assert_eq!(p2.auth_methods.len(), 1);
+        // agentInfo without name -> None; name only -> version defaults ""
+        let p3 = parse_initialize_result(&json!({"agentInfo": {"version": "1"}}));
+        assert!(p3.agent_info.is_none());
+        let p4 = parse_initialize_result(&json!({"agentInfo": {"name": "n"}}));
+        let info = p4.agent_info.unwrap();
+        assert_eq!(info.name, "n");
+        assert_eq!(info.version, "");
+        assert!(info.title.is_none());
+
+        // parse_content_chunk / session update fallbacks
+        assert!(parse_content_chunk(&json!({"messageId": "m"})).is_none(), "no content -> None");
+        let chunk = parse_content_chunk(&json!({"content": {"type": "text", "text": "hello"}, "messageId": "m9"})).unwrap();
+        assert_eq!(chunk.message_id.as_deref(), Some("m9"));
+        assert_eq!(chunk.content, ContentBlock::Text { text: "hello".into() });
+        // user chunk without content falls back to Other preserving tag
+        match parse_session_update(&json!({"sessionUpdate": "user_message_chunk"})) {
+            SessionUpdate::Other { update, .. } => assert_eq!(update, "user_message_chunk"),
+            other => panic!("expected Other fallback, got {other:?}"),
+        }
+        // plan update preserved verbatim
+        let plan_val = json!({"sessionUpdate": "plan", "entries": []});
+        assert!(matches!(parse_session_update(&plan_val), SessionUpdate::Plan(v) if v == plan_val));
+        // missing tag -> Other with empty update name
+        match parse_session_update(&json!({"foo": 1})) {
+            SessionUpdate::Other { update, raw } => { assert_eq!(update, ""); assert_eq!(raw["foo"], 1); }
+            other => panic!("expected Other, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tdd_w102_make_finish_callback_forwards_result_and_error() {
+        let (tx, rx) = mpsc::channel::<SessionEvent>();
+        let cb = make_finish_callback(tx.clone());
+        cb(Ok(json!({"stopReason": "end_turn"})));
+        match rx.try_recv().expect("finished event") {
+            SessionEvent::Finished(Ok(v)) => assert_eq!(v["stopReason"], "end_turn"),
+            other => panic!("expected Finished Ok, got {other:?}"),
+        }
+        let cb2 = make_finish_callback(tx);
+        cb2(Err(AcpError::Closed));
+        match rx.try_recv().expect("finished event") {
+            SessionEvent::Finished(Err(AcpError::Closed)) => {}
+            other => panic!("expected Finished Err Closed, got {other:?}"),
+        }
+    }
+}

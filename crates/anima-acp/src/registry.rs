@@ -675,3 +675,104 @@ mod tests {
         registry.clear();
     }
 }
+
+#[cfg(test)]
+mod tdd_w105_tests {
+    use super::*;
+
+    #[test]
+    fn spec_new_applies_defaults_and_preserves_command_args() {
+        let spec = AcpAgentSpec::new("codex-acp", vec!["--model".into(), "x".into()]);
+        assert_eq!(spec.command, "codex-acp");
+        assert_eq!(spec.args, vec!["--model".to_string(), "x".to_string()]);
+        assert!(spec.env.is_none());
+        assert!(matches!(spec.permission_policy, PermissionPolicy::Prompt));
+        assert_eq!(spec.request_timeout, crate::DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(spec.prompt_timeout, crate::DEFAULT_PROMPT_TIMEOUT);
+    }
+
+    #[test]
+    fn unknown_session_routing_preserves_handle_and_display() {
+        let registry = AcpClientRegistry::new();
+        for err in [
+            registry.client_for("missing-1").err().expect("unknown"),
+            registry.prompt("missing-prompt", "hi").expect_err("unknown"),
+            registry.cancel("missing-cancel").expect_err("unknown"),
+            registry.set_mode("missing-mode", "plan").expect_err("unknown"),
+        ] {
+            assert!(matches!(&err, RegistryErrorOrAcp::UnknownSession(_)), "{err:?}");
+        }
+        let err = registry.client_for("missing-1").err().expect("unknown");
+
+        match &err {
+            RegistryErrorOrAcp::UnknownSession(id) => assert_eq!(id, "missing-1"),
+            other => panic!("expected UnknownSession, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), "no live ACP client owns session `missing-1`");
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
+    #[test]
+    fn default_registry_is_empty_and_take_is_once_only() {
+        let registry = AcpClientRegistry::default();
+        assert!(registry.client_for("").is_err());
+        let inner = registry.lock_inner().expect("lock");
+        assert!(inner.sessions.is_empty());
+        assert!(inner.agents.is_empty());
+        assert_eq!(inner.next_agent_seq, 0);
+        drop(inner);
+        assert!(registry.take_permission_events().is_some());
+        assert!(registry.take_permission_events().is_none());
+    }
+
+    #[test]
+    fn unregister_and_clear_on_empty_are_idempotent_noops() {
+        let registry = AcpClientRegistry::new();
+        registry.unregister("never-registered");
+        registry.clear();
+        registry.clear();
+        let inner = registry.lock_inner().expect("lock");
+        assert!(inner.sessions.is_empty() && inner.agents.is_empty());
+        // Sequence counter must not reset/be consumed by empty clears:
+        // first real agent would be seq 1, so seq-1 ids stay unknown for now.
+        assert_eq!(inner.next_agent_seq, 0);
+        drop(inner);
+        let err = registry
+            .answer_permission("acp-agent1:opaque", PromptDecision::Reject)
+            .expect_err("seq 1 not yet registered");
+        assert!(matches!(&err, AcpError::UnknownPermissionRequest(id) if id == "acp-agent1:opaque"));
+    }
+
+    #[test]
+    fn answer_permission_rejects_overflow_empty_and_signed_seqs_verbatim() {
+        let registry = AcpClientRegistry::new();
+        for reported in [
+            "acp-agent:opaque",
+            "acp-agent-1:opaque",
+            "acp-agent+1:opaque",
+            "acp-agent99999999999999999999999999:opaque",
+            "acp-agent 1:opaque",
+            "acp-agent1",
+            "",
+        ] {
+            let err = registry
+                .answer_permission(reported, PromptDecision::AllowOnce)
+                .expect_err("malformed seq must be rejected");
+            assert!(
+                matches!(&err, AcpError::UnknownPermissionRequest(id) if id == reported),
+                "reported={reported:?} err={err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn acp_variant_display_delegates_to_inner_error() {
+        // AcpError::Transport display is owned by error module; registry
+        // wrapper must not add its own prefix for the Acp variant.
+        let inner = AcpError::Transport("boom".into());
+        let expected = inner.to_string();
+        let wrapped = RegistryErrorOrAcp::Acp(inner);
+        assert_eq!(wrapped.to_string(), expected);
+        assert!(!expected.is_empty());
+    }
+}

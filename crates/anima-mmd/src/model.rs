@@ -405,3 +405,314 @@ impl MmdModel {
         crate::from_bytes(&bytes)
     }
 }
+
+#[cfg(test)]
+mod tdd_w127_tests {
+    use super::*;
+    use crate::error::MmdError;
+    use std::io;
+    use std::path::Path;
+
+    fn sample_vertex() -> MmdVertex {
+        MmdVertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.25, 0.75],
+            edge_factor: 0.5,
+            deform: Deform::Bdef2([3, 7], [0.6, 0.4]),
+        }
+    }
+
+    fn sample_material() -> MmdMaterial {
+        MmdMaterial {
+            name: "skin".to_string(),
+            name_global: "Skin".to_string(),
+            diffuse: [1.0, 0.8, 0.6, 1.0],
+            specular: [0.1, 0.1, 0.1],
+            specular_strength: 5.0,
+            ambient: [0.2, 0.2, 0.2],
+            flags: 0x10,
+            edge_color: [0.0, 0.0, 0.0, 1.0],
+            edge_size: 1.5,
+            texture_index: 2,
+            sphere_texture_index: -1,
+            sphere_mode: 1,
+            toon: MmdToon::Builtin(3),
+            comment: "memo".to_string(),
+            vertex_count: 36,
+        }
+    }
+
+    fn sample_bone() -> MmdBone {
+        MmdBone {
+            name: "leg".to_string(),
+            name_global: "Leg".to_string(),
+            position: [0.0, -5.0, 0.0],
+            parent_index: -1,
+            layer: 2,
+            flags: bone_flags::TAIL_INDEX | bone_flags::IK,
+            tail: BoneTail::Bone(9),
+            grant: Some(BoneGrant {
+                parent_index: 1,
+                ratio: 0.5,
+                local: true,
+                rotation: true,
+                translation: false,
+            }),
+            fixed_axis: None,
+            local_axes: None,
+            external_parent_key: None,
+            ik: Some(BoneIk {
+                effector_index: 8,
+                iteration: 20,
+                max_angle: 0.25,
+                links: vec![BoneIkLink {
+                    index: 7,
+                    angle_limit: Some(([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])),
+                }],
+            }),
+        }
+    }
+
+    fn sample_model() -> MmdModel {
+        MmdModel {
+            name: "local".to_string(),
+            name_global: "global".to_string(),
+            comment: "c".to_string(),
+            comment_global: "cg".to_string(),
+            version: 2.0,
+            encoding: PmxEncoding::Utf8,
+            vertices: vec![sample_vertex()],
+            faces: vec![[0, 1, 2]],
+            textures: vec!["tex.bmp".to_string()],
+            materials: vec![sample_material()],
+            bones: vec![sample_bone()],
+            morphs: vec![MmdMorph {
+                name: "smile".to_string(),
+                name_global: "Smile".to_string(),
+                panel: 3,
+                morph_type: morph_types::VERTEX,
+                offsets: vec![MmdMorphOffset::Vertex {
+                    vertex_index: 0,
+                    offset: [0.0, 0.1, 0.0],
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn limits_match_documented_guards() {
+        assert_eq!(MAX_VERTICES, 1_000_000);
+        assert_eq!(MAX_FACE_INDICES, 5_000_000);
+        assert_eq!(MAX_TEXTURES, 10_000);
+        assert_eq!(MAX_MATERIALS, 4_096);
+        assert_eq!(MAX_BONES, 4_096);
+        assert_eq!(MAX_IK_LINKS, 256);
+        assert_eq!(MAX_ADDITIONAL_UV, 16);
+        assert_eq!(MAX_MORPHS, 4_096);
+        assert_eq!(MAX_MORPH_OFFSETS, 5_000_000);
+    }
+
+    #[test]
+    fn pmx_encoding_variants_are_distinct_and_copyable() {
+        let a = PmxEncoding::Utf16Le;
+        let b = a;
+        assert_eq!(a, b);
+        assert_ne!(PmxEncoding::Utf16Le, PmxEncoding::Utf8);
+        assert_eq!(format!("{:?}", PmxEncoding::Utf8), "Utf8");
+        assert_eq!(format!("{:?}", PmxEncoding::Utf16Le), "Utf16Le");
+    }
+
+    #[test]
+    fn bone_flag_and_morph_type_constants_have_spec_values() {
+        assert_eq!(bone_flags::TAIL_INDEX, 0x0001);
+        assert_eq!(bone_flags::IK, 0x0020);
+        assert_eq!(bone_flags::GRANT_LOCAL, 0x0080);
+        assert_eq!(bone_flags::GRANT_ROTATION, 0x0100);
+        assert_eq!(bone_flags::GRANT_TRANSLATION, 0x0200);
+        assert_eq!(bone_flags::FIXED_AXIS, 0x0400);
+        assert_eq!(bone_flags::LOCAL_AXES, 0x0800);
+        assert_eq!(bone_flags::EXTERNAL_PARENT, 0x2000);
+        // each bone flag is a single distinct bit
+        let flags = [
+            bone_flags::TAIL_INDEX,
+            bone_flags::IK,
+            bone_flags::GRANT_LOCAL,
+            bone_flags::GRANT_ROTATION,
+            bone_flags::GRANT_TRANSLATION,
+            bone_flags::FIXED_AXIS,
+            bone_flags::LOCAL_AXES,
+            bone_flags::EXTERNAL_PARENT,
+        ];
+        for i in 0..flags.len() {
+            assert!(flags[i].is_power_of_two());
+            assert!(!flags[..i].contains(&flags[i]));
+        }
+
+        assert_eq!(morph_types::GROUP, 0);
+        assert_eq!(morph_types::VERTEX, 1);
+        assert_eq!(morph_types::BONE, 2);
+        assert_eq!(morph_types::UV, 3);
+        assert_eq!(morph_types::ADDITIONAL_UV_1, 4);
+        assert_eq!(morph_types::ADDITIONAL_UV_2, 5);
+        assert_eq!(morph_types::ADDITIONAL_UV_3, 6);
+        assert_eq!(morph_types::ADDITIONAL_UV_4, 7);
+        assert_eq!(morph_types::MATERIAL, 8);
+    }
+
+    #[test]
+    fn deform_toon_and_tail_variants_preserve_payloads() {
+        assert_eq!(Deform::Bdef1([4]), Deform::Bdef1([4]));
+        assert_ne!(Deform::Bdef1([4]), Deform::Bdef1([5]));
+        let bdef4 = Deform::Bdef4([0, 1, 2, 3], [0.25, 0.25, 0.25, 0.25]);
+        match bdef4 {
+            Deform::Bdef4(idx, w) => {
+                assert_eq!(idx, [0, 1, 2, 3]);
+                assert_eq!(w.iter().sum::<f32>(), 1.0);
+            }
+            other => panic!("expected Bdef4, got {other:?}"),
+        }
+        let sdef = Deform::Sdef {
+            indices: [5, 6],
+            weights: [0.3, 0.7],
+            c: [1.0, 0.0, 0.0],
+            r0: [0.0, 1.0, 0.0],
+            r1: [0.0, 0.0, 1.0],
+        };
+        match sdef {
+            Deform::Sdef { indices, weights, c, r0, r1 } => {
+                assert_eq!(indices, [5, 6]);
+                assert_eq!(weights, [0.3, 0.7]);
+                assert_eq!(c, [1.0, 0.0, 0.0]);
+                assert_eq!(r0, [0.0, 1.0, 0.0]);
+                assert_eq!(r1, [0.0, 0.0, 1.0]);
+            }
+            other => panic!("expected Sdef, got {other:?}"),
+        }
+
+        assert_eq!(MmdToon::Index(-1), MmdToon::Index(-1));
+        assert_ne!(MmdToon::Index(1), MmdToon::Builtin(1));
+        assert_eq!(BoneTail::Offset([1.0, 2.0, 3.0]), BoneTail::Offset([1.0, 2.0, 3.0]));
+        assert_ne!(BoneTail::Bone(2), BoneTail::Offset([0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn model_construction_stores_sections_and_clones_independently() {
+        let model = sample_model();
+        assert_eq!(model.name, "local");
+        assert_eq!(model.name_global, "global");
+        assert_eq!(model.version, 2.0);
+        assert_eq!(model.encoding, PmxEncoding::Utf8);
+        assert_eq!(model.vertices.len(), 1);
+        assert_eq!(model.vertices[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(model.vertices[0].uv, [0.25, 0.75]);
+        assert_eq!(model.faces, vec![[0, 1, 2]]);
+        assert_eq!(model.textures, vec!["tex.bmp".to_string()]);
+
+        let mut cloned = model.clone();
+        assert_eq!(cloned, model);
+        cloned.name = "changed".to_string();
+        cloned.vertices[0].edge_factor = 9.0;
+        assert_ne!(cloned, model);
+        assert_eq!(model.name, "local");
+        assert_eq!(model.vertices[0].edge_factor, 0.5);
+    }
+
+    #[test]
+    fn material_bone_and_morph_fields_are_accessible() {
+        let mat = sample_material();
+        assert_eq!(mat.name, "skin");
+        assert_eq!(mat.diffuse, [1.0, 0.8, 0.6, 1.0]);
+        assert_eq!(mat.texture_index, 2);
+        assert_eq!(mat.sphere_texture_index, -1);
+        assert_eq!(mat.toon, MmdToon::Builtin(3));
+        assert_eq!(mat.vertex_count, 36);
+        assert_eq!(mat.vertex_count % 3, 0);
+
+        let bone = sample_bone();
+        assert_eq!(bone.parent_index, -1);
+        assert_eq!(bone.flags, bone_flags::TAIL_INDEX | bone_flags::IK);
+        assert_eq!(bone.tail, BoneTail::Bone(9));
+        let grant = bone.grant.expect("grant present");
+        assert_eq!(grant.parent_index, 1);
+        assert!((grant.ratio - 0.5).abs() < f32::EPSILON);
+        assert!(grant.local && grant.rotation && !grant.translation);
+        let ik = bone.ik.expect("ik present");
+        assert_eq!(ik.effector_index, 8);
+        assert_eq!(ik.links.len(), 1);
+        assert_eq!(ik.links[0].index, 7);
+        assert_eq!(ik.links[0].angle_limit, Some(([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])));
+        assert!(bone.fixed_axis.is_none());
+        assert!(bone.local_axes.is_none());
+        assert!(bone.external_parent_key.is_none());
+
+        let morph = &sample_model().morphs[0];
+        assert_eq!(morph.panel, 3);
+        assert_eq!(morph.morph_type, morph_types::VERTEX);
+        match morph.offsets[0] {
+            MmdMorphOffset::Vertex { vertex_index, offset } => {
+                assert_eq!(vertex_index, 0);
+                assert_eq!(offset, [0.0, 0.1, 0.0]);
+            }
+            other => panic!("expected Vertex offset, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn morph_offset_variants_preserve_distinct_payloads() {
+        assert_eq!(
+            MmdMorphOffset::Group { morph_index: 2, weight: 0.5 },
+            MmdMorphOffset::Group { morph_index: 2, weight: 0.5 }
+        );
+        assert_ne!(
+            MmdMorphOffset::Uv { vertex_index: 1, offset: [0.0; 4] },
+            MmdMorphOffset::AdditionalUv { uv_index: 1, vertex_index: 1, offset: [0.0; 4] }
+        );
+        let bone_off = MmdMorphOffset::Bone {
+            bone_index: -1,
+            position: [1.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        match bone_off {
+            MmdMorphOffset::Bone { bone_index, position, rotation } => {
+                assert_eq!(bone_index, -1);
+                assert_eq!(position, [1.0, 0.0, 0.0]);
+                assert_eq!(rotation, [0.0, 0.0, 0.0, 1.0]);
+            }
+            other => panic!("expected Bone, got {other:?}"),
+        }
+        let mat_off = MmdMorphOffset::Material {
+            material_index: -1,
+            mode: 1,
+            diffuse: [0.0; 4],
+            specular: [0.0; 3],
+            shininess: 0.0,
+            ambient: [0.0; 3],
+            edge_color: [0.0; 4],
+            edge_size: 0.0,
+            texture_color: [0.0; 4],
+            sphere_texture_color: [0.0; 4],
+            toon_color: [0.0; 4],
+        };
+        match mat_off {
+            MmdMorphOffset::Material { material_index, mode, .. } => {
+                assert_eq!(material_index, -1);
+                assert_eq!(mode, 1);
+            }
+            other => panic!("expected Material, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_path_missing_file_yields_io_not_found() {
+        let err = MmdModel::from_path(Path::new("/nonexistent/w127-definitely-missing-model.pmx"))
+            .expect_err("missing file must fail");
+        match err {
+            MmdError::Io(io_err) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::NotFound);
+                assert!(!io_err.to_string().is_empty());
+            }
+            other => panic!("expected MmdError::Io(NotFound), got {other:?}"),
+        }
+    }
+}

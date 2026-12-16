@@ -258,3 +258,158 @@ mod tests {
         assert!((e.weight("sad") - 0.3).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+mod tdd_w134_tests {
+    use super::*;
+
+    fn engine() -> ExpressionEngine {
+        let mut emotions = EmotionMap::new();
+        emotions.insert(
+            "happy".into(),
+            [("happy".to_string(), 0.8), ("mouth_smile".to_string(), 0.7)]
+                .into_iter()
+                .collect(),
+        );
+        emotions.insert(
+            "angry".into(),
+            [("angry".to_string(), 0.9)].into_iter().collect(),
+        );
+        ExpressionEngine::new(emotions)
+    }
+
+    #[test]
+    fn ease_in_out_cubic_exact_and_unclamped_out_of_range() {
+        // In-range cubic values are exact binary fractions here.
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert_eq!(ease_in_out_cubic(0.25), 0.0625);
+        assert_eq!(ease_in_out_cubic(0.5), 0.5);
+        assert_eq!(ease_in_out_cubic(0.75), 0.9375);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        // The function itself does not clamp (tick clamps t to <=1);
+        // pin the actual extrapolation so callers do not rely on it >1.
+        assert_eq!(ease_in_out_cubic(1.5), 1.5);
+        assert_eq!(ease_in_out_cubic(-0.5), -0.5);
+    }
+
+    #[test]
+    fn set_emotion_some_duration_exact_intermediate_weights() {
+        let mut e = engine();
+        e.set_emotion("happy", 1.0, Some(1000));
+        // No tick yet: weight() is 0 for a preset not yet written.
+        assert_eq!(e.weight("happy"), 0.0);
+        e.tick(0.25); // t=0.25, eased 0.0625
+        assert!((e.weight("happy") - 0.05).abs() < 1e-6);
+        assert!((e.weight("mouth_smile") - 0.04375).abs() < 1e-6);
+        e.tick(0.25); // t=0.5, eased 0.5
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        assert!((e.weight("mouth_smile") - 0.35).abs() < 1e-6);
+        e.tick(0.5); // t=1.0, finished
+        assert!((e.weight("happy") - 0.8).abs() < 1e-6);
+        assert!((e.weight("mouth_smile") - 0.7).abs() < 1e-6);
+        // Transition finished: further ticks are no-ops on values.
+        e.tick(0.25);
+        assert!((e.weight("happy") - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_emotion_none_duration_defaults_to_500ms() {
+        let mut e = engine();
+        e.set_emotion("happy", 1.0, None);
+        e.tick(0.25); // t=0.5 of the 500ms default
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        e.tick(0.25);
+        assert!((e.weight("happy") - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn intensity_is_clamped_and_scales_targets() {
+        let mut e = engine();
+        e.set_emotion("happy", 2.0, Some(100));
+        e.tick(1.0);
+        assert!((e.weight("happy") - 0.8).abs() < 1e-6); // clamped to 1.0
+
+        let mut e2 = engine();
+        e2.set_emotion("happy", 0.5, Some(100));
+        e2.tick(1.0);
+        assert!((e2.weight("happy") - 0.4).abs() < 1e-6);
+        assert!((e2.weight("mouth_smile") - 0.35).abs() < 1e-6);
+
+        let mut e3 = engine();
+        e3.set_emotion("happy", -1.0, Some(100));
+        e3.tick(1.0);
+        assert_eq!(e3.weight("happy"), 0.0);
+    }
+
+    #[test]
+    fn clear_managed_fades_managed_but_preserves_external() {
+        let mut e = engine();
+        e.apply_external("blink", 1.0);
+        e.set_emotion("happy", 1.0, Some(100));
+        e.tick(1.0);
+        assert!((e.weight("happy") - 0.8).abs() < 1e-6);
+        e.clear_managed();
+        e.tick(0.25); // t=0.5 of 500ms clear
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        assert_eq!(e.weight("blink"), 1.0);
+        e.tick(0.25);
+        assert_eq!(e.weight("happy"), 0.0);
+        assert_eq!(e.weight("blink"), 1.0);
+    }
+
+    #[test]
+    fn unknown_emotion_clears_managed_preserving_external() {
+        let mut e = engine();
+        e.apply_external("blink", 0.75);
+        e.set_emotion("happy", 1.0, Some(100));
+        e.tick(1.0);
+        e.set_emotion("neutral", 1.0, None); // not in map -> clear_managed path
+        e.tick(0.5);
+        assert_eq!(e.weight("happy"), 0.0);
+        assert_eq!(e.weight("mouth_smile"), 0.0);
+        assert_eq!(e.weight("blink"), 0.75);
+    }
+
+    #[test]
+    fn apply_external_unknown_stored_managed_ignored_and_unknown_weight_zero() {
+        let mut e = engine();
+        assert_eq!(e.weight("never_registered"), 0.0);
+        e.apply_external("lip_sync", 0.6);
+        assert!((e.weight("lip_sync") - 0.6).abs() < 1e-6);
+        e.set_emotion("happy", 1.0, Some(1000));
+        e.tick(0.5); // t=0.5 -> happy 0.4, now managed
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        e.apply_external("happy", 0.1); // managed: must be ignored
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        e.apply_external("blink", 1.0); // unmanaged: stored
+        assert_eq!(e.weight("blink"), 1.0);
+    }
+
+    #[test]
+    fn tick_zero_is_noop_mid_transition() {
+        let mut e = engine();
+        e.set_emotion("happy", 1.0, Some(1000));
+        e.tick(0.25);
+        let before = e.weight("happy");
+        assert!((before - 0.05).abs() < 1e-6);
+        e.tick(0.0);
+        assert_eq!(e.weight("happy"), before);
+        e.tick(0.25); // progresses normally afterwards: t=0.5
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn repeated_set_emotion_overrides_inflight_from_mid_weights() {
+        let mut e = engine();
+        e.set_emotion("happy", 1.0, Some(1000));
+        e.tick(0.25); // happy 0.05, mouth_smile 0.04375 (eased 0.0625)
+        e.set_emotion("angry", 1.0, Some(1000));
+        e.tick(0.5); // t=0.5: angry 0.45, happy faded to half of 0.05
+        assert!((e.weight("angry") - 0.45).abs() < 1e-6);
+        assert!((e.weight("happy") - 0.025).abs() < 1e-6);
+        assert!((e.weight("mouth_smile") - 0.021875).abs() < 1e-6);
+        e.tick(0.5);
+        assert!((e.weight("angry") - 0.9).abs() < 1e-6);
+        assert_eq!(e.weight("happy"), 0.0);
+    }
+}

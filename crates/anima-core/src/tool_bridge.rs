@@ -343,3 +343,85 @@ mod tests {
         assert!(parse_bridge_arguments("   ").is_empty());
     }
 }
+
+#[cfg(test)]
+mod tdd_w085_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn colon_separator_spaced_equals_and_newline_tab_separators() {
+        let args = parse_bridge_arguments("name: \"Alice\",\ncount = 5,\tavailable:true");
+        assert_eq!(args["name"].as_str(), Some("Alice"));
+        assert_eq!(args["count"].as_f64(), Some(5.0));
+        assert_eq!(args["available"].as_bool(), Some(true));
+        assert_eq!(args.len(), 3);
+    }
+
+    #[test]
+    fn hyphen_and_underscore_keys_and_duplicate_last_wins() {
+        let args = parse_bridge_arguments("user-id=42, field_1='x', user-id=43");
+        assert_eq!(args["user-id"].as_f64(), Some(43.0));
+        assert_eq!(args["field_1"].as_str(), Some("x"));
+        assert_eq!(args.len(), 2);
+    }
+
+    #[test]
+    fn array_and_single_quoted_complex_values_via_parse_complex() {
+        assert_eq!(
+            parse_bridge_arguments("tags=['a', 'b']")["tags"],
+            json!(["a", "b"])
+        );
+        assert_eq!(
+            parse_bridge_arguments("ids=[1, 2, 3]")["ids"],
+            json!([1, 2, 3])
+        );
+        // A lone complex value is consumed to end-of-line, so a trailing
+        // pair after it parses as a raw string fallback in parse_complex.
+        let args = parse_bridge_arguments("tags=['a', 'b'], ids=[1, 2, 3]");
+        assert_eq!(args["tags"], Value::String("['a', 'b'], ids=[1, 2, 3]".to_string()));
+        assert!(!args.contains_key("ids"));
+    }
+
+    #[test]
+    fn unclosed_object_and_array_values_are_completed() {
+        let args = parse_bridge_arguments("filter={\"category\": \"books\"\nids=[1, 2, 3");
+        assert_eq!(args["filter"], json!({"category": "books"}));
+        assert_eq!(args["ids"], json!([1, 2, 3]));
+    }
+
+    #[test]
+    fn quoted_values_preserve_commas_equals_unicode_and_empty() {
+        let args = parse_bridge_arguments("sql=\"WHERE a=1, b=2\", name=\"José\", empty=\"\"");
+        assert_eq!(args["sql"].as_str(), Some("WHERE a=1, b=2"));
+        assert_eq!(args["name"].as_str(), Some("José"));
+        assert_eq!(args["empty"].as_str(), Some(""));
+    }
+
+    #[test]
+    fn empty_and_unparseable_inputs_return_empty_object() {
+        for input in ["", "   \n\t\r ", "{}", "{ }", "[]", "{invalid}", "hello world", "===="] {
+            assert!(
+                parse_bridge_arguments(input).is_empty(),
+                "expected empty object for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leading_whitespace_json_fast_path_preserves_types_and_nesting() {
+        let args = parse_bridge_arguments("  \n {\"count\": 3, \"nested\": {\"ok\": true}}");
+        assert_eq!(
+            Value::Object(args),
+            json!({"count": 3, "nested": {"ok": true}})
+        );
+    }
+
+    #[test]
+    fn unclosed_single_quoted_value_runs_to_eof() {
+        let args = parse_bridge_arguments("nickname='Ally");
+        assert_eq!(args["nickname"].as_str(), Some("Ally"));
+        assert_eq!(args.len(), 1);
+    }
+}

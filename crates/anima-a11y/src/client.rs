@@ -597,3 +597,465 @@ mod tests {
         assert_eq!(budget, 0);
     }
 }
+
+#[cfg(test)]
+mod tdd_w116_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    /// Configurable fake bus: answers by `(path, member)` with scripted replies,
+    /// records every call, and can return an error reply for a given member.
+    struct FakeBus {
+        roles: RefCell<std::collections::HashMap<String, String>>,
+        names: RefCell<std::collections::HashMap<String, String>>,
+        descriptions: RefCell<std::collections::HashMap<String, String>>,
+        children: RefCell<std::collections::HashMap<String, Vec<(String, String)>>>,
+        parents: RefCell<std::collections::HashMap<String, (String, String)>>,
+        interfaces: RefCell<std::collections::HashMap<String, Vec<String>>>,
+        texts: RefCell<std::collections::HashMap<String, String>>,
+        apps: RefCell<std::collections::HashMap<String, (String, String)>>,
+        error_member: Option<&'static str>,
+        calls: RefCell<Vec<String>>,
+        clock: Cell<Instant>,
+    }
+
+    impl FakeBus {
+        fn new() -> Self {
+            Self {
+                roles: RefCell::default(),
+                names: RefCell::default(),
+                descriptions: RefCell::default(),
+                children: RefCell::default(),
+                parents: RefCell::default(),
+                interfaces: RefCell::default(),
+                texts: RefCell::default(),
+                apps: RefCell::default(),
+                error_member: None,
+                calls: RefCell::default(),
+                clock: Cell::new(Instant::now()),
+            }
+        }
+        fn node(&self, path: &str, role: &str, name: &str) {
+            self.roles.borrow_mut().insert(path.into(), role.into());
+            self.names.borrow_mut().insert(path.into(), name.into());
+        }
+        fn calls_for(&self, member: &str) -> usize {
+            self.calls.borrow().iter().filter(|c| c.ends_with(&format!("/{member}"))).count()
+        }
+        fn called_paths(&self, member: &str) -> Vec<String> {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.ends_with(&format!("/{member}")))
+                .map(|c| c.split('/').next().unwrap().to_string())
+                .collect()
+        }
+    }
+
+    impl Bus for FakeBus {
+        fn now(&self) -> Instant {
+            self.clock.get()
+        }
+        fn request(&self, msg: Message, timeout: Duration) -> Result<Message, String> {
+            let path = msg.path().as_deref().unwrap_or("").to_string();
+            let member = msg.member().as_deref().unwrap_or("").to_string();
+            self.calls.borrow_mut().push(format!("{path}/{member}"));
+            if self.error_member == Some(member.as_str()) {
+                let mut msg = msg;
+                msg.set_serial(1);
+                let err_name = dbus::strings::ErrorName::new("org.example.Boom").unwrap();
+                let err_msg = std::ffi::CString::new("boom detail").unwrap();
+                return Ok(msg.error(&err_name, &err_msg));
+            }
+            let _ = timeout;
+            let reply = Message::new_signal("/fixture", "org.example.Fixture", "Reply").unwrap();
+            match member.as_str() {
+                "GetRoleName" => {
+                    let role = self.roles.borrow().get(&path).cloned().unwrap_or_else(|| "unknown".into());
+                    Ok(reply.append1(role))
+                }
+                "Get" => {
+                    let (iface, key) = msg.read2::<String, String>().unwrap();
+                    if key == "Parent" {
+                        let parent = self
+                            .parents
+                            .borrow()
+                            .get(&path)
+                            .cloned()
+                            .ok_or_else(|| "no parent".to_string())?;
+                        return Ok(reply.append1(Variant((
+                            parent.0,
+                            dbus::strings::Path::new(parent.1).unwrap(),
+                        ))));
+                    }
+                    let value = match key.as_str() {
+                        "Name" => self.names.borrow().get(&path).cloned().unwrap_or_default(),
+                        "Description" => self
+                            .descriptions
+                            .borrow()
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let _ = iface;
+                    Ok(reply.append1(Variant(value)))
+                }
+                "GetApplication" => {
+                    let app = self
+                        .apps
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .ok_or_else(|| "unexpected".to_string())?;
+                    Ok(reply.append1((
+                        app.0,
+                        dbus::strings::Path::new(app.1).unwrap(),
+                    )))
+                }
+                "GetChildren" => {
+                    let kids = self
+                        .children
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(d, p)| (d, dbus::strings::Path::new(p).unwrap()))
+                        .collect::<Vec<_>>();
+                    Ok(reply.append1(kids))
+                }
+                "GetInterfaces" => {
+                    let ifaces = self.interfaces.borrow().get(&path).cloned().unwrap_or_default();
+                    Ok(reply.append1(ifaces))
+                }
+                "GetText" => {
+                    let (begin, end) = msg.read2::<i32, i32>().unwrap();
+                    assert_eq!(begin, 0);
+                    let text = self.texts.borrow().get(&path).cloned().unwrap_or_default();
+                    let sliced: String = if end <= 0 {
+                        String::new()
+                    } else {
+                        text.chars().take(end as usize).collect()
+                    };
+                    Ok(reply.append1(sliced))
+                }
+                other => panic!("unexpected request {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn error_reply_becomes_err_with_detail_not_ok() {
+        let mut bus = FakeBus::new();
+        bus.error_member = Some("GetRoleName");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        let err = cap.get_role_name(":1.1", "/leaf").unwrap_err();
+        assert!(err.contains("boom detail"), "got: {err}");
+        assert!(err.contains("GetRoleName"), "got: {err}");
+    }
+
+    #[test]
+    fn resolve_app_name_trusts_verified_get_application() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "push button", "Save");
+        bus.node("/app", "application", "MyApp");
+        bus.apps.borrow_mut().insert("/leaf".into(), (":1.2".into(), "/app".into()));
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_app_name(":1.1", "/leaf").unwrap(), "MyApp");
+    }
+
+    #[test]
+    fn resolve_app_name_distrusts_non_application_get_application_and_parent_walks() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "push button", "Save");
+        bus.node("/fakeapp", "frame", "NotAnApp");
+        bus.node("/app", "Application", "RealApp");
+        bus.apps.borrow_mut().insert("/leaf".into(), (":1.2".into(), "/fakeapp".into()));
+        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_app_name(":1.1", "/leaf").unwrap(), "RealApp");
+    }
+
+    #[test]
+    fn resolve_app_name_falls_back_to_dest_when_application_unnamed() {
+        let bus = FakeBus::new();
+        bus.node("/app", "application", "  ");
+        let cap = Capture::new(&bus, ":1.9", "/app");
+        assert_eq!(cap.resolve_app_name(":1.9", "/app").unwrap(), ":1.9");
+    }
+
+    #[test]
+    fn resolve_title_prefers_nearest_windowish_ancestor_over_leaf_name() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "push button", "Save");
+        bus.node("/win", "window", "Document - Editor");
+        bus.node("/app", "application", "MyApp");
+        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/win".into()));
+        bus.parents.borrow_mut().insert("/win".into(), (":1.1".into(), "/app".into()));
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_title(":1.1", "/leaf"), Some("Document - Editor".into()));
+    }
+
+    #[test]
+    fn resolve_title_stops_at_application_and_returns_own_name() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "text", "LeafText");
+        bus.node("/app", "application", "");
+        bus.node("/desktop", "frame", "DesktopFrameMustNotLeak");
+        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        bus.parents.borrow_mut().insert("/app".into(), (":1.1".into(), "/desktop".into()));
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_title(":1.1", "/leaf"), Some("LeafText".into()));
+    }
+
+    #[test]
+    fn resolve_title_none_when_leaf_and_chain_unnamed() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "text", "  ");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_title(":1.1", "/leaf"), None);
+    }
+
+    #[test]
+    fn build_tree_excluded_subtree_is_not_descended_but_sibling_is() {
+        let bus = FakeBus::new();
+        bus.node("/root", "application", "App");
+        bus.node("/secret", "password text", "hidden");
+        bus.node("/secret/child", "text", "must-not-be-visited");
+        bus.node("/ok", "label", "Visible");
+        bus.children.borrow_mut().insert(
+            "/root".into(),
+            vec![(":1.1".into(), "/secret".into()), (":1.1".into(), "/ok".into())],
+        );
+        bus.children.borrow_mut().insert(
+            "/secret".into(),
+            vec![(":1.1".into(), "/secret/child".into())],
+        );
+        let cap = Capture::new(&bus, ":1.1", "/root");
+        let mut budget = 20;
+        let tree = cap
+            .build_tree(":1.1", "/root", 0, &WalkOptions::default(), &mut budget)
+            .unwrap();
+        assert_eq!(tree.children.len(), 2);
+        assert!(tree.children[0].children.is_empty());
+        assert_eq!(tree.children[1].name, "Visible");
+        assert!(!bus.called_paths("GetRoleName").iter().any(|p| p == "/secret/child"));
+    }
+
+    #[test]
+    fn build_tree_respects_max_depth_without_fetching_grandchildren() {
+        let bus = FakeBus::new();
+        bus.node("/root", "application", "App");
+        bus.node("/mid", "frame", "Mid");
+        bus.node("/leaf", "text", "Leaf");
+        bus.children.borrow_mut().insert("/root".into(), vec![(":1.1".into(), "/mid".into())]);
+        bus.children.borrow_mut().insert("/mid".into(), vec![(":1.1".into(), "/leaf".into())]);
+        let cap = Capture::new(&bus, ":1.1", "/root");
+        let opts = WalkOptions { max_depth: 1, ..Default::default() };
+        let mut budget = 20;
+        let tree = cap.build_tree(":1.1", "/root", 0, &opts, &mut budget).unwrap();
+        assert_eq!(tree.children.len(), 1);
+        assert!(tree.children[0].children.is_empty());
+        assert_eq!(bus.calls_for("GetChildren"), 1); // only depth-0 node fetches children
+    }
+
+    #[test]
+    fn app_parent_walk_errors_when_no_application_ancestor() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "text", "x");
+        // No Parent entry and no GetApplication entry: honest Err, no panic/guess.
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        let err = cap.resolve_app_name(":1.1", "/leaf").unwrap_err();
+        assert!(err.contains("no application ancestor"), "got: {err}");
+    }
+
+    #[test]
+    fn digest_uses_trimmed_cached_title_over_resolved_title() {
+        let bus = FakeBus::new();
+        bus.node("/app", "application", "MyApp");
+        let cap = Capture::new(&bus, ":1.1", "/app");
+        let d = cap.digest(Some("  Cached Title  "), &WalkOptions::default()).unwrap();
+        assert_eq!(d.title, "Cached Title");
+        assert_eq!(d.app, "MyApp");
+    }
+
+    #[test]
+    fn digest_blank_cached_title_falls_back_to_resolved_title() {
+        let bus = FakeBus::new();
+        bus.node("/app", "application", "MyApp");
+        let cap = Capture::new(&bus, ":1.1", "/app");
+        let d = cap.digest(Some("   "), &WalkOptions::default()).unwrap();
+        assert_eq!(d.title, "MyApp");
+    }
+
+    #[test]
+    fn digest_blank_cached_title_and_no_resolvable_title_is_untitled() {
+        let bus = FakeBus::new();
+        bus.node("/leaf", "push button", "");
+        bus.node("/app", "application", "");
+        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        let d = cap.digest(Some("   "), &WalkOptions::default()).unwrap();
+        assert_eq!(d.title, "untitled");
+    }
+}
+
+#[cfg(test)]
+mod tdd_w116_step2_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    struct Step2Bus {
+        roles: RefCell<std::collections::HashMap<String, String>>,
+        names: RefCell<std::collections::HashMap<String, String>>,
+        parents: RefCell<std::collections::HashMap<String, (String, String)>>,
+        children: RefCell<std::collections::HashMap<String, Vec<(String, String)>>>,
+        latency: Duration,
+        clock: Cell<Instant>,
+        wrong_type_name: bool,
+    }
+
+    impl Step2Bus {
+        fn new() -> Self {
+            Self::with_latency(Duration::ZERO)
+        }
+        fn with_latency(latency: Duration) -> Self {
+            Self {
+                roles: RefCell::default(),
+                names: RefCell::default(),
+                parents: RefCell::default(),
+                children: RefCell::default(),
+                latency,
+                clock: Cell::new(Instant::now()),
+                wrong_type_name: false,
+            }
+        }
+        fn node(&self, path: &str, role: &str, name: &str) {
+            self.roles.borrow_mut().insert(path.into(), role.into());
+            self.names.borrow_mut().insert(path.into(), name.into());
+        }
+        fn parent(&self, path: &str, parent_path: &str) {
+            self.parents
+                .borrow_mut()
+                .insert(path.into(), (":1.1".into(), parent_path.into()));
+        }
+    }
+
+    impl Bus for Step2Bus {
+        fn now(&self) -> Instant {
+            self.clock.get()
+        }
+        fn request(&self, msg: Message, timeout: Duration) -> Result<Message, String> {
+            self.clock.set(self.now() + self.latency.min(timeout));
+            if timeout < self.latency {
+                return Err("timeout".into());
+            }
+            let path = msg.path().as_deref().unwrap_or("").to_string();
+            let member = msg.member().as_deref().unwrap_or("").to_string();
+            let reply = Message::new_signal("/fixture", "org.example.Fixture", "Reply").unwrap();
+            match member.as_str() {
+                "GetRoleName" => {
+                    let role = self.roles.borrow().get(&path).cloned().unwrap_or_else(|| "text".into());
+                    Ok(reply.append1(role))
+                }
+                "Get" => {
+                    let (_, key) = msg.read2::<String, String>().unwrap();
+                    if key == "Parent" {
+                        let parent = self.parents.borrow().get(&path).cloned().ok_or_else(|| "no parent".to_string())?;
+                        return Ok(reply.append1(Variant((parent.0, dbus::strings::Path::new(parent.1).unwrap()))));
+                    }
+                    if self.wrong_type_name && key == "Name" {
+                        return Ok(reply.append1(Variant(42i32)));
+                    }
+                    let value = if key == "Name" {
+                        self.names.borrow().get(&path).cloned().unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    Ok(reply.append1(Variant(value)))
+                }
+                "GetChildren" => {
+                    let kids = self.children.borrow().get(&path).cloned().unwrap_or_default()
+                        .into_iter().map(|(d, p)| (d, dbus::strings::Path::new(p).unwrap())).collect::<Vec<_>>();
+                    Ok(reply.append1(kids))
+                }
+                "GetInterfaces" => Ok(reply.append1(Vec::<String>::new())),
+                "GetApplication" => Ok(reply.append1(("unused".to_string(), dbus::strings::Path::new("/unused").unwrap()))),
+                other => panic!("unexpected request {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parent_walk_exceeds_sixteen_levels_errs() {
+        let bus = Step2Bus::new();
+        for i in 0..=20 {
+            bus.node(&format!("/n{i}"), "text", "");
+            if i < 20 { bus.parent(&format!("/n{i}"), &format!("/n{}", i + 1)); }
+        }
+        let cap = Capture::new(&bus, ":1.1", "/n0");
+        let err = cap.app_name_via_parent_walk(":1.1", "/n0").unwrap_err();
+        assert!(err.contains("application ancestor chain exceeded 16 levels"), "got: {err}");
+    }
+
+    #[test]
+    fn parent_walk_finds_grandparent_application_name() {
+        let bus = Step2Bus::new();
+        bus.node("/leaf", "push button", "Save");
+        bus.node("/mid", "container", "");
+        bus.node("/gp", "application", "GrandParentApp");
+        bus.parent("/leaf", "/mid");
+        bus.parent("/mid", "/gp");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.app_name_via_parent_walk(":1.1", "/leaf").unwrap(), "GrandParentApp");
+    }
+
+    #[test]
+    fn parent_walk_first_hop_error_is_no_application_ancestor_found() {
+        let bus = Step2Bus::new();
+        bus.node("/leaf", "text", "x");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        let err = cap.app_name_via_parent_walk(":1.1", "/leaf").unwrap_err();
+        assert!(err.contains("no application ancestor found"), "got: {err}");
+    }
+
+    #[test]
+    fn slow_bus_hits_capture_deadline_deterministically() {
+        let bus = Step2Bus::with_latency(Duration::from_millis(73));
+        bus.node("/root", "application", "Editor");
+        bus.children.borrow_mut().insert("/root".into(),
+            (0..10).map(|i| (":1.1".to_string(), format!("/item{i}"))).collect());
+        for i in 0..10 { bus.node(&format!("/item{i}"), "text", "leaf"); }
+        let cap = Capture::new(&bus, ":1.1", "/root");
+        let err = cap.digest(None, &WalkOptions::default()).unwrap_err();
+        assert!(err.contains("accessibility capture deadline reached"), "got: {err}");
+    }
+
+    #[test]
+    fn get_property_string_wrong_type_variant_errs_and_build_tree_name_defaults_empty() {
+        let mut bus = Step2Bus::new();
+        bus.wrong_type_name = true;
+        bus.node("/leaf", "text", "ShouldNotSurface");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        let err = cap.get_property_string(":1.1", "/leaf", "Name").unwrap_err();
+        assert!(err.contains("property Name missing or not s"), "got: {err}");
+        let mut budget = 5;
+        let tree = cap.build_tree(":1.1", "/leaf", 0, &WalkOptions::default(), &mut budget).unwrap();
+        assert_eq!(tree.name, "");
+    }
+
+    #[test]
+    fn resolve_title_none_with_unnamed_non_windowish_chain() {
+        let bus = Step2Bus::new();
+        bus.node("/leaf", "push button", " ");
+        bus.node("/mid", "container", "");
+        bus.node("/top", "application", "");
+        bus.parent("/leaf", "/mid");
+        bus.parent("/mid", "/top");
+        let cap = Capture::new(&bus, ":1.1", "/leaf");
+        assert_eq!(cap.resolve_title(":1.1", "/leaf"), None);
+    }
+}

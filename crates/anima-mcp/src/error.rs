@@ -124,3 +124,136 @@ impl anima_jsonrpc::JsonRpcError for McpError {
         McpError::is_method_not_found(self)
     }
 }
+
+#[cfg(test)]
+mod tdd_w108_tests {
+    use super::*;
+    use anima_jsonrpc::JsonRpcError;
+    use std::time::Duration;
+
+    #[test]
+    fn method_not_found_constant_matches_jsonrpc() {
+        assert_eq!(JSONRPC_METHOD_NOT_FOUND, -32601);
+        assert_eq!(JSONRPC_METHOD_NOT_FOUND, anima_jsonrpc::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn jsonrpc_32601_is_method_not_found_but_other_code_is_not() {
+        let hit = McpError::JsonRpc {
+            code: JSONRPC_METHOD_NOT_FOUND,
+            message: "nope".into(),
+            data: None,
+        };
+        let miss = McpError::JsonRpc {
+            code: -32603,
+            message: "internal".into(),
+            data: Some(serde_json::json!({"x": 1})),
+        };
+        assert!(hit.is_method_not_found());
+        assert!(!miss.is_method_not_found());
+        assert!(!McpError::Protocol("bad".into()).is_method_not_found());
+        assert!(!McpError::Closed.is_method_not_found());
+    }
+
+    #[test]
+    fn unsupported_variant_is_method_not_found_via_trait_too() {
+        let e = McpError::Unsupported {
+            method: "tools/list".into(),
+        };
+        assert!(e.is_method_not_found());
+        assert!(JsonRpcError::is_method_not_found(&e));
+        assert_eq!(
+            e.to_string(),
+            "MCP server does not support `tools/list` (method not found, JSON-RPC -32601)"
+        );
+    }
+
+    #[test]
+    fn json_rpc_error_constructor_preserves_code_message_and_data() {
+        let e = McpError::json_rpc_error(
+            -32001,
+            "server error".into(),
+            Some(serde_json::json!({"hint": "retry"})),
+        );
+        match &e {
+            McpError::JsonRpc {
+                code,
+                message,
+                data,
+            } => {
+                assert_eq!(*code, -32001);
+                assert_eq!(message, "server error");
+                assert_eq!(data, &Some(serde_json::json!({"hint": "retry"})));
+            }
+            other => panic!("expected JsonRpc, got {other:?}"),
+        }
+        assert_eq!(e.to_string(), "JSON-RPC error -32001: server error");
+        assert!(!e.is_method_not_found());
+    }
+
+    #[test]
+    fn json_rpc_error_with_32601_via_trait_constructor_is_detected() {
+        let e = McpError::json_rpc_error(
+            JSONRPC_METHOD_NOT_FOUND,
+            "Method not found".into(),
+            None,
+        );
+        assert!(e.is_method_not_found());
+        assert!(JsonRpcError::is_method_not_found(&e));
+    }
+
+    #[test]
+    fn protocol_error_constructor_maps_to_protocol_variant() {
+        let e = McpError::protocol_error("missing code field".into());
+        match &e {
+            McpError::Protocol(msg) => assert_eq!(msg, "missing code field"),
+            other => panic!("expected Protocol, got {other:?}"),
+        }
+        assert_eq!(e.to_string(), "MCP protocol violation: missing code field");
+    }
+
+    #[test]
+    fn display_strings_for_structured_variants() {
+        assert_eq!(
+            McpError::HttpStatus {
+                status: 503,
+                body: "unavailable".into(),
+            }
+            .to_string(),
+            "HTTP 503 from MCP endpoint: unavailable"
+        );
+        assert_eq!(
+            McpError::Timeout {
+                method: "ping".into(),
+                timeout: Duration::from_secs(5),
+            }
+            .to_string(),
+            "timed out after 5s waiting for response to `ping`"
+        );
+        assert_eq!(
+            McpError::Closed.to_string(),
+            "MCP transport closed: the server closed its output stream or exited"
+        );
+        assert_eq!(
+            McpError::Transport("conn reset".into()).to_string(),
+            "MCP transport error: conn reset"
+        );
+        assert_eq!(
+            McpError::Sse("bad frame".into()).to_string(),
+            "SSE stream error: bad frame"
+        );
+    }
+
+    #[test]
+    fn spawn_variant_display_and_source_preserved() {
+        let io = std::io::Error::new(std::io::ErrorKind::NotFound, "missing binary");
+        let e = McpError::Spawn(io);
+        assert_eq!(
+            e.to_string(),
+            "failed to spawn MCP stdio server: missing binary"
+        );
+        // #[source] on Spawn: std::error::Error::source must be Some
+        use std::error::Error as _;
+        assert!(e.source().is_some());
+    }
+}

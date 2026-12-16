@@ -4570,3 +4570,558 @@ impl StickerRepo {
         Ok(n > 0)
     }
 }
+
+#[cfg(test)]
+mod tdd_w087_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn w087_db() -> Database {
+        let dir = tempdir().expect("tempdir");
+        Database::open(&dir.path().join("w087.sqlite")).expect("open db")
+    }
+
+    #[test]
+    fn w087_database_open_creates_nested_parents_and_persists() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("deeper").join("w087.sqlite");
+        assert!(!path.parent().expect("parent").exists());
+        {
+            let db = Database::open(&path).expect("open creates parents");
+            assert!(path.is_file());
+            let repo = SettingsRepo::new(db.clone());
+            repo.set("persist.key", &"kept").unwrap();
+            assert_eq!(
+                repo.get::<String>("persist.key").unwrap().as_deref(),
+                Some("kept")
+            );
+        }
+        let reopened = Database::open(&path).expect("reopen");
+        let repo = SettingsRepo::new(reopened);
+        assert_eq!(
+            repo.get::<String>("persist.key").unwrap().as_deref(),
+            Some("kept")
+        );
+    }
+
+    #[test]
+    fn w087_settings_missing_invalid_and_cas_create_branches() {
+        let db = w087_db();
+        let repo = SettingsRepo::new(db.clone());
+
+        // Missing keys: both read shapes are None, delete reports false.
+        assert!(repo.get::<String>("absent").unwrap().is_none());
+        assert!(repo.get_with_updated_at::<String>("absent").unwrap().is_none());
+        assert!(!repo.delete("absent").unwrap());
+
+        // CAS against an absent key takes the insert path and stamps the
+        // write strictly past the (future) snapshot it was given.
+        let expected: i64 = 4_000_000_000_000_000_000;
+        repo.set_if_unchanged("cas-fresh", &"created", expected)
+            .unwrap();
+        let (value, stamp): (String, i64) = repo
+            .get_with_updated_at("cas-fresh")
+            .unwrap()
+            .expect("row exists");
+        assert_eq!(value, "created");
+        assert_eq!(stamp, expected + 1);
+
+        // A stored number round-trips as i64 but cannot decode as String.
+        repo.set("num", &42_i64).unwrap();
+        assert_eq!(repo.get::<i64>("num").unwrap(), Some(42));
+        assert!(repo.get::<String>("num").is_err());
+
+        // Raw non-JSON stored under a key surfaces as a decode error, not
+        // a silent None.
+        {
+            let conn = db.conn.lock().expect("database mutex poisoned");
+            conn.execute(
+                "insert into settings (key, value, updated_at) values (?1, ?2, ?3)",
+                params!["raw-bad", "not json", 1_i64],
+            )
+            .unwrap();
+        }
+        assert!(repo.get::<serde_json::Value>("raw-bad").is_err());
+        assert!(repo
+            .get_with_updated_at::<serde_json::Value>("raw-bad")
+            .is_err());
+
+        // list_keys(None) returns every key, sorted.
+        assert_eq!(
+            repo.list_keys(None).unwrap(),
+            vec![
+                "cas-fresh".to_string(),
+                "num".to_string(),
+                "raw-bad".to_string()
+            ]
+        );
+        assert!(repo.delete("num").unwrap());
+        assert!(!repo.delete("num").unwrap());
+    }
+
+    #[test]
+    fn w087_dating_sim_state_round_trip_overwrite_and_missing() {
+        let repo = DatingSimStateRepo::new(w087_db());
+        assert!(repo.get("mood").unwrap().is_none());
+
+        repo.set("mood", r#"{"affection": 3}"#).unwrap();
+        assert_eq!(repo.get("mood").unwrap().as_deref(), Some(r#"{"affection": 3}"#));
+
+        // Same key overwrites in place; other keys stay independent, and
+        // an empty (but present) value is distinct from a missing key.
+        repo.set("mood", r#"{"affection": 4}"#).unwrap();
+        repo.set("route", "chapter-2").unwrap();
+        repo.set("empty", "").unwrap();
+        assert_eq!(repo.get("mood").unwrap().as_deref(), Some(r#"{"affection": 4}"#));
+        assert_eq!(repo.get("route").unwrap().as_deref(), Some("chapter-2"));
+        assert_eq!(repo.get("empty").unwrap(), Some(String::new()));
+        assert!(repo.get("never-set").unwrap().is_none());
+    }
+
+    #[test]
+    fn w087_provider_instances_primary_ordering_and_overwrite() {
+        let repo = ProviderRepo::new(w087_db());
+        let prov_a = StoredProvider {
+            id: "prov-a".to_string(),
+            kind: ProviderKind::Anthropic,
+            config: serde_json::json!({"model": "claude-test"}),
+            enabled: true,
+            updated_at: 100,
+            instance_id: "inst-a".to_string(),
+            label: "A".to_string(),
+            is_primary: false,
+        };
+        let prov_b = StoredProvider {
+            id: "prov-b".to_string(),
+            kind: ProviderKind::LocalServer,
+            config: serde_json::json!({"base_url": "http://127.0.0.1:11434"}),
+            enabled: false,
+            updated_at: 200,
+            instance_id: "inst-b".to_string(),
+            label: "B".to_string(),
+            is_primary: false,
+        };
+        repo.upsert_instance(&prov_a).unwrap();
+        repo.upsert(&prov_b).unwrap();
+
+        // Newest explicit updated_at first.
+        let listed = repo.list().unwrap();
+        let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["prov-b", "prov-a"]);
+
+        let got_a = repo.get_instance("prov-a", "inst-a").unwrap().expect("instance");
+        assert_eq!(got_a.kind, ProviderKind::Anthropic);
+        assert_eq!(got_a.label, "A");
+        assert_eq!(got_a.config["model"], "claude-test");
+        assert!(got_a.enabled);
+        assert!(!got_a.is_primary);
+        let got_b = repo.get_instance("prov-b", "inst-b").unwrap().expect("instance");
+        assert_eq!(got_b.kind, ProviderKind::LocalServer);
+        assert!(!got_b.enabled);
+
+        // Wrong instance and unknown provider both miss.
+        assert!(repo.get_instance("prov-a", "inst-b").unwrap().is_none());
+        assert!(repo.get_instance("missing", "inst-a").unwrap().is_none());
+        assert!(repo.get("missing").unwrap().is_none());
+
+        repo.set_primary("prov-a", "inst-a").unwrap();
+        assert!(repo
+            .get_instance("prov-a", "inst-a")
+            .unwrap()
+            .expect("instance")
+            .is_primary);
+        assert!(!repo.get("prov-b").unwrap().expect("provider").is_primary);
+
+        // Re-upserting the same provider id under a new instance replaces
+        // the row (including its primary flag) under that id.
+        let prov_a2 = StoredProvider {
+            instance_id: "inst-a2".to_string(),
+            label: "A2".to_string(),
+            updated_at: 300,
+            ..prov_a.clone()
+        };
+        repo.upsert_instance(&prov_a2).unwrap();
+        assert!(repo.get_instance("prov-a", "inst-a").unwrap().is_none());
+        let got_a2 = repo
+            .get_instance("prov-a", "inst-a2")
+            .unwrap()
+            .expect("renamed instance");
+        assert_eq!(got_a2.label, "A2");
+        assert!(!got_a2.is_primary, "re-upsert carries the new row's flag");
+        assert_eq!(repo.list().unwrap()[0].id, "prov-a");
+
+        // set_primary for a nonexistent instance clears the id's primary
+        // flag without erroring, then a correct call restores it.
+        repo.set_primary("prov-a", "inst-a2").unwrap();
+        assert!(repo.get("prov-a").unwrap().expect("provider").is_primary);
+        repo.set_primary("prov-a", "no-such-instance").unwrap();
+        assert!(!repo.get("prov-a").unwrap().expect("provider").is_primary);
+
+        assert!(repo.delete("prov-a").unwrap());
+        assert!(!repo.delete("prov-a").unwrap());
+        assert!(repo.get("prov-a").unwrap().is_none());
+        assert_eq!(repo.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn w087_echo_chip_scoped_visibility_upsert_and_delete() {
+        let repo = EchoChipRepo::new(w087_db());
+        let chip = |id: &str, character_id: &str, universe_id: Option<&str>, created_at: i64| {
+            StoredEchoChip {
+                id: id.to_string(),
+                character_id: character_id.to_string(),
+                universe_id: universe_id.map(str::to_string),
+                chip_json: format!("{{\"id\": \"{id}\"}}"),
+                created_at,
+            }
+        };
+        repo.insert_chip(&chip("chip-u1", "hero", Some("u1"), 300)).unwrap();
+        repo.insert_chip(&chip("chip-global", "hero", None, 200)).unwrap();
+        repo.insert_chip(&chip("chip-u2", "hero", Some("u2"), 400)).unwrap();
+        repo.insert_chip(&chip("chip-other", "villain", Some("u1"), 500))
+            .unwrap();
+
+        let ids = |rows: Vec<StoredEchoChip>| rows.into_iter().map(|c| c.id).collect::<Vec<_>>();
+
+        // A Some scope admits its own universe plus legacy NULL rows and
+        // excludes other universes and other characters.
+        assert_eq!(
+            ids(repo.list_by_character_scoped("hero", Some("u1")).unwrap()),
+            vec!["chip-u1".to_string(), "chip-global".to_string()]
+        );
+        // No scope admits every universe for the character, newest first.
+        let all_hero = vec![
+            "chip-u2".to_string(),
+            "chip-u1".to_string(),
+            "chip-global".to_string(),
+        ];
+        assert_eq!(ids(repo.list_by_character("hero").unwrap()), all_hero);
+        assert_eq!(ids(repo.list("hero").unwrap()), all_hero);
+        assert_eq!(ids(repo.list_by_character("villain").unwrap()), vec!["chip-other".to_string()]);
+        assert!(repo.list_by_character("nobody").unwrap().is_empty());
+
+        // The simple insert() path stores a NULL-scoped (global) chip that
+        // is visible under any universe scope.
+        repo.insert("chip-plain", "hero", "{}").unwrap();
+        let plain_scoped = repo.list_by_character_scoped("hero", Some("u1")).unwrap();
+        assert_eq!(plain_scoped[0].id, "chip-plain");
+        assert!(plain_scoped[0].universe_id.is_none());
+
+        // insert_chip on an existing id replaces payload and universe.
+        let moved = StoredEchoChip {
+            chip_json: "{\"moved\": true}".to_string(),
+            universe_id: Some("u2".to_string()),
+            created_at: 600,
+            ..chip("chip-u1", "hero", Some("u1"), 300)
+        };
+        repo.insert_chip(&moved).unwrap();
+        let u1_ids = ids(repo.list_by_character_scoped("hero", Some("u1")).unwrap());
+        assert!(!u1_ids.iter().any(|id| id == "chip-u1"), "retagged chip leaves u1");
+        let u2_ids = ids(repo.list_by_character_scoped("hero", Some("u2")).unwrap());
+        // chip-plain (NULL scope) has created_at = now via insert(), so it may be newest.
+        assert!(
+            u2_ids.iter().any(|id| id == "chip-u1"),
+            "retagged chip appears in u2"
+        );
+        assert_eq!(
+            repo.list_by_character("hero")
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == "chip-u1")
+                .expect("chip still listed")
+                .chip_json,
+            "{\"moved\": true}"
+        );
+
+        assert!(repo.delete("chip-u2").unwrap());
+        assert!(!repo.delete("chip-u2").unwrap());
+        let remaining = ids(repo.list_by_character("hero").unwrap());
+        assert!(!remaining.iter().any(|id| id == "chip-u2"));
+    }
+
+    #[test]
+    fn w087_journal_search_scoped_exact_match_excludes_nulls() {
+        let repo = JournalRepo::new(w087_db());
+        let scope = |character_id: Option<&str>, universe_id: Option<&str>| JournalScope {
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+        let global = repo.append("note", "global entry", None).unwrap();
+        let hero_u1 = repo
+            .append_scoped("note", "hero u1", None, &scope(Some("hero"), Some("u1")))
+            .unwrap();
+        let hero_u2 = repo
+            .append_scoped("dream", "hero u2", None, &scope(Some("hero"), Some("u2")))
+            .unwrap();
+        let villain_u1 = repo
+            .append_scoped(
+                "note",
+                "villain u1",
+                None,
+                &scope(Some("villain"), Some("u1")),
+            )
+            .unwrap();
+
+        let ids = |rows: Vec<StoredJournalEntry>| {
+            rows.into_iter().map(|e| e.id).collect::<Vec<_>>()
+        };
+
+        // Unfiltered scope sees all rows, newest (last appended) first.
+        assert_eq!(
+            ids(repo.search_scoped(&JournalScope::all(), 10).unwrap()),
+            vec![
+                villain_u1.clone(),
+                hero_u2.clone(),
+                hero_u1.clone(),
+                global.clone()
+            ]
+        );
+        // Exact-match semantics: a Some filter excludes NULL-scoped legacy
+        // rows (unlike summary scopes, which treat NULL as global).
+        assert_eq!(
+            ids(repo.search_scoped(&scope(Some("hero"), None), 10).unwrap()),
+            vec![hero_u2.clone(), hero_u1.clone()]
+        );
+        assert_eq!(
+            ids(repo.search_scoped(&scope(Some("hero"), Some("u1")), 10).unwrap()),
+            vec![hero_u1.clone()]
+        );
+        assert_eq!(
+            ids(repo.search_scoped(&scope(None, Some("u1")), 10).unwrap()),
+            vec![villain_u1.clone(), hero_u1.clone()]
+        );
+        assert!(repo
+            .search_scoped(&scope(Some("ghost"), None), 10)
+            .unwrap()
+            .is_empty());
+        // The limit caps the newest-first scan.
+        assert_eq!(
+            ids(repo.search_scoped(&JournalScope::all(), 2).unwrap()),
+            vec![villain_u1, hero_u2]
+        );
+    }
+
+    #[test]
+    fn w087_message_list_all_get_and_delete_across_sessions() {
+        let db = w087_db();
+        let sessions = SessionRepo::new(db.clone());
+        let messages = MessageRepo::new(db);
+        sessions.create("s1", "One").unwrap();
+        sessions.create("s2", "Two").unwrap();
+        let msg = |id: &str, session_id: &str, created_at: i64| StoredMessage {
+            id: id.to_string(),
+            session_id: session_id.to_string(),
+            role: "user".to_string(),
+            content: format!("body {id}"),
+            created_at,
+            metadata: serde_json::json!({}),
+        };
+        messages.insert(&msg("m1", "s1", 10)).unwrap();
+        messages.insert(&msg("m2", "s2", 20)).unwrap();
+        messages.insert(&msg("m3", "s1", 10)).unwrap();
+
+        // Global scan is chronological across sessions, rowid breaking ties.
+        let all = messages.list_all().unwrap();
+        let ids: Vec<&str> = all.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m3", "m2"]);
+
+        // get() returns the full stored row; metadata survives the trip.
+        let m3 = messages.get("m3").unwrap().expect("message exists");
+        assert_eq!(m3.session_id, "s1");
+        assert_eq!(m3.content, "body m3");
+        assert_eq!(m3.created_at, 10);
+        assert!(messages.get("absent").unwrap().is_none());
+
+        assert!(messages.delete("m3").unwrap());
+        assert!(!messages.delete("m3").unwrap());
+        assert!(messages.get("m3").unwrap().is_none());
+        let remaining: Vec<String> = messages
+            .list_all()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(remaining, vec!["m1".to_string(), "m2".to_string()]);
+        // Deleting a message leaves its session in place.
+        assert!(sessions.get("s1").unwrap().is_some());
+    }
+
+    #[test]
+    fn w087_session_update_branches_and_duplicate_create() {
+        let sessions = SessionRepo::new(w087_db());
+        let created = sessions.create("s1", "Original").unwrap();
+        assert_eq!(created.title, "Original");
+        assert_eq!(created.metadata, serde_json::json!({}));
+
+        // A duplicate id is a loud insert error and keeps the first row.
+        assert!(sessions.create("s1", "Impostor").is_err());
+        assert_eq!(
+            sessions.get("s1").unwrap().expect("session").title,
+            "Original"
+        );
+
+        // Metadata-only update preserves the title and vice versa.
+        let meta = serde_json::json!({"mood": "calm"});
+        assert!(sessions.update("s1", None, Some(&meta)).unwrap());
+        let after_meta = sessions.get("s1").unwrap().expect("session");
+        assert_eq!(after_meta.title, "Original");
+        assert_eq!(after_meta.metadata, meta);
+
+        assert!(sessions.update("s1", Some("Renamed"), None).unwrap());
+        let after_title = sessions.get("s1").unwrap().expect("session");
+        assert_eq!(after_title.title, "Renamed");
+        assert_eq!(after_title.metadata, meta);
+        assert_eq!(after_title.created_at, created.created_at);
+        assert!(after_title.updated_at >= created.updated_at);
+
+        // Updating a missing session reports false instead of inserting.
+        assert!(!sessions.update("ghost", Some("Nope"), None).unwrap());
+        assert!(sessions.get("ghost").unwrap().is_none());
+        assert!(!sessions.delete("ghost").unwrap());
+    }
+
+    #[test]
+    fn w087_scrub_run_insert_persists_and_rejects_duplicate() {
+        let db = w087_db();
+        let repo = ScrubRunRepo::new(db.clone());
+        repo.insert(&StoredScrubRun {
+            id: "run-1".to_string(),
+            started_at: 111,
+            sessions_scanned: 3,
+            images_extracted: 2,
+            bytes_extracted: 4096,
+            backup_path: Some("/tmp/backup.zip".to_string()),
+        })
+        .unwrap();
+        repo.insert(&StoredScrubRun {
+            id: "run-2".to_string(),
+            started_at: 222,
+            sessions_scanned: 0,
+            images_extracted: 0,
+            bytes_extracted: 0,
+            backup_path: None,
+        })
+        .unwrap();
+
+        // Duplicate id is a primary-key error, not a silent replace.
+        assert!(repo
+            .insert(&StoredScrubRun {
+                id: "run-1".to_string(),
+                started_at: 333,
+                sessions_scanned: 9,
+                images_extracted: 9,
+                bytes_extracted: 9,
+                backup_path: None,
+            })
+            .is_err());
+
+        let conn = db.conn.lock().expect("database mutex poisoned");
+        let count: i64 = conn
+            .query_row("select count(*) from scrub_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+        let row1: (i64, i64, i64, Option<String>) = conn
+            .query_row(
+                "select sessions_scanned, images_extracted, bytes_extracted, backup_path from scrub_runs where id = ?1",
+                params!["run-1"],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row1, (3, 2, 4096, Some("/tmp/backup.zip".to_string())));
+        let backup2: Option<String> = conn
+            .query_row(
+                "select backup_path from scrub_runs where id = ?1",
+                params!["run-2"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(conn);
+        assert!(backup2.is_none());
+    }
+
+    #[test]
+    fn w087_sticker_put_upsert_replaces_blob_and_delete_is_idempotent() {
+        let repo = StickerRepo::new(w087_db());
+        assert!(repo.get("absent").unwrap().is_none());
+
+        let first = repo
+            .put("st1", "cat", &[1, 2, 3], None, None, None)
+            .unwrap();
+        assert_eq!(first.data, vec![1, 2, 3]);
+        assert!(first.label.is_none());
+
+        // Re-putting the same id replaces name, bytes and metadata and
+        // does not create a second row.
+        repo.put(
+            "st1",
+            "dog",
+            &[9, 8],
+            Some("Dog"),
+            Some("hero"),
+            Some("image/png"),
+        )
+        .unwrap();
+        let listed = repo.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        let got = repo.get("st1").unwrap().expect("sticker exists");
+        assert_eq!(got.name, "dog");
+        assert_eq!(got.data, vec![9, 8]);
+        assert_eq!(got.label.as_deref(), Some("Dog"));
+        assert_eq!(got.character_id.as_deref(), Some("hero"));
+        assert_eq!(got.mime_type.as_deref(), Some("image/png"));
+
+        assert!(repo.delete("st1").unwrap());
+        assert!(!repo.delete("st1").unwrap());
+        assert!(repo.get("st1").unwrap().is_none());
+        assert!(repo.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn w087_summary_scope_matches_and_escape_like_branches() {
+        let summary = |character_id: Option<&str>, universe_id: Option<&str>| StoredSummary {
+            id: "x".to_string(),
+            day: "2026-01-01".to_string(),
+            content: "body".to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+        let scope = |character_id: Option<&str>, universe_id: Option<&str>| SummaryScope {
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+
+        // Global rows (both NULL) are readable by every scope.
+        let global = summary(None, None);
+        assert!(SummaryScope::all().matches(&global));
+        assert!(scope(Some("hero"), Some("u1")).matches(&global));
+        assert!(scope(Some("anyone"), None).matches(&global));
+
+        // Scoped rows: None filters admit all, Some filters must match
+        // the row value exactly when the row carries one.
+        let hero_u1 = summary(Some("hero"), Some("u1"));
+        assert!(SummaryScope::all().matches(&hero_u1));
+        assert!(scope(Some("hero"), None).matches(&hero_u1));
+        assert!(!scope(Some("villain"), None).matches(&hero_u1));
+        assert!(scope(None, Some("u1")).matches(&hero_u1));
+        assert!(!scope(None, Some("u2")).matches(&hero_u1));
+        assert!(scope(Some("hero"), Some("u1")).matches(&hero_u1));
+        assert!(!scope(Some("hero"), Some("u2")).matches(&hero_u1));
+        assert!(!scope(Some("villain"), Some("u1")).matches(&hero_u1));
+
+        // Half-scoped rows: a NULL side admits any filter on that side.
+        let hero_only = summary(Some("hero"), None);
+        assert!(scope(Some("hero"), Some("u2")).matches(&hero_only));
+        assert!(!scope(Some("villain"), Some("u2")).matches(&hero_only));
+
+        // escape_like escapes every LIKE metacharacter and leaves the
+        // rest (and the empty string) untouched.
+        assert_eq!(escape_like(""), "");
+        assert_eq!(escape_like("plain-key_1"), "plain-key\\_1");
+        assert_eq!(escape_like("100%"), "100\\%");
+        assert_eq!(escape_like("a\\b"), "a\\\\b");
+        assert_eq!(escape_like("%_\\"), "\\%\\_\\\\");
+    }
+}

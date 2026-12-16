@@ -252,3 +252,194 @@ pub mod shading {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w145_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Build a minimal VRM GLB holding one POSITION-only primitive (normals
+    /// and UVs fall back to +z / zero in geometry extraction) and load it.
+    fn engine_with_positions(positions: &[[f32; 3]]) -> Engine {
+        let mut bin = Vec::new();
+        for p in positions {
+            for v in p {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": positions.len(),
+                "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]
+            }],
+            "materials": [{}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0}, "material": 0
+            }]}],
+            "extensionsUsed": ["VRMC_vrm"],
+            "extensions": {"VRMC_vrm": {}}
+        });
+        let glb = gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: serde_json::to_vec(&json).unwrap().into(),
+            bin: Some(bin.into()),
+        };
+        let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+        std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+        Engine::load(file.path()).unwrap()
+    }
+
+    fn rasterize_positions(positions: &[[f32; 3]], width: u32, height: u32) -> RasterTarget {
+        let engine = engine_with_positions(positions);
+        let mut target = RasterTarget::new(width, height);
+        rasterize(
+            &mut target,
+            &engine,
+            &[],
+            &HashMap::new(),
+            &Camera::default(),
+        );
+        target
+    }
+
+    fn assert_cleared(target: &RasterTarget) {
+        assert!(
+            target.pixels.iter().all(|&p| p == 0),
+            "degenerate/clipped geometry must not write colour: {:?}",
+            target.pixels
+        );
+        assert!(
+            target.depth.iter().all(|d| d.is_infinite()),
+            "degenerate/clipped geometry must not write depth: {:?}",
+            target.depth
+        );
+    }
+
+    #[test]
+    fn degenerate_collinear_triangle_leaves_target_cleared() {
+        // All three vertices project onto one horizontal screen line (area 0).
+        let target = rasterize_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], 8, 8);
+        assert_cleared(&target);
+    }
+
+    #[test]
+    fn empty_vertex_slice_leaves_target_cleared() {
+        // Two vertices cannot form a triangle: the indexed draw is a no-op
+        // and the target stays cleared (real path, no empty-accessor fixture).
+        let target = rasterize_positions(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 8, 8);
+        assert_cleared(&target);
+    }
+
+    #[test]
+    fn fully_out_of_bounds_triangle_is_clipped() {
+        // Projected far past the top-right corner: the clamped bounding box
+        // is empty (min > max), so nothing may be written (or panic).
+        let target = rasterize_positions(
+            &[[100.0, 100.0, 0.0], [101.0, 100.0, 0.0], [100.0, 101.0, 0.0]],
+            8,
+            8,
+        );
+        assert_cleared(&target);
+    }
+
+    #[test]
+    fn partially_visible_triangle_only_writes_in_bounds_pixels() {
+        // Screen x in [-6, 4], y in [3, 5] on an 8x8 target: only the left
+        // portion is visible; pixels right of x=4 or above y=3 stay cleared.
+        let target = rasterize_positions(
+            &[[-10.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            8,
+            8,
+        );
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 8 + x) * 4;
+            target.pixels[o..o + 4].try_into().unwrap()
+        };
+        assert_ne!(px(0, 4), [0, 0, 0, 0], "visible corner must be shaded");
+        assert_eq!(px(7, 4), [0, 0, 0, 0], "right of the triangle must stay clear");
+        assert_eq!(px(0, 0), [0, 0, 0, 0], "above the triangle must stay clear");
+        assert!(
+            target.depth.iter().all(|d| !d.is_nan()),
+            "clipped rasterisation must not produce NaN depth"
+        );
+    }
+
+    fn shade_params() -> shading::MToonParams {
+        shading::MToonParams {
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            shade_color: [0.5, 0.5, 0.5, 1.0],
+            toon_shades: vec![0.0, 1.0],
+            ..shading::MToonParams::default()
+        }
+    }
+
+    fn sample_with_normal(normal: [f32; 3]) -> Sample {
+        Sample {
+            u: 0.0,
+            v: 0.0,
+            normal,
+            depth: 0.0,
+        }
+    }
+
+    #[test]
+    fn zero_normal_falls_back_to_plus_z_shading() {
+        // normalize() degenerates to +z, so a zero normal shades exactly like
+        // an explicit +z normal (N.L = 0.6965.. -> rgb 0.8482.. -> 216).
+        let p = shade_params();
+        let zero = shade_fragment(Some(&p), &sample_with_normal([0.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 1.0]);
+        let plus_z = shade_fragment(Some(&p), &sample_with_normal([0.0, 0.0, 1.0]), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(zero, plus_z);
+        assert_eq!(zero, [216, 216, 216, 255]);
+    }
+
+    #[test]
+    fn shade_fragment_clamps_overbright_and_out_of_range_colours() {
+        let mut p = shade_params();
+        p.emissive = [2.0, 2.0, 2.0];
+        // Fully lit (normal == light direction): rgb = base + emissive > 1,
+        // alpha 2.0 > 1; to_rgba must clamp every channel to 255.
+        let out = shade_fragment(
+            Some(&p),
+            &sample_with_normal([-0.4, 0.6, 0.7]),
+            [1.0, 1.0, 1.0, 2.0],
+        );
+        assert_eq!(out, [255, 255, 255, 255]);
+
+        // The no-params branch goes straight through to_rgba's clamping too.
+        let bare = shade_fragment(None, &sample_with_normal([0.0, 0.0, 1.0]), [2.0, -1.0, 0.5, 2.0]);
+        assert_eq!(bare, [255, 0, 128, 255]);
+    }
+
+    #[test]
+    fn ramp_empty_single_and_three_level_via_shade_fragment() {
+        // ramp() is private to `shading`, so exercise its branches through
+        // shade_fragment with a +z normal (N.L = 0.696526..).
+        let sample = sample_with_normal([0.0, 0.0, 1.0]);
+        let white = [1.0, 1.0, 1.0, 1.0];
+
+        // Empty ramp -> ramp() = 0 -> shade = 1 -> rgb = shade_color * base.
+        let mut p = shade_params();
+        p.toon_shades = Vec::new();
+        assert_eq!(shade_fragment(Some(&p), &sample, white), [128, 128, 128, 255]);
+
+        // Single level 0.25 -> shade = 0.75 -> rgb = 0.25 + 0.5 * 0.75 = 0.625.
+        let mut p = shade_params();
+        p.toon_shades = vec![0.25];
+        assert_eq!(shade_fragment(Some(&p), &sample, white), [159, 159, 159, 255]);
+
+        // Three non-uniform levels [0, 0.2, 1]: t = 0.696526.. interpolates
+        // between levels 1 and 2 -> ramp = 0.51444.., rgb = 0.75722.. -> 193.
+        let mut p = shade_params();
+        p.toon_shades = vec![0.0, 0.2, 1.0];
+        assert_eq!(shade_fragment(Some(&p), &sample, white), [193, 193, 193, 255]);
+    }
+}

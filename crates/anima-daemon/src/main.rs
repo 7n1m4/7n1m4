@@ -1091,3 +1091,261 @@ mod tests {
         drop(second);
     }
 }
+
+#[cfg(test)]
+mod tdd_w042_tests {
+    use super::{
+        acquire_instance_lock, forward_settings, gateway_apply_audit_detail, handle_unit_job,
+        parse_args, LoopCtx, Mode,
+    };
+    use crate::audit::{now_ms, AuditLog};
+    use crate::core::CoreService;
+    use crate::events::EventPublisher;
+    use crate::gateway::Gateway;
+    use crate::observe::systemd1::UnitJob;
+    use crate::ring::Ring;
+    use crate::screen::Exclusions;
+    use crate::state::{Awareness, Source};
+    use crate::wake_facts::WakeFacts;
+    use std::collections::HashMap;
+
+    fn empty_digest(_: &Exclusions) -> String {
+        String::new()
+    }
+
+    struct Harness {
+        awareness: Awareness,
+        ring: Ring,
+        audit: AuditLog,
+        audit_path: std::path::PathBuf,
+        audit_path_str: String,
+        debounce: HashMap<(String, String), u64>,
+        rate_limited_drops: u64,
+        exclusions: Exclusions,
+        wake: WakeFacts,
+        gateway: Gateway,
+        publisher: EventPublisher,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn new(paused: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let audit_path = dir.path().join("audit.jsonl");
+            let audit_path_str = audit_path.display().to_string();
+            let core = CoreService::open(Some(dir.path().to_path_buf()));
+            let gateway = Gateway::start_disabled_with_core("tdd w042", core);
+            let publisher = gateway.publisher();
+            let mut awareness = Awareness::new();
+            if paused {
+                awareness.pause(true);
+            }
+            Self {
+                awareness,
+                ring: Ring::with_default_cap(),
+                audit: AuditLog::open(audit_path.clone()),
+                audit_path,
+                audit_path_str,
+                debounce: HashMap::new(),
+                rate_limited_drops: 0,
+                exclusions: Exclusions::in_memory(),
+                wake: WakeFacts::new(),
+                gateway,
+                publisher,
+                _dir: dir,
+            }
+        }
+
+        fn ctx(&mut self) -> LoopCtx<'_> {
+            LoopCtx {
+                awareness: &mut self.awareness,
+                ring: &mut self.ring,
+                audit: &self.audit,
+                debounce: &mut self.debounce,
+                rate_limited_drops: &mut self.rate_limited_drops,
+                session_ok: true,
+                system_ok: false,
+                audit_path: &self.audit_path_str,
+                audit_pruned: 0,
+                digest: &empty_digest,
+                exclusions: &mut self.exclusions,
+                wake: &mut self.wake,
+                gateway: &self.gateway,
+                publisher: &self.publisher,
+            }
+        }
+
+        fn audit_text(&self) -> String {
+            std::fs::read_to_string(&self.audit_path).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn parse_args_rejects_malformed_and_case_variant_single_args() {
+        for bad in ["", "-", "--", "--Version", "--HELP", "help", "version", "--foreground=1"] {
+            assert_eq!(
+                parse_args(&[bad.to_owned()]),
+                Err(format!("unknown argument '{bad}'")),
+                "single arg {bad:?} must be rejected, not silently treated as a mode"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_args_rejects_three_or_more_args_joining_all_of_them() {
+        assert_eq!(
+            parse_args(&["--foreground".to_owned(), "--selftest".to_owned(), "x".to_owned()]),
+            Err("unexpected arguments: --foreground --selftest x".to_owned())
+        );
+        assert_eq!(
+            parse_args(&["a".to_owned(), "b".to_owned(), "c".to_owned(), "d".to_owned()]),
+            Err("unexpected arguments: a b c d".to_owned())
+        );
+        assert_eq!(parse_args(&[]), Ok(Mode::Run));
+    }
+
+    #[test]
+    fn gateway_apply_audit_detail_falls_back_for_malformed_or_missing_fields() {
+        let secret = "super-secret-token-456";
+        for reply in [
+            "",
+            "not json",
+            "[]",
+            "\"a string\"",
+            "{\"hostname\":123,\"websocketTlsConfig\":null}",
+            "{\"hostname\":null}",
+            &format!("{{\"authToken\":\"{secret}\"}}"),
+        ] {
+            let detail = gateway_apply_audit_detail(reply);
+            assert_eq!(detail, "hostname=<unknown>, token: ***, tls=false", "reply={reply:?}");
+            assert!(!detail.contains(secret), "token leaked for reply={reply:?}");
+        }
+        assert_eq!(
+            gateway_apply_audit_detail("{\"hostname\":\"\"}"),
+            "hostname=, token: ***, tls=false"
+        );
+        assert_eq!(
+            gateway_apply_audit_detail("{\"hostname\":\"192.168.1.20\"}"),
+            "hostname=192.168.1.20, token: ***, tls=false"
+        );
+    }
+
+    #[test]
+    fn forward_settings_strips_prefix_and_ignores_non_settings_events() {
+        use anima_core::CoreEvent;
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        tx.send(CoreEvent::ProvidersChanged).unwrap();
+        tx.send(CoreEvent::SessionCreated { id: "s1".into() }).unwrap();
+        for key in ["settings/chat", "chat", "settings/", "settings", ""] {
+            tx.send(CoreEvent::SettingsChanged { key: key.into() }).unwrap();
+        }
+        drop(tx);
+        let mut sections = Vec::new();
+        forward_settings(rx, |section| sections.push(section.to_owned()));
+        assert_eq!(sections, ["chat", "chat", "settings/", "settings", ""]);
+    }
+
+    #[test]
+    fn forward_settings_lagged_publishes_all_registered_sections() {
+        use anima_core::CoreEvent;
+        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        for _ in 0..6 {
+            tx.send(CoreEvent::ProvidersChanged).unwrap();
+        }
+        drop(tx);
+        let mut sections = Vec::new();
+        forward_settings(rx, |section| sections.push(section.to_owned()));
+        for expected in crate::core::settings_section_names() {
+            assert!(
+                sections.iter().any(|s| s == expected),
+                "lagged recovery must republish every registered section; missing {expected:?} in {sections:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn acquire_instance_lock_replaces_stale_dead_pid_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join(anima_core::single_instance::LOCK_FILE_NAME);
+        std::fs::write(&lock_path, "4194304\n").unwrap();
+        let guard = acquire_instance_lock(dir.path()).unwrap();
+        assert_eq!(guard.path(), lock_path.as_path());
+        assert_eq!(
+            std::fs::read_to_string(&lock_path).unwrap().trim(),
+            std::process::id().to_string()
+        );
+        drop(guard);
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn acquire_instance_lock_rejects_unparseable_contents_without_mutating() {
+        for contents in ["", "not-a-pid", "-1", "12x", "  \n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let lock_path = dir.path().join(anima_core::single_instance::LOCK_FILE_NAME);
+            std::fs::write(&lock_path, contents).unwrap();
+            assert!(acquire_instance_lock(dir.path()).is_err(), "contents={contents:?}");
+            assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn acquire_instance_lock_fails_when_lock_dir_cannot_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "a regular file, not a directory").unwrap();
+        assert!(acquire_instance_lock(&blocker.join("sub")).is_err());
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "a regular file, not a directory");
+    }
+
+    #[test]
+    fn handle_unit_job_done_only_counts_debounce_and_failed_always_records() {
+        let mut h = Harness::new(false);
+        {
+            let mut ctx = h.ctx();
+            handle_unit_job(UnitJob::Done { unit: "a.service".into() }, &mut ctx);
+            assert_eq!(ctx.ring.len(), 0);
+            assert_eq!(ctx.wake.units_failed_since_wake, 0);
+            assert_eq!(*ctx.rate_limited_drops, 0);
+            handle_unit_job(UnitJob::Done { unit: "a.service".into() }, &mut ctx);
+            assert_eq!(*ctx.rate_limited_drops, 1);
+            assert_eq!(ctx.ring.len(), 0);
+            assert!(ctx.debounce.contains_key(&("a.service".to_owned(), Source::Units.name().to_owned())));
+            handle_unit_job(
+                UnitJob::Failed { unit: "a.service".into(), result: "failed".into() },
+                &mut ctx,
+            );
+            handle_unit_job(
+                UnitJob::Failed { unit: "a.service".into(), result: "failed".into() },
+                &mut ctx,
+            );
+        }
+        assert_eq!(h.ring.len(), 2);
+        assert_eq!(h.wake.units_failed_since_wake, 2);
+        assert_eq!(h.wake.recent_failed_units, ["a.service"]);
+        let audit = h.audit_text();
+        assert_eq!(audit.lines().filter(|l| l.contains("a.service")).count(), 2);
+        assert!(audit.contains("unit: a.service failed (failed)"));
+    }
+
+    #[test]
+    fn handle_unit_job_failed_is_dropped_when_units_disarmed_but_debounce_seeded() {
+        let mut h = Harness::new(true);
+        {
+            let mut ctx = h.ctx();
+            handle_unit_job(
+                UnitJob::Failed { unit: "b.service".into(), result: "timeout".into() },
+                &mut ctx,
+            );
+        }
+        assert_eq!(h.ring.len(), 0);
+        assert_eq!(h.wake.units_failed_since_wake, 0);
+        assert!(h.wake.recent_failed_units.is_empty());
+        assert!(!h.audit_text().contains("b.service"));
+        assert!(h
+            .debounce
+            .contains_key(&("b.service".to_owned(), Source::Units.name().to_owned())));
+        let seeded = h.debounce[&("b.service".to_owned(), Source::Units.name().to_owned())];
+        assert!(now_ms() >= seeded);
+    }
+}

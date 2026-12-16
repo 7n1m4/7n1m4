@@ -3457,3 +3457,129 @@ mod tests {
         assert!(!wire.contains("user@comfy"), "userinfo leaked: {wire}");
     }
 }
+
+#[cfg(test)]
+mod tdd_w069_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn store() -> (SettingsStore, broadcast::Receiver<CoreEvent>, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("w069.sqlite")).unwrap();
+        let (tx, rx) = broadcast::channel(32);
+        (SettingsStore::new(db, tx), rx, dir)
+    }
+
+    fn changed(rx: &mut broadcast::Receiver<CoreEvent>) -> String {
+        match rx.try_recv() {
+            Ok(CoreEvent::SettingsChanged { key }) => key,
+            other => panic!("expected SettingsChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_opt_absent_then_present_and_load_falls_back_to_default() {
+        let (store, _rx, _dir) = store();
+        assert_eq!(store.load_opt::<String>("missing/key").unwrap(), None);
+        // load() substitutes Default for an absent key without persisting it.
+        let general: GeneralSettings = store.load("missing/general").unwrap();
+        assert_eq!(general, GeneralSettings::default());
+        assert_eq!(store.load_opt::<serde_json::Value>("missing/general").unwrap(), None);
+        store.save("cfg/name", &"alpha".to_string()).unwrap();
+        assert_eq!(store.load_opt::<String>("cfg/name").unwrap().as_deref(), Some("alpha"));
+        assert_eq!(store.load::<String>("cfg/name").unwrap(), "alpha");
+    }
+
+    #[test]
+    fn save_overwrites_and_broadcasts_each_time_in_order() {
+        let (store, mut rx, _dir) = store();
+        store.save("cfg/mode", &1u32).unwrap();
+        store.save("cfg/mode", &2u32).unwrap();
+        assert_eq!(changed(&mut rx), "cfg/mode");
+        assert_eq!(changed(&mut rx), "cfg/mode");
+        assert_eq!(store.load::<u32>("cfg/mode").unwrap(), 2);
+    }
+
+    #[test]
+    fn notify_changed_emits_without_writing() {
+        let (store, mut rx, _dir) = store();
+        store.notify_changed("external/key");
+        assert_eq!(changed(&mut rx), "external/key");
+        assert!(store.list_keys(None).unwrap().is_empty());
+        assert_eq!(store.load_opt::<serde_json::Value>("external/key").unwrap(), None);
+    }
+
+    #[test]
+    fn save_pair_persists_both_and_emits_both_events_in_order() {
+        let (store, mut rx, _dir) = store();
+        let chat = ChatSettings { send_mode: ChatSendMode::CtrlEnter, ..ChatSettings::default() };
+        let theme = ThemeSettings { hue: 42.5, hue_dynamic: true, ..ThemeSettings::default() };
+        store.save_pair(("settings/chat", &chat), ("settings/theme", &theme)).unwrap();
+        assert_eq!(changed(&mut rx), "settings/chat");
+        assert_eq!(changed(&mut rx), "settings/theme");
+        assert_eq!(store.load_section::<ChatSettings>().unwrap(), chat);
+        assert_eq!(store.load_section::<ThemeSettings>().unwrap(), theme);
+    }
+
+    #[test]
+    fn list_keys_prefix_filtering_and_delete_removes_only_target() {
+        let (store, mut rx, _dir) = store();
+        store.save("settings/chat", &serde_json::json!({"sendMode":"enter"})).unwrap();
+        store.save("settings/theme", &serde_json::json!({"hue":1.0})).unwrap();
+        store.save("other/key", &serde_json::json!(true)).unwrap();
+        while rx.try_recv().is_ok() {}
+        let mut all = store.list_keys(None).unwrap();
+        all.sort();
+        assert_eq!(all, vec!["other/key", "settings/chat", "settings/theme"]);
+        assert_eq!(store.list_keys(Some("settings/")).unwrap(), vec!["settings/chat", "settings/theme"]);
+        assert!(store.list_keys(Some("nope/")).unwrap().is_empty());
+        assert!(store.delete("settings/chat").unwrap());
+        assert_eq!(changed(&mut rx), "settings/chat");
+        assert_eq!(store.list_keys(Some("settings/")).unwrap(), vec!["settings/theme"]);
+        assert!(!store.delete("settings/chat").unwrap());
+        assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn section_defaults_and_partial_blobs_fill_missing_fields() {
+        let (store, _rx, _dir) = store();
+        let general = store.load_section::<GeneralSettings>().unwrap();
+        assert!(general.disable_transitions && general.use_page_specific_transitions);
+        assert!(!general.remote_sync_enabled && !general.websocket_secure_enabled && !general.autostart);
+        assert_eq!(general.language, "");
+        // Partial stored blob: serde defaults fill the rest (dark=true, chroma=1).
+        store.save("settings/theme", &serde_json::json!({"hue": 10.0})).unwrap();
+        let theme = store.load_section::<ThemeSettings>().unwrap();
+        assert_eq!(theme.hue, 10.0);
+        assert!(theme.dark);
+        assert_eq!(theme.chroma_multiplier, 1.0);
+        assert!(!theme.hue_dynamic);
+        // Explicit dark=false survives a round trip.
+        let dark_off = ThemeSettings { dark: false, ..ThemeSettings::default() };
+        store.save_section(&dark_off).unwrap();
+        assert!(!store.load_section::<ThemeSettings>().unwrap().dark);
+    }
+
+    #[test]
+    fn malformed_stored_blob_is_an_error_not_a_default() {
+        let (store, _rx, _dir) = store();
+        store.save("bad/key", &serde_json::json!({"streamIdleTimeoutMs":"not-a-number"})).unwrap();
+        assert!(store.load_opt::<ChatSettings>("bad/key").is_err());
+    }
+
+    #[test]
+    fn save_section_reload_via_fresh_store_over_same_db() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("shared.sqlite");
+        let chat = ChatSettings { suggest_mode: ChatSuggestMode::Disabled, stream_idle_timeout_ms: 7, ..ChatSettings::default() };
+        {
+            let (tx, _rx) = broadcast::channel(8);
+            let s1 = SettingsStore::new(Database::open(&path).unwrap(), tx);
+            s1.save_section(&chat).unwrap();
+        }
+        let (tx2, _rx2) = broadcast::channel(8);
+        let s2 = SettingsStore::new(Database::open(&path).unwrap(), tx2);
+        assert_eq!(s2.load_section::<ChatSettings>().unwrap(), chat);
+        assert_eq!(s2.list_keys(Some("settings/")).unwrap(), vec!["settings/chat"]);
+    }
+}

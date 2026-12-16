@@ -181,3 +181,370 @@ impl SpeechSynthesizer for OpenRouterAudioClient {
         Ok(one_shot(bytes::Bytes::from(wav)))
     }
 }
+
+#[cfg(test)]
+mod tdd_w016_tests {
+    use super::*;
+    use crate::test_http::{MockHttpServer, MockResponse};
+    use base64::Engine as _;
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn client(base_url: String) -> OpenRouterAudioClient {
+        OpenRouterAudioClient {
+            id: "openrouter-audio-speech".to_string(),
+            base_url,
+            api_key: "sk-test-key".to_string(),
+            model: "openai/gpt-audio-mini".to_string(),
+            voice: "alloy".to_string(),
+            extra: serde_json::Map::new(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn sse_frame(audio_b64: &str) -> String {
+        format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"audio\":{{\"data\":\"{audio_b64}\"}}}}}}]}}\n\n"
+        )
+    }
+
+    async fn collect(stream: AudioStream) -> Vec<u8> {
+        let mut stream = stream;
+        let mut out = Vec::new();
+        while let Some(item) = stream.next().await {
+            out.extend_from_slice(&item.expect("audio chunk ok"));
+        }
+        out
+    }
+
+    fn opts() -> SynthesizeOptions {
+        SynthesizeOptions::default()
+    }
+
+    #[test]
+    fn id_returns_configured_id() {
+        let c = client("http://127.0.0.1:9".to_string());
+        assert_eq!(c.id(), "openrouter-audio-speech");
+    }
+
+    #[test]
+    fn full_url_joins_without_trailing_slash() {
+        let c = client("http://127.0.0.1:9/api/v1".to_string());
+        assert_eq!(c.full_url(), "http://127.0.0.1:9/api/v1/chat/completions");
+    }
+
+    #[test]
+    fn full_url_joins_with_trailing_slash_without_double_slash() {
+        let c = client("http://127.0.0.1:9/api/v1/".to_string());
+        assert_eq!(c.full_url(), "http://127.0.0.1:9/api/v1/chat/completions");
+    }
+
+    #[test]
+    fn full_url_trims_surrounding_whitespace_on_base() {
+        let c = client("  http://127.0.0.1:9/api/v1  ".to_string());
+        assert_eq!(c.full_url(), "http://127.0.0.1:9/api/v1/chat/completions");
+    }
+
+    #[tokio::test]
+    async fn empty_text_is_invalid_config_and_sends_nothing() {
+        let server = MockHttpServer::start([] as [MockResponse; 0]).await;
+        let c = client(server.base_url());
+        let err = c
+            .synthesize("", "alloy", &opts())
+            .await
+            .err()
+            .expect("empty text must fail");
+        assert!(
+            matches!(&err, SpeechError::InvalidConfig(m) if m == "cannot synthesize empty text"),
+            "{err:?}"
+        );
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn whitespace_only_text_is_invalid_config() {
+        let server = MockHttpServer::start([] as [MockResponse; 0]).await;
+        let c = client(server.base_url());
+        let err = c
+            .synthesize("  \t\n ", "alloy", &opts())
+            .await
+            .err()
+            .expect("whitespace text must fail");
+        assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty text")), "{err:?}");
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_text_check_precedes_api_key_check() {
+        let server = MockHttpServer::start([] as [MockResponse; 0]).await;
+        let mut c = client(server.base_url());
+        c.api_key = String::new();
+        let err = c
+            .synthesize("", "alloy", &opts())
+            .await
+            .err()
+            .expect("empty text must fail first");
+        assert!(matches!(&err, SpeechError::InvalidConfig(m) if m == "cannot synthesize empty text"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn missing_api_key_is_invalid_config_and_sends_nothing() {
+        let server = MockHttpServer::start([] as [MockResponse; 0]).await;
+        let mut c = client(server.base_url());
+        c.api_key = "   ".to_string();
+        let err = c
+            .synthesize("hello airflow", "alloy", &opts())
+            .await
+            .err()
+            .expect("blank api key must fail");
+        assert!(
+            matches!(&err, SpeechError::InvalidConfig(m) if m == "API key required for OpenRouter"),
+            "{err:?}"
+        );
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn happy_path_sse_audio_concatenated_and_wrapped_as_wav24k() {
+        let pcm: Vec<u8> = vec![0x01, 0x00, 0x00, 0x00, 0xff, 0x7f, 0x00, 0x80, 0x34, 0x12];
+        let encoded = b64(&pcm);
+        let (first, second) = encoded.split_at(encoded.len() / 2);
+        let body = format!("{}{}data: [DONE]\n\n", sse_frame(first), sse_frame(second));
+        let server = MockHttpServer::start([MockResponse::sse(body)]).await;
+        let c = client(format!("{}/api/v1/", server.base_url()));
+        let wav = collect(c.synthesize("Hello world", "nice-voice", &opts()).await.expect("synth ok")).await;
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 1);
+        let req = &reqs[0];
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/api/v1/chat/completions");
+        assert_eq!(req.header("Authorization"), Some("Bearer sk-test-key"));
+        let ct = req.header("content-type").unwrap_or("");
+        assert!(ct.contains("application/json"), "content-type={ct}");
+        let body = req.body_json();
+        assert_eq!(body["model"], "openai/gpt-audio-mini");
+        assert_eq!(body["modalities"], serde_json::json!(["text", "audio"]));
+        assert_eq!(body["audio"], serde_json::json!({"voice": "nice-voice", "format": "pcm16"}));
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(
+            body["messages"][0]["content"],
+            "Read this text aloud exactly as written, without any commentary or extra words:\n\nHello world"
+        );
+
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24_000);
+        assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16);
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) as usize, pcm.len());
+        assert_eq!(&wav[44..], pcm.as_slice());
+    }
+
+    #[tokio::test]
+    async fn voice_falls_back_to_client_voice_and_is_trimmed() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let mut c = client(server.base_url());
+        c.voice = "  client-voice  ".to_string();
+        let _ = collect(c.synthesize("hi", "   ", &opts()).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["audio"]["voice"], "client-voice");
+    }
+
+    #[tokio::test]
+    async fn voice_defaults_to_alloy_when_arg_and_client_blank() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let mut c = client(server.base_url());
+        c.voice = "  ".to_string();
+        let _ = collect(c.synthesize("hi", "", &opts()).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["audio"]["voice"], "alloy");
+    }
+
+    #[tokio::test]
+    async fn explicit_voice_is_trimmed_and_wins_over_client() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let c = client(server.base_url());
+        let _ = collect(c.synthesize("hi", "  arg-voice ", &opts()).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["audio"]["voice"], "arg-voice");
+    }
+
+    #[tokio::test]
+    async fn options_model_trimmed_wins_over_client_model() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let c = client(server.base_url());
+        let mut o = opts();
+        o.model = Some("  custom/model-1 ".to_string());
+        let _ = collect(c.synthesize("hi", "alloy", &o).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["model"], "custom/model-1");
+    }
+
+    #[tokio::test]
+    async fn blank_options_model_falls_back_to_client_model() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let c = client(server.base_url());
+        let mut o = opts();
+        o.model = Some("   ".to_string());
+        let _ = collect(c.synthesize("hi", "alloy", &o).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["model"], "openai/gpt-audio-mini");
+    }
+
+    #[tokio::test]
+    async fn empty_client_model_is_sent_verbatim_when_no_override() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let mut c = client(server.base_url());
+        c.model = String::new();
+        let _ = collect(c.synthesize("hi", "alloy", &opts()).await.expect("ok")).await;
+        assert_eq!(server.requests()[0].body_json()["model"], "");
+    }
+
+    #[tokio::test]
+    async fn extra_fields_inserted_but_do_not_override_built_ins() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let mut c = client(server.base_url());
+        c.extra.insert("temperature".to_string(), serde_json::json!(0.5));
+        c.extra.insert("model".to_string(), serde_json::json!("should-not-win"));
+        c.extra.insert("stream".to_string(), serde_json::json!(false));
+        let _ = collect(c.synthesize("hi", "alloy", &opts()).await.expect("ok")).await;
+        let body = server.requests()[0].body_json();
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["model"], "openai/gpt-audio-mini");
+        assert_eq!(body["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn options_extra_is_not_merged_into_body() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let c = client(server.base_url());
+        let mut o = opts();
+        o.extra.insert("client_only_field".to_string(), serde_json::json!("x"));
+        let _ = collect(c.synthesize("hi", "alloy", &o).await.expect("ok")).await;
+        assert!(server.requests()[0].body_json().get("client_only_field").is_none());
+    }
+
+    #[tokio::test]
+    async fn text_with_special_chars_preserved_in_prompt() {
+        let pcm = vec![0x02, 0x00];
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame(&b64(&pcm))))]).await;
+        let c = client(server.base_url());
+        let text = "Quote \"hi\" \\ line\nsecond—and é";
+        let _ = collect(c.synthesize(text, "alloy", &opts()).await.expect("ok")).await;
+        let content = server.requests()[0].body_json()["messages"][0]["content"]
+            .as_str()
+            .expect("content str")
+            .to_string();
+        assert!(content.ends_with(text), "{content:?}");
+    }
+
+    #[tokio::test]
+    async fn sse_without_done_flushes_final_frame_on_eof() {
+        let pcm = vec![0x09, 0x00, 0x08, 0x00];
+        // No trailing blank line and no [DONE]: parser.finish() must surface it.
+        let body = format!("data: {{\"choices\":[{{\"delta\":{{\"audio\":{{\"data\":\"{}\"}}}}}}]}}", b64(&pcm));
+        let server = MockHttpServer::start([MockResponse::sse(body)]).await;
+        let c = client(server.base_url());
+        let wav = collect(c.synthesize("hi", "alloy", &opts()).await.expect("ok")).await;
+        assert_eq!(&wav[44..], pcm.as_slice());
+    }
+
+    #[tokio::test]
+    async fn malformed_and_non_audio_sse_frames_are_skipped() {
+        let pcm = vec![0x05, 0x00];
+        let body = format!(
+            "data: not-json\n\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\ndata: {{\"choices\":[]}}\n\n{}data: [DONE]\n\n",
+            sse_frame(&b64(&pcm))
+        );
+        let server = MockHttpServer::start([MockResponse::sse(body)]).await;
+        let c = client(server.base_url());
+        let wav = collect(c.synthesize("hi", "alloy", &opts()).await.expect("ok")).await;
+        assert_eq!(&wav[44..], pcm.as_slice());
+    }
+
+    #[tokio::test]
+    async fn empty_sse_stream_is_provider_error() {
+        let server = MockHttpServer::start([MockResponse::sse("data: [DONE]\n\n")]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("empty must fail");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("openrouter-audio-speech") && m.contains("no audio deltas")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_body_200_is_no_audio_provider_error() {
+        let server = MockHttpServer::start([MockResponse::empty(200)]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("empty must fail");
+        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("no audio deltas")), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn non_string_audio_data_is_ignored_then_no_audio_error() {
+        let body = "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":123}}}]}\n\ndata: [DONE]\n\n";
+        let server = MockHttpServer::start([MockResponse::sse(body)]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("must fail");
+        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("no audio deltas")), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn invalid_base64_audio_is_provider_error() {
+        let server = MockHttpServer::start([MockResponse::sse(format!("{}data: [DONE]\n\n", sse_frame("!!!not_base64!!!")))]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("bad b64 must fail");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("not valid base64")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_401_is_provider_error_with_status_and_body() {
+        let server = MockHttpServer::start([MockResponse::json(401, r#"{"error":{"message":"bad key"}}"#)]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("401 must fail");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("401") && m.contains("bad key") && m.contains("chat/completions")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_500_is_provider_error_with_status_and_body() {
+        let server = MockHttpServer::start([MockResponse::text(500, "upstream exploded")]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("500 must fail");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("500") && m.contains("upstream exploded")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_429_is_provider_error_with_status() {
+        let server = MockHttpServer::start([MockResponse::text(429, "slow down")]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("429 must fail");
+        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("429") && m.contains("slow down")), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn dropped_connection_is_transport_error() {
+        let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
+        let c = client(server.base_url());
+        let err = c.synthesize("hi", "alloy", &opts()).await.err().expect("drop must fail");
+        assert!(matches!(&err, SpeechError::Transport(_)), "{err:?}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}

@@ -210,3 +210,162 @@ impl ChatProvider for OpenAiCompatibleClient {
         ))
     }
 }
+
+#[cfg(test)]
+mod tdd_w029_tests {
+    use super::*;
+    use crate::types::{ChatMessage, Role, ToolCall, ToolSpec};
+
+    fn def(id: &str) -> ProviderDef {
+        crate::registry::PROVIDER_DEFS
+            .iter()
+            .find(|d| d.id == id)
+            .copied()
+            .unwrap_or_else(|| panic!("registry def {id}"))
+    }
+
+    fn config(api_key: Option<&str>, base_url: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            api_key: api_key.map(str::to_owned),
+            base_url: base_url.map(str::to_owned),
+            model: None,
+            extra_json: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn new_strips_trailing_slashes_and_id_matches_def() {
+        let client = OpenAiCompatibleClient::new(
+            def("openai"),
+            config(Some("sk-test"), Some("https://example.test/v1///")),
+        )
+        .expect("valid config");
+        assert_eq!(client.id(), "openai");
+        assert_eq!(client.base_url(), "https://example.test/v1");
+        assert_eq!(client.api_key().as_deref(), Some("sk-test"));
+    }
+
+    #[test]
+    fn new_uses_registry_default_base_url_when_unset() {
+        let client = OpenAiCompatibleClient::new(def("lm-studio"), config(None, None))
+            .expect("keyless local provider");
+        assert_eq!(client.base_url(), "http://localhost:1234/v1");
+        assert_eq!(client.api_key(), None);
+    }
+
+    #[test]
+    fn new_rejects_missing_base_url() {
+        let err = match OpenAiCompatibleClient::new(def("openai-compatible"), config(None, None)) {
+            Ok(_) => panic!("missing base_url must fail"),
+            Err(e) => e,
+        };
+        match err {
+            LlmError::InvalidConfig(msg) => {
+                assert_eq!(msg, "openai-compatible: base_url is required")
+            }
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_rejects_blank_api_key_when_required() {
+        for key in [None, Some(""), Some("   ")] {
+            let err = match OpenAiCompatibleClient::new(def("openai"), config(key, None)) {
+                Ok(_) => panic!("missing api_key must fail"),
+                Err(e) => e,
+            };
+            match err {
+                LlmError::InvalidConfig(msg) => assert_eq!(msg, "openai: api_key is required"),
+                other => panic!("expected InvalidConfig, got {other:?}"),
+            }
+        }
+        // Blank key is dropped (not sent) for keyless providers.
+        let client = OpenAiCompatibleClient::new(def("lm-studio"), config(Some("  "), None))
+            .expect("blank key ok when not required");
+        assert_eq!(client.api_key(), None);
+    }
+
+    #[test]
+    fn request_body_helpers_cover_messages_tool_calls_and_stream_flag() {
+        // Mirrors the body `stream()` assembles from these pure helpers.
+        let mut req = ChatRequest::new(
+            "gpt-test",
+            vec![
+                ChatMessage::text(Role::User, "hi"),
+                ChatMessage {
+                    tool_call_id: None,
+                    tool_calls: vec![ToolCall {
+                        id: Some("call-1".into()),
+                        name: "get_weather".into(),
+                        arguments: "{\"city\":\"Paris\"}".into(),
+                    }],
+                    ..ChatMessage::text(Role::Assistant, "")
+                },
+                ChatMessage {
+                    tool_call_id: Some("call-1".into()),
+                    ..ChatMessage::text(Role::Tool, "sunny")
+                },
+            ],
+        );
+        req.system = Some("be brief".into());
+        req.temperature = Some(0.5);
+        req.max_tokens = Some(128);
+        req.top_p = Some(0.9);
+        req.tools = vec![ToolSpec::new(
+            "get_weather",
+            "weather lookup",
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
+        )];
+        let mut body = serde_json::Map::new();
+        body.insert("model".into(), req.model.clone().into());
+        body.insert(
+            "messages".into(),
+            serde_json::Value::Array(common::openai_messages(req.system.clone(), req.messages.clone())),
+        );
+        body.insert("stream".into(), true.into());
+        if let Some(t) = req.temperature {
+            body.insert("temperature".into(), t.into());
+        }
+        if let Some(n) = req.max_tokens {
+            body.insert("max_tokens".into(), n.into());
+        }
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), p.into());
+        }
+        if let Some(tools) = common::openai_tools(&req).expect("valid tool schema") {
+            body.insert("tools".into(), tools);
+        }
+        let body = serde_json::Value::Object(body);
+        assert_eq!(body["model"], "gpt-test");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["max_tokens"], 128);
+        assert_eq!(body["top_p"], 0.9);
+        assert_eq!(body["messages"][0], serde_json::json!({"role":"system","content":"be brief"}));
+        assert_eq!(body["messages"][1], serde_json::json!({"role":"user","content":"hi"}));
+        assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call-1");
+        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["name"], "get_weather");
+        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"city\":\"Paris\"}");
+        assert_eq!(
+            body["messages"][3],
+            serde_json::json!({"role":"tool","content":"sunny","tool_call_id":"call-1"})
+        );
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["function"]["name"], "get_weather");
+        assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
+    }
+
+    #[test]
+    fn openai_tools_empty_and_invalid_schema() {
+        let req = ChatRequest::new("m", vec![ChatMessage::text(Role::User, "x")]);
+        assert_eq!(common::openai_tools(&req).expect("no tools"), None);
+        let mut bad = req;
+        bad.tools = vec![ToolSpec::new("broken", "d", "not-json")];
+        match common::openai_tools(&bad) {
+            Err(LlmError::InvalidConfig(msg)) => {
+                assert!(msg.contains("broken") && msg.contains("not valid JSON"), "{msg}")
+            }
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+    }
+}

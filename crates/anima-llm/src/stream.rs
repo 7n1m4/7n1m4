@@ -54,3 +54,63 @@ pub(crate) fn sse_chat_stream(resp: reqwest::Response, mut map: Box<PayloadMappe
         }
     })
 }
+
+#[cfg(test)]
+mod tdd_w026_tests {
+    use super::*;
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    #[test]
+    fn payload_mapper_some_variant_is_passed_through_with_chunk_fields() {
+        let mut map: Box<PayloadMapper> = Box::new(|data: &str| {
+            Ok(data.strip_prefix("hello:").map(ChatChunk::text))
+        });
+        let chunk = map("hello:world")
+            .expect("mapper must not error on a well-formed payload")
+            .expect("mapper must yield a chunk for a hello payload");
+        assert_eq!(chunk.delta, "world");
+        assert_eq!(chunk.finish_reason, None);
+        assert_eq!(chunk.reasoning, None);
+        assert!(chunk.tool_calls.is_empty());
+        assert_send(&map);
+    }
+
+    #[test]
+    fn payload_mapper_none_variant_skips_the_frame() {
+        let mut map: Box<PayloadMapper> = Box::new(|data: &str| {
+            if data == "[PING]" {
+                Ok(None)
+            } else {
+                Ok(Some(ChatChunk::text(data)))
+            }
+        });
+        assert!(map("[PING]").unwrap().is_none());
+        let chunk = map("token").unwrap().expect("non-ping payload yields a chunk");
+        assert_eq!(chunk.delta, "token");
+    }
+
+    #[test]
+    fn payload_mapper_error_variant_preserves_variant_and_message() {
+        let mut map: Box<PayloadMapper> = Box::new(|data: &str| {
+            Err(LlmError::Provider(format!("bad payload: {data}")))
+        });
+        let err = map("garbage").expect_err("mapper must surface the payload as an error");
+        match err {
+            LlmError::Provider(msg) => assert_eq!(msg, "bad payload: garbage"),
+            other => panic!("expected Provider error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn payload_mapper_is_stateful_across_sequential_frames() {
+        let mut calls = 0usize;
+        let mut map: Box<PayloadMapper> = Box::new(move |data: &str| {
+            calls += 1;
+            Ok(Some(ChatChunk::text(format!("{calls}:{data}"))))
+        });
+        assert_eq!(map("a").unwrap().unwrap().delta, "1:a");
+        assert_eq!(map("b").unwrap().unwrap().delta, "2:b");
+        assert_eq!(map("c").unwrap().unwrap().delta, "3:c");
+    }
+}

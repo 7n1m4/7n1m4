@@ -309,3 +309,308 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tdd_w143_tests {
+    use super::*;
+
+    fn assert_vec_close(actual: [f32; 3], expected: [f32; 3], ctx: &str) {
+        for i in 0..3 {
+            assert!(
+                (actual[i] - expected[i]).abs() < 1e-6,
+                "{ctx}: component {i} {} != {} (actual {actual:?}, expected {expected:?})",
+                actual[i],
+                expected[i]
+            );
+        }
+    }
+
+    #[test]
+    fn vec_helpers_add_sub_scale_len_dist_exact() {
+        assert_vec_close(
+            add([1.0, -2.0, 0.5], [0.25, 2.0, -0.5]),
+            [1.25, 0.0, 0.0],
+            "add cancels",
+        );
+        assert_vec_close(
+            sub([1.0, -2.0, 0.5], [0.25, 2.0, -0.5]),
+            [0.75, -4.0, 1.0],
+            "sub",
+        );
+        assert_vec_close(scale([1.0, -2.0, 3.0], 0.0), [0.0, 0.0, 0.0], "scale by zero");
+        assert_vec_close(
+            scale([1.0, -2.0, 3.0], -2.0),
+            [-2.0, 4.0, -6.0],
+            "scale by negative",
+        );
+        assert!((len([3.0, 4.0, 0.0]) - 5.0).abs() < 1e-6, "3-4-5 triangle");
+        assert!((len([0.0, 0.0, 0.0]) - 0.0).abs() < 1e-6, "zero length");
+        // dist is argument-order symmetric and zero for coincident points.
+        let a = [1.0, 2.0, 3.0];
+        let b = [4.0, 6.0, 3.0];
+        assert!((dist(a, b) - 5.0).abs() < 1e-6, "dist 3-4-5");
+        assert!((dist(a, b) - dist(b, a)).abs() < 1e-6, "dist symmetric");
+        assert!((dist(a, a)).abs() < 1e-6, "dist coincident");
+    }
+
+    #[test]
+    fn normalized_or_none_threshold_and_unit_length() {
+        assert_eq!(normalized_or_none([0.0, 0.0, 0.0]), None, "zero vector");
+        assert_eq!(
+            normalized_or_none([1e-7, 0.0, 0.0]),
+            None,
+            "below 1e-6 threshold"
+        );
+        assert_vec_close(
+            normalized_or_none([3.0, 0.0, 0.0]).expect("above threshold"),
+            [1.0, 0.0, 0.0],
+            "+X axis",
+        );
+        assert_vec_close(
+            normalized_or_none([0.0, -2.0, 0.0]).expect("above threshold"),
+            [0.0, -1.0, 0.0],
+            "-Y axis keeps sign",
+        );
+        let n = normalized_or_none([1.0, 1.0, 1.0]).expect("diagonal above threshold");
+        assert!(
+            (len(n) - 1.0).abs() < 1e-6,
+            "normalized diagonal must be unit length, got {n:?} len {}",
+            len(n)
+        );
+        // Just above threshold still normalizes (does not return None).
+        assert!(
+            normalized_or_none([2e-6, 0.0, 0.0]).is_some(),
+            "2e-6 exceeds 1e-6 threshold"
+        );
+    }
+
+    #[test]
+    fn new_empty_single_and_multi_preserve_fields_and_rest_lengths() {
+        // Empty chain: no points, no rest lengths, fields stored verbatim.
+        let empty = SpringChain::new(vec![], &[], 1.5, 2.5, [0.0, -1.0, 0.0], 0.3);
+        assert!(empty.bone_names.is_empty());
+        assert!(empty.points.is_empty());
+        assert!(empty.rest_lengths.is_empty());
+        assert!((empty.stiffness - 1.5).abs() < 1e-6);
+        assert!((empty.gravity_power - 2.5).abs() < 1e-6);
+        assert_vec_close(empty.gravity_dir, [0.0, -1.0, 0.0], "empty gravity_dir");
+        assert!((empty.drag - 0.3).abs() < 1e-6);
+
+        // Single joint: one point at rest (pos == prev), zero segment lengths.
+        let single = SpringChain::new(
+            vec!["only".into()],
+            &[[1.0, 2.0, 3.0]],
+            0.0,
+            0.0,
+            [1.0, 0.0, 0.0],
+            0.0,
+        );
+        assert_eq!(single.bone_names, vec!["only".to_string()]);
+        assert_eq!(single.points.len(), 1);
+        assert!(single.rest_lengths.is_empty(), "no segments in a single joint");
+        assert_vec_close(single.points[0].pos, [1.0, 2.0, 3.0], "single pos");
+        assert_vec_close(single.points[0].prev, [1.0, 2.0, 3.0], "single prev == pos");
+
+        // Multi joint: per-segment distances and pos == prev for every point.
+        let rest = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [3.0, 4.0, 12.0]];
+        let multi = SpringChain::new(
+            vec!["a".into(), "b".into(), "c".into()],
+            &rest,
+            0.1,
+            1.0,
+            [0.0, -1.0, 0.0],
+            0.05,
+        );
+        assert_eq!(multi.rest_lengths.len(), 2);
+        assert!((multi.rest_lengths[0] - 5.0).abs() < 1e-6, "segment 0 = 3-4-5");
+        assert!((multi.rest_lengths[1] - 12.0).abs() < 1e-6, "segment 1 = 12");
+        for (pt, o) in multi.points.iter().zip(rest.iter()) {
+            assert_vec_close(pt.pos, *o, "multi pos");
+            assert_vec_close(pt.prev, *o, "multi prev == pos");
+        }
+        // Degenerate coincident offsets yield a zero rest length, not a panic/NaN.
+        let coincident = SpringChain::new(vec!["x".into(), "y".into()], &[[0.0; 3]; 2], 0.0, 0.0, [0.0, 1.0, 0.0], 0.0);
+        assert_eq!(coincident.rest_lengths, vec![0.0]);
+    }
+
+    #[test]
+    fn tick_with_fewer_than_two_points_is_noop() {
+        // Empty chain must not panic and gains no points.
+        let mut empty = SpringChain::new(vec![], &[], 1.0, 1.0, [0.0, -1.0, 0.0], 0.0);
+        empty.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 1.0)));
+        assert!(empty.points.is_empty());
+
+        // Single point: gravity/stiffness/collider must not move it (early return).
+        let mut single = SpringChain::new(
+            vec!["root".into()],
+            &[[0.0, 0.0, 0.0]],
+            10.0,
+            5.0,
+            [0.0, -1.0, 0.0],
+            0.0,
+        );
+        single.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 2.0)));
+        assert_vec_close(single.points[0].pos, [0.0, 0.0, 0.0], "single pos unchanged");
+        assert_vec_close(single.points[0].prev, [0.0, 0.0, 0.0], "single prev unchanged");
+        // Even a huge dt is a no-op for a sub-two-point chain.
+        single.tick(100.0, None);
+        assert_vec_close(single.points[0].pos, [0.0, 0.0, 0.0], "single pos unchanged after huge dt");
+    }
+
+    #[test]
+    fn tick_zero_dt_skips_acceleration_but_collider_still_pushes_out() {
+        let rest = [[0.0, 0.0, 0.0], [0.0, -0.05, 0.0], [0.0, -0.1, 0.0]];
+        // Zero dt, no collider, strong gravity: accel * dt^2 == 0 and vel is
+        // zero at rest, so every point stays exactly at rest (prev updated to pos).
+        let mut sim = SpringChain::new(
+            vec!["h1".into(), "h2".into(), "h3".into()],
+            &rest,
+            5.0,
+            3.0,
+            [0.0, -1.0, 0.0],
+            0.0,
+        );
+        sim.tick(0.0, None);
+        for (pt, o) in sim.points.iter().zip(rest.iter()) {
+            assert_vec_close(pt.pos, *o, "zero-dt pos stays at rest");
+            assert_vec_close(pt.prev, *o, "zero-dt prev == pos");
+        }
+
+        // Zero dt does not disable the collider: a mid joint inside the sphere
+        // is still pushed onto its surface.
+        let mut sim = SpringChain::new(
+            vec!["h1".into(), "h2".into(), "h3".into()],
+            &rest,
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
+        let center = [0.0, -0.05, 0.0];
+        sim.tick(0.0, Some((center, 0.02)));
+        let mid = sim.points[1].pos;
+        assert!(
+            (dist(mid, center) - 0.02).abs() < 1e-6,
+            "zero-dt collider push-out must land on surface, got {mid:?} dist {}",
+            dist(mid, center)
+        );
+        // Root is pinned even by the collider.
+        assert_vec_close(sim.points[0].pos, rest[0], "zero-dt root pinned");
+    }
+
+    #[test]
+    fn tick_none_leaves_point_at_centre_but_some_pushes_it_out() {
+        let rest = [[0.0, 0.0, 0.0], [0.0, -0.05, 0.0]];
+        let center = [0.0, -0.05, 0.0]; // exactly at the child joint
+
+        // None disables collision entirely: with zero forces the child stays
+        // at the sphere centre (segment length already equals rest length).
+        let mut no_collider = SpringChain::new(
+            vec!["root".into(), "tip".into()],
+            &rest,
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
+        no_collider.tick(1.0 / 60.0, None);
+        assert_vec_close(
+            no_collider.points[1].pos,
+            center,
+            "None collider must not push the child",
+        );
+
+        // Same setup with Some: the child is pushed out to the surface.
+        let mut with_collider = SpringChain::new(
+            vec!["root".into(), "tip".into()],
+            &rest,
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
+        with_collider.tick(1.0 / 60.0, Some((center, 0.02)));
+        let tip = with_collider.points[1].pos;
+        assert!(
+            (dist(tip, center) - 0.02).abs() < 1e-6,
+            "Some collider must push tip onto surface, got {tip:?}"
+        );
+        assert!(
+            dist(tip, center) > 0.0,
+            "tip must no longer sit at the centre"
+        );
+    }
+
+    #[test]
+    fn tick_missing_rest_length_uses_default_segment() {
+        // rest_lengths shorter than points-1 (empty here): tick falls back to
+        // the 0.05 default instead of panicking or skipping the constraint.
+        let mut sim = SpringChain::new(
+            vec!["root".into(), "tip".into()],
+            &[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]],
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
+        sim.rest_lengths.clear();
+        assert!(sim.rest_lengths.is_empty());
+        sim.tick(1.0 / 60.0, None);
+        let tip = sim.points[1].pos;
+        assert!(
+            (dist(sim.points[0].pos, tip) - 0.05).abs() < 1e-6,
+            "fallback rest 0.05 must pull tip to 0.05 from root, got {tip:?} dist {}",
+            dist(sim.points[0].pos, tip)
+        );
+        assert!(
+            tip[0] > 0.0 && tip[1].abs() < 1e-6 && tip[2].abs() < 1e-6,
+            "tip must stay on +X axis: {tip:?}"
+        );
+    }
+
+    #[test]
+    fn tick_drag_above_one_clamps_velocity_to_zero() {
+        // (1.0 - drag).max(0.0): drag > 1 must zero the velocity term rather
+        // than reversing/flipping the point through the root.
+        let mut sim = SpringChain::new(
+            vec!["root".into(), "tip".into()],
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            5.0, // > 1: unclamped factor would be -4
+        );
+        // Large +X velocity: pos - prev = [1, 0, 0].
+        sim.points[1].prev = [0.0, 0.0, 0.0];
+        sim.tick(1.0 / 60.0, None);
+        let tip = sim.points[1];
+        assert_vec_close(tip.pos, [1.0, 0.0, 0.0], "excess drag zeros velocity, tip stays");
+        assert_vec_close(tip.prev, [1.0, 0.0, 0.0], "prev updated to pre-step pos");
+        assert!(
+            tip.pos[0] > 0.0,
+            "tip must not flip to the -X side from a negative velocity factor: {:?}",
+            tip.pos
+        );
+
+        // Contrast: drag == 0 keeps the velocity, which the distance
+        // constraint then projects back onto the rest-length sphere, and
+        // prev records the pre-step position regardless.
+        let mut free = SpringChain::new(
+            vec!["root".into(), "tip".into()],
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
+        free.points[1].prev = [0.0, 0.0, 0.0];
+        free.tick(1.0 / 60.0, None);
+        assert_vec_close(free.points[1].prev, [1.0, 0.0, 0.0], "free prev == pre-step pos");
+        // Constraint restores unit distance from the pinned root.
+        assert!(
+            (dist(free.points[0].pos, free.points[1].pos) - 1.0).abs() < 1e-6,
+            "free tip must return to rest length 1, got {:?}",
+            free.points[1].pos
+        );
+    }
+}

@@ -444,3 +444,183 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w156_tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::io::Write;
+
+    fn w156_error_text(buf: &[c_char]) -> String {
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        buf[..end].iter().map(|b| *b as u8 as char).collect()
+    }
+
+    fn w156_build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in entries {
+                writer.start_file(*name, options).expect("start zip member");
+                writer.write_all(data).expect("write zip member");
+            }
+            writer.finish().expect("finish zip");
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn cstr_to_string_null_is_empty() {
+        assert_eq!(cstr_to_string(std::ptr::null()), "");
+    }
+
+    #[test]
+    fn cstr_to_string_valid_empty_and_stops_at_nul() {
+        let hello = CString::new("hello spine").unwrap();
+        assert_eq!(cstr_to_string(hello.as_ptr()), "hello spine");
+
+        let empty = CString::new("").unwrap();
+        assert_eq!(cstr_to_string(empty.as_ptr()), "");
+
+        // Bytes after the first NUL are not part of the C string.
+        let raw: [u8; 6] = [b'a', b'b', 0, b'c', b'd', 0];
+        assert_eq!(cstr_to_string(raw.as_ptr().cast::<c_char>()), "ab");
+    }
+
+    #[test]
+    fn cstr_to_string_invalid_utf8_is_lossy() {
+        let raw: [u8; 4] = [b'a', 0xff, b'b', 0];
+        assert_eq!(
+            cstr_to_string(raw.as_ptr().cast::<c_char>()),
+            "a\u{fffd}b",
+            "invalid bytes become U+FFFD instead of panicking/erroring"
+        );
+    }
+
+    #[test]
+    fn write_error_empty_and_short_messages_preserve_tail() {
+        // Empty message: writes only the terminator at index 0.
+        let mut buf = [b'X' as c_char; 8];
+        write_error(buf.as_mut_ptr(), buf.len(), "");
+        assert_eq!(buf[0], 0);
+        assert!(
+            buf[1..].iter().all(|b| *b == b'X' as c_char),
+            "bytes after the NUL stay untouched: {buf:?}"
+        );
+
+        // Short message in a larger buffer: sentinel bytes past the
+        // terminator are not zeroed or otherwise disturbed.
+        let mut buf = [b'X' as c_char; 16];
+        write_error(buf.as_mut_ptr(), buf.len(), "hi");
+        assert_eq!(w156_error_text(&buf), "hi");
+        assert_eq!(buf[2], 0);
+        assert!(
+            buf[3..].iter().all(|b| *b == b'X' as c_char),
+            "tail past terminator untouched: {buf:?}"
+        );
+    }
+
+    #[test]
+    fn write_error_unicode_is_copied_as_bytes_and_may_split() {
+        // Full fit: the UTF-8 bytes of "héllo" (é = 2 bytes) plus NUL.
+        let mut buf = [b'X' as c_char; 16];
+        write_error(buf.as_mut_ptr(), buf.len(), "héllo");
+        let expected: Vec<u8> = "héllo".as_bytes().to_vec();
+        assert_eq!(buf[..expected.len()].iter().map(|b| *b as u8).collect::<Vec<_>>(), expected);
+        assert_eq!(buf[expected.len()], 0);
+
+        // Truncation is byte-based: cap 3 keeps 2 payload bytes, which
+        // split the é sequence (0xC3 ..), then the NUL terminator.
+        let mut tiny = [b'X' as c_char; 3];
+        write_error(tiny.as_mut_ptr(), tiny.len(), "héllo");
+        assert_eq!(tiny[0] as u8, b'h');
+        assert_eq!(tiny[1] as u8, 0xc3);
+        assert_eq!(tiny[2], 0);
+    }
+
+    #[test]
+    fn load_zip_null_session_rejected_before_valid_zip_is_parsed() {
+        // A zip that would satisfy the layout (skeleton + atlas) must
+        // still fail on the null-session guard before any FFI load.
+        let zip = w156_build_zip(&[
+            ("model.json", br#"{"skeleton":{"spine":"4.2"}}"#),
+            ("model.atlas", b"page.png\nsize:1,1\n"),
+        ]);
+        let path = CString::new("model.zip").unwrap();
+        let mut error = [0 as c_char; 256];
+        let rc = unsafe {
+            anima_spine_load_zip(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                zip.as_ptr(),
+                zip.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(
+            w156_error_text(&error).contains("null argument"),
+            "got: {:?}",
+            w156_error_text(&error)
+        );
+    }
+
+    #[test]
+    fn load_zip_null_error_buffer_with_corrupt_zip_fails_cleanly() {
+        let mut session_storage = [0u8; 8];
+        let session = session_storage.as_mut_ptr().cast::<airi_spine_session>();
+        let path = CString::new("model.zip").unwrap();
+        let garbage = b"not a zip at all........";
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                garbage.as_ptr(),
+                garbage.len(),
+                std::ptr::null_mut(),
+                512,
+            )
+        };
+        assert_eq!(rc, 0, "null error buffer must be a clean no-op, not a crash");
+    }
+
+    #[test]
+    fn load_zip_manifest_json_and_binary_skeleton_layout_rejections() {
+        let mut session_storage = [0u8; 8];
+        let session = session_storage.as_mut_ptr().cast::<airi_spine_session>();
+        let path = CString::new("model.zip").unwrap();
+        let mut error = [0 as c_char; 512];
+
+        // model0.json is a manifest, not a skeleton: atlas alone (in
+        // either .atlas or .atlas.txt form) yields no layout.
+        for zip in [
+            w156_build_zip(&[("model.atlas", b"p\n"), ("model0.json", b"{}")]),
+            w156_build_zip(&[("model.atlas.txt", b"p\n")]),
+            // Binary skeleton present but no atlas at all.
+            w156_build_zip(&[("model.skel", b"\x00\x01binary-skeleton")]),
+        ] {
+            for b in error.iter_mut() {
+                *b = 0;
+            }
+            let rc = unsafe {
+                anima_spine_load_zip(
+                    session,
+                    path.as_ptr(),
+                    zip.as_ptr(),
+                    zip.len(),
+                    error.as_mut_ptr(),
+                    error.len(),
+                )
+            };
+            assert_eq!(rc, 0);
+            let text = w156_error_text(&error);
+            assert!(
+                text.contains("missing Spine skeleton or atlas"),
+                "unexpected diagnostic: {text:?}"
+            );
+        }
+    }
+}

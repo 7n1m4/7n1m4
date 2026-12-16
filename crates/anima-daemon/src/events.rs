@@ -963,3 +963,264 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tdd_w046_tests {
+    use super::*;
+    use anima_channel::EventLane;
+
+    fn subscribed_publisher(topics: &[EventTopic]) -> (EventPublisher, EventLane) {
+        let bus = EventBus::with_defaults();
+        let lane = EventLane::new(bus.lane_capacity());
+        lane.subscribe(topics);
+        bus.register_lane(&lane);
+        (EventPublisher::new(bus), lane)
+    }
+
+    #[test]
+    fn live_session_frame_is_verbatim_and_bus_sequenced() {
+        let (publisher, lane) = subscribed_publisher(&[EventTopic::LiveSessionFrame]);
+        let message = r#"{"serverContent":{"modelTurn":{"parts":[{"text":"hi"}]}}}"#;
+        publisher.live_session_frame("sess-9", message);
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].topic, EventTopic::LiveSessionFrame);
+        assert!(drained[0].id.is_none());
+        let EventPayload::LiveSessionFrame(data) = &drained[0].data else {
+            panic!("expected LiveSessionFrame, got {:?}", drained[0].data);
+        };
+        assert_eq!(data.session_id, "sess-9");
+        assert_eq!(data.message, message, "upstream frame must pass verbatim");
+        assert_eq!(data.seq, 0);
+        assert!(data.ts_ms > 0);
+    }
+
+    #[test]
+    fn stt_session_frame_kinds_and_error_presence() {
+        let (publisher, lane) = subscribed_publisher(&[EventTopic::SttSessionFrame]);
+        use anima_channel::wire::SttSessionFrameKind;
+        publisher.stt_session_frame("s1", SttSessionFrameKind::Interim, "hel", None);
+        publisher.stt_session_frame("s1", SttSessionFrameKind::Final, "hello", None);
+        publisher.stt_session_frame(
+            "s1",
+            SttSessionFrameKind::Error,
+            "",
+            Some("upstream closed".into()),
+        );
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 3);
+        let kinds: Vec<_> = drained
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::SttSessionFrame(d) => (d.kind, d.text.clone(), d.error.clone(), d.seq),
+                other => panic!("expected SttSessionFrame, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds[0], (SttSessionFrameKind::Interim, "hel".into(), None, 0));
+        assert_eq!(kinds[1], (SttSessionFrameKind::Final, "hello".into(), None, 1));
+        assert_eq!(
+            kinds[2],
+            (
+                SttSessionFrameKind::Error,
+                String::new(),
+                Some("upstream closed".into()),
+                2
+            )
+        );
+        // Error frame carries the scrubbed message; interim omits the key.
+        let wire = serde_json::to_value(&drained[2].data).unwrap();
+        assert_eq!(wire["error"], "upstream closed");
+        assert_eq!(wire["kind"], "error");
+        let wire0 = serde_json::to_value(&drained[0].data).unwrap();
+        assert!(!wire0.as_object().unwrap().contains_key("error"));
+    }
+
+    #[test]
+    fn topic_filtered_lane_receives_only_subscribed_topics() {
+        let (publisher, lane) = subscribed_publisher(&[EventTopic::SettingsChanged]);
+        publisher.presence_changed("gateway", "online", None);
+        publisher.settings_changed("captions");
+        assert!(publisher.status_changed(true, true, "ok", None));
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 1, "only the subscribed topic may arrive");
+        assert_eq!(drained[0].topic, EventTopic::SettingsChanged);
+        // Seq is process-wide: filtered-out events still consumed 0 and 2.
+        let EventPayload::SettingsChanged(data) = &drained[0].data else {
+            panic!("expected SettingsChanged, got {:?}", drained[0].data);
+        };
+        assert_eq!(data.seq, 1);
+    }
+
+    #[test]
+    fn publisher_clones_share_status_dedupe_and_bus_sequence() {
+        let (publisher, lane) = subscribed_publisher(EventTopic::ALL);
+        let clone = publisher.clone();
+        assert!(publisher.status_changed(true, false, "degraded", None));
+        assert!(
+            !clone.status_changed(true, false, "degraded", None),
+            "clone must share the dedupe snapshot"
+        );
+        assert!(clone.status_changed(true, true, "ok", None));
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 2);
+        let seqs: Vec<u64> = drained
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::StatusChanged(d) => d.seq,
+                other => panic!("expected StatusChanged, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(seqs, vec![0, 1], "deduped repeat must not consume a seq");
+    }
+
+    #[test]
+    fn act_body_clamps_intensity_and_bounds_durations() {
+        let cues = parse_act_body("emotion=\"happy\",intensity=\"2.5\",duration=\"90\"");
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].intensity, 1.0);
+        assert_eq!(cues[0].duration_ms, None, "duration over 60s is ignored");
+
+        let cues = parse_act_body("motion=\"wave\",intensity=\"-1\",duration_ms=\"999999\"");
+        assert_eq!(cues[0].intensity, 0.0);
+        assert_eq!(cues[0].duration_ms, Some(60_000), "duration_ms capped at 60s");
+
+        let cues = parse_act_body("vfx=\"fire\",intensity=\"NaN\",duration=\"abc\",duration_ms=\"-5\"");
+        assert_eq!(cues[0].intensity, 0.7, "non-finite intensity keeps the default");
+        assert_eq!(cues[0].duration_ms, None, "unparsable durations are ignored");
+
+        let cues = parse_act_body("emotion=\"calm\",duration=\"0\"");
+        assert_eq!(cues[0].duration_ms, Some(0), "zero duration is in bounds");
+
+        // One marker may carry several grounded fields; all share the
+        // marker-wide actor/intensity/duration.
+        let cues = parse_act_body("emotion=\"happy\",motion=\"wave\",actor=\"Hero_1\",intensity=\"0.25\"");
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].kind, DaemonCueKind::Emotion);
+        assert_eq!(cues[1].kind, DaemonCueKind::Motion);
+        assert!(cues.iter().all(|c| c.actor_id == "hero_1" && c.intensity == 0.25));
+    }
+
+    #[test]
+    fn act_body_rejects_unsafe_tags_and_keeps_default_actor() {
+        assert!(parse_act_body("emotion=\"\"").is_empty());
+        assert!(parse_act_body("emotion=\"bad tag\"").is_empty());
+        assert!(parse_act_body("emotion=\"bad/tag\"").is_empty());
+        let long = "a".repeat(33);
+        assert!(parse_act_body(&format!("emotion=\"{long}\"")).is_empty());
+        // A field without '=' and unknown keys never create a cue.
+        assert!(parse_act_body("emotion,happy,name=\"x\"").is_empty());
+        // Unsafe actor values are ignored, not sanitized into a new id.
+        let cues = parse_act_body("emotion=\"happy\",actor=\"bad/actor\"");
+        assert_eq!(cues[0].actor_id, "default");
+        let cues = parse_act_body(&format!("emotion=\"happy\",actor=\"{long}\""));
+        assert_eq!(cues[0].actor_id, "default");
+    }
+
+    #[test]
+    fn safe_tag_and_normalize_boundaries() {
+        assert!(is_safe_tag(&"a".repeat(32)));
+        assert!(!is_safe_tag(&"a".repeat(33)));
+        assert!(!is_safe_tag(""));
+        assert!(is_safe_tag("wave-2_X"));
+        assert!(!is_safe_tag("wave.hand"));
+        assert!(!is_safe_tag("wave\u{2603}"));
+        // Canonical emotion keys resolve case-insensitively.
+        assert_eq!(
+            normalize_cue_tag("HAPPY", DaemonCueKind::Emotion).as_deref(),
+            Some("happy")
+        );
+        // Non-canonical emotions pass through lowercased.
+        assert_eq!(
+            normalize_cue_tag("Ecstatic", DaemonCueKind::Emotion).as_deref(),
+            Some("ecstatic")
+        );
+        // Motion tags are lowercased but never canonical-emotion rewritten.
+        assert_eq!(
+            normalize_cue_tag("Wave-At", DaemonCueKind::Motion).as_deref(),
+            Some("wave-at")
+        );
+        assert_eq!(normalize_cue_tag("bad tag", DaemonCueKind::Vfx), None);
+    }
+
+    #[test]
+    fn cue_parser_drops_oversized_and_final_unterminated_tails() {
+        let mut parser = CueParser::default();
+        let oversized = format!("<|ACT:emotion=\"{}\"", "a".repeat(300));
+        assert!(parser.feed(&oversized, false).is_empty());
+        assert!(
+            parser.pending.is_empty(),
+            "tail over MAX_PENDING_CUE_LEN must not be buffered"
+        );
+        assert!(
+            parser.feed("|>", false).is_empty(),
+            "dropped oversized marker must not resurrect on terminator"
+        );
+
+        let mut parser = CueParser::default();
+        assert!(parser.feed("<|ACT:emotion=\"calm\"", true).is_empty());
+        assert!(parser.pending.is_empty(), "final unterminated tail is dropped");
+    }
+
+    #[test]
+    fn bounded_lane_drops_oldest_through_publisher() {
+        let bus = EventBus::new(2);
+        let lane = EventLane::new(2);
+        lane.subscribe(&[EventTopic::SettingsChanged]);
+        bus.register_lane(&lane);
+        let publisher = EventPublisher::new(bus);
+        publisher.settings_changed("one");
+        publisher.settings_changed("two");
+        publisher.settings_changed("three");
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 2);
+        let got: Vec<(String, u64)> = drained
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::SettingsChanged(d) => (d.section.clone(), d.seq),
+                other => panic!("expected SettingsChanged, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![("two".to_string(), 1), ("three".to_string(), 2)],
+            "full lane evicts the oldest event, keeping bus seq"
+        );
+    }
+
+    #[test]
+    fn token_and_derived_cue_share_correlation_id_and_direct_tag_passes_through() {
+        let (publisher, lane) = subscribed_publisher(EventTopic::ALL);
+        let id = serde_json::json!({ "rpc": 42 });
+        publisher.token_delta(
+            "s1",
+            "m1",
+            "<|ACT:emotion=\"happy\"|>",
+            0,
+            false,
+            None,
+            Some(id.clone()),
+        );
+        publisher.emotion_tag(
+            Some("s1".into()),
+            "actor",
+            "happy",
+            DaemonCueKind::Emotion,
+            2.0,
+            None,
+            None,
+        );
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 3);
+        assert_eq!(drained[0].id, Some(id.clone()));
+        assert_eq!(drained[1].topic, EventTopic::EmotionTag);
+        assert_eq!(drained[1].id, Some(id), "derived cue inherits the token's id");
+        let EventPayload::EmotionTag(direct) = &drained[2].data else {
+            panic!("expected EmotionTag, got {:?}", drained[2].data);
+        };
+        assert_eq!(
+            direct.intensity, 2.0,
+            "direct emotion_tag does not clamp; only ACT parsing does"
+        );
+        assert_eq!(direct.session_id.as_deref(), Some("s1"));
+    }
+}

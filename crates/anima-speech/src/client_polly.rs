@@ -308,3 +308,164 @@ mod tests {
         assert_eq!(uri_encode_path("/v1/café speech"), "/v1/caf%C3%A9%20speech");
     }
 }
+
+#[cfg(test)]
+mod tdd_w018_tests {
+    use super::*;
+    use crate::error::SpeechError;
+    use crate::types::SynthesizeOptions;
+
+    fn client(id: &str, region: &str, key: &str, secret: &str, model: &str, voice: &str) -> PollyClient {
+        PollyClient {
+            id: id.into(),
+            region: region.into(),
+            access_key_id: key.into(),
+            secret_access_key: secret.into(),
+            model: model.into(),
+            voice: voice.into(),
+            http: reqwest::Client::new(),
+        }
+    }
+    fn default_client() -> PollyClient {
+        client("aws-polly-tts", "us-east-1", "AKIAEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "neural", "Ivy")
+    }
+    fn header<'a>(req: &'a SignedRequest, name: &str) -> &'a str {
+        req.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str()).expect("header present")
+    }
+
+    #[test]
+    fn id_returns_configured_and_empty() {
+        assert_eq!(default_client().id(), "aws-polly-tts");
+        assert_eq!(client("", "r", "k", "s", "m", "v").id(), "");
+    }
+
+    #[tokio::test]
+    async fn empty_and_whitespace_text_rejected_before_any_request() {
+        let c = default_client();
+        for text in ["", "   ", "\t\n"] {
+            match c.synthesize(text, "Ivy", &SynthesizeOptions::default()).await {
+                Err(SpeechError::InvalidConfig(msg)) => assert!(msg.contains("empty text"), "{msg}"),
+                Err(other) => panic!("expected InvalidConfig, got {other:?}"),
+                Ok(_) => panic!("expected InvalidConfig, got Ok(stream)"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_blank_access_key_rejected() {
+        for key in ["", "   "] {
+            let c = client("p", "us-east-1", key, "secret", "neural", "Ivy");
+            match c.synthesize("hello", "Ivy", &SynthesizeOptions::default()).await {
+                Err(SpeechError::InvalidConfig(msg)) => assert!(msg.contains("Access Key ID"), "{msg}"),
+                Err(other) => panic!("expected InvalidConfig, got {other:?}"),
+                Ok(_) => panic!("expected InvalidConfig, got Ok(stream)"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_text_takes_precedence_over_missing_key() {
+        let c = client("p", "us-east-1", "", "secret", "neural", "Ivy");
+        match c.synthesize("  ", "Ivy", &SynthesizeOptions::default()).await {
+            Err(SpeechError::InvalidConfig(msg)) => assert!(msg.contains("empty text")),
+            Err(other) => panic!("expected InvalidConfig, got {other:?}"),
+            Ok(_) => panic!("expected InvalidConfig, got Ok(stream)"),
+        }
+    }
+
+    #[test]
+    fn sign_url_headers_and_body_preserved() {
+        let c = default_client();
+        let s = c.sign("{\"Text\":\"hi\"}", "20260101T120000Z", "20260101");
+        assert_eq!(s.url, "https://polly.us-east-1.amazonaws.com/v1/speech");
+        assert_eq!(s.body, "{\"Text\":\"hi\"}");
+        assert_eq!(header(&s, "Content-Type"), "application/json");
+        assert_eq!(header(&s, "X-Amz-Date"), "20260101T120000Z");
+        // payload hash is SHA-256 of body, matches sha256_hex helper
+        assert_eq!(header(&s, "X-Amz-Content-Sha256"), sha256_hex(b"{\"Text\":\"hi\"}"));
+        assert_eq!(s.headers.len(), 4);
+    }
+
+    #[test]
+    fn sign_url_reflects_region_verbatim() {
+        let s = client("p", "eu-west-2", "AK", "sk", "m", "v").sign("{}", "20260101T000000Z", "20260101");
+        assert_eq!(s.url, "https://polly.eu-west-2.amazonaws.com/v1/speech");
+        assert!(header(&s, "Authorization").contains("/20260101/eu-west-2/polly/aws4_request"));
+    }
+
+    #[test]
+    fn sign_matches_independent_sigv4_recomputation() {
+        // Recompute expected signature from documented algorithm.
+        let c = default_client();
+        let body = "{\"Engine\":\"neural\"}";
+        let s = c.sign(body, "20260101T000000Z", "20260101");
+        let payload_hash = sha256_hex(body.as_bytes());
+        let canonical = format!("POST\n/v1/speech\n\ncontent-type:application/json\nhost:polly.us-east-1.amazonaws.com\nx-amz-content-sha256:{payload_hash}\nx-amz-date:20260101T000000Z\n\ncontent-type;host;x-amz-content-sha256;x-amz-date\n{payload_hash}");
+        let sts = format!("AWS4-HMAC-SHA256\n20260101T000000Z\n20260101/us-east-1/polly/aws4_request\n{}", sha256_hex(canonical.as_bytes()));
+        let k_date = hmac_sha256(b"AWS4wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", b"20260101");
+        let k_region = hmac_sha256(&k_date, b"us-east-1");
+        let k_service = hmac_sha256(&k_region, b"polly");
+        let k_signing = hmac_sha256(&k_service, b"aws4_request");
+        let expected = encode_hex(&hmac_sha256(&k_signing, sts.as_bytes()));
+        let auth = header(&s, "Authorization");
+        assert!(auth.ends_with(&format!("Signature={expected}")), "{auth} vs {expected}");
+    }
+
+    #[test]
+    fn sign_sensitive_to_body_date_access_key_and_region() {
+        let base = default_client();
+        let sig = |c: &PollyClient, body: &str, date: &str, stamp: &str| header(&c.sign(body, date, stamp), "Authorization").rsplit("Signature=").next().unwrap().to_string();
+        let a = sig(&base, "{}", "20260101T000000Z", "20260101");
+        assert_ne!(a, sig(&base, "{ }", "20260101T000000Z", "20260101"));
+        assert_ne!(a, sig(&base, "{}", "20260102T000000Z", "20260102"));
+        // Access key id appears only in Credential= prefix, not in signature itself.
+        assert_eq!(a, sig(&client("aws-polly-tts", "us-east-1", "OTHER", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "neural", "Ivy"), "{}", "20260101T000000Z", "20260101"));
+        assert_ne!(a, sig(&client("aws-polly-tts", "ap-south-1", "AKIAEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "neural", "Ivy"), "{}", "20260101T000000Z", "20260101"));
+    }
+
+    #[test]
+    fn sha256_hex_known_vectors() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn hmac_sha256_known_vector() {
+        // RFC 4231 test case 1 (key = 20 x 0x0b)
+        assert_eq!(encode_hex(&hmac_sha256(&[0x0bu8; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        // empty key/data distinct from non-empty
+        assert_ne!(hmac_sha256(b"", b""), hmac_sha256(b"k", b""));
+    }
+
+    #[test]
+    fn uri_encode_path_rules() {
+        assert_eq!(uri_encode_path(""), "");
+        assert_eq!(uri_encode_path("/v1/speech"), "/v1/speech");
+        assert_eq!(uri_encode_path("AZaz09-._~"), "AZaz09-._~");
+        assert_eq!(uri_encode_path("?&=+#"), "%3F%26%3D%2B%23");
+        assert_eq!(uri_encode_path("a b\tc"), "a%20b%09c");
+        assert_eq!(uri_encode_path("%"), "%25");
+    }
+
+    #[test]
+    fn amz_now_shape_and_consistency() {
+        let (amz, stamp) = amz_now();
+        assert_eq!(amz.len(), 16);
+        assert!(amz.starts_with(&stamp));
+        assert!(amz.ends_with('Z'));
+        assert_eq!(&amz[8..9], "T");
+        assert!(stamp.chars().all(|ch| ch.is_ascii_digit()));
+        // date fields plausible (all-digit check + separators)
+        assert!(amz[..8].chars().all(|ch| ch.is_ascii_digit()));
+        assert!(amz[9..15].chars().all(|ch| ch.is_ascii_digit()));
+    }
+
+    #[test]
+    fn sign_empty_secret_still_produces_wellformed_auth() {
+        // Documents current behaviour: empty secret is NOT validated (goes to network).
+        let s = client("p", "us-east-1", "AK", "", "m", "v").sign("{}", "20260101T000000Z", "20260101");
+        let auth = header(&s, "Authorization");
+        assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AK/"));
+        assert_eq!(auth.rsplit("Signature=").next().unwrap().len(), 64);
+    }
+}

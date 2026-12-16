@@ -329,3 +329,171 @@ impl DatingSimService {
             .map_err(|e| anyhow::anyhow!(e))
     }
 }
+
+#[cfg(test)]
+mod tdd_w081_tests {
+    use super::*;
+
+    #[test]
+    fn enable_preserves_variables_and_is_idempotent() {
+        let mut sim = DatingSim::default();
+        sim.variables.set(Variable::Intimacy, 42.0);
+        sim.variables.set(Variable::TurnsElapsed, 3.0);
+
+        sim.enable();
+        sim.enable();
+
+        assert!(sim.enabled);
+        assert_eq!(sim.variables.get(Variable::Intimacy), 42.0);
+        assert_eq!(sim.variables.get(Variable::TurnsElapsed), 3.0);
+        assert_eq!(sim.variables.get(Variable::Tension), 50.0);
+    }
+
+    #[test]
+    fn toggle_to_enable_preserves_variables_toggle_to_disable_resets() {
+        let mut sim = DatingSim::default();
+        sim.variables.set(Variable::PositiveScore, 7.0);
+
+        sim.toggle();
+        assert!(sim.enabled);
+        assert_eq!(
+            sim.variables.get(Variable::PositiveScore),
+            7.0,
+            "enabling via toggle must not reset metrics"
+        );
+
+        sim.toggle();
+        assert!(!sim.enabled);
+        assert_eq!(sim.variables, Variables::default());
+    }
+
+    #[test]
+    fn reset_while_disabled_restores_defaults_and_stays_disabled() {
+        let mut sim = DatingSim::default();
+        sim.variables.set(Variable::Tension, 99.0);
+        sim.variables.set(Variable::NegativeScore, 12.0);
+
+        sim.reset();
+
+        assert!(!sim.enabled, "reset must not flip the enabled flag on");
+        assert_eq!(sim.variables, Variables::default());
+    }
+
+    #[test]
+    fn disable_when_already_disabled_still_resets_variables() {
+        let mut sim = DatingSim::default();
+        sim.variables.set(Variable::ActionPoints, 0.0);
+        sim.variables.set(Variable::TimeOfDay, 23.0);
+
+        sim.disable();
+        sim.disable();
+
+        assert!(!sim.enabled);
+        assert_eq!(sim.variables, Variables::default());
+    }
+
+    #[test]
+    fn setting_one_variable_leaves_all_other_slots_at_defaults() {
+        let keys = [
+            Variable::Intimacy,
+            Variable::Tension,
+            Variable::ActionPoints,
+            Variable::TimeOfDay,
+            Variable::Timer,
+            Variable::PositiveScore,
+            Variable::NegativeScore,
+            Variable::TurnsElapsed,
+        ];
+        let defaults = Variables::default();
+        for &key in &keys {
+            let mut v = Variables::default();
+            v.set(key, 42.5);
+            assert_eq!(v.get(key), 42.5, "targeted slot for {key:?}");
+            for &other in &keys {
+                if other != key {
+                    assert_eq!(
+                        v.get(other),
+                        defaults.get(other),
+                        "setting {key:?} must not disturb {other:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mood_follows_setter_sequence_across_all_states() {
+        let mut v = Variables::default();
+        assert_eq!(v.mood(), MoodState::Normal);
+
+        v.set(Variable::Tension, 29.0);
+        assert_eq!(v.mood(), MoodState::Low);
+
+        v.set(Variable::Tension, 45.0);
+        assert_eq!(v.mood(), MoodState::Normal);
+
+        v.set(Variable::Tension, 61.0);
+        assert_eq!(v.mood(), MoodState::High);
+
+        v.set(Variable::Intimacy, 81.0);
+        v.set(Variable::Tension, 81.0);
+        assert_eq!(v.mood(), MoodState::Max);
+
+        // Dropping intimacy to the strict boundary loses Max but keeps High.
+        v.set(Variable::Intimacy, 80.0);
+        assert_eq!(v.mood(), MoodState::High);
+    }
+
+    #[test]
+    fn mood_with_extreme_and_just_inside_threshold_values() {
+        let mut v = Variables::default();
+
+        v.set(Variable::Tension, 29.999);
+        assert_eq!(v.mood(), MoodState::Low);
+
+        v.set(Variable::Tension, 60.001);
+        assert_eq!(v.mood(), MoodState::High);
+
+        // Huge tension alone is High, never Max, without intimacy > 80.
+        v.set(Variable::Tension, 500.0);
+        v.set(Variable::Intimacy, -10.0);
+        assert_eq!(v.mood(), MoodState::High);
+
+        v.set(Variable::Intimacy, 80.001);
+        v.set(Variable::Tension, 80.001);
+        assert_eq!(v.mood(), MoodState::Max);
+
+        v.set(Variable::Tension, -100.0);
+        assert_eq!(v.mood(), MoodState::Low);
+    }
+
+    #[test]
+    fn repeated_set_last_value_wins_and_clone_is_independent() {
+        let mut v = Variables::default();
+        v.set(Variable::Timer, 1.0);
+        v.set(Variable::Timer, 2.0);
+        v.set(Variable::Timer, 3.0);
+        assert_eq!(v.get(Variable::Timer), 3.0);
+
+        let mut clone = v.clone();
+        clone.set(Variable::Timer, 9.0);
+        assert_eq!(v.get(Variable::Timer), 3.0, "mutating a clone must not leak back");
+        assert_eq!(clone.get(Variable::Timer), 9.0);
+        assert_ne!(v, clone);
+    }
+
+    #[test]
+    fn default_sim_equals_fresh_sim_and_differs_after_mutation() {
+        let fresh = DatingSim::default();
+        assert!(!fresh.enabled);
+        assert_eq!(fresh.variables, Variables::default());
+        assert_eq!(fresh, DatingSim::default());
+
+        let mut mutated = fresh.clone();
+        mutated.variables.set(Variable::Intimacy, 1.0);
+        assert_ne!(mutated, fresh);
+
+        mutated.reset();
+        assert_eq!(mutated, fresh, "reset restores equality with a fresh sim");
+    }
+}

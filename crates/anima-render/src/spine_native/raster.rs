@@ -1639,3 +1639,337 @@ mod tests {
         assert_eq!(atlas_page_names(atlas), vec!["first.png", "second.png"]);
     }
 }
+
+#[cfg(test)]
+mod tdd_w158_tests {
+    use super::*;
+
+    fn near4(got: [f32; 4], expected: [f32; 4]) {
+        for i in 0..4 {
+            assert!(
+                (got[i] - expected[i]).abs() <= 1e-6,
+                "channel {i}: got {got:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    /// 2x2 page: top row red/green, bottom row blue/white.
+    fn quad_page() -> PageImage {
+        PageImage {
+            width: 2,
+            height: 2,
+            pixels: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, //
+                0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        }
+    }
+
+    #[test]
+    fn clamped_render_scale_bounds_and_nonfinite() {
+        assert_eq!(clamped_render_scale(f32::NAN), 1.0);
+        assert_eq!(clamped_render_scale(f32::INFINITY), 1.0);
+        assert_eq!(clamped_render_scale(f32::NEG_INFINITY), 1.0);
+        assert_eq!(clamped_render_scale(-100.0), 0.1);
+        assert_eq!(clamped_render_scale(-0.0), 0.1);
+        assert_eq!(clamped_render_scale(0.0), 0.1);
+        assert_eq!(clamped_render_scale(0.09), 0.1);
+        assert_eq!(clamped_render_scale(0.1), 0.1);
+        assert_eq!(clamped_render_scale(2.5), 2.5);
+        assert_eq!(clamped_render_scale(4.0), 4.0);
+        assert_eq!(clamped_render_scale(4.1), 4.0);
+        assert_eq!(clamped_render_scale(1e30), 4.0);
+        assert_eq!(clamped_render_scale(f32::MAX), 4.0);
+    }
+
+    #[test]
+    fn output_size_rounding_and_extremes() {
+        // Non-finite fallback goes through scale 1.0 (512), not a clamp bound.
+        assert_eq!(output_size(f32::NEG_INFINITY), 512);
+        assert_eq!(output_size(f32::INFINITY), 512);
+        assert_eq!(output_size(-10.0), 64);
+        assert_eq!(output_size(0.0), 64);
+        // Rounding just above/below .5px, and just under the 2048 cap.
+        assert_eq!(output_size(0.126), 65); // 64.512 -> 65
+        assert_eq!(output_size(0.999), 511); // 511.488 -> 511
+        assert_eq!(output_size(1.001), 513); // 512.512 -> 513
+        assert_eq!(output_size(3.999), 2047); // 2047.488 -> 2047
+        assert_eq!(output_size(4.0), 2048);
+        assert_eq!(output_size(f32::MAX), 2048);
+    }
+
+    #[test]
+    fn atlas_page_names_empty_and_no_size_line() {
+        assert!(atlas_page_names("").is_empty());
+        assert!(atlas_page_names("   \n\n\t\n").is_empty());
+        // A region name followed by `bounds:` is not a page.
+        assert!(atlas_page_names("only-region\nbounds:0,0,1,1\n").is_empty());
+        // Bare name at EOF has no following line at all.
+        assert!(atlas_page_names("bare-eof.png").is_empty());
+        // `size:` must be the *next* non-empty line; a `format:` in
+        // between disqualifies the candidate.
+        assert!(atlas_page_names("a.png\nformat:RGBA8888\nsize:1,1\n").is_empty());
+        // A name containing ':' is treated as a key line, never a page.
+        assert!(atlas_page_names("weird:name.png\nsize:1,1\n").is_empty());
+    }
+
+    #[test]
+    fn atlas_page_names_blank_lines_indent_and_crlf() {
+        // Blank lines before `size:` are skipped, the size line may be
+        // indented, and the page name is trimmed.
+        let atlas = "  spaced.png  \n\n  size:8,8\nregion\nbounds:0,0,2,2\n";
+        assert_eq!(atlas_page_names(atlas), vec!["spaced.png".to_string()]);
+        // CRLF line endings still recognise pages.
+        let atlas = "crlf.png\r\nsize:2,2\r\nregion\r\nbounds:0,0,1,1\r\n";
+        assert_eq!(atlas_page_names(atlas), vec!["crlf.png".to_string()]);
+        // Two pages back-to-back with no region lines between them.
+        let atlas = "one.png\nsize:1,1\ntwo.png\nsize:2,2\n";
+        assert_eq!(
+            atlas_page_names(atlas),
+            vec!["one.png".to_string(), "two.png".to_string()]
+        );
+    }
+
+    #[test]
+    fn basename_separators_and_edges() {
+        assert_eq!(basename("a/b/c.png"), "c.png");
+        assert_eq!(basename("a\\b\\c.png"), "c.png");
+        assert_eq!(basename("a/b\\c.png"), "c.png");
+        assert_eq!(basename("a\\b/c.png"), "c.png");
+        assert_eq!(basename("no-separator.png"), "no-separator.png");
+        assert_eq!(basename(""), "");
+        assert_eq!(basename("/"), "");
+        assert_eq!(basename("\\"), "");
+        assert_eq!(basename("a/b/"), "");
+        assert_eq!(basename("a\\"), "");
+        assert_eq!(basename("/rooted.png"), "rooted.png");
+        assert_eq!(basename("dir/.hidden"), ".hidden");
+    }
+
+    #[test]
+    fn decode_page_rejects_invalid_bytes() {
+        assert!(decode_page(&[]).is_none());
+        assert!(decode_page(b"not an image at all").is_none());
+        assert!(decode_page(&[0u8; 64]).is_none());
+        // Truncated PNG signature / header.
+        assert!(decode_page(&[0x89, b'P', b'N', b'G', 0, 0, 0]).is_none());
+        assert!(decode_page(b"\x89PNG\r\n\x1a\n").is_none());
+    }
+
+    #[test]
+    fn decode_page_decodes_valid_png_dimensions_and_pixels() {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([9, 8, 7, 6]),
+        ));
+        let mut bytes = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("encode png");
+        let page = decode_page(&bytes).expect("valid png decodes");
+        assert_eq!((page.width, page.height), (2, 1));
+        assert_eq!(page.pixels, vec![9, 8, 7, 6, 9, 8, 7, 6]);
+    }
+
+    #[test]
+    fn missing_page_is_zero_sized_placeholder() {
+        let page = missing_page();
+        assert_eq!(page.width, 0);
+        assert_eq!(page.height, 0);
+        assert!(page.pixels.is_empty());
+    }
+
+    #[test]
+    fn sample_page_clamps_uv_and_nonfinite_to_edges() {
+        let page = quad_page();
+        // u clamped to 0/1 selects the edge columns; v is GL-style.
+        near4(sample_page(Some(&page), -3.0, 1.0), [1.0, 0.0, 0.0, 1.0]);
+        near4(sample_page(Some(&page), 5.0, 1.0), [0.0, 1.0, 0.0, 1.0]);
+        near4(sample_page(Some(&page), 5.0, -2.0), [1.0, 1.0, 1.0, 1.0]);
+        near4(sample_page(Some(&page), -3.0, -2.0), [0.0, 0.0, 1.0, 1.0]);
+        // Non-finite UVs map to 0.0: left column, bottom row.
+        near4(
+            sample_page(Some(&page), f32::NAN, f32::NAN),
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        near4(
+            sample_page(Some(&page), f32::INFINITY, f32::NEG_INFINITY),
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        near4(
+            sample_page(Some(&page), f32::NAN, 1.0),
+            [1.0, 0.0, 0.0, 1.0],
+        );
+        // A 1x1 page samples its only texel at every UV.
+        let single = PageImage {
+            width: 1,
+            height: 1,
+            pixels: vec![10, 20, 30, 40],
+        };
+        let expected = [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0];
+        near4(sample_page(Some(&single), 0.0, 0.0), expected);
+        near4(sample_page(Some(&single), 1.0, 1.0), expected);
+        near4(sample_page(Some(&single), 99.0, -99.0), expected);
+    }
+
+    #[test]
+    fn sample_page_bilinear_midpoint() {
+        let page = quad_page();
+        // Centre of a 2x2 page averages all four texels.
+        near4(sample_page(Some(&page), 0.5, 0.5), [0.5, 0.5, 0.5, 1.0]);
+        // Horizontal midpoint of the top row: red/green average.
+        near4(sample_page(Some(&page), 0.5, 1.0), [0.5, 0.5, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn sample_page_truncated_pixels_default_white_and_zero_dims_white() {
+        // Only texel (0,0) present; missing bytes default to 1.0.
+        let truncated = PageImage {
+            width: 2,
+            height: 2,
+            pixels: vec![0, 0, 0, 255],
+        };
+        near4(sample_page(Some(&truncated), 0.0, 1.0), [0.0, 0.0, 0.0, 1.0]);
+        near4(sample_page(Some(&truncated), 1.0, 0.0), [1.0, 1.0, 1.0, 1.0]);
+        // Zero dimension with non-empty pixels still counts as missing.
+        let zero_height = PageImage {
+            width: 2,
+            height: 0,
+            pixels: vec![255; 8],
+        };
+        assert_eq!(
+            sample_page(Some(&zero_height), 0.5, 0.5),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        let zero_width = PageImage {
+            width: 0,
+            height: 2,
+            pixels: vec![255; 8],
+        };
+        assert_eq!(
+            sample_page(Some(&zero_width), 0.5, 0.5),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn lerp4_endpoints_midpoint_extrapolation_and_nan() {
+        let a = [0.0, 10.0, 20.0, 30.0];
+        let b = [10.0, 20.0, 30.0, 40.0];
+        assert_eq!(lerp4(a, b, 0.0), a);
+        assert_eq!(lerp4(a, b, 1.0), b);
+        assert_eq!(lerp4(a, b, 0.5), [5.0, 15.0, 25.0, 35.0]);
+        // t outside [0, 1] extrapolates linearly.
+        assert_eq!(lerp4(a, b, 2.0), [20.0, 30.0, 40.0, 50.0]);
+        assert_eq!(lerp4(a, b, -1.0), [-10.0, 0.0, 10.0, 20.0]);
+        // Identical endpoints are invariant for finite t.
+        assert_eq!(lerp4([1.0; 4], [1.0; 4], 0.25), [1.0; 4]);
+        // NaN t poisons every channel.
+        assert!(lerp4(a, b, f32::NAN).iter().all(|v| v.is_nan()));
+        // Infinite t: zero-difference channels become NaN (0 * inf).
+        let blown = lerp4([1.0, 1.0, 1.0, 1.0], [1.0, 2.0, 1.0, 1.0], f32::INFINITY);
+        assert!(blown[0].is_nan() && blown[2].is_nan() && blown[3].is_nan());
+        assert_eq!(blown[1], f32::INFINITY);
+    }
+
+    #[test]
+    fn composite_normal_over_transparent_and_premultiplied_dst() {
+        // Half-alpha red over transparent black stays half-strength.
+        assert_eq!(
+            composite([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.5], 0),
+            [128, 0, 0, 128]
+        );
+        // Opaque green fully replaces a premultiplied half-red dst.
+        assert_eq!(
+            composite([128, 0, 0, 128], [0.0, 1.0, 0.0, 1.0], 0),
+            [0, 255, 0, 255]
+        );
+        // Half-alpha green over premultiplied half-red:
+        // rgb = (0, .5, 0) + (.502, 0, 0) * .5, alpha = .5 + .502*.5.
+        assert_eq!(
+            composite([128, 0, 0, 128], [0.0, 1.0, 0.0, 0.5], 0),
+            [64, 128, 0, 192]
+        );
+    }
+
+    #[test]
+    fn composite_additive_saturates_and_differs_from_normal() {
+        // Same inputs as the normal case above; additive adds the
+        // premultiplied source instead of scaling the destination down.
+        assert_eq!(
+            composite([128, 0, 0, 128], [0.0, 1.0, 0.0, 0.5], 1),
+            [128, 128, 0, 192]
+        );
+        // Channel sums above 1.0 clamp at 255.
+        assert_eq!(
+            composite([200, 100, 50, 255], [1.0, 1.0, 1.0, 1.0], 1),
+            [255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn composite_multiply_and_screen_formulas() {
+        // Premultiplied mid-grey dst, opaque red src distinguishes all
+        // four modes: multiply keeps only the red channel's share of
+        // dst; screen lifts every channel.
+        let dst = [128, 128, 128, 128];
+        let src = [1.0, 0.0, 0.0, 1.0];
+        assert_eq!(composite(dst, src, 0), [255, 0, 0, 255]);
+        assert_eq!(composite(dst, src, 1), [255, 128, 128, 255]);
+        assert_eq!(composite(dst, src, 2), [128, 0, 0, 255]);
+        assert_eq!(composite(dst, src, 3), [255, 128, 128, 255]);
+        // Multiply/screen with a zero-alpha source leave dst untouched.
+        let dst = [10, 20, 30, 40];
+        assert_eq!(composite(dst, [1.0, 1.0, 1.0, 0.0], 2), dst);
+        assert_eq!(composite(dst, [1.0, 1.0, 1.0, 0.0], 3), dst);
+    }
+
+    #[test]
+    fn composite_unknown_modes_fall_back_to_normal() {
+        let cases: &[( [u8; 4], [f32; 4])] = &[
+            ([128, 0, 0, 128], [0.0, 1.0, 0.0, 0.5]),
+            ([0, 0, 0, 0], [1.0, 0.5, 0.25, 0.5]),
+            ([255, 255, 255, 255], [0.0, 0.0, 0.0, 0.25]),
+        ];
+        for &(dst, src) in cases {
+            let normal = composite(dst, src, 0);
+            for blend in [4i32, 99, -100, i32::MIN, i32::MAX] {
+                assert_eq!(
+                    composite(dst, src, blend),
+                    normal,
+                    "blend {blend} dst {dst:?} src {src:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn composite_alpha_clamping_and_out_of_range_src() {
+        // src alpha > 1 clamps to opaque.
+        assert_eq!(
+            composite([0, 0, 0, 0], [1.0, 0.0, 0.0, 2.0], 0),
+            [255, 0, 0, 255]
+        );
+        // Negative src alpha clamps to 0: dst passes through unchanged
+        // in every mode that mixes by src alpha, additive included.
+        let dst = [10, 20, 30, 40];
+        for blend in [0, 1, 2, 3] {
+            assert_eq!(
+                composite(dst, [1.0, 1.0, 1.0, -1.0], blend),
+                dst,
+                "blend {blend}"
+            );
+        }
+        // src RGB above 1.0 saturates in the final byte clamp.
+        assert_eq!(
+            composite([0, 0, 0, 0], [2.0, 0.0, 0.0, 1.0], 0),
+            [255, 0, 0, 255]
+        );
+        // Negative src RGB clamps at 0, alpha still composites.
+        assert_eq!(
+            composite([0, 0, 0, 0], [-1.0, 0.0, 0.0, 0.5], 0),
+            [0, 0, 0, 128]
+        );
+    }
+}

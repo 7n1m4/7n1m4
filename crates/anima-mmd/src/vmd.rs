@@ -331,3 +331,260 @@ const _: () = {
     assert!(LIGHT_RECORD_LEN == 20);
     assert!(SHADOW_RECORD_LEN == 9);
 };
+
+#[cfg(test)]
+mod tdd_w130_tests {
+    use super::*;
+
+    fn header(version: &[u8; 4], model: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        let mut sig = [0u8; SIGNATURE_LEN];
+        sig[..21].copy_from_slice(SIGNATURE_PREFIX);
+        sig[21..25].copy_from_slice(version);
+        v.extend_from_slice(&sig);
+        let mut mdl = [0u8; MODEL_NAME_LEN];
+        mdl[..model.len()].copy_from_slice(model);
+        v.extend_from_slice(&mdl);
+        v
+    }
+
+    fn push_u32(v: &mut Vec<u8>, n: u32) {
+        v.extend_from_slice(&n.to_le_bytes());
+    }
+
+    /// Valid 0002 header + bone/morph/camera zero counts, nothing after.
+    fn minimal() -> Vec<u8> {
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        v
+    }
+
+    #[test]
+    fn empty_and_short_inputs_are_truncated_at_signature() {
+        let short = minimal()[..29].to_vec();
+        for bytes in [&[][..], &short[..]] {
+            match VmdMotion::parse(bytes) {
+                Err(MmdError::Truncated { at }) => assert_eq!(at, "vmd-signature"),
+                other => panic!("expected Truncated, got {:?}", other.map(|_| "Ok")),
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_after_signature_reports_model_name_section() {
+        let mut v = minimal()[..SIGNATURE_LEN].to_vec();
+        v.truncate(SIGNATURE_LEN);
+        match VmdMotion::parse(&v) {
+            Err(MmdError::Truncated { at }) => assert_eq!(at, "vmd-model-name"),
+            other => panic!("expected Truncated, got {:?}", other.map(|_| "Ok")),
+        }
+    }
+
+    #[test]
+    fn bad_prefix_unsupported_version_and_non_utf8_version_are_bad_signature() {
+        // Wrong prefix.
+        let mut v = minimal();
+        v[0] = b'X';
+        assert!(matches!(VmdMotion::parse(&v), Err(MmdError::BadVmdSignature)));
+        // Unsupported version digits.
+        let mut v2 = minimal();
+        v2[21..25].copy_from_slice(b"0003");
+        assert!(matches!(VmdMotion::parse(&v2), Err(MmdError::BadVmdSignature)));
+        // Non-UTF8 version bytes.
+        let mut v3 = minimal();
+        v3[21..25].copy_from_slice(&[0xFF, 0xFE, 0xFD, 0xFC]);
+        assert!(matches!(VmdMotion::parse(&v3), Err(MmdError::BadVmdSignature)));
+    }
+
+    #[test]
+    fn minimal_valid_header_parses_to_empty_sections() {
+        let m = VmdMotion::parse(&minimal()).expect("minimal VMD parses");
+        assert_eq!(m.signature, "Vocaloid Motion Data 0002");
+        assert!(!m.legacy_signature);
+        assert_eq!(m.model_name, "Miku");
+        assert_eq!(&m.model_name_raw[..4], b"Miku");
+        assert!(m.model_name_raw[4..].iter().all(|&b| b == 0));
+        assert!(m.bones.is_empty());
+        assert!(m.morphs.is_empty());
+        assert_eq!((m.camera_count, m.light_count, m.shadow_count), (0, 0, 0));
+        assert_eq!(m.trailing_bytes, 0);
+    }
+
+    #[test]
+    fn model_name_trims_at_first_nul_but_raw_is_preserved() {
+        let mut v = header(b"0002", b"Ab\0ZZZZ");
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        let m = VmdMotion::parse(&v).expect("parses");
+        assert_eq!(m.model_name, "Ab");
+        assert_eq!(&m.model_name_raw[..6], b"Ab\0ZZZ");
+    }
+
+    #[test]
+    fn decode_fixed_trims_at_nul_and_handles_no_nul_and_empty() {
+        assert_eq!(decode_fixed(b"abc\0def"), "abc");
+        assert_eq!(decode_fixed(b"abc"), "abc");
+        assert_eq!(decode_fixed(b""), "");
+        assert_eq!(decode_fixed(b"\0abc"), "");
+        assert_eq!(decode_fixed(b"\0\0"), "");
+        // Full-width field with no NUL at all.
+        assert_eq!(decode_fixed(b"123456789012345"), "123456789012345");
+    }
+
+    #[test]
+    fn bone_and_morph_keys_decode_all_fields() {
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, 1); // bone count
+        let mut name = [0u8; BONE_NAME_LEN];
+        name[..6].copy_from_slice(b"center");
+        v.extend_from_slice(&name);
+        push_u32(&mut v, 42);
+        for f in [1.0f32, -2.0, 3.5] {
+            v.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in [0.0f32, 0.0, 0.0, 1.0] {
+            v.extend_from_slice(&f.to_le_bytes());
+        }
+        let interp: Vec<u8> = (0u8..64).collect();
+        v.extend_from_slice(&interp);
+        push_u32(&mut v, 1); // morph count
+        let mut mname = [0u8; BONE_NAME_LEN];
+        mname[..5].copy_from_slice(b"smile");
+        v.extend_from_slice(&mname);
+        push_u32(&mut v, 7);
+        v.extend_from_slice(&0.25f32.to_le_bytes());
+        push_u32(&mut v, 0); // camera
+        let m = VmdMotion::parse(&v).expect("parses");
+        assert_eq!(m.bones.len(), 1);
+        let b = &m.bones[0];
+        assert_eq!(b.name, "center");
+        assert_eq!(&b.name_raw[..6], b"center");
+        assert_eq!(b.frame, 42);
+        assert_eq!(b.position, [1.0, -2.0, 3.5]);
+        assert_eq!(b.rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(&b.interpolation[..], interp.as_slice());
+        assert_eq!(m.morphs.len(), 1);
+        assert_eq!(m.morphs[0].name, "smile");
+        assert_eq!(m.morphs[0].frame, 7);
+        assert_eq!(m.morphs[0].weight, 0.25);
+    }
+
+    #[test]
+    fn bone_count_over_limit_is_invalid_data_without_reading_keys() {
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, (MAX_VMD_BONE_KEYS + 1) as u32);
+        match VmdMotion::parse(&v) {
+            Err(MmdError::InvalidData(msg)) => {
+                assert_eq!(msg, "VMD bone-key count exceeds limit")
+            }
+            other => panic!("expected InvalidData, got {:?}", other.map(|_| "Ok")),
+        }
+    }
+
+    #[test]
+    fn morph_camera_light_and_shadow_counts_over_limit_are_invalid_data() {
+        // Morph over limit (bone count 0 first).
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, 0);
+        push_u32(&mut v, (MAX_VMD_MORPH_KEYS + 1) as u32);
+        assert!(matches!(
+            VmdMotion::parse(&v),
+            Err(MmdError::InvalidData("VMD morph-key count exceeds limit"))
+        ));
+        // Camera over limit.
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        push_u32(&mut v, MAX_VMD_CAMERA_KEYS + 1);
+        assert!(matches!(
+            VmdMotion::parse(&v),
+            Err(MmdError::InvalidData("VMD camera-key count exceeds limit"))
+        ));
+        // Light over limit: need >=8 bytes remaining to enter the block.
+        let mut v = minimal();
+        push_u32(&mut v, MAX_VMD_LIGHT_KEYS + 1);
+        push_u32(&mut v, 0);
+        assert!(matches!(
+            VmdMotion::parse(&v),
+            Err(MmdError::InvalidData("VMD light-key count exceeds limit"))
+        ));
+        // Shadow over limit (light count 0, records skipped = 0).
+        let mut v = minimal();
+        push_u32(&mut v, 0);
+        push_u32(&mut v, MAX_VMD_SHADOW_KEYS + 1);
+        assert!(matches!(
+            VmdMotion::parse(&v),
+            Err(MmdError::InvalidData("VMD shadow-key count exceeds limit"))
+        ));
+    }
+
+    #[test]
+    fn light_shadow_sections_skip_records_and_count_trailing() {
+        let mut v = minimal();
+        push_u32(&mut v, 1); // light
+        v.extend_from_slice(&[0xAA; LIGHT_RECORD_LEN]);
+        push_u32(&mut v, 1); // shadow
+        v.extend_from_slice(&[0xBB; SHADOW_RECORD_LEN]);
+        v.extend_from_slice(&[1, 2, 3]); // trailing IK bytes, not interpreted
+        let m = VmdMotion::parse(&v).expect("parses");
+        assert_eq!(m.light_count, 1);
+        assert_eq!(m.shadow_count, 1);
+        assert_eq!(m.trailing_bytes, 3);
+    }
+
+    #[test]
+    fn fewer_than_eight_bytes_after_cameras_are_opaque_trailing() {
+        let mut v = minimal();
+        v.extend_from_slice(&[9, 9, 9]);
+        let m = VmdMotion::parse(&v).expect("parses");
+        assert_eq!((m.light_count, m.shadow_count), (0, 0));
+        assert_eq!(m.trailing_bytes, 3);
+    }
+
+    #[test]
+    fn legacy_signature_uses_56_byte_camera_records() {
+        let mut v = header(b"0001", b"Old");
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 0);
+        push_u32(&mut v, 1); // one camera key
+        v.extend_from_slice(&[0xCC; CAMERA_RECORD_LEN_LEGACY]);
+        let m = VmdMotion::parse(&v).expect("legacy parses");
+        assert!(m.legacy_signature);
+        assert_eq!(m.signature, "Vocaloid Motion Data 0001");
+        assert_eq!(m.camera_count, 1);
+        assert_eq!(m.trailing_bytes, 0);
+
+        // Same 56-byte payload under 0002 needs 61 and is truncated.
+        let mut v2 = header(b"0002", b"Old");
+        push_u32(&mut v2, 0);
+        push_u32(&mut v2, 0);
+        push_u32(&mut v2, 1);
+        v2.extend_from_slice(&[0xCC; CAMERA_RECORD_LEN_LEGACY]);
+        match VmdMotion::parse(&v2) {
+            Err(MmdError::Truncated { at }) => assert_eq!(at, "vmd-cameras"),
+            other => panic!("expected Truncated, got {:?}", other.map(|_| "Ok")),
+        }
+    }
+
+    #[test]
+    fn truncated_bone_key_body_reports_bone_section() {
+        let mut v = header(b"0002", b"Miku");
+        push_u32(&mut v, 1);
+        v.extend_from_slice(b"cen"); // partial 15-byte name
+        match VmdMotion::parse(&v) {
+            Err(MmdError::Truncated { at }) => assert_eq!(at, "vmd-bone-keys"),
+            other => panic!("expected Truncated, got {:?}", other.map(|_| "Ok")),
+        }
+    }
+
+    #[test]
+    fn from_path_missing_file_is_io_not_found() {
+        match VmdMotion::from_path("/tmp/tdd-w130-definitely-missing-9f3a7c.vmd") {
+            Err(MmdError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("expected Io(NotFound), got {:?}", other.map(|_| "Ok")),
+        }
+    }
+}

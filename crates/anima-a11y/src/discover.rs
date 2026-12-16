@@ -118,3 +118,171 @@ pub fn probe(session: &Connection) -> ProbeResult {
         unavailable_reason: None,
     }
 }
+
+#[cfg(test)]
+mod tdd_w118_tests {
+    use super::*;
+
+    fn result(address: Option<&str>, enabled: Option<bool>, reason: Option<&str>) -> ProbeResult {
+        ProbeResult {
+            address: address.map(str::to_string),
+            enabled,
+            unavailable_reason: reason.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn available_when_no_unavailable_reason() {
+        assert!(result(Some("unix:path=/tmp/a11y"), Some(true), None).available());
+        assert!(result(None, None, None).available());
+    }
+
+    #[test]
+    fn unavailable_when_reason_present_regardless_of_other_fields() {
+        assert!(!result(None, None, Some("no bus")).available());
+        assert!(!result(Some("unix:path=/tmp/a11y"), Some(true), Some("timeout")).available());
+        assert!(!result(Some("unix:path=/tmp/a11y"), Some(false), Some("timeout")).available());
+    }
+
+    #[test]
+    fn summary_unavailable_embeds_reason_verbatim() {
+        let r = result(None, None, Some("org.a11y.Bus.GetAddress failed: boom"));
+        assert_eq!(
+            r.summary_line(),
+            "unavailable (org.a11y.Bus.GetAddress failed: boom)"
+        );
+    }
+
+    #[test]
+    fn summary_available_enabled_true() {
+        let r = result(Some("unix:path=/tmp/a11y"), Some(true), None);
+        assert_eq!(
+            r.summary_line(),
+            "available (a11y bus address fetched; apps are asked to build trees)"
+        );
+    }
+
+    #[test]
+    fn summary_available_enabled_false() {
+        let r = result(Some("unix:path=/tmp/a11y"), Some(false), None);
+        assert_eq!(
+            r.summary_line(),
+            "available (a11y bus address fetched; IsEnabled=false (apps may not build trees))"
+        );
+    }
+
+    #[test]
+    fn summary_available_enabled_unread() {
+        let r = result(Some("unix:path=/tmp/a11y"), None, None);
+        assert_eq!(
+            r.summary_line(),
+            "available (a11y bus address fetched; IsEnabled unread)"
+        );
+    }
+
+    #[test]
+    fn summary_available_does_not_leak_address() {
+        let r = result(Some("SECRET_ADDRESS_VALUE"), Some(true), None);
+        assert!(!r.summary_line().contains("SECRET_ADDRESS_VALUE"));
+        assert!(!r.summary_line().contains('\n'));
+    }
+
+    #[test]
+    fn summary_unavailable_ignores_enabled_and_address() {
+        let r = result(Some("unix:path=/tmp/a11y"), Some(true), Some("down"));
+        assert_eq!(r.summary_line(), "unavailable (down)");
+    }
+
+    #[test]
+    fn empty_reason_still_unavailable_with_empty_parens() {
+        let r = result(None, None, Some(""));
+        assert!(!r.available());
+        assert_eq!(r.summary_line(), "unavailable ()");
+    }
+
+    #[test]
+    fn clone_and_eq_round_trip_and_distinguish_fields() {
+        let a = result(Some("unix:path=/tmp/a11y"), Some(false), None);
+        assert_eq!(a, a.clone());
+        assert_ne!(a, result(Some("unix:path=/tmp/a11y"), Some(true), None));
+        assert_ne!(a, result(None, Some(false), None));
+        assert_ne!(a, result(Some("unix:path=/tmp/a11y"), Some(false), Some("x")));
+    }
+}
+
+#[cfg(test)]
+mod tdd_w118_step2_tests {
+    use super::*;
+
+    fn make(
+        address: Option<&str>,
+        enabled: Option<bool>,
+        unavailable_reason: Option<&str>,
+    ) -> ProbeResult {
+        ProbeResult {
+            address: address.map(str::to_string),
+            enabled,
+            unavailable_reason: unavailable_reason.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn truth_none_reason_enabled_true_available() {
+        let r = make(None, Some(true), None);
+        assert!(r.available());
+        assert!(r.summary_line().contains("apps are asked to build trees"));
+        assert!(r.summary_line().contains("available (a11y bus address fetched;"));
+    }
+
+    #[test]
+    fn truth_none_reason_enabled_false_available() {
+        let r = make(None, Some(false), None);
+        assert!(r.available());
+        assert!(r.summary_line().contains("IsEnabled=false (apps may not build trees)"));
+    }
+
+    #[test]
+    fn truth_none_reason_enabled_none_available() {
+        let r = make(None, None, None);
+        assert!(r.available());
+        assert!(r.summary_line().contains("IsEnabled unread"));
+    }
+
+    #[test]
+    fn truth_boom_reason_enabled_true_unavailable() {
+        let r = make(None, Some(true), Some("boom"));
+        assert!(!r.available());
+        assert_eq!(r.summary_line(), "unavailable (boom)");
+        assert!(r.summary_line().contains("boom"));
+        assert!(!r.summary_line().contains("apps are asked to build trees"));
+    }
+
+    #[test]
+    fn truth_boom_reason_enabled_none_unavailable() {
+        let r = make(None, None, Some("boom"));
+        assert!(!r.available());
+        assert_eq!(r.summary_line(), "unavailable (boom)");
+        assert!(!r.summary_line().contains("IsEnabled unread"));
+    }
+
+    #[test]
+    fn truth_address_present_available_enabled_true_summary_omits_address() {
+        let r = make(Some("unix:path=/run/user/1000/at-spi/bus"), Some(true), None);
+        assert!(r.available());
+        assert_eq!(
+            r.summary_line(),
+            "available (a11y bus address fetched; apps are asked to build trees)"
+        );
+        assert!(!r.summary_line().contains("unix:path="));
+        assert!(!r.summary_line().contains("/run/user/1000/at-spi/bus"));
+    }
+
+    #[test]
+    fn truth_address_present_unavailable_summary_omits_address_and_enabled_wording() {
+        let r = make(Some("unix:path=/run/user/1000/at-spi/bus"), Some(false), Some("boom"));
+        assert!(!r.available());
+        assert_eq!(r.summary_line(), "unavailable (boom)");
+        assert!(!r.summary_line().contains("unix:path="));
+        assert!(!r.summary_line().contains("IsEnabled=false"));
+    }
+}

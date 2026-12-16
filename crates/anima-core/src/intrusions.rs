@@ -646,3 +646,159 @@ mod tests {
         assert!(format_journal_prompt(&input).contains("journal 1 minutes ago"));
     }
 }
+
+#[cfg(test)]
+mod tdd_w083_tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_minutes_direct_boundaries_and_clamp() {
+        assert_eq!(elapsed_minutes(0, 0.0), 1);
+        assert_eq!(elapsed_minutes(89_999, 0.0), 1);
+        assert_eq!(elapsed_minutes(90_000, 0.0), 2);
+        assert_eq!(elapsed_minutes(149_999, 0.0), 2);
+        assert_eq!(elapsed_minutes(150_000, 0.0), 3);
+        assert_eq!(elapsed_minutes(3_600_000, 0.0), 60);
+        // Future timestamp: negative delta floors below zero, clamped to 1.
+        assert_eq!(elapsed_minutes(0, 60_000.0), 1);
+        assert_eq!(elapsed_minutes(1_000, 10_000_000.0), 1);
+    }
+
+    #[test]
+    fn replace_first_missing_repeated_and_self_referential() {
+        assert_eq!(replace_first("hello", "x", "y"), "hello");
+        assert_eq!(replace_first("", "x", "y"), "");
+        // Only first occurrence replaced; replacement not rescanned.
+        assert_eq!(
+            replace_first("{x} and {x}", "{x}", "A{x}B"),
+            "A{x}B and {x}"
+        );
+        // Empty token is found at index 0 by str::find.
+        assert_eq!(replace_first("abc", "", "-"), "-abc");
+        assert_eq!(replace_first("abc", "b", ""), "ac");
+    }
+
+    #[test]
+    fn js_number_integral_and_fractional_rendering() {
+        assert_eq!(js_number(0.0), "0");
+        assert_eq!(js_number(-0.0), "0");
+        assert_eq!(js_number(10.0), "10");
+        assert_eq!(js_number(-3.0), "-3");
+        assert_eq!(js_number(2.5), "2.5");
+        assert_eq!(js_number(12.25), "12.25");
+        assert_eq!(js_number(0.1), "0.1");
+        assert_eq!(js_number(-1.5), "-1.5");
+    }
+
+    #[test]
+    fn climax_fractional_metrics_and_case_sensitive_mode() {
+        let input = ClimaxInput {
+            enabled: true,
+            game_mode: Some("goal_driven".to_string()),
+            positive_score: Some(10.5),
+            negative_score: Some(2.5),
+            max_score: Some(10.5),
+            max_turns: Some(15.0),
+            assistant_turn_count: Some(5.0),
+        };
+        let prompt = format_climax_prompt(&input);
+        assert!(prompt.contains("climax state: VICTORY."));
+        assert!(prompt.contains("Intimacy Connection: 10.5/10.5"));
+        assert!(prompt.contains("Tension/Friction: 2.5/10.5"));
+        assert!(prompt.contains("Turns Elapsed: 6/15."));
+
+        let mut caps = input.clone();
+        caps.game_mode = Some("Goal_Driven".to_string());
+        assert_eq!(format_climax_prompt(&caps), "");
+    }
+
+    #[test]
+    fn dream_negative_timestamp_and_static_template() {
+        // Negative finite timestamp is preserved (only 0/non-finite fall back):
+        // delta = 60000 - (-60000) = 120000ms -> 2 minutes.
+        let input = DreamIntrusionInput {
+            inject_dream_context: Some(true),
+            pending_dream_chips: Some(vec!["solo".to_string()]),
+            pending_dream_timestamp: Some(-60_000.0),
+            now_ms: 60_000,
+            template: Some("dream:{timeToDream}:{insertEchoChips}".to_string()),
+        };
+        assert_eq!(format_dream_prompt(&input), "dream:2:solo");
+
+        // Template without tokens returns verbatim when gate is open.
+        let mut input = input.clone();
+        input.template = Some("static text".to_string());
+        assert_eq!(format_dream_prompt(&input), "static text");
+
+        // Empty-string chip still counts as present and joins verbatim.
+        let mut input = input.clone();
+        input.template = Some("[{insertEchoChips}]".to_string());
+        input.pending_dream_chips = Some(vec![String::new(), "tail".to_string()]);
+        assert_eq!(format_dream_prompt(&input), "[, tail]");
+    }
+
+    #[test]
+    fn journal_has_entry_false_overrides_present_text() {
+        let input = JournalIntrusionInput {
+            inject_journal_context: Some(true),
+            has_entry: Some(false),
+            entry_text: Some("present but suppressed".to_string()),
+            timestamp: Some(0.0),
+            template: Some("T:{journalEntryText}:{timeSinceJournal}".to_string()),
+            now_ms: 120_000,
+        };
+        assert_eq!(format_journal_prompt(&input), "");
+
+        // Repeated tokens: second occurrence stays literal.
+        let mut input = input.clone();
+        input.has_entry = Some(true);
+        input.template = Some("{journalEntryText}/{journalEntryText}@{timeSinceJournal}/{timeSinceJournal}".to_string());
+        assert_eq!(
+            format_journal_prompt(&input),
+            "present but suppressed/{journalEntryText}@2/{timeSinceJournal}"
+        );
+    }
+
+    #[test]
+    fn artistry_has_entry_false_overrides_and_static_template() {
+        let input = ArtistryIntrusionInput {
+            inject_artistry_context: Some(true),
+            has_entry: Some(false),
+            prompt: Some("neon alley".to_string()),
+            template: Some("Art:{imagePrompt}".to_string()),
+        };
+        assert_eq!(format_artistry_prompt(&input), "");
+
+        // Gate open via has_entry, template has no token -> verbatim.
+        let mut input = input;
+        input.has_entry = Some(true);
+        input.template = Some("nothing to fill".to_string());
+        assert_eq!(format_artistry_prompt(&input), "nothing to fill");
+
+        // Prompt text containing token is inserted verbatim, not re-expanded,
+        // and only first template occurrence is substituted.
+        let mut input = input.clone();
+        input.template = Some("{imagePrompt}|{imagePrompt}".to_string());
+        input.prompt = Some("x{imagePrompt}y".to_string());
+        assert_eq!(
+            format_artistry_prompt(&input),
+            "x{imagePrompt}y|{imagePrompt}"
+        );
+    }
+
+    #[test]
+    fn climax_partial_none_metrics_turn_cap_path() {
+        // Only scores set; max_score None -> 0, so pos>=0 wins even below
+        // nominal thresholds, and turn count defaults add 1.
+        let input = ClimaxInput {
+            enabled: true,
+            game_mode: Some("goal_driven".to_string()),
+            positive_score: Some(1.0),
+            ..ClimaxInput::default()
+        };
+        let prompt = format_climax_prompt(&input);
+        assert!(prompt.contains("climax state: VICTORY."));
+        assert!(prompt.contains("Intimacy Connection: 1/0"));
+        assert!(prompt.contains("Turns Elapsed: 1/0"));
+    }
+}

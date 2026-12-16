@@ -1538,3 +1538,955 @@ mod tests {
         std::env::remove_var("TZ");
     }
 }
+
+#[cfg(test)]
+mod tdd_w076_tests {
+    use super::*;
+    use anima_llm::{ChatChunk, ChatStream, LlmError, ModelInfo};
+    use async_trait::async_trait;
+
+    /// Capturing/failing mock provider: records every request, then either
+    /// streams the scripted deltas or fails the stream call outright.
+    struct CaptureClient {
+        deltas: Vec<String>,
+        fail: bool,
+        captured: Arc<Mutex<Vec<ChatRequest>>>,
+    }
+
+    impl CaptureClient {
+        fn scripted(deltas: &[&str]) -> (Self, Arc<Mutex<Vec<ChatRequest>>>) {
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    deltas: deltas.iter().map(|d| d.to_string()).collect(),
+                    fail: false,
+                    captured: captured.clone(),
+                },
+                captured,
+            )
+        }
+
+        fn failing() -> Self {
+            Self {
+                deltas: Vec::new(),
+                fail: true,
+                captured: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ChatProvider for CaptureClient {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+            Ok(vec![ModelInfo {
+                id: "mock-model".to_string(),
+                owned_by: None,
+            }])
+        }
+
+        async fn stream(&self, req: ChatRequest) -> Result<ChatStream, LlmError> {
+            self.captured.lock().unwrap().push(req);
+            if self.fail {
+                return Err(LlmError::Provider("boom".to_string()));
+            }
+            let mut events: Vec<Result<ChatChunk, LlmError>> =
+                self.deltas.iter().map(|d| Ok(ChatChunk::text(d.clone()))).collect();
+            events.push(Ok(ChatChunk::finish("stop")));
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
+
+    fn test_db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("tdd-stm.sqlite")).expect("open db");
+        (dir, db)
+    }
+
+    fn seed(
+        db: &Database,
+        id: &str,
+        messages: &[(&str, &str, i64)],
+    ) -> StoredSession {
+        let session = SessionRepo::new(db.clone())
+            .create(id, id)
+            .expect("create session");
+        let repo = MessageRepo::new(db.clone());
+        for (i, (role, content, ts)) in messages.iter().enumerate() {
+            repo.insert(&StoredMessage {
+                id: format!("{id}-m{i}"),
+                session_id: id.to_string(),
+                role: (*role).to_string(),
+                content: (*content).to_string(),
+                created_at: *ts,
+                metadata: serde_json::json!({}),
+            })
+            .expect("insert message");
+        }
+        session
+    }
+
+    fn set_metadata(db: &Database, session: &mut StoredSession, metadata: serde_json::Value) {
+        session.metadata = metadata;
+        SessionRepo::new(db.clone())
+            .update(&session.id, None, Some(&session.metadata))
+            .expect("update metadata");
+    }
+
+    fn bare_session(id: &str, metadata: serde_json::Value) -> StoredSession {
+        StoredSession {
+            id: id.to_string(),
+            title: id.to_string(),
+            created_at: 0,
+            updated_at: 0,
+            metadata,
+        }
+    }
+
+    fn bare_row(day: &str, content: &str) -> StoredSummary {
+        StoredSummary {
+            id: format!("row-{day}"),
+            day: day.to_string(),
+            content: content.to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: None,
+            universe_id: None,
+        }
+    }
+
+    fn ctx_service(budget_per_day: u64) -> (tempfile::TempDir, ShortTermMemoryService) {
+        let (dir, db) = test_db();
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db,
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: budget_per_day,
+                max_days: 365,
+            },
+        );
+        (dir, svc)
+    }
+
+    // --- config defaults / registration ---------------------------------
+
+    #[test]
+    fn config_defaults_and_accessors() {
+        let d = ShortTermMemoryConfig::default();
+        assert_eq!(d.window_size, 3);
+        assert_eq!(d.token_budget_per_day, 1000);
+        assert_eq!(d.max_days, 365);
+        assert_eq!(MAX_SOURCE_CHARS_PER_DAY, 24_000);
+
+        let (_dir, db) = test_db();
+        let svc = ShortTermMemoryService::new(db);
+        assert_eq!(svc.config(), d);
+
+        let custom = ShortTermMemoryConfig {
+            window_size: 7,
+            token_budget_per_day: 42,
+            max_days: 9,
+        };
+        let (_dir2, db2) = test_db();
+        let shared = Arc::new(Mutex::new(HashMap::new()));
+        let svc2 =
+            ShortTermMemoryService::with_shared_providers(db2, shared.clone(), custom);
+        assert_eq!(svc2.config(), custom);
+
+        // register_client writes into the shared table; re-registering the
+        // same id replaces rather than duplicates.
+        let (client_a, _) = CaptureClient::scripted(&["a"]);
+        svc2.register_client("mock", Arc::new(client_a));
+        let (client_b, _) = CaptureClient::scripted(&["b"]);
+        svc2.register_client("mock", Arc::new(client_b));
+        let table = shared.lock().unwrap();
+        assert_eq!(table.len(), 1);
+        assert!(table.contains_key("mock"));
+    }
+
+    // --- pure helpers: token estimate / sanitize / validate / prompt ----
+
+    #[test]
+    fn estimate_tokens_by_words_whitespace_variants() {
+        assert_eq!(estimate_tokens_by_words("hello world"), 3); // ceil(2*1.33)
+        assert_eq!(estimate_tokens_by_words("a\tb\nc"), 4); // ceil(3*1.33)
+        assert_eq!(estimate_tokens_by_words("  hello   world  "), 3);
+        assert_eq!(estimate_tokens_by_words("x"), 2); // ceil(1.33), min 1
+        assert_eq!(estimate_tokens_by_words("\n\t "), 0);
+    }
+
+    #[test]
+    fn sanitize_summary_whitespace_and_zero_budget_edges() {
+        // Untruncated output is trimmed only; internal spacing/newlines kept.
+        assert_eq!(sanitize_summary("  a  b  ", 100), "a  b");
+        assert_eq!(sanitize_summary("a\nb", 100), "a\nb");
+        // Zero budget still keeps one whole word plus the ellipsis.
+        assert_eq!(sanitize_summary("one two three", 0), "one…");
+        // Truncation rejoins kept words with single spaces.
+        assert_eq!(sanitize_summary("a   b\tc d e", 4), "a b c…");
+        assert_eq!(sanitize_summary("", 0), "");
+    }
+
+    #[test]
+    fn validate_day_shape_edges() {
+        // Ranges are deliberately unchecked (shape only).
+        assert!(validate_day("2026-13-45").is_ok());
+        assert!(validate_day("0000-00-00").is_ok());
+        assert!(validate_day("").is_err());
+        assert!(validate_day("2026/11/10").is_err());
+        assert!(validate_day("202a-11-10").is_err());
+        assert!(validate_day("2026-11-1x").is_err());
+        assert!(validate_day("2026-11-10 ").is_err());
+        assert!(validate_day(" 2026-11-10").is_err());
+        assert!(validate_day("2026-111-10").is_err());
+    }
+
+    #[test]
+    fn build_summarizer_messages_shape() {
+        let msgs = build_summarizer_messages("2026-11-10", "User: hi", 777);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, Role::System);
+        assert_eq!(msgs[1].role, Role::User);
+        assert!(msgs[0].content.contains("roughly 777 tokens"), "{}", msgs[0].content);
+        assert!(msgs[0].content.contains("Do not invent facts"));
+        assert!(msgs[1].content.contains("Date: 2026-11-10"), "{}", msgs[1].content);
+        assert!(msgs[1].content.contains("Transcript:\nUser: hi"), "{}", msgs[1].content);
+        assert!(msgs[1].content.contains("single dense markdown summary block"));
+        assert!(msgs[0].tool_call_id.is_none() && msgs[0].tool_calls.is_empty());
+        assert!(msgs[1].images.is_empty());
+    }
+
+    // --- scope helpers ---------------------------------------------------
+
+    #[test]
+    fn session_scope_reads_trims_and_rejects_bad_values() {
+        let scoped = |meta: serde_json::Value| session_scope(&bare_session("s", meta));
+        assert_eq!(scoped(serde_json::json!({})), SummaryScope::all());
+        assert_eq!(scoped(serde_json::Value::Null), SummaryScope::all());
+        assert_eq!(
+            scoped(serde_json::json!({"characterId": " hero ", "universeId": "u1"})),
+            SummaryScope {
+                character_id: Some("hero".to_string()),
+                universe_id: Some("u1".to_string()),
+            }
+        );
+        // Empty-after-trim and non-string values read as absent.
+        assert_eq!(
+            scoped(serde_json::json!({"characterId": "  ", "universeId": 42})),
+            SummaryScope::all()
+        );
+        assert_eq!(
+            scoped(serde_json::json!({"characterId": ["hero"]})),
+            SummaryScope::all()
+        );
+    }
+
+    #[test]
+    fn session_matches_scope_partial_dimension_matrix() {
+        let scope = |c: Option<&str>, u: Option<&str>| SummaryScope {
+            character_id: c.map(str::to_string),
+            universe_id: u.map(str::to_string),
+        };
+        let char_only = bare_session("s", serde_json::json!({"characterId": "hero"}));
+        assert!(session_matches_scope(&char_only, &scope(Some("hero"), None)));
+        // A dimension the session carries must equal the filter's value:
+        // absent filter dimension rejects a stamped session.
+        assert!(!session_matches_scope(&char_only, &SummaryScope::all()));
+        assert!(!session_matches_scope(&char_only, &scope(Some("hero"), Some("u1"))));
+        assert!(!session_matches_scope(&char_only, &scope(Some("villain"), None)));
+
+        let both = bare_session(
+            "s",
+            serde_json::json!({"characterId": "hero", "universeId": "u1"}),
+        );
+        assert!(session_matches_scope(&both, &scope(Some("hero"), Some("u1"))));
+        assert!(!session_matches_scope(&both, &scope(Some("hero"), None)));
+        assert!(!session_matches_scope(&both, &scope(None, Some("u1"))));
+
+        let unscoped = bare_session("s", serde_json::json!({}));
+        assert!(session_matches_scope(&unscoped, &SummaryScope::all()));
+        assert!(!session_matches_scope(&unscoped, &scope(Some("hero"), None)));
+        assert!(!session_matches_scope(&unscoped, &scope(None, Some("u1"))));
+    }
+
+    #[test]
+    fn prompt_summary_matches_empty_string_scope_dimension() {
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let mut row = bare_row("2026-11-10", "x");
+        row.character_id = Some(String::new());
+        assert!(!prompt_summary_matches(&hero_u1, &row));
+        row.character_id = None;
+        assert!(prompt_summary_matches(&hero_u1, &row));
+    }
+
+    // --- day bucketing ----------------------------------------------------
+
+    #[test]
+    fn bucket_filters_roles_blanks_merges_and_sorts() {
+        let t0 = 1_700_000_000_000i64;
+        let t1 = t0 + 86_400_000;
+        let t2 = t0 + 172_800_000;
+        let msg = |id: &str, role: &str, content: &str, ts: i64| StoredMessage {
+            id: id.to_string(),
+            session_id: "s1".to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            created_at: ts,
+            metadata: serde_json::json!({}),
+        };
+        let mut by_session: HashMap<String, Vec<StoredMessage>> = HashMap::new();
+        by_session.insert(
+            "s1".to_string(),
+            vec![
+                msg("a", "system", "sys-text", t0),
+                msg("b", "user", "first", t0),
+                msg("c", "assistant", "second", t0),
+                msg("d", "user", "next-day", t1),
+                msg("e", "user", "   ", t1),
+            ],
+        );
+        by_session.insert(
+            "s2".to_string(),
+            vec![
+                msg("f", "tool", "tool-text", t2),
+                msg("g", "user", "third-day", t2),
+            ],
+        );
+        let s1 = bare_session("s1", serde_json::json!({}));
+        let s2 = bare_session("s2", serde_json::json!({}));
+        // Reversed session input order: output must still be day-sorted.
+        let buckets = bucket_sessions_by_day(&[s2, s1], &|id| {
+            by_session.get(id).cloned().unwrap_or_default()
+        });
+
+        assert_eq!(buckets.len(), 3);
+        assert_eq!(buckets[0].0, format_local_day_key(t0));
+        assert_eq!(buckets[0].1.len(), 1);
+        assert_eq!(buckets[0].1[0].session.id, "s1");
+        let day0: Vec<&str> = buckets[0].1[0].messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(day0, vec!["first", "second"]);
+
+        assert_eq!(buckets[1].0, format_local_day_key(t1));
+        assert_eq!(buckets[1].1[0].session.id, "s1");
+        assert_eq!(buckets[1].1[0].messages.len(), 1);
+        assert_eq!(buckets[1].1[0].messages[0].content, "next-day");
+
+        assert_eq!(buckets[2].0, format_local_day_key(t2));
+        assert_eq!(buckets[2].1[0].session.id, "s2");
+        assert_eq!(buckets[2].1[0].messages[0].content, "third-day");
+
+        // Sessions with no messages and unknown ids contribute nothing.
+        let ghost = bare_session("ghost", serde_json::json!({}));
+        let only_ghost = bucket_sessions_by_day(&[ghost], &|id| {
+            by_session.get(id).cloned().unwrap_or_default()
+        });
+        assert!(only_ghost.is_empty());
+    }
+
+    #[test]
+    fn local_day_key_alias_matches_primary() {
+        for ts in [0i64, 1_700_000_000_000, 86_400_000, -86_400_000] {
+            assert_eq!(local_day_key(ts), format_local_day_key(ts), "ts={ts}");
+        }
+        // Negative (pre-epoch) timestamps still produce a shaped key.
+        let key = format_local_day_key(-1);
+        assert_eq!(key.len(), 10, "{key}");
+        assert_eq!(&key[4..5], "-");
+        assert_eq!(&key[7..8], "-");
+    }
+
+    // --- build_context_from_day_rows -------------------------------------
+
+    #[test]
+    fn build_context_zip_dedup_and_empty_rows() {
+        let (_dir, svc) = ctx_service(1000);
+        let days = vec![
+            "2026-11-09".to_string(),
+            "2026-11-10".to_string(),
+            "2026-11-11".to_string(),
+        ];
+        // Rows shorter than days: only the zipped prefix is emitted.
+        let ctx = svc.build_context_from_day_rows(
+            &days,
+            &[vec![bare_row("2026-11-09", "only-row-fact")]],
+        );
+        assert!(ctx.contains("only-row-fact"), "{ctx}");
+        assert!(!ctx.contains("2026-11-10\n"), "{ctx}");
+
+        // Rows longer than days: surplus rows are ignored.
+        let ctx = svc.build_context_from_day_rows(
+            &days[..1],
+            &[
+                vec![bare_row("2026-11-09", "first-row-fact")],
+                vec![bare_row("2026-11-10", "surplus-row-fact")],
+            ],
+        );
+        assert!(ctx.contains("first-row-fact"), "{ctx}");
+        assert!(!ctx.contains("surplus-row-fact"), "{ctx}");
+
+        // Duplicate days collapse to the first occurrence after sorting.
+        let dup_days = vec![
+            "2026-11-10".to_string(),
+            "2026-11-10".to_string(),
+            "2026-11-11".to_string(),
+        ];
+        let ctx = svc.build_context_from_day_rows(
+            &dup_days,
+            &[
+                vec![bare_row("2026-11-10", "kept-dup-fact")],
+                vec![bare_row("2026-11-10", "dropped-dup-fact")],
+                vec![bare_row("2026-11-11", "next-day-fact")],
+            ],
+        );
+        assert!(ctx.contains("kept-dup-fact"), "{ctx}");
+        assert!(!ctx.contains("dropped-dup-fact"), "{ctx}");
+        assert!(ctx.contains("next-day-fact"), "{ctx}");
+
+        // Days present but every row list empty -> empty string, no header.
+        let ctx = svc.build_context_from_day_rows(&days, &[vec![], vec![], vec![]]);
+        assert_eq!(ctx, "");
+    }
+
+    #[test]
+    fn build_context_budget_skip_continue_and_exact_fit() {
+        // Budget = 2 days * 10 = 20 tokens. The oversized first block is
+        // skipped (continue), the small second block still fits.
+        let (_dir, svc) = ctx_service(10);
+        let days = vec!["2026-11-09".to_string(), "2026-11-10".to_string()];
+        let big = "big ".repeat(30);
+        let ctx = svc.build_context_from_day_rows(
+            &days,
+            &[
+                vec![bare_row("2026-11-09", &big)],
+                vec![bare_row("2026-11-10", "beta fact")],
+            ],
+        );
+        assert!(ctx.contains("[PAST CONTINUITY / DAILY SUMMARIES]"), "{ctx}");
+        assert!(ctx.contains("beta fact"), "{ctx}");
+        assert!(!ctx.contains("big big"), "{ctx}");
+
+        // Exact fit is included; one token less excludes it entirely.
+        let row = bare_row("2026-11-10", "exact fit fact");
+        let block = format!("Date: {}\n{}", row.day, row.content);
+        let cost = estimate_tokens_by_words(&block);
+        let one_day = vec!["2026-11-10".to_string()];
+        let (_d1, svc_fit) = ctx_service(cost);
+        let ctx = svc_fit.build_context_from_day_rows(&one_day, &[vec![row.clone()]]);
+        assert!(ctx.contains("exact fit fact"), "cost={cost} ctx={ctx}");
+        let (_d2, svc_tight) = ctx_service(cost - 1);
+        let ctx = svc_tight.build_context_from_day_rows(&one_day, &[vec![row]]);
+        assert_eq!(ctx, "");
+    }
+
+    #[test]
+    fn build_context_multiple_rows_same_day_preserve_order() {
+        let (_dir, svc) = ctx_service(1000);
+        let days = vec!["2026-11-10".to_string()];
+        let ctx = svc.build_context_from_day_rows(
+            &days,
+            &[vec![
+                bare_row("2026-11-10", "aaa-first-row"),
+                bare_row("2026-11-10", "bbb-second-row"),
+            ]],
+        );
+        let a = ctx.find("aaa-first-row").expect("first row present");
+        let b = ctx.find("bbb-second-row").expect("second row present");
+        assert!(a < b, "{ctx}");
+        assert!(ctx.contains("Date: 2026-11-10\naaa-first-row"), "{ctx}");
+    }
+
+    // --- summarize_day_scoped ---------------------------------------------
+
+    #[tokio::test]
+    async fn summarize_captures_transcript_filtering_and_labels() {
+        let (_dir, db) = test_db();
+        let session = seed(
+            &db,
+            "s1",
+            &[
+                ("user", "  hello world  ", 1),
+                ("system", "secret-system-text", 2),
+                ("assistant", "hi there", 3),
+                ("user", "   ", 4),
+                ("tool", "tool-noise", 5),
+            ],
+        );
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: 42,
+                max_days: 365,
+            },
+        );
+        let (client, captured) = CaptureClient::scripted(&["captured summary"]);
+        svc.register_client("mock", Arc::new(client));
+
+        svc.summarize_day_scoped(
+            "2026-11-10",
+            std::slice::from_ref(&session),
+            "mock",
+            ProviderConfig::default(),
+            "mock-model",
+            &SummaryScope::all(),
+        )
+        .await
+        .unwrap();
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].model, "mock-model");
+        assert_eq!(reqs[0].messages.len(), 2);
+        assert!(reqs[0].messages[0].content.contains("roughly 42 tokens"));
+        let user = &reqs[0].messages[1].content;
+        assert!(user.contains("User: hello world"), "{user}");
+        assert!(user.contains("Assistant: hi there"), "{user}");
+        assert!(user.find("User:").unwrap() < user.find("Assistant:").unwrap());
+        assert!(!user.contains("secret-system-text"), "{user}");
+        assert!(!user.contains("tool-noise"), "{user}");
+    }
+
+    #[tokio::test]
+    async fn summarize_source_ids_exclude_sessions_without_content() {
+        let (_dir, db) = test_db();
+        let good = seed(&db, "good", &[("user", "good content", 1)]);
+        let sys_only = seed(&db, "sysonly", &[("system", "ignored", 1)]);
+        let blank = seed(&db, "blank", &[("user", "   ", 1)]);
+        let good2 = seed(&db, "good2", &[("assistant", "more good", 1)]);
+        let svc = ShortTermMemoryService::new(db.clone());
+        let (client, _) = CaptureClient::scripted(&["ok summary"]);
+        svc.register_client("mock", Arc::new(client));
+
+        let summary = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                &[sys_only, good.clone(), blank, good2],
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            summary.source_session_ids,
+            vec!["good".to_string(), "good2".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn summarize_empty_session_slice_errors_without_provider_call() {
+        let (_dir, db) = test_db();
+        let svc = ShortTermMemoryService::new(db);
+        let (client, captured) = CaptureClient::scripted(&["unused"]);
+        svc.register_client("mock", Arc::new(client));
+        let err = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                &[],
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("no summarizable"), "{err:#}");
+        assert!(captured.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn summarize_provider_stream_failure_leaves_no_row() {
+        let (_dir, db) = test_db();
+        let session = seed(&db, "s1", &[("user", "some real content", 1)]);
+        let svc = ShortTermMemoryService::new(db.clone());
+        svc.register_client("mock", Arc::new(CaptureClient::failing()));
+        let err = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("boom"), "{err:#}");
+        assert!(SummaryRepo::new(db)
+            .list_by_day("2026-11-10")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn summarize_truncates_to_custom_budget_and_estimates() {
+        let (_dir, db) = test_db();
+        let session = seed(&db, "s1", &[("user", "long day of chat", 1)]);
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: 5,
+                max_days: 365,
+            },
+        );
+        let (client, _) =
+            CaptureClient::scripted(&["one two three four five six"]);
+        svc.register_client("mock", Arc::new(client));
+        let summary = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.content, "one two three…");
+        assert!(summary.token_estimate <= 5);
+        assert_eq!(
+            summary.token_estimate,
+            i64::try_from(estimate_tokens_by_words(&summary.content)).unwrap()
+        );
+        let stored = SummaryRepo::new(db).list_by_day("2026-11-10").unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].content, "one two three…");
+    }
+
+    #[tokio::test]
+    async fn summarize_transcript_is_capped_at_max_source_chars() {
+        let (_dir, db) = test_db();
+        let huge = "a".repeat(30_000);
+        let session = seed(&db, "s1", &[("user", &huge, 1)]);
+        let svc = ShortTermMemoryService::new(db);
+        let (client, captured) = CaptureClient::scripted(&["capped summary"]);
+        svc.register_client("mock", Arc::new(client));
+        svc.summarize_day_scoped(
+            "2026-11-10",
+            std::slice::from_ref(&session),
+            "mock",
+            ProviderConfig::default(),
+            "mock-model",
+            &SummaryScope::all(),
+        )
+        .await
+        .unwrap();
+        let user = captured.lock().unwrap()[0].messages[1].content.clone();
+        // Transcript is "User: " + 30k a's capped to 24_000 chars total:
+        // exactly 23_994 consecutive a's survive, never 23_995.
+        assert!(user.contains(&"a".repeat(23_994)), "cap run missing");
+        assert!(!user.contains(&"a".repeat(23_995)), "cap exceeded");
+    }
+
+    #[tokio::test]
+    async fn register_client_replacement_wins_for_summary() {
+        let (_dir, db) = test_db();
+        let session = seed(&db, "s1", &[("user", "replace me", 1)]);
+        let svc = ShortTermMemoryService::new(db);
+        let (a, _) = CaptureClient::scripted(&["alpha-version"]);
+        svc.register_client("mock", Arc::new(a));
+        let (b, _) = CaptureClient::scripted(&["bravo-version"]);
+        svc.register_client("mock", Arc::new(b));
+        let summary = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.content, "bravo-version");
+    }
+
+    // --- prune -------------------------------------------------------------
+
+    #[test]
+    fn prune_counts_distinct_days_not_rows() {
+        let (_dir, db) = test_db();
+        let repo = SummaryRepo::new(db.clone());
+        let mk = |id: &str, day: &str, uni: Option<&str>| StoredSummary {
+            id: id.to_string(),
+            day: day.to_string(),
+            content: "x".to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: None,
+            universe_id: uni.map(str::to_string),
+        };
+        // Two rows share the oldest day (different scopes): pruning to the
+        // newest 2 distinct days must delete both rows of that day.
+        repo.insert(&mk("d10-a", "2026-11-10", None)).unwrap();
+        repo.insert(&mk("d10-b", "2026-11-10", Some("u1"))).unwrap();
+        repo.insert(&mk("d11", "2026-11-11", None)).unwrap();
+        repo.insert(&mk("d12", "2026-11-12", None)).unwrap();
+
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: 1000,
+                max_days: 2,
+            },
+        );
+        // Pruning to the newest 2 distinct days deletes BOTH rows on the
+        // oldest day (the cap counts distinct days, not rows).
+        assert_eq!(svc.prune().unwrap(), 2);
+        assert_eq!(repo.count().unwrap(), 2);
+        let remaining = repo.count().unwrap();
+
+        let svc0 = ShortTermMemoryService::with_shared_providers(
+            db.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: 1000,
+                max_days: 0,
+            },
+        );
+        let deleted_all = svc0.prune().unwrap();
+        assert_eq!(deleted_all as u64, remaining);
+        assert_eq!(repo.count().unwrap(), 0);
+        // Pruning an empty table is a no-op success.
+        assert_eq!(svc0.prune().unwrap(), 0);
+    }
+
+    #[test]
+    fn prune_exactly_at_cap_deletes_nothing() {
+        let (_dir, db) = test_db();
+        let repo = SummaryRepo::new(db.clone());
+        for (i, day) in ["2026-11-11", "2026-11-12"].iter().enumerate() {
+            repo.insert(&StoredSummary {
+                id: format!("s{i}"),
+                day: day.to_string(),
+                content: "x".to_string(),
+                source_session_ids: vec![],
+                token_estimate: 1,
+                created_at: 1,
+                character_id: None,
+                universe_id: None,
+            })
+            .unwrap();
+        }
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                window_size: 3,
+                token_budget_per_day: 1000,
+                max_days: 2,
+            },
+        );
+        assert_eq!(svc.prune().unwrap(), 0);
+        assert_eq!(repo.count().unwrap(), 2);
+    }
+
+    // --- rebuild_today / ensure_yesterday ----------------------------------
+
+    #[tokio::test]
+    async fn rebuild_today_counters_empty_provider_created_updated() {
+        let (_dir, db) = test_db();
+        let now = crate::now_ms();
+        let _session = seed(&db, "today-s", &[("user", "today conversation", now)]);
+        let svc = ShortTermMemoryService::new(db.clone());
+
+        // Empty provider: today's bucket is counted skipped, nothing written.
+        let r = svc
+            .rebuild_today_scoped("", ProviderConfig::default(), "mock-model", &SummaryScope::all())
+            .await
+            .unwrap();
+        assert_eq!(
+            r,
+            RebuildResult {
+                created: 0,
+                updated: 0,
+                skipped: 1,
+                pruned: 0,
+            }
+        );
+
+        let (client, _) = CaptureClient::scripted(&["today-summary"]);
+        svc.register_client("mock", Arc::new(client));
+        let r = svc.rebuild_today("mock", ProviderConfig::default(), "mock-model").await.unwrap();
+        assert_eq!(r.created, 1);
+        assert_eq!(r.updated, 0);
+        assert_eq!(r.skipped, 0);
+
+        // Second rebuild replaces knowledge of an existing block: updated.
+        let r = svc.rebuild_today("mock", ProviderConfig::default(), "mock-model").await.unwrap();
+        assert_eq!(r.created, 0);
+        assert_eq!(r.updated, 1);
+        assert_eq!(r.skipped, 0);
+
+        let today = format_local_day_key(crate::now_ms());
+        assert_eq!(SummaryRepo::new(db).list_by_day(&today).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rebuild_today_scoped_only_summarizes_matching_sessions() {
+        let (_dir, db) = test_db();
+        let now = crate::now_ms();
+        let mut hero = seed(&db, "hero-s", &[("user", "hero today chat", now)]);
+        set_metadata(
+            &db,
+            &mut hero,
+            serde_json::json!({"characterId": "hero", "universeId": "u1"}),
+        );
+        let _plain = seed(&db, "plain-s", &[("user", "plain today chat", now)]);
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let svc = ShortTermMemoryService::new(db.clone());
+
+        // Empty provider under the hero scope: only the hero bucket counts.
+        let r = svc
+            .rebuild_today_scoped("", ProviderConfig::default(), "mock-model", &hero_u1)
+            .await
+            .unwrap();
+        assert_eq!(r.skipped, 1);
+        assert_eq!(r.created, 0);
+
+        let (client, _) = CaptureClient::scripted(&["hero-summary"]);
+        svc.register_client("mock", Arc::new(client));
+        let r = svc
+            .rebuild_today_scoped("mock", ProviderConfig::default(), "mock-model", &hero_u1)
+            .await
+            .unwrap();
+        assert_eq!(r.created, 1);
+
+        let today = format_local_day_key(crate::now_ms());
+        let rows = SummaryRepo::new(db).list_by_day(&today).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source_session_ids, vec!["hero-s".to_string()]);
+        assert_eq!(rows[0].character_id.as_deref(), Some("hero"));
+    }
+
+    #[tokio::test]
+    async fn ensure_yesterday_gates_existing_scope_and_provider() {
+        let (_dir, db) = test_db();
+        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
+        let yesterday = format_local_day_key(y_ts);
+        let _session = seed(&db, "y-s", &[("user", "yesterday conversation", y_ts)]);
+        let repo = SummaryRepo::new(db.clone());
+        let svc = ShortTermMemoryService::new(db.clone());
+
+        // No provider yet: returns false and writes nothing.
+        assert!(!svc.ensure_yesterday("", ProviderConfig::default(), "mock-model").await);
+        assert!(repo.list_by_day(&yesterday).unwrap().is_empty());
+
+        // Scoped ensure against a session outside that scope also refuses.
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let (client, _) = CaptureClient::scripted(&["yesterday-summary"]);
+        svc.register_client("mock", Arc::new(client));
+        assert!(
+            !svc.ensure_yesterday_scoped(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &hero_u1,
+            )
+            .await
+        );
+        assert!(repo.list_by_day(&yesterday).unwrap().is_empty());
+
+        // Unscoped ensure generates once, then reports already-existing.
+        assert!(svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        assert_eq!(repo.list_by_day(&yesterday).unwrap().len(), 1);
+        assert!(!svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        assert_eq!(repo.list_by_day(&yesterday).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ensure_yesterday_other_scope_row_does_not_block() {
+        let (_dir, db) = test_db();
+        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
+        let yesterday = format_local_day_key(y_ts);
+        let mut hero = seed(&db, "hero-y", &[("user", "hero yesterday chat", y_ts)]);
+        set_metadata(
+            &db,
+            &mut hero,
+            serde_json::json!({"characterId": "hero", "universeId": "u1"}),
+        );
+        let repo = SummaryRepo::new(db.clone());
+        repo.insert(&StoredSummary {
+            id: "villain-row".to_string(),
+            day: yesterday.clone(),
+            content: "villain-summary".to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: Some("villain".to_string()),
+            universe_id: Some("u2".to_string()),
+        })
+        .unwrap();
+
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let svc = ShortTermMemoryService::new(db.clone());
+        let (client, _) = CaptureClient::scripted(&["hero-yesterday-summary"]);
+        svc.register_client("mock", Arc::new(client));
+
+        assert!(
+            svc.ensure_yesterday_scoped(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &hero_u1,
+            )
+            .await
+        );
+        let rows = repo.list_by_day(&yesterday).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.content == "hero-yesterday-summary"));
+        assert!(rows.iter().any(|r| r.content == "villain-summary"));
+
+        // Same-scope row now exists: second call is a no-op false.
+        assert!(
+            !svc.ensure_yesterday_scoped(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &hero_u1,
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_yesterday_no_bucket_returns_false() {
+        let (_dir, db) = test_db();
+        let svc = ShortTermMemoryService::new(db.clone());
+        let (client, _) = CaptureClient::scripted(&["unused"]);
+        svc.register_client("mock", Arc::new(client));
+        // No sessions at all: no yesterday bucket to summarize.
+        assert!(!svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
+        assert!(SummaryRepo::new(db)
+            .list_by_day(&format_local_day_key(y_ts))
+            .unwrap()
+            .is_empty());
+    }
+}

@@ -1762,3 +1762,186 @@ mod tests {
         backend.dispose(other).expect("dispose 2");
     }
 }
+
+#[cfg(test)]
+mod tdd_w144_tests {
+    use super::*;
+
+    unsafe extern "C" fn noop_register(_ctx: *mut c_void, _w: u32, _h: u32) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn noop_release(_ctx: *mut c_void, _id: u32) {}
+
+    fn empty_renderer() -> VrmNativeRenderer {
+        VrmNativeRenderer::create(TextureRegistry::new(
+            noop_register,
+            noop_release,
+            std::ptr::null_mut(),
+        ))
+    }
+
+    fn handle(id: u64) -> airi_render_handle {
+        airi_render_handle {
+            id,
+            texture_id: 0,
+        }
+    }
+
+    #[test]
+    fn kind_is_vrm_and_wire_roundtrips_only_known_kinds() {
+        let renderer = empty_renderer();
+        assert_eq!(renderer.kind(), BackendKind::Vrm);
+        assert_eq!(BackendKind::Vrm.to_wire(), 0);
+        assert_eq!(BackendKind::from_wire(0), Some(BackendKind::Vrm));
+        assert_eq!(BackendKind::from_wire(BackendKind::Vrm.to_wire()), Some(BackendKind::Vrm));
+        // Neighbouring kinds must not alias onto Vrm, and out-of-range wire
+        // values must fail loudly (None) instead of guessing a format.
+        assert_eq!(BackendKind::from_wire(1), Some(BackendKind::Spine));
+        assert_eq!(BackendKind::from_wire(2), Some(BackendKind::Mmd));
+        assert_eq!(BackendKind::from_wire(3), Some(BackendKind::Live2d));
+        assert_eq!(BackendKind::from_wire(4), None);
+        assert_eq!(BackendKind::from_wire(-1), None);
+    }
+
+    #[test]
+    fn vrm_native_error_display_and_from_anyhow_wraps_as_load() {
+        let load = VrmNativeError::from(anyhow::anyhow!("missing .vrm bytes"));
+        match &load {
+            VrmNativeError::Load(inner) => assert_eq!(inner.to_string(), "missing .vrm bytes"),
+            other => panic!("expected Load variant, got {other:?}"),
+        }
+        assert_eq!(load.to_string(), "vrm load failed: missing .vrm bytes");
+        let _: &dyn std::error::Error = &load;
+
+        let unsupported = VrmNativeError::UnsupportedDocument("no MToon material data".into());
+        assert_eq!(
+            unsupported.to_string(),
+            "unsupported vrm document: no MToon material data"
+        );
+    }
+
+    #[test]
+    fn unknown_handle_zero_and_beyond_len_errors_in_slot_model_and_model_mut() {
+        let mut renderer = empty_renderer();
+
+        for id in [0u64, 1, 999] {
+            let err = renderer.slot(handle(id)).expect_err("slot must reject unknown handle");
+            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+            let err = match renderer.model(handle(id)) {
+                Ok(_) => panic!("model must reject unknown handle"),
+                Err(e) => e,
+            };
+            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+            let err = match renderer.model_mut(handle(id)) {
+                Ok(_) => panic!("model_mut must reject unknown handle"),
+                Err(e) => e,
+            };
+            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+        }
+
+        // Public sinks/getters surface the same failure instead of fabricating state.
+        let err = renderer.lip_sync(handle(7)).expect_err("lip_sync unknown");
+        assert!(err.to_string().contains("unknown handle 7"), "{err}");
+        let err = renderer.set_lip_sync(handle(7), 0.5).expect_err("set_lip_sync unknown");
+        assert!(err.to_string().contains("unknown handle 7"), "{err}");
+        let err = renderer.frame_geometry(handle(7)).expect_err("frame_geometry unknown");
+        assert!(err.to_string().contains("unknown handle 7"), "{err}");
+        let err = renderer.pages(handle(7)).expect_err("pages unknown");
+        assert!(err.to_string().contains("unknown handle 7"), "{err}");
+        let err = renderer.render(handle(7), 0.0).expect_err("render unknown");
+        assert!(err.to_string().contains("unknown handle 7"), "{err}");
+    }
+
+    #[test]
+    fn disposed_slot_is_distinct_from_unknown_and_optional_accessors_go_empty() {
+        let mut renderer = empty_renderer();
+        renderer.models.push(None); // slot 0 occupied-by-dispose, as after dispose()
+        let h = handle(1);
+
+        assert_eq!(renderer.slot(h).expect("slot exists for disposed handle"), 0);
+        let err = match renderer.model(h) {
+            Ok(_) => panic!("model disposed"),
+            Err(e) => e,
+        };
+        assert_eq!(err.to_string(), "vrm: handle 1 is disposed");
+        let err = match renderer.model_mut(h) {
+            Ok(_) => panic!("model_mut disposed"),
+            Err(e) => e,
+        };
+        assert_eq!(err.to_string(), "vrm: handle 1 is disposed");
+        let err = renderer.pages(h).expect_err("pages disposed");
+        assert_eq!(err.to_string(), "vrm: handle 1 is disposed");
+
+        // Non-fallible accessors degrade to empty/zero rather than panicking.
+        assert!(renderer.available_expressions(h).is_empty());
+        assert!(renderer.materials(h).is_empty());
+        assert_eq!(renderer.spring_bone_count(h), 0);
+        assert_eq!(renderer.model_count(), 0);
+
+        // dispose is idempotent, including for never-known handles.
+        renderer.dispose(h).expect("dispose disposed handle");
+        renderer.dispose(handle(999)).expect("dispose unknown handle");
+        renderer.dispose(handle(0)).expect("dispose zero handle");
+    }
+
+    #[test]
+    fn unknown_handle_optional_accessors_return_empty_without_panic() {
+        let renderer = empty_renderer();
+        let h = handle(42);
+        assert!(renderer.available_expressions(h).is_empty());
+        assert!(renderer.materials(h).is_empty());
+        assert_eq!(renderer.spring_bone_count(h), 0);
+        assert_eq!(renderer.model_count(), 0);
+    }
+
+    #[test]
+    fn mtoon_params_convert_to_vrm_material_field_for_field_and_clone_ramp() {
+        let mut params = MtoonParams {
+            base_color: [0.1, 0.2, 0.3, 0.4],
+            shade_color: [0.5, 0.6, 0.7, 0.8],
+            toon_shades: vec![0.0, 0.25, 1.0],
+            emissive: [0.9, 0.8, 0.7],
+            rim_mix: 0.33,
+            alpha_cutoff: 0.5,
+            ..MtoonParams::default()
+        };
+        let material = VrmMaterial::from(&params);
+        assert_eq!(material.base_color, params.base_color);
+        assert_eq!(material.shade_color, params.shade_color);
+        assert_eq!(material.toon_shades, vec![0.0, 0.25, 1.0]);
+        assert_eq!(material.emissive, params.emissive);
+        assert_eq!(material.rim_mix, 0.33);
+        assert_eq!(material.alpha_cutoff, 0.5);
+
+        // The ramp is cloned, not aliased: later source mutation must not leak.
+        params.toon_shades.push(0.99);
+        assert_eq!(material.toon_shades.len(), 3);
+
+        let default_material = VrmMaterial::from(&MtoonParams::default());
+        assert_eq!(default_material.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(default_material.shade_color, [0.7, 0.7, 0.7, 1.0]);
+        assert_eq!(default_material.toon_shades, vec![0.0, 0.5, 1.0]);
+        assert_eq!(default_material.emissive, [0.0, 0.0, 0.0]);
+        assert_eq!(default_material.rim_mix, 0.0);
+        assert_eq!(default_material.alpha_cutoff, 0.0);
+    }
+
+    #[test]
+    fn load_of_missing_file_is_typed_load_error_not_empty_frame() {
+        let mut renderer = empty_renderer();
+        // A path that cannot exist in the test sandbox; no fixture/GL needed.
+        let err = renderer
+            .load("/nonexistent/tdd-w144/definitely-missing.vrm")
+            .expect_err("missing file must fail loudly");
+        match &err {
+            VrmNativeError::Load(_) => {}
+            other => panic!("expected Load variant, got {other:?}"),
+        }
+        assert!(
+            err.to_string().starts_with("vrm load failed:"),
+            "unexpected display: {err}"
+        );
+        assert_eq!(renderer.model_count(), 0);
+    }
+}

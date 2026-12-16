@@ -1081,3 +1081,144 @@ mod tests {
         assert_eq!(EventTopic::ALL.len(), 9);
     }
 }
+
+#[cfg(test)]
+mod tdd_w095_tests {
+    use super::*;
+    use serde_json::json;
+
+    const TOK: &str = "w095-secret-token";
+
+    fn auth_session() -> Session {
+        let mut s = Session::new(TOK.to_string());
+        let out = s.handle_text(&format!(r#"{{"type":"auth","authToken":"{TOK}"}}"#));
+        assert!(out.close.is_none());
+        assert!(s.is_authenticated());
+        s
+    }
+    fn parse(out: &SessionOutcome) -> Vec<Value> {
+        out.replies.iter().map(|r| serde_json::from_str(r).unwrap()).collect()
+    }
+
+    #[test]
+    fn tokens_equal_covers_equal_unequal_and_length_mismatch() {
+        assert!(tokens_equal("abc", "abc"));
+        assert!(tokens_equal("", ""));
+        assert!(!tokens_equal("abc", "abd"));
+        assert!(!tokens_equal("abc", "ab"));
+        assert!(!tokens_equal("ab", "abc"));
+    }
+
+    #[test]
+    fn bad_json_pre_auth_closes_1008_but_post_auth_stays_open() {
+        let mut s = Session::new(TOK.to_string());
+        let out = s.handle_text("{not json");
+        assert_eq!(out.close.as_ref().unwrap().code, CLOSE_POLICY_VIOLATION);
+        assert_eq!(parse(&out)[0]["error"]["code"], "bad_message");
+        assert!(!s.is_authenticated());
+
+        let mut s2 = auth_session();
+        let out2 = s2.handle_text("{not json");
+        assert!(out2.close.is_none());
+        assert!(s2.is_authenticated());
+        assert_eq!(parse(&out2)[0]["error"]["code"], "bad_message");
+    }
+
+    #[test]
+    fn non_object_and_missing_type_pre_auth_fail_with_close() {
+        for raw in ["[1,2,3]", "\"hello\"", "42", "{}"] {
+            let mut s = Session::new(TOK.to_string());
+            let out = s.handle_text(raw);
+            let close = out.close.as_ref().expect("pre-auth failure must close");
+            assert_eq!(close.code, 1008);
+            assert_eq!(close.reason, "authentication failed");
+            assert!(!s.is_authenticated());
+            let v = parse(&out);
+            let code = v[0]["error"]["code"].as_str().unwrap();
+            assert!(code == "bad_message" || code == "bad_auth_message", "raw={raw} code={code}");
+        }
+    }
+
+    #[test]
+    fn post_auth_missing_type_and_nonobject_are_typed_errors_staying_open() {
+        let mut s = auth_session();
+        for raw in ["{}", "[1]"] {
+            let out = s.handle_text(raw);
+            assert!(out.close.is_none(), "raw={raw}");
+            let v = parse(&out);
+            assert_eq!(v[0]["error"]["code"], "bad_message", "raw={raw}");
+        }
+        // handle_authenticated missing-type branch specifically
+        let out = s.handle_text(r#"{"noType":true}"#);
+        assert!(out.close.is_none());
+        assert_eq!(parse(&out)[0]["error"]["code"], "bad_message");
+        assert!(parse(&out)[0]["error"]["message"].as_str().unwrap().contains("missing 'type'"));
+    }
+
+    #[test]
+    fn heartbeat_non_ping_is_silent_and_ping_shape_pongs() {
+        let mut s = auth_session();
+        let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"pong"}}"#);
+        assert!(out.replies.is_empty() && out.close.is_none());
+        let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{}}"#);
+        assert!(out.replies.is_empty());
+        let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"ping"}}"#);
+        let v = parse(&out);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0]["type"], "transport:connection:heartbeat");
+        assert_eq!(v[0]["data"]["kind"], "pong");
+        assert_eq!(v[0]["data"]["message"], "💛");
+        assert!(v[0]["data"]["at"].as_u64().is_some());
+    }
+
+    #[test]
+    fn rpc_missing_or_blank_action_is_invalid_rpc_and_stays_open() {
+        let mut s = auth_session();
+        for raw in [r#"{"type":"rpc"}"#, r#"{"type":"rpc","action":"  "}"#, r#"{"type":"rpc","action":7}"#] {
+            let out = s.handle_text(raw);
+            assert!(out.close.is_none());
+            assert_eq!(parse(&out)[0]["error"]["code"], "invalid_rpc", "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn wrong_token_same_and_different_length_both_invalid_token_close() {
+        for bad in ["w095-secret-tokeX", "short", "w095-secret-token-extra"] {
+            let mut s = Session::new(TOK.to_string());
+            let out = s.handle_text(&format!(r#"{{"type":"auth","authToken":"{bad}"}}"#));
+            assert_eq!(out.close.unwrap().code, 1008);
+            assert!(!s.is_authenticated());
+        }
+        // wrong token via server-runtime shape also rejected
+        let mut s = Session::new(TOK.to_string());
+        let out = s.handle_text(r#"{"type":"module:authenticate","data":{"token":"nope"}}"#);
+        assert!(out.close.is_some());
+        assert!(!s.is_authenticated());
+    }
+
+    #[test]
+    fn initial_state_poll_and_debug_never_leak_token() {
+        let mut s = Session::new(TOK.to_string());
+        assert_eq!(s.state(), SessionState::AwaitingAuth);
+        assert!(!s.is_authenticated());
+        assert!(s.poll_replies().is_empty());
+        let polled = s.poll_outcome();
+        assert!(polled.replies.is_empty() && polled.events.is_empty() && polled.close.is_none());
+        let dbg = format!("{s:?}");
+        assert!(!dbg.contains(TOK), "Debug must not leak token: {dbg}");
+        assert!(dbg.contains("AwaitingAuth"));
+        // with_context also starts awaiting auth
+        let s2 = Session::with_context(TOK.to_string(), RpcContext::new("127.0.0.1", 6121));
+        assert_eq!(s2.state(), SessionState::AwaitingAuth);
+    }
+
+    #[test]
+    fn close_code_constants_have_wire_values() {
+        assert_eq!(CLOSE_POLICY_VIOLATION, 1008);
+        assert_eq!(CLOSE_GOING_AWAY, 1001);
+        assert_eq!(CLOSE_PROTOCOL_ERROR, 1002);
+        assert_eq!(CLOSE_UNSUPPORTED_DATA, 1003);
+        assert_eq!(CLOSE_MESSAGE_TOO_BIG, 1009);
+        let _ = json!(null); // keep json import used in all cfgs
+    }
+}

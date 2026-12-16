@@ -304,3 +304,265 @@ mod tests {
         assert_eq!(cache.app, None, "app is re-resolved on every update");
     }
 }
+
+#[cfg(test)]
+mod tdd_w119_tests {
+    use super::*;
+
+    fn signal(iface: &str, member: &str, path: &str, sender: &str) -> Message {
+        let mut msg = Message::new_signal(path, iface, member).expect("signal");
+        msg.set_sender(Some(
+            dbus::strings::BusName::new(sender).expect("test sender"),
+        ));
+        msg
+    }
+
+    const TEST_SENDER: &str = "org.example.App";
+
+    #[test]
+    fn state_changed_focused_is_case_insensitive() {
+        for detail in ["FOCUSED", "Focused", "fOcUsEd"] {
+            let mut msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+            msg.append_all((detail.to_string(), 1i32));
+            let u = parse_focus_signal(&msg).unwrap_or_else(|| panic!("{detail}"));
+            assert_eq!(u.path, "/a/b/1");
+        }
+    }
+
+    #[test]
+    fn state_changed_missing_detail1_is_lenient_gain() {
+        let mut msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        msg.append_all(("focused".to_string(),));
+        assert!(parse_focus_signal(&msg).is_some());
+    }
+
+    #[test]
+    fn state_changed_nonzero_negative_detail1_is_gain() {
+        let mut msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        msg.append_all(("focused".to_string(), -1i32));
+        assert!(parse_focus_signal(&msg).is_some());
+    }
+
+    #[test]
+    fn state_changed_missing_or_wrong_typed_arg0_is_dropped() {
+        let no_args = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        assert!(parse_focus_signal(&no_args).is_none());
+        let mut int_arg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        int_arg.append_all((7i32, 1i32));
+        assert!(parse_focus_signal(&int_arg).is_none());
+    }
+
+    #[test]
+    fn swapped_interface_member_pairs_are_dropped() {
+        let mut a = signal(WINDOW_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        a.append_all(("focused".to_string(), 1i32));
+        assert!(parse_focus_signal(&a).is_none());
+        let mut b = signal(OBJECT_IFACE, "Activate", "/a/b/1", TEST_SENDER);
+        b.append_all(("d".to_string(), "/x".to_string(), "T".to_string()));
+        assert!(parse_focus_signal(&b).is_none());
+        let mut c = signal("org.a11y.atspi.Event.Object", "Other", "/a/b/1", TEST_SENDER);
+        c.append_all(("focused".to_string(), 1i32));
+        assert!(parse_focus_signal(&c).is_none());
+    }
+
+    #[test]
+    fn missing_sender_is_dropped_for_both_signal_kinds() {
+        let mut msg = Message::new_signal("/a/b/1", OBJECT_IFACE, "StateChanged").expect("signal");
+        msg.append_all(("focused".to_string(), 1i32));
+        assert!(parse_focus_signal(&msg).is_none());
+        let mut msg2 = Message::new_signal("/a/w/1", WINDOW_IFACE, "Activate").expect("signal");
+        msg2.append_all(("d".to_string(), "/x".to_string(), "T".to_string()));
+        assert!(parse_focus_signal(&msg2).is_none());
+    }
+
+    #[test]
+    fn window_activate_blank_title_is_filtered_but_padded_title_kept_verbatim() {
+        for blank in ["", "   ", "\t\n"] {
+            let mut msg = signal(WINDOW_IFACE, "Activate", "/a/w/1", TEST_SENDER);
+            msg.append_all(("d".to_string(), "/x".to_string(), blank.to_string()));
+            assert_eq!(parse_focus_signal(&msg).unwrap().title, None, "{blank:?}");
+        }
+        let mut msg = signal(WINDOW_IFACE, "Activate", "/a/w/1", TEST_SENDER);
+        msg.append_all(("d".to_string(), "/x".to_string(), "  Hi  ".to_string()));
+        assert_eq!(
+            parse_focus_signal(&msg).unwrap().title.as_deref(),
+            Some("  Hi  ")
+        );
+    }
+
+    #[test]
+    fn window_activate_unknown_arg1_shape_is_skipped_to_title() {
+        let mut msg = signal(WINDOW_IFACE, "Activate", "/a/w/9", TEST_SENDER);
+        msg.append_all(("d".to_string(), 42i32, "After Int".to_string()));
+        let u = parse_focus_signal(&msg).expect("activate");
+        assert_eq!(u.title.as_deref(), Some("After Int"));
+    }
+
+    #[test]
+    fn cache_title_updates_replace_and_same_sender_change_path_clears() {
+        let mut cache = FocusCache {
+            app: Some("app".into()),
+            title: Some("old".into()),
+            path: Some("/a".into()),
+            sender: Some(":1.1".into()),
+        };
+        apply_focus_update(
+            &mut cache,
+            &FocusUpdate { path: "/a".into(), sender: ":1.1".into(), title: Some("new".into()) },
+        );
+        assert_eq!(cache.best_title(), Some("new"));
+        apply_focus_update(
+            &mut cache,
+            &FocusUpdate { path: "/b".into(), sender: ":1.1".into(), title: None },
+        );
+        assert_eq!(cache.title, None);
+        assert_eq!(cache.path.as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn cache_has_focus_and_best_title_matrix() {
+        let mut c = FocusCache::default();
+        assert!(!c.has_focus());
+        assert_eq!(c.best_title(), None);
+        c.path = Some("/a".into());
+        assert!(!c.has_focus());
+        c.sender = Some(":1.1".into());
+        assert!(c.has_focus());
+        c.title = Some(String::new());
+        assert_eq!(c.best_title(), None);
+        c.title = Some(" ".into());
+        assert_eq!(c.best_title(), Some(" "), "only empty is filtered");
+        c.sender = None;
+        assert!(!c.has_focus());
+    }
+
+    #[test]
+    fn match_rules_are_the_two_distinct_atspi_rules() {
+        assert_eq!(FOCUS_MATCH_RULES.len(), 2);
+        assert_eq!(FOCUS_MATCH_RULES[0], FOCUS_MATCH_OBJECT);
+        assert_eq!(FOCUS_MATCH_RULES[1], FOCUS_MATCH_WINDOW);
+        assert_ne!(FOCUS_MATCH_OBJECT, FOCUS_MATCH_WINDOW);
+        assert!(FOCUS_MATCH_OBJECT.contains("StateChanged"));
+        assert!(FOCUS_MATCH_WINDOW.contains("Activate"));
+    }
+}
+
+#[cfg(test)]
+mod tdd_w119_s2_tests {
+    use super::*;
+
+    fn signal(iface: &str, member: &str, path: &str, sender: &str) -> Message {
+        let mut msg = Message::new_signal(path, iface, member).expect("signal");
+        msg.set_sender(Some(
+            dbus::strings::BusName::new(sender).expect("test sender"),
+        ));
+        msg
+    }
+
+    const TEST_SENDER: &str = "org.example.App";
+
+    #[test]
+    fn s2_default_cache_has_no_title_and_no_focus() {
+        let c = FocusCache::default();
+        assert_eq!(c.best_title(), None);
+        assert!(!c.has_focus());
+        assert_eq!(c.app, None);
+        assert_eq!(c.title, None);
+        assert_eq!(c.path, None);
+        assert_eq!(c.sender, None);
+    }
+
+    #[test]
+    fn s2_best_title_empty_filtered_whitespace_kept_verbatim() {
+        let mut c = FocusCache {
+            title: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(c.best_title(), None, "empty string is filtered");
+        c.title = Some("  ".to_string());
+        assert_eq!(c.best_title(), Some("  "), "whitespace-only is kept per !is_empty filter");
+        c.title = Some("Doc".to_string());
+        assert_eq!(c.best_title(), Some("Doc"));
+        c.title = None;
+        assert_eq!(c.best_title(), None);
+    }
+
+    #[test]
+    fn s2_apply_update_for_different_object_resets_title_to_updates() {
+        // Titleless update for a different path clears the cached title.
+        let mut cache = FocusCache {
+            app: Some("app".into()),
+            title: Some("Doc".into()),
+            path: Some("/a".into()),
+            sender: Some(":1.1".into()),
+        };
+        apply_focus_update(
+            &mut cache,
+            &FocusUpdate { path: "/b".into(), sender: ":1.1".into(), title: None },
+        );
+        assert_eq!(cache.path.as_deref(), Some("/b"));
+        assert_eq!(cache.sender.as_deref(), Some(":1.1"));
+        assert_eq!(cache.title, None);
+        assert_eq!(cache.best_title(), None);
+        assert_eq!(cache.app, None);
+        // Titled update for a different sender takes the update's title.
+        cache.title = Some("stale".into());
+        apply_focus_update(
+            &mut cache,
+            &FocusUpdate {
+                path: "/b".into(),
+                sender: ":1.2".into(),
+                title: Some("Other".into()),
+            },
+        );
+        assert_eq!(cache.sender.as_deref(), Some(":1.2"));
+        assert_eq!(cache.title.as_deref(), Some("Other"));
+        assert_eq!(cache.best_title(), Some("Other"));
+    }
+
+    #[test]
+    fn s2_method_call_with_focus_names_is_dropped_by_type_gate() {
+        let mut msg = Message::method_call(
+            &dbus::strings::BusName::new(TEST_SENDER).unwrap(),
+            &dbus::strings::Path::new("/a/b/1").unwrap(),
+            &dbus::strings::Interface::new(OBJECT_IFACE).unwrap(),
+            &dbus::strings::Member::new("StateChanged").unwrap(),
+        );
+        msg.set_sender(Some(dbus::strings::BusName::new(TEST_SENDER).unwrap()));
+        msg.append_all(("focused".to_string(), 1i32));
+        assert!(parse_focus_signal(&msg).is_none());
+    }
+
+    #[test]
+    fn s2_state_changed_truncated_or_wrong_typed_args_none_no_panic() {
+        // No args at all.
+        let msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        assert!(parse_focus_signal(&msg).is_none());
+        // arg0 wrong type, detail1 present.
+        let mut msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        msg.append_all((42i32, 1i32));
+        assert!(parse_focus_signal(&msg).is_none());
+        // detail1 wrong type is lenient (unreadable -> treated as gain),
+        // assert the actual documented lenient branch, not None.
+        let mut msg = signal(OBJECT_IFACE, "StateChanged", "/a/b/1", TEST_SENDER);
+        msg.append_all(("focused".to_string(), "not-an-int".to_string()));
+        let u = parse_focus_signal(&msg).expect("lenient unreadable detail1");
+        assert_eq!(u.path, "/a/b/1");
+        assert_eq!(u.sender, TEST_SENDER);
+        assert_eq!(u.title, None);
+    }
+
+    #[test]
+    fn s2_window_activate_empty_title_yields_none_title_with_path_sender() {
+        let mut msg = signal(WINDOW_IFACE, "Activate", "/a/w/7", TEST_SENDER);
+        msg.append_all((
+            "detail".to_string(),
+            dbus::strings::Path::new("/some/other").unwrap(),
+            String::new(),
+        ));
+        let u = parse_focus_signal(&msg).expect("activate parses despite empty title");
+        assert_eq!(u.path, "/a/w/7");
+        assert_eq!(u.sender, TEST_SENDER);
+        assert_eq!(u.title, None);
+    }
+}

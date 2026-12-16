@@ -192,3 +192,525 @@ mod tests {
         assert_eq!(truncate("é🎧", 2), "é🎧");
     }
 }
+
+#[cfg(test)]
+mod tdd_w039_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn sample_request() -> SttRequest {
+        SttRequest {
+            pcm_s16le: vec![0, 100, -100],
+            sample_rate: 16_000,
+            language: None,
+            model: None,
+            prompt: None,
+        }
+    }
+
+    /// Loopback address whose listener has already been dropped, so a
+    /// connection attempt fails fast as refused rather than hanging.
+    fn closed_loopback_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe listener");
+        let addr = listener.local_addr().expect("probe addr");
+        drop(listener);
+        format!("http://{addr}")
+    }
+
+    #[derive(Debug)]
+    struct Captured {
+        request_line: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl Captured {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+
+        fn body_contains(&self, needle: &[u8]) -> bool {
+            self.body.windows(needle.len()).any(|w| w == needle)
+        }
+
+        fn raw_lowercase(&self) -> String {
+            let mut raw = self.request_line.clone();
+            raw.push('\n');
+            for (k, v) in &self.headers {
+                raw.push_str(k);
+                raw.push_str(": ");
+                raw.push_str(v);
+                raw.push('\n');
+            }
+            raw.to_lowercase()
+        }
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn read_captured(stream: &std::net::TcpStream) -> std::io::Result<Captured> {
+        let mut buf: Vec<u8> = Vec::with_capacity(8192);
+        let mut chunk = [0u8; 8192];
+        let header_end = loop {
+            if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+                break pos;
+            }
+            let mut stream = stream;
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client closed before headers",
+                ));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = header_text.split("\r\n");
+        let request_line = lines.next().unwrap_or_default().to_string();
+        let mut headers = Vec::new();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                let name = name.trim().to_string();
+                let value = value.trim().to_string();
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.parse().unwrap_or(0);
+                }
+                headers.push((name, value));
+            }
+        }
+        let mut body = buf.split_off(header_end + 4);
+        while body.len() < content_length {
+            let mut stream = stream;
+            let n = stream.read(&mut chunk)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client closed before body",
+                ));
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(content_length);
+        Ok(Captured {
+            request_line,
+            headers,
+            body,
+        })
+    }
+
+    /// One-shot loopback HTTP server: captures the request, replies with
+    /// the given status/body, then closes. No external network involved.
+    fn serve_once(
+        status: u16,
+        reason: &'static str,
+        body: String,
+    ) -> (String, mpsc::Receiver<Captured>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("mock server addr");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            if let Ok(captured) = read_captured(&stream) {
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let mut stream = stream;
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+                let _ = tx.send(captured);
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn recv(captured: &mpsc::Receiver<Captured>) -> Captured {
+        captured
+            .recv_timeout(Duration::from_secs(10))
+            .expect("mock server must receive the request")
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn default_model_and_deprecated_alias() {
+        assert_eq!(OPENAI_DEFAULT_MODEL, "whisper-1");
+        assert_eq!(DEFAULT_MODEL, OPENAI_DEFAULT_MODEL);
+        let client = OpenAiTranscribeClient::new("https://example.test/v1", None);
+        assert_eq!(client.model, OPENAI_DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn new_trims_all_trailing_slashes_and_preserves_path_and_port() {
+        let client = OpenAiTranscribeClient::new("http://127.0.0.1:8080/openai/v1///", None);
+        assert_eq!(client.base_url(), "http://127.0.0.1:8080/openai/v1");
+        let bare = OpenAiTranscribeClient::new("https://api.groq.com/openai/v1/", None);
+        assert_eq!(bare.base_url(), "https://api.groq.com/openai/v1");
+    }
+
+    #[test]
+    fn new_filters_blank_api_keys_but_preserves_real_key() {
+        for blank in ["", "   ", "\t\n ", "\r"] {
+            let client =
+                OpenAiTranscribeClient::new("https://example.test", Some(blank.to_string()));
+            assert!(client.api_key.is_none(), "blank key {blank:?} must become None");
+        }
+        let client =
+            OpenAiTranscribeClient::new("https://example.test", Some("sk-real".to_string()));
+        assert_eq!(client.api_key.as_deref(), Some("sk-real"));
+        let none = OpenAiTranscribeClient::new("https://example.test", None);
+        assert!(none.api_key.is_none());
+    }
+
+    #[test]
+    fn new_accepts_string_base_url_and_empty_base_url() {
+        let client = OpenAiTranscribeClient::new(String::from("https://example.test/v2/"), None);
+        assert_eq!(client.base_url(), "https://example.test/v2");
+        let empty = OpenAiTranscribeClient::new("", None);
+        assert_eq!(empty.base_url(), "");
+        let slashes = OpenAiTranscribeClient::new("///", None);
+        assert_eq!(slashes.base_url(), "");
+    }
+
+    #[test]
+    fn with_model_overrides_default_and_preserves_base_and_key() {
+        let client = OpenAiTranscribeClient::new("https://example.test/v1/", Some("k".to_string()))
+            .with_model("whisper-large-v3-turbo");
+        assert_eq!(client.model, "whisper-large-v3-turbo");
+        assert_eq!(client.base_url(), "https://example.test/v1");
+        assert_eq!(client.api_key.as_deref(), Some("k"));
+        // Chaining a second override replaces rather than appends.
+        let client = client.with_model(String::from("other-model"));
+        assert_eq!(client.model, "other-model");
+    }
+
+    #[test]
+    fn client_id_is_openai_compatible() {
+        let client = OpenAiTranscribeClient::new("https://example.test", None);
+        assert_eq!(client.id(), "openai-compatible");
+    }
+
+    #[test]
+    fn debug_output_shows_config_without_leaking_key() {
+        let with_key = OpenAiTranscribeClient::new(
+            "https://example.test/v1",
+            Some("sk-super-secret-value".to_string()),
+        )
+        .with_model("custom-model");
+        let debug = format!("{with_key:?}");
+        assert!(debug.contains("OpenAiTranscribeClient"), "got: {debug}");
+        assert!(debug.contains("https://example.test/v1"), "got: {debug}");
+        assert!(debug.contains("custom-model"), "got: {debug}");
+        assert!(debug.contains("api_key_configured: true"), "got: {debug}");
+        assert!(!debug.contains("sk-super-secret-value"), "key leaked: {debug}");
+
+        let without_key = OpenAiTranscribeClient::new("https://example.test", None);
+        let debug = format!("{without_key:?}");
+        assert!(debug.contains("api_key_configured: false"), "got: {debug}");
+        assert!(debug.contains(OPENAI_DEFAULT_MODEL), "got: {debug}");
+    }
+
+    #[test]
+    fn truncate_edge_cases() {
+        // Short / empty inputs are returned unchanged (no ellipsis).
+        assert_eq!(truncate("abc", 10), "abc");
+        assert_eq!(truncate("", 0), "");
+        assert_eq!(truncate("", 5), "");
+        // Exact-length input is not truncated.
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("é🎧é", 3), "é🎧é");
+        // Zero max on non-empty input yields just the ellipsis.
+        assert_eq!(truncate("abc", 0), "…");
+        assert_eq!(truncate("a", 0), "…");
+        // Counting is by char, not byte: multi-byte sequences survive whole.
+        assert_eq!(truncate("abc", 1), "a…");
+        assert_eq!(truncate("é🎧é🎧", 3), "é🎧é…");
+        let exact = "a".repeat(512);
+        assert_eq!(truncate(&exact, 512), exact);
+        let over = "a".repeat(513);
+        let out = truncate(&over, 512);
+        assert_eq!(out.chars().count(), 513);
+        assert!(out.ends_with('…'));
+        assert!(out.starts_with("aaaa"));
+    }
+
+    #[tokio::test]
+    async fn empty_pcm_rejected_as_config_before_network() {
+        // Point at a dead loopback port: getting a Config (not Http) error
+        // proves the rejection happens before any network attempt.
+        let client = OpenAiTranscribeClient::new(closed_loopback_url(), None);
+        let err = client
+            .transcribe_pcm(SttRequest {
+                pcm_s16le: Vec::new(),
+                sample_rate: 16_000,
+                language: None,
+                model: None,
+                prompt: None,
+            })
+            .await
+            .expect_err("empty PCM must be rejected");
+        match err {
+            SttError::Config(msg) => {
+                assert_eq!(msg, "cannot transcribe an empty PCM blob");
+            }
+            other => panic!("expected SttError::Config, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_success_returns_unicode_and_empty_text() {
+        for (body, expected) in [
+            (r#"{"text":"héllo 🎧"}"#.to_string(), "héllo 🎧"),
+            (r#"{"text":""}"#.to_string(), ""),
+            (r#"{"text":"line1\nline2 \"quoted\""}"#.to_string(), "line1\nline2 \"quoted\""),
+        ] {
+            let (base_url, _captured) = serve_once(200, "OK", body);
+            let client = OpenAiTranscribeClient::new(&base_url, None);
+            let text = client
+                .transcribe_pcm(sample_request())
+                .await
+                .expect("valid JSON text field must succeed");
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_success_on_201_created() {
+        let (base_url, _captured) = serve_once(201, "Created", r#"{"text":"created ok"}"#.to_string());
+        let client = OpenAiTranscribeClient::new(&base_url, None);
+        let text = client
+            .transcribe_pcm(sample_request())
+            .await
+            .expect("201 is a success status and must be parsed");
+        assert_eq!(text, "created ok");
+    }
+
+    #[tokio::test]
+    async fn non_json_success_body_is_protocol_error() {
+        for body in ["not json at all".to_string(), "".to_string(), "{oops".to_string()] {
+            let (base_url, _captured) = serve_once(200, "OK", body);
+            let client = OpenAiTranscribeClient::new(&base_url, None);
+            let err = client
+                .transcribe_pcm(sample_request())
+                .await
+                .expect_err("non-JSON 200 body must fail");
+            match err {
+                SttError::Protocol(msg) => {
+                    assert!(msg.starts_with("response is not JSON"), "got: {msg}");
+                }
+                other => panic!("expected SttError::Protocol, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_string_or_missing_text_fields_are_protocol_errors() {
+        for body in [
+            r#"{"unexpected":true}"#.to_string(),
+            r#"{"text":null}"#.to_string(),
+            r#"{"text":42}"#.to_string(),
+            r#"{"text":true}"#.to_string(),
+            r#"{"text":{"nested":"x"}}"#.to_string(),
+            r#"{"text":["x"]}"#.to_string(),
+            r#"["top","level"]"#.to_string(),
+            r#""just a string""#.to_string(),
+            r#"{}"#.to_string(),
+        ] {
+            let (base_url, _captured) = serve_once(200, "OK", body.clone());
+            let client = OpenAiTranscribeClient::new(&base_url, None);
+            let err = client
+                .transcribe_pcm(sample_request())
+                .await
+                .expect_err("missing/non-string text must fail");
+            match err {
+                SttError::Protocol(msg) => {
+                    assert!(
+                        msg.contains("missing a string \"text\" field"),
+                        "body {body} got: {msg}"
+                    );
+                }
+                other => panic!("expected SttError::Protocol for {body}, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_error_statuses_map_to_provider_error() {
+        for (status, reason) in [
+            (400u16, "Bad Request"),
+            (401, "Unauthorized"),
+            (403, "Forbidden"),
+            (404, "Not Found"),
+            (429, "Too Many Requests"),
+            (500, "Internal Server Error"),
+            (503, "Service Unavailable"),
+        ] {
+            let (base_url, _captured) =
+                serve_once(status, reason, r#"{"error":"boom"}"#.to_string());
+            let client = OpenAiTranscribeClient::new(&base_url, Some("k".to_string()));
+            let err = client
+                .transcribe_pcm(sample_request())
+                .await
+                .expect_err("non-2xx status must fail");
+            match err {
+                SttError::Provider { status: got, body } => {
+                    assert_eq!(got, status);
+                    assert_eq!(body, r#"{"error":"boom"}"#);
+                }
+                other => panic!("expected SttError::Provider for {status}, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_error_body_is_truncated_to_512_chars_with_ellipsis() {
+        let (base_url, _captured) = serve_once(500, "ISE", "x".repeat(600));
+        let client = OpenAiTranscribeClient::new(&base_url, None);
+        let err = client
+            .transcribe_pcm(sample_request())
+            .await
+            .expect_err("500 must fail");
+        match err {
+            SttError::Provider { status, body } => {
+                assert_eq!(status, 500);
+                assert_eq!(body.chars().count(), 513);
+                assert!(body.ends_with('…'));
+                assert!(body.chars().take(512).all(|c| c == 'x'));
+            }
+            other => panic!("expected SttError::Provider, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn no_authorization_header_when_key_absent_or_blank() {
+        for key in [None, Some(String::new()), Some("   ".to_string())] {
+            let (base_url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+            let client = OpenAiTranscribeClient::new(&base_url, key);
+            let _ = client
+                .transcribe_pcm(sample_request())
+                .await
+                .expect("keyless transcription must succeed against mock");
+            let captured = recv(&captured);
+            assert!(
+                !captured.raw_lowercase().contains("authorization:"),
+                "no Authorization header expected, got: {}",
+                captured.request_line
+            );
+            assert_eq!(captured.header("authorization"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn bearer_auth_and_optional_parts_forwarded_including_empty_strings() {
+        let (base_url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+        let client = OpenAiTranscribeClient::new(&base_url, Some("sekrit".to_string()))
+            .with_model("client-model");
+        let mut request = sample_request();
+        request.model = Some("request-model".to_string());
+        // Some("") is still Some: empty language/prompt parts are forwarded.
+        request.language = Some(String::new());
+        request.prompt = Some(String::new());
+        let _ = client
+            .transcribe_pcm(request)
+            .await
+            .expect("transcription must succeed");
+        let captured = recv(&captured);
+        assert_eq!(captured.header("authorization"), Some("Bearer sekrit"));
+        assert!(captured.body_contains(b"name=\"model\""));
+        assert!(captured.body_contains(b"request-model"));
+        assert!(!captured.body_contains(b"client-model"));
+        assert!(captured.body_contains(b"name=\"language\""));
+        assert!(captured.body_contains(b"name=\"prompt\""));
+        assert!(captured.body_contains(b"name=\"response_format\""));
+        assert!(captured.body_contains(b"name=\"file\"; filename=\"audio.wav\""));
+        assert!(captured.body_contains(b"Content-Type: audio/wav"));
+    }
+
+    #[tokio::test]
+    async fn language_and_prompt_absent_means_no_parts_sent() {
+        let (base_url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+        let client = OpenAiTranscribeClient::new(&base_url, None);
+        let _ = client
+            .transcribe_pcm(sample_request())
+            .await
+            .expect("transcription must succeed");
+        let captured = recv(&captured);
+        assert!(!captured.body_contains(b"name=\"language\""));
+        assert!(!captured.body_contains(b"name=\"prompt\""));
+        // Defaults still present.
+        assert!(captured.body_contains(b"whisper-1"));
+        assert!(captured.body_contains(b"name=\"response_format\""));
+    }
+
+    #[tokio::test]
+    async fn request_sample_rate_forwarded_verbatim_to_wav_header() {
+        let (base_url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+        let client = OpenAiTranscribeClient::new(&base_url, None);
+        let mut request = sample_request();
+        request.pcm_s16le = vec![-32768, 32767, 0];
+        request.sample_rate = 0;
+        let _ = client
+            .transcribe_pcm(request)
+            .await
+            .expect("transcription must succeed");
+        let captured = recv(&captured);
+        let riff_start = captured
+            .body
+            .windows(4)
+            .position(|w| w == b"RIFF")
+            .expect("multipart body must contain a RIFF/WAV file part");
+        let wav = &captured.body[riff_start..];
+        assert!(wav.len() >= 44 + 6, "WAV must contain header + 3 samples");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
+            6
+        );
+        assert_eq!(&wav[44..50], [0x00, 0x80, 0xff, 0x7f, 0x00, 0x00]);
+    }
+
+    #[tokio::test]
+    async fn multiple_trailing_slashes_produce_clean_transcriptions_path() {
+        let (base_url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+        let client = OpenAiTranscribeClient::new(format!("{base_url}///"), None);
+        assert_eq!(client.base_url(), base_url);
+        let _ = client
+            .transcribe_pcm(sample_request())
+            .await
+            .expect("transcription must succeed");
+        let captured = recv(&captured);
+        assert!(
+            captured.request_line.starts_with("POST /audio/transcriptions "),
+            "unexpected request line: {}",
+            captured.request_line
+        );
+        assert!(!captured.request_line.contains("//audio"));
+    }
+
+    #[tokio::test]
+    async fn connection_refused_maps_to_http_error() {
+        let client = OpenAiTranscribeClient::new(closed_loopback_url(), None);
+        let err = client
+            .transcribe_pcm(sample_request())
+            .await
+            .expect_err("connection to a dead port must fail");
+        assert!(
+            matches!(err, SttError::Http(_)),
+            "expected SttError::Http, got {err:?}"
+        );
+    }
+}

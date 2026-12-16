@@ -59,3 +59,361 @@ pub fn truncate(text: &str, max: usize) -> String {
     }
     text.chars().take(max).collect::<String>() + "…"
 }
+
+#[cfg(test)]
+mod tdd_w007_tests {
+    use futures_util::StreamExt as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::{byte_stream, error_body, http_client, one_shot, truncate, url_join};
+    use crate::error::SpeechError;
+    use crate::test_http::{MockHttpServer, MockResponse};
+
+    // ---- url_join -------------------------------------------------------
+
+    #[test]
+    fn url_join_adds_slash_when_base_has_no_trailing_slash() {
+        assert_eq!(
+            url_join("https://api.example.com", "v1/audio/speech"),
+            "https://api.example.com/v1/audio/speech"
+        );
+    }
+
+    #[test]
+    fn url_join_keeps_single_slash_when_base_ends_with_slash() {
+        assert_eq!(
+            url_join("https://api.example.com/api/", "v1/audio"),
+            "https://api.example.com/api/v1/audio"
+        );
+    }
+
+    #[test]
+    fn url_join_preserves_leading_slash_of_path_producing_double_slash() {
+        // Documented WHATWG-like note in the source: a leading '/' in `path`
+        // is NOT stripped, so it simply concatenates after the ensured
+        // trailing slash of `base`.
+        assert_eq!(
+            url_join("https://api.example.com", "/v1/audio"),
+            "https://api.example.com//v1/audio"
+        );
+        assert_eq!(
+            url_join("https://api.example.com/api/", "/v1/audio"),
+            "https://api.example.com/api//v1/audio"
+        );
+    }
+
+    #[test]
+    fn url_join_neither_slash_exactly_one_separator() {
+        assert_eq!(url_join("http://127.0.0.1:9000", "health"), "http://127.0.0.1:9000/health");
+    }
+
+    #[test]
+    fn url_join_both_slashes_join_without_triple_slash() {
+        // Base already ends with '/' and path starts with '/' -> exactly two.
+        assert_eq!(
+            url_join("http://host/base/", "/path"),
+            "http://host/base//path"
+        );
+    }
+
+    #[test]
+    fn url_join_empty_path_returns_base_with_trailing_slash() {
+        assert_eq!(url_join("https://host/api", ""), "https://host/api/");
+        assert_eq!(url_join("https://host/api/", ""), "https://host/api/");
+    }
+
+    #[test]
+    fn url_join_preserves_query_string_on_path() {
+        assert_eq!(
+            url_join("https://host/v1", "audio/speech?model=tts-1&voice=alloy"),
+            "https://host/v1/audio/speech?model=tts-1&voice=alloy"
+        );
+        assert_eq!(
+            url_join("https://host/v1/", "audio?x=1"),
+            "https://host/v1/audio?x=1"
+        );
+    }
+
+    #[test]
+    fn url_join_trims_surrounding_whitespace_from_base() {
+        assert_eq!(
+            url_join("  https://host/api  ", "v1/audio"),
+            "https://host/api/v1/audio"
+        );
+        assert_eq!(
+            url_join("\thttps://host/api/\n", "v1/audio"),
+            "https://host/api/v1/audio"
+        );
+    }
+
+    #[test]
+    fn url_join_root_only_base_and_empty_base() {
+        assert_eq!(url_join("/", "a/b"), "/a/b");
+        assert_eq!(url_join("", "a/b"), "/a/b");
+        assert_eq!(url_join("https://host", "a"), "https://host/a");
+    }
+
+    // ---- truncate -------------------------------------------------------
+
+    #[test]
+    fn truncate_shorter_than_max_is_unchanged() {
+        assert_eq!(truncate("hello", 10), "hello");
+        assert_eq!(truncate("hello", 5), "hello");
+    }
+
+    #[test]
+    fn truncate_exact_max_is_unchanged_without_ellipsis() {
+        assert_eq!(truncate("abcde", 5), "abcde");
+        assert_eq!(truncate("ééé", 3), "ééé");
+    }
+
+    #[test]
+    fn truncate_longer_than_max_takes_max_chars_and_appends_ellipsis() {
+        let out = truncate("abcdefghij", 4);
+        assert_eq!(out, "abcd…");
+        assert_eq!(out.chars().count(), 5);
+    }
+
+    #[test]
+    fn truncate_max_zero_with_nonempty_text_is_only_ellipsis() {
+        assert_eq!(truncate("abc", 0), "…");
+        assert_eq!(truncate("é", 0), "…");
+    }
+
+    #[test]
+    fn truncate_max_zero_with_empty_text_is_empty() {
+        assert_eq!(truncate("", 0), "");
+    }
+
+    #[test]
+    fn truncate_empty_text_with_positive_max_is_empty() {
+        assert_eq!(truncate("", 5), "");
+        assert_eq!(truncate("", 1), "");
+    }
+
+    #[test]
+    fn truncate_counts_chars_not_bytes_on_multibyte_boundaries() {
+        // 'é' is 2 bytes / 1 char; '😀' is 4 bytes / 1 char; '語' is 3 bytes / 1 char.
+        assert_eq!(truncate("héllo", 2), "hé…");
+        assert_eq!(truncate("a😀b😀c", 3), "a😀b…");
+        assert_eq!(truncate("語語語語", 2), "語語…");
+        // Exact char count must not truncate even though byte length > max.
+        assert_eq!(truncate("😀😀", 2), "😀😀");
+        assert_eq!(truncate("éé", 2), "éé");
+        // One char over the limit triggers the ellipsis even for wide chars.
+        assert_eq!(truncate("😀😀😀", 2), "😀😀…");
+    }
+
+    #[test]
+    fn truncate_max_one() {
+        assert_eq!(truncate("ab", 1), "a…");
+        assert_eq!(truncate("a", 1), "a");
+    }
+
+    // ---- http_client ----------------------------------------------------
+
+    #[test]
+    fn http_client_builds_for_various_timeouts() {
+        for secs in [0_u64, 1, 30, 3600] {
+            let _client = http_client(secs).expect("http_client should build");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_client_performs_real_loopback_request() {
+        let server = MockHttpServer::start([MockResponse::text(200, "hello-http")]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client
+            .get(server.url("/v1/ping?x=1"))
+            .send()
+            .await
+            .expect("loopback GET succeeds");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.expect("body reads"), "hello-http");
+
+        let recorded = server.requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].method, "GET");
+        assert_eq!(recorded[0].path, "/v1/ping?x=1");
+    }
+
+    // ---- one_shot -------------------------------------------------------
+
+    #[tokio::test]
+    async fn one_shot_yields_exact_bytes_once_then_terminates() {
+        let mut stream = one_shot(bytes::Bytes::from_static(b"\x00\x01audio-bytes\xff"));
+        let first = stream.next().await.expect("one item");
+        assert_eq!(first.expect("ok chunk"), bytes::Bytes::from_static(b"\x00\x01audio-bytes\xff"));
+        assert!(stream.next().await.is_none(), "stream must terminate after one item");
+    }
+
+    #[tokio::test]
+    async fn one_shot_empty_bytes_still_yields_one_empty_item() {
+        let mut stream = one_shot(bytes::Bytes::new());
+        let first = stream.next().await.expect("one (empty) item");
+        assert!(first.expect("ok chunk").is_empty());
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn one_shot_large_payload_is_preserved_verbatim() {
+        let payload: Vec<u8> = (0..70_000_u32).map(|i| (i % 251) as u8).collect();
+        let mut stream = one_shot(bytes::Bytes::from(payload.clone()));
+        let first = stream.next().await.expect("one item").expect("ok chunk");
+        assert_eq!(first.as_ref(), payload.as_slice());
+        assert!(stream.next().await.is_none());
+    }
+
+    // ---- byte_stream ----------------------------------------------------
+
+    #[tokio::test]
+    async fn byte_stream_streams_full_http_payload_in_order() {
+        let payload: Vec<u8> = (0..5000_u32).map(|i| (i % 253) as u8).collect();
+        let server =
+            MockHttpServer::start([MockResponse::bytes(200, "application/octet-stream", payload.clone())])
+                .await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/audio")).send().await.expect("GET succeeds");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let mut stream = byte_stream(resp.bytes_stream());
+        let mut collected: Vec<u8> = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            collected.extend_from_slice(&chunk.expect("chunk ok"));
+        }
+        assert_eq!(collected, payload);
+        let recorded = server.requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].path, "/audio");
+    }
+
+    #[tokio::test]
+    async fn byte_stream_preserves_synthetic_chunk_order_and_termination() {
+        let chunks: Vec<Result<bytes::Bytes, reqwest::Error>> = vec![
+            Ok(bytes::Bytes::from_static(b"ab")),
+            Ok(bytes::Bytes::from_static(b"")),
+            Ok(bytes::Bytes::from_static(b"cd")),
+        ];
+        let mut stream = byte_stream(futures_util::stream::iter(chunks));
+        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::from_static(b"ab"));
+        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::new());
+        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::from_static(b"cd"));
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn byte_stream_empty_stream_terminates_immediately() {
+        let mut stream = byte_stream(futures_util::stream::empty());
+        assert!(stream.next().await.is_none());
+    }
+
+    /// Raw loopback server that promises `Content-Length: 100` but sends only
+    /// 5 bytes and closes -- the classic truncated-body transport failure.
+    async fn start_truncated_body_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind truncated-body server");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = tokio::spawn(async move {
+            if let Ok((mut socket, _peer)) = listener.accept().await {
+                let mut buf = [0_u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort",
+                    )
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn byte_stream_maps_truncated_body_error_to_transport() {
+        let (url, server_task) = start_truncated_body_server().await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(&url).send().await.expect("headers arrive");
+        let mut stream = byte_stream(resp.bytes_stream());
+        let mut saw_transport_error = false;
+        while let Some(item) = stream.next().await {
+            if let Err(err) = item {
+                assert!(
+                    matches!(err, SpeechError::Transport(_)),
+                    "truncated body must map to Transport, got: {err:?}"
+                );
+                saw_transport_error = true;
+            }
+        }
+        assert!(saw_transport_error, "expected a transport error item from truncated body");
+        server_task.await.expect("truncated-body server task");
+    }
+
+    // ---- error_body -----------------------------------------------------
+
+    #[tokio::test]
+    async fn error_body_reads_and_trims_normal_text() {
+        let server = MockHttpServer::start([MockResponse::text(500, "  provider exploded  \n")]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        assert_eq!(error_body(resp).await, "provider exploded");
+    }
+
+    #[tokio::test]
+    async fn error_body_empty_body_is_empty_string() {
+        let server = MockHttpServer::start([MockResponse::empty(502)]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        assert_eq!(error_body(resp).await, "");
+    }
+
+    #[tokio::test]
+    async fn error_body_whitespace_only_body_trims_to_empty() {
+        let server = MockHttpServer::start([MockResponse::text(500, "   \n\t  ")]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        assert_eq!(error_body(resp).await, "");
+    }
+
+    #[tokio::test]
+    async fn error_body_long_text_is_truncated_to_512_chars_plus_ellipsis() {
+        let long = "x".repeat(600);
+        let server = MockHttpServer::start([MockResponse::text(500, long)]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let body = error_body(resp).await;
+        assert_eq!(body, format!("{}…", "x".repeat(512)));
+        assert_eq!(body.chars().count(), 513);
+        assert!(body.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn error_body_exactly_512_chars_is_not_truncated() {
+        let exact = "y".repeat(512);
+        let server = MockHttpServer::start([MockResponse::text(400, exact.clone())]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        assert_eq!(error_body(resp).await, exact);
+    }
+
+    #[tokio::test]
+    async fn error_body_long_multibyte_text_truncates_by_chars_not_bytes() {
+        let long = "é".repeat(600); // 600 chars, 1200 bytes
+        let server = MockHttpServer::start([MockResponse::text(500, long)]).await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let body = error_body(resp).await;
+        assert_eq!(body, format!("{}…", "é".repeat(512)));
+        assert_eq!(body.chars().count(), 513);
+        assert_eq!(body.len(), 512 * 2 + "…".len());
+    }
+
+    #[tokio::test]
+    async fn error_body_unreadable_truncated_body_yields_placeholder() {
+        let (url, server_task) = start_truncated_body_server().await;
+        let client = http_client(5).expect("http_client builds");
+        let resp = client.get(&url).send().await.expect("headers arrive");
+        assert_eq!(error_body(resp).await, "<unreadable body>");
+        server_task.await.expect("truncated-body server task");
+    }
+}
