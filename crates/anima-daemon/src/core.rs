@@ -651,7 +651,6 @@ settings_sections!(
     ("model-favorites", ModelFavoritesSettings),
     ("factorio", anima_core::settings::FactorioSettings),
     ("twitter", anima_core::settings::TwitterSettings),
-    ("backup", anima_core::settings::BackupSettings),
 );
 
 /// Secret-bearing sections and their token-free projections (H4 policy
@@ -3905,7 +3904,6 @@ mod tests {
             "model-favorites",
             "factorio",
             "twitter",
-            "backup",
         ];
         assert_eq!(SETTINGS_SECTIONS.len(), expected_keys.len());
         for ((key, _, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {
@@ -3924,6 +3922,7 @@ mod tests {
             "active-chat",
             "activeProvider",
             "faculties",
+            "backup",
         ] {
             assert!(
                 settings_section(stale).is_none(),

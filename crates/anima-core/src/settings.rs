@@ -1469,10 +1469,6 @@ pub struct SpeechSettings {
     /// Voice rate adjustment.
     #[serde(default = "default_speech_rate")]
     pub rate: f64,
-    /// Allow SSML markup in spoken text.
-    /// Persisted/dormant with zero consumers; retained for settings contract.
-    #[serde(default)]
-    pub ssml_enabled: bool,
     /// BCP-47 language tag used for speech synthesis.
     #[serde(default = "default_speech_language")]
     pub language: String,
@@ -1491,7 +1487,6 @@ impl Default for SpeechSettings {
             enabled: true,
             pitch: 0.0,
             rate: default_speech_rate(),
-            ssml_enabled: false,
             language: default_speech_language(),
             voice_profiles: Vec::new(),
         }
@@ -2292,7 +2287,7 @@ impl SettingsSection for DatingSimSettings {
 }
 
 // ============================================================================
-// Wave-6 sections: Factorio / Twitter / Backup
+// Wave-6 sections: Factorio / Twitter
 // ============================================================================
 
 fn default_factorio_port() -> u16 {
@@ -2399,29 +2394,6 @@ impl TwitterSettings {
             has_access_token_secret: !self.access_token_secret.trim().is_empty(),
         }
     }
-}
-
-/// Backup settings section (`settings/backup`).
-///
-/// Mirrors `stores/backup.ts`: `enabled`, `path`, `last-time`. Only the
-/// persisted section lands in Wave-6; `backup.*` verbs are deferred to
-/// Wave-7. `last_time` is unix epoch milliseconds (0 = never backed up).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupSettings {
-    /// Whether scheduled backup is enabled.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Target backup path (file or directory), empty when unset.
-    #[serde(default)]
-    pub path: String,
-    /// Last successful backup time, unix epoch ms (0 = never).
-    #[serde(default)]
-    pub last_time: i64,
-}
-
-impl SettingsSection for BackupSettings {
-    const KEY: &'static str = "settings/backup";
 }
 
 #[cfg(test)]
@@ -3172,7 +3144,6 @@ mod tests {
         assert!(speech.enabled);
         assert_eq!(speech.pitch, 0.0);
         assert_eq!(speech.rate, 1.0);
-        assert!(!speech.ssml_enabled);
         assert_eq!(speech.language, "en-US");
         assert!(speech.voice_profiles.is_empty());
 
@@ -3199,7 +3170,6 @@ mod tests {
         let speech_json = serde_json::to_value(&speech).unwrap();
         assert_eq!(speech_json["activeProvider"], "speech-noop");
         assert_eq!(speech_json["outputVolume"], 1.0);
-        assert_eq!(speech_json["ssmlEnabled"], false);
         assert_eq!(speech_json["voiceProfiles"], serde_json::json!([]));
         let hearing_json = serde_json::to_value(&hearing).unwrap();
         assert_eq!(hearing_json["detectionMode"], "vad");
@@ -3328,7 +3298,6 @@ mod tests {
             enabled: false,
             pitch: -2.0,
             rate: 1.25,
-            ssml_enabled: true,
             language: "ja-JP".to_string(),
             voice_profiles: vec![serde_json::json!({
                 "id": "v1",

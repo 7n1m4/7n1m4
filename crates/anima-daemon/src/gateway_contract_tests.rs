@@ -2094,7 +2094,6 @@ mod tests {
                     "voice": "aria",
                     "pitch": 1.5,
                     "rate": 0.8,
-                    "ssmlEnabled": true,
                     "language": "ja-JP",
                 }),
                 serde_json::json!({
@@ -2105,7 +2104,6 @@ mod tests {
                     "enabled": true,
                     "pitch": 1.5,
                     "rate": 0.8,
-                    "ssmlEnabled": true,
                     "language": "ja-JP",
                     "voiceProfiles": [],
                 }),

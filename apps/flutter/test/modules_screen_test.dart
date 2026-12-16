@@ -86,7 +86,6 @@ void main() {
           'enabled': true,
           'pitch': 1.0,
           'rate': 1.2,
-          'ssmlEnabled': false,
           'language': 'ja-JP',
           'voiceProfiles': <dynamic>[],
           'futureKey': 'keep-speech',
