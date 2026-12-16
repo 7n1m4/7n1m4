@@ -231,6 +231,70 @@ pub fn local_day_key(timestamp_ms: i64) -> DayKey {
     format_local_day_key(timestamp_ms)
 }
 
+#[cfg(test)]
+pub(crate) mod tz {
+    /// Serializes every test that mutates the process-global `TZ` environment
+    /// variable or reads local-calendar day keys. [`format_local_day_key`]
+    /// calls `tzset()`, which re-reads `TZ`; a concurrent mutator elsewhere in
+    /// the `--lib` test binary can otherwise flip the process timezone between
+    /// a test's day-key computation and its assertions, breaking runs near
+    /// local midnight.
+    static TZ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Holds [`TZ_LOCK`] for the whole test and restores `TZ` to its prior
+    /// value on drop, even on panic. Tests that only call
+    /// [`format_local_day_key`](super::format_local_day_key) must also hold
+    /// this lock: their day keys depend on the process timezone, which a
+    /// concurrent [`TzGuard`] would otherwise change mid-test.
+    pub(crate) struct TzGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev_tz: Option<String>,
+        /// Whether `new()` actually rewrote `TZ`. Only a mutated guard
+        /// restores `TZ` on drop; [`TzGuard::hold`](Self::hold) never does.
+        mutated: bool,
+    }
+
+    impl TzGuard {
+        /// Locks [`TZ_LOCK`], then sets `TZ` to `tz` when given (`None`
+        /// removes it), leaving the previous value to be restored on drop.
+        pub(crate) fn new(tz: Option<&str>) -> Self {
+            let _lock = TZ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_tz = std::env::var("TZ").ok();
+            match tz {
+                Some(value) => std::env::set_var("TZ", value),
+                None => std::env::remove_var("TZ"),
+            }
+            Self { _lock, prev_tz, mutated: true }
+        }
+
+        /// Locks [`TZ_LOCK`] and records the current `TZ` WITHOUT touching
+        /// it, for tests that only read local-calendar day keys. Unlike
+        /// [`TzGuard::new`](Self::new), drop restores nothing: day keys are
+        /// computed under whatever `TZ` the environment provides (e.g.
+        /// `TZ=UTC-9 cargo test`), while the lock still serializes this
+        /// test against concurrent [`TzGuard::new`] mutators.
+        pub(crate) fn hold() -> Self {
+            let _lock = TZ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_tz = std::env::var("TZ").ok();
+            Self { _lock, prev_tz, mutated: false }
+        }
+    }
+
+    impl Drop for TzGuard {
+        fn drop(&mut self) {
+            if !self.mutated {
+                return;
+            }
+            match self.prev_tz.as_deref() {
+                Some(value) => std::env::set_var("TZ", value),
+                None => std::env::remove_var("TZ"),
+            }
+            // `_lock` is released with the guard itself; `tzset()` inside
+            // later day-key reads picks the restored `TZ` up again.
+        }
+    }
+}
+
 /// Bucket sessions' messages by local-calendar day.
 pub fn bucket_sessions_by_day(
     sessions: &[StoredSession],
@@ -682,6 +746,7 @@ impl ShortTermMemoryService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tz::TzGuard;
     use anima_llm::{ChatChunk, ChatStream, ModelInfo};
     use anima_store::{MessageRepo, SessionRepo};
     use async_trait::async_trait;
@@ -1462,32 +1527,35 @@ mod tests {
         assert_eq!(repo.count().unwrap(), 2);
     }
 
-    static TZ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn format_local_day_key_parity_and_timezone_edge() {
-        let _g = TZ_LOCK.lock().unwrap();
-        // Alias parity.
-        assert_eq!(
-            local_day_key(1700010000000),
-            format_local_day_key(1700010000000)
-        );
+        // Alias parity (under whatever timezone the environment provides).
+        // Held under the shared TZ lock so it cannot race with the day-key
+        // mutators in the other bucketing tests.
+        {
+            let _tz = TzGuard::hold();
+            assert_eq!(
+                local_day_key(1700010000000),
+                format_local_day_key(1700010000000)
+            );
+        }
 
         // In UTC this timestamp is 2023-11-15.
-        std::env::set_var("TZ", "UTC");
-        assert_eq!(format_local_day_key(1700010000000), "2023-11-15");
+        {
+            let _tz = TzGuard::new(Some("UTC"));
+            assert_eq!(format_local_day_key(1700010000000), "2023-11-15");
+        }
 
         // In America/New_York the same instant is still 2023-11-14 (timezone edge).
-        std::env::set_var("TZ", "America/New_York");
-        assert_eq!(format_local_day_key(1700010000000), "2023-11-14");
-
-        std::env::remove_var("TZ");
+        {
+            let _tz = TzGuard::new(Some("America/New_York"));
+            assert_eq!(format_local_day_key(1700010000000), "2023-11-14");
+        }
     }
 
     #[test]
     fn bucket_sessions_by_day_groups_and_empty() {
-        let _g = TZ_LOCK.lock().unwrap();
-        std::env::set_var("TZ", "UTC");
+        let _tz = TzGuard::new(Some("UTC"));
 
         let (_dir, db) = test_db();
         let sessions = SessionRepo::new(db.clone());
@@ -1534,14 +1602,13 @@ mod tests {
 
         // Empty input yields empty.
         assert!(bucket_sessions_by_day(&[], &|_| Vec::new()).is_empty());
-
-        std::env::remove_var("TZ");
     }
 }
 
 #[cfg(test)]
 mod tdd_w076_tests {
     use super::*;
+    use crate::memory::short_term::tz::TzGuard;
     use anima_llm::{ChatChunk, ChatStream, LlmError, ModelInfo};
     use async_trait::async_trait;
 
@@ -1831,6 +1898,9 @@ mod tdd_w076_tests {
 
     #[test]
     fn bucket_filters_roles_blanks_merges_and_sorts() {
+        // Day-key assertions below depend on the process timezone, so this
+        // test must hold the shared TZ lock even though it never mutates TZ.
+        let _tz = TzGuard::hold();
         let t0 = 1_700_000_000_000i64;
         let t1 = t0 + 86_400_000;
         let t2 = t0 + 172_800_000;
@@ -1893,6 +1963,7 @@ mod tdd_w076_tests {
 
     #[test]
     fn local_day_key_alias_matches_primary() {
+        let _tz = TzGuard::hold();
         for ts in [0i64, 1_700_000_000_000, 86_400_000, -86_400_000] {
             assert_eq!(local_day_key(ts), format_local_day_key(ts), "ts={ts}");
         }
@@ -2302,6 +2373,10 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn rebuild_today_counters_empty_provider_created_updated() {
+        // Day keys computed inside rebuild_today and below depend on the
+        // process timezone; hold the shared TZ lock so a concurrent TZ
+        // mutator cannot shift the local day mid-test.
+        let _tz = TzGuard::hold();
         let (_dir, db) = test_db();
         let now = crate::now_ms();
         let _session = seed(&db, "today-s", &[("user", "today conversation", now)]);
@@ -2341,6 +2416,7 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn rebuild_today_scoped_only_summarizes_matching_sessions() {
+        let _tz = TzGuard::hold();
         let (_dir, db) = test_db();
         let now = crate::now_ms();
         let mut hero = seed(&db, "hero-s", &[("user", "hero today chat", now)]);
@@ -2381,6 +2457,7 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn ensure_yesterday_gates_existing_scope_and_provider() {
+        let _tz = TzGuard::hold();
         let (_dir, db) = test_db();
         let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
         let yesterday = format_local_day_key(y_ts);
@@ -2419,6 +2496,7 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn ensure_yesterday_other_scope_row_does_not_block() {
+        let _tz = TzGuard::hold();
         let (_dir, db) = test_db();
         let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
         let yesterday = format_local_day_key(y_ts);
@@ -2477,6 +2555,7 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn ensure_yesterday_no_bucket_returns_false() {
+        let _tz = TzGuard::hold();
         let (_dir, db) = test_db();
         let svc = ShortTermMemoryService::new(db.clone());
         let (client, _) = CaptureClient::scripted(&["unused"]);

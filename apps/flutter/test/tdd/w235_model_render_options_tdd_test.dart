@@ -307,12 +307,13 @@ void main() {
 
   group('settingsSectionForKind and ModelRenderConfig', () {
     test('every kind maps once; unknown-to-section kinds are null', () {
-      expect(ModelKind.values.length, 5);
+      expect(ModelKind.values.length, 6);
       final sections = ModelKind.values.map(settingsSectionForKind).toList();
       expect(sections.where((s) => s != null).toSet(),
           <String>{'spine', 'mmd', 'live2d'});
       expect(settingsSectionForKind(ModelKind.vrm), isNull);
       expect(settingsSectionForKind(ModelKind.none), isNull);
+      expect(settingsSectionForKind(ModelKind.tachie), isNull);
     });
 
     test('ModelRenderConfig stores fields verbatim via const constructor', () {

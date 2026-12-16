@@ -4,7 +4,6 @@
 
 use anima_core::dating_sim::{
     evaluate_with_settings, narrative_prompt_with_settings, DatingSim, MoodState, Variable,
-    Variables,
 };
 use anima_core::dating_sim_choices::evaluate_parameters;
 use anima_core::settings::DatingSimSettings;

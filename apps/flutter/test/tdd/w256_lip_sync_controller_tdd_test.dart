@@ -15,6 +15,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:anima_control/speech/speech.dart';
+import 'package:anima_control/speech/viseme_analyzer.dart';
 import 'package:anima_control/ui/lip_sync_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -129,7 +130,7 @@ void main() {
       await superseding!;
       await _pumpUntil(() => frames.length >= 2);
 
-      // The two 0.5 windows queued behind the gate in the old source must
+      // The ten 0.5 windows queued behind the gate in the old source must
       // not appear: the old drain loop broke at line 68 instead of
       // forwarding them.
       expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
@@ -139,8 +140,9 @@ void main() {
   );
 
   test(
-    'disposing mid-stream closes the sink; the in-flight drain breaks at '
-    'the closed-frames arm of line 68 and forwards nothing further',
+    'disposing mid-stream emits one trailing zero-RMS reset, then closes '
+    'the sink; the in-flight drain breaks at the closed-frames arm of '
+    'line 68 and forwards ZERO frames from the old gated source',
     () async {
       final controller = LipSyncController(
         actorId: 'pet',
@@ -165,13 +167,27 @@ void main() {
       await _pumpUntil(() => frames.length >= 2);
       expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
 
+      // dispose() aborts the in-flight source, emits one trailing zero-RMS
+      // reset frame (the mouth is open) and closes _frames. The reset frame
+      // is added to the controller's stream before close(), so it is still
+      // delivered to live listeners; pump until it lands.
       controller.dispose();
+      await _pumpUntil(() => frames.any((f) => f.level == 0.0));
+      expect(frames.map((f) => f.seq).toList(), <int>[0, 1, 2]);
+      expect(frames.last.level, 0.0);
+      expect(frames.last.visemes, VisemeWeights.zero);
+
       gated.gate.complete();
       await oldFeed;
       await superseding!;
+      await _pumpUntil(() => true);
 
-      expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
-      expect(frames.map((f) => f.level).toList(), <double>[0.5, 0.8]);
+      // The old gated source queued ten more 0.5 windows behind the gate.
+      // The drain loop broke at the closed-frames arm instead of forwarding
+      // any of them: ZERO additional frames follow the dispose reset.
+      expect(frames.map((f) => f.seq).toList(), <int>[0, 1, 2]);
+      expect(frames.map((f) => f.level).toList(), <double>[0.5, 0.8, 0.0]);
+      expect(frames.last.visemes, VisemeWeights.zero);
     },
   );
 

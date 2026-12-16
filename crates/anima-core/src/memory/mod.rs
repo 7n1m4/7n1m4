@@ -182,6 +182,9 @@ mod tdd_w071_tests {
 
     #[tokio::test]
     async fn rebuild_today_on_empty_db_with_blank_provider_returns_zero_counts() {
+        // rebuild_today computes a local day key; hold the shared TZ lock so
+        // a concurrent TZ mutator cannot shift the local day mid-test.
+        let _tz = super::short_term::tz::TzGuard::hold();
         let (_dir, db) = test_db();
         let stmm = ShortTermMemoryService::new(db);
         let result = stmm
@@ -201,6 +204,9 @@ mod tdd_w071_tests {
 
     #[test]
     fn day_key_alias_agrees_and_bucketing_filters_and_sorts() {
+        // Day-key assertions depend on the process timezone; hold the shared
+        // TZ lock so a concurrent TZ mutator cannot shift keys mid-test.
+        let _tz = super::short_term::tz::TzGuard::hold();
         let t0 = 1_700_000_000_000_i64;
         let alias: DayKey = local_day_key(t0);
         assert_eq!(alias, format_local_day_key(t0));
