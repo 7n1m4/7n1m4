@@ -17,7 +17,14 @@
 //! you see degraded output with a template-less GGUF, that is expected;
 //! prefer a model with a baked-in template.
 
-use anima_llm::{ChatMessage, Role};
+use anima_llm::{ChatMessage, LlmError, Role, ToolSpec};
+
+/// Role/content pair fed into `LlamaModel::apply_chat_template`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PromptMessage {
+    pub(crate) role: &'static str,
+    pub(crate) content: String,
+}
 
 /// Render a role as the fallback `### <Role>:` marker label.
 fn role_label(role: Role) -> &'static str {
@@ -27,6 +34,164 @@ fn role_label(role: Role) -> &'static str {
         Role::Assistant => "Assistant",
         Role::Tool => "Tool",
     }
+}
+
+fn role_str(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+/// Validate and render `tools` into a system-prompt instruction block.
+///
+/// Returns `Ok(None)` when `tools` is empty so non-tool requests stay
+/// byte-identical. Returns [`LlmError::InvalidConfig`] naming the offending
+/// tool when any `parameters_schema` is not valid JSON.
+pub(crate) fn tools_system_block(tools: &[ToolSpec]) -> Result<Option<String>, LlmError> {
+    if tools.is_empty() {
+        return Ok(None);
+    }
+    let mut rendered_tools = Vec::with_capacity(tools.len());
+    for spec in tools {
+        let schema: serde_json::Value =
+            serde_json::from_str(&spec.parameters_schema).map_err(|err| {
+                LlmError::InvalidConfig(format!(
+                    "tool `{}`: parameters_schema is not valid JSON: {err}",
+                    spec.name
+                ))
+            })?;
+        let entry = serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": schema,
+            }
+        });
+        rendered_tools.push(entry.to_string());
+    }
+
+    let mut block = String::from(
+        "# Tools\n\n\
+         You may call one or more functions to assist with the user query.\n\n\
+         You are provided with function signatures within <tools></tools> XML tags:\n\
+         <tools>\n",
+    );
+    for line in rendered_tools {
+        block.push_str(&line);
+        block.push('\n');
+    }
+    block.push_str(
+        "</tools>\n\n\
+         For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n\
+         <tool_call>\n\
+         {\"name\": \"<function-name>\", \"arguments\": <args-json-object>}\n\
+         </tool_call>",
+    );
+    Ok(Some(block))
+}
+
+/// Append serialized `tool_calls` inline into message content because
+/// llama.cpp's chat-template API carries only `(role, content)` text pairs.
+pub(crate) fn append_inline_tool_calls(messages: &mut [ChatMessage]) {
+    for message in messages {
+        if !message.tool_calls.is_empty() {
+            if !message.content.is_empty() {
+                message.content.push('\n');
+            }
+            message
+                .content
+                .push_str(&serde_json::json!({"tool_calls": message.tool_calls}).to_string());
+        }
+    }
+}
+
+/// Assemble `(role, content)` pairs for `LlamaModel::apply_chat_template`.
+///
+/// When `tools_block` is `None`, reproduces the exact legacy message sequence.
+/// When `tools_block` is `Some`, merges it into the leading system message (or
+/// prepends one if absent) so templates requiring a single leading system role
+/// stay valid.
+pub(crate) fn build_template_messages(
+    system: Option<&str>,
+    messages: &[ChatMessage],
+    tools_block: Option<&str>,
+) -> Vec<PromptMessage> {
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    let mut skip_first = false;
+
+    match tools_block {
+        None => {
+            if let Some(sys) = system {
+                out.push(PromptMessage {
+                    role: "system",
+                    content: sys.to_string(),
+                });
+            }
+        }
+        Some(block) => {
+            if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+                out.push(PromptMessage {
+                    role: "system",
+                    content: format!("{sys}\n\n{block}"),
+                });
+            } else if let Some(first) = messages.first().filter(|m| m.role == Role::System) {
+                let merged = if first.content.trim().is_empty() {
+                    block.to_string()
+                } else {
+                    format!("{}\n\n{block}", first.content)
+                };
+                out.push(PromptMessage {
+                    role: "system",
+                    content: merged,
+                });
+                skip_first = true;
+            } else {
+                out.push(PromptMessage {
+                    role: "system",
+                    content: block.to_string(),
+                });
+            }
+        }
+    }
+
+    let slice = if skip_first { &messages[1..] } else { messages };
+    for message in slice {
+        out.push(PromptMessage {
+            role: role_str(message.role),
+            content: message.content.clone(),
+        });
+    }
+    out
+}
+
+/// Generic fallback prompt with optional tool declarations merged into the
+/// leading system block. Byte-identical to [`fallback_prompt`] when
+/// `tools_block` is `None`.
+pub(crate) fn fallback_prompt_with_tools(
+    system: Option<&str>,
+    messages: &[ChatMessage],
+    tools_block: Option<&str>,
+) -> String {
+    let Some(block) = tools_block else {
+        return fallback_prompt(system, messages);
+    };
+    if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+        let combined = format!("{}\n\n{block}", sys.trim());
+        return fallback_prompt(Some(&combined), messages);
+    }
+    if let Some(first) = messages.first().filter(|m| m.role == Role::System) {
+        let merged = if first.content.trim().is_empty() {
+            block.to_string()
+        } else {
+            format!("{}\n\n{block}", first.content.trim())
+        };
+        return fallback_prompt(Some(&merged), &messages[1..]);
+    }
+    fallback_prompt(Some(block), messages)
 }
 
 /// Generic fallback chat prompt.
@@ -458,5 +623,179 @@ mod tdd_w032_tests {
         assert!(prompt_has_bos_marker("<bos>>"));
         assert!(prompt_has_bos_marker("<s>>"));
         assert!(prompt_has_bos_marker("<|begin_of_text|>>"));
+    }
+}
+
+#[cfg(test)]
+mod a15_tools_prompt_tests {
+    use super::*;
+    use anima_llm::{ToolCall, ToolSpec};
+
+    fn sample_tools() -> Vec<ToolSpec> {
+        vec![
+            ToolSpec::new(
+                "weather::lookup",
+                "Look up current weather by city",
+                r#"{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}"#,
+            ),
+            ToolSpec::new("time::now", "Get current UTC time", r#"{"type":"object"}"#),
+        ]
+    }
+
+    #[test]
+    fn tools_system_block_is_none_for_empty_tools() {
+        assert_eq!(tools_system_block(&[]).expect("empty tools"), None);
+    }
+
+    #[test]
+    fn tools_system_block_renders_names_descriptions_schemas_and_call_syntax() {
+        let block = tools_system_block(&sample_tools())
+            .expect("valid tools")
+            .expect("some block");
+        assert!(block.contains("<tools>"), "missing <tools>: {block}");
+        assert!(block.contains("</tools>"), "missing </tools>: {block}");
+        assert!(
+            block.contains("<tool_call>") && block.contains("</tool_call>"),
+            "missing <tool_call> instructions: {block}"
+        );
+        assert!(block.contains("weather::lookup"), "missing tool 1: {block}");
+        assert!(
+            block.contains("Look up current weather by city"),
+            "missing description: {block}"
+        );
+        assert!(block.contains("\"required\":[\"city\"]"), "missing schema: {block}");
+        assert!(block.contains("time::now"), "missing tool 2: {block}");
+    }
+
+    #[test]
+    fn tools_system_block_rejects_malformed_schema_naming_tool() {
+        let bad = vec![ToolSpec::new("broken::tool", "Bad schema", "{not-json")];
+        let err = tools_system_block(&bad).expect_err("must reject invalid JSON");
+        match err {
+            LlmError::InvalidConfig(msg) => {
+                assert!(msg.contains("broken::tool"), "got: {msg}");
+                assert!(msg.contains("parameters_schema"), "got: {msg}");
+            }
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_template_messages_without_tools_matches_legacy_sequence() {
+        let msgs = vec![ChatMessage::text(Role::User, "hi")];
+        let out = build_template_messages(Some("be helpful"), &msgs, None);
+        assert_eq!(
+            out,
+            vec![
+                PromptMessage {
+                    role: "system",
+                    content: "be helpful".to_string(),
+                },
+                PromptMessage {
+                    role: "user",
+                    content: "hi".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn build_template_messages_merges_tools_into_single_leading_system_message() {
+        let block = tools_system_block(&sample_tools())
+            .unwrap()
+            .expect("tools block");
+
+        // Case 1: explicit request system prompt.
+        let with_req_sys = build_template_messages(
+            Some("You are Aria."),
+            &[ChatMessage::text(Role::User, "weather in Kyoto?")],
+            Some(&block),
+        );
+        assert_eq!(with_req_sys.len(), 2);
+        assert_eq!(with_req_sys[0].role, "system");
+        assert!(with_req_sys[0].content.starts_with("You are Aria.\n\n"));
+        assert!(with_req_sys[0].content.contains("weather::lookup"));
+        assert_eq!(with_req_sys[1].role, "user");
+
+        // Case 2: leading Role::System message in history, no req.system.
+        let with_hist_sys = build_template_messages(
+            None,
+            &[
+                ChatMessage::text(Role::System, "History sys"),
+                ChatMessage::text(Role::User, "hi"),
+            ],
+            Some(&block),
+        );
+        assert_eq!(with_hist_sys.len(), 2);
+        assert_eq!(with_hist_sys[0].role, "system");
+        assert!(with_hist_sys[0].content.starts_with("History sys\n\n"));
+        assert!(with_hist_sys[0].content.contains("weather::lookup"));
+        assert_eq!(with_hist_sys[1].role, "user");
+
+        // Case 3: no system prompt at all -> prepends a leading system message.
+        let without_sys = build_template_messages(
+            None,
+            &[ChatMessage::text(Role::User, "hi")],
+            Some(&block),
+        );
+        assert_eq!(without_sys.len(), 2);
+        assert_eq!(without_sys[0].role, "system");
+        assert_eq!(without_sys[0].content, block);
+        assert_eq!(without_sys[1].role, "user");
+    }
+
+    #[test]
+    fn fallback_prompt_with_tools_is_byte_identical_when_none_and_injects_when_some() {
+        let msgs = vec![ChatMessage::text(Role::User, "hello")];
+        assert_eq!(
+            fallback_prompt_with_tools(Some("sys"), &msgs, None),
+            fallback_prompt(Some("sys"), &msgs)
+        );
+        assert_eq!(
+            fallback_prompt_with_tools(None, &msgs, None),
+            fallback_prompt(None, &msgs)
+        );
+
+        let block = tools_system_block(&sample_tools())
+            .unwrap()
+            .expect("tools block");
+        let with_sys = fallback_prompt_with_tools(Some("sys"), &msgs, Some(&block));
+        assert!(with_sys.starts_with("### System:\nsys\n\n# Tools\n"));
+        assert!(with_sys.contains("weather::lookup"));
+        assert!(with_sys.ends_with("### User:\nhello\n\n### Assistant:\n"));
+
+        let without_sys = fallback_prompt_with_tools(None, &msgs, Some(&block));
+        assert!(without_sys.starts_with("### System:\n# Tools\n"));
+        assert!(without_sys.ends_with("### User:\nhello\n\n### Assistant:\n"));
+
+        let hist_sys = fallback_prompt_with_tools(
+            None,
+            &[
+                ChatMessage::text(Role::System, "hist"),
+                ChatMessage::text(Role::User, "hello"),
+            ],
+            Some(&block),
+        );
+        assert_eq!(hist_sys.matches("### System:\n").count(), 1);
+        assert!(hist_sys.starts_with("### System:\nhist\n\n# Tools\n"));
+    }
+
+    #[test]
+    fn append_inline_tool_calls_serializes_assistant_calls_into_content() {
+        let mut msgs = vec![ChatMessage {
+            role: Role::Assistant,
+            content: "Calling tool".to_string(),
+            tool_call_id: None,
+            tool_calls: vec![ToolCall {
+                id: Some("call_local_1".to_string()),
+                name: "time::now".to_string(),
+                arguments: "{}".to_string(),
+            }],
+            images: Vec::new(),
+        }];
+        append_inline_tool_calls(&mut msgs);
+        assert!(msgs[0].content.starts_with("Calling tool\n"));
+        assert!(msgs[0].content.contains("\"tool_calls\""));
+        assert!(msgs[0].content.contains("time::now"));
     }
 }

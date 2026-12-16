@@ -59,7 +59,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, Role};
+use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use async_trait::async_trait;
 
 use llama_cpp_2::context::params::LlamaContextParams;
@@ -73,10 +73,14 @@ use serde::{Deserialize, Serialize};
 
 mod prompt;
 mod stop;
+mod tool_call;
 mod utf8;
 
-use prompt::{fallback_prompt, prompt_has_bos_marker};
-use stop::StopMatcher;
+use prompt::{
+    append_inline_tool_calls, build_template_messages, fallback_prompt_with_tools,
+    prompt_has_bos_marker, tools_system_block,
+};
+use tool_call::OutputPipeline;
 use utf8::PartialUtf8;
 
 /// Provider id registered under the `anima_llm` catalog.
@@ -272,6 +276,7 @@ impl ChatProvider for LlamaChatProvider {
                     .to_string(),
             ));
         }
+        let tools_block = tools_system_block(&req.tools)?;
         let path = self.config.model_path.trim().to_string();
         if path.is_empty() {
             return Err(LlmError::InvalidConfig(
@@ -289,7 +294,9 @@ impl ChatProvider for LlamaChatProvider {
         let backend = backend()?;
         let config = self.config.clone();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<ChatChunk, LlmError>>();
-        tokio::task::spawn_blocking(move || run_generation(model, backend, config, req, &tx));
+        tokio::task::spawn_blocking(move || {
+            run_generation(model, backend, config, req, tools_block, &tx)
+        });
         Ok(Box::pin(async_stream::try_stream! {
             let mut rx = rx;
             while let Some(item) = rx.recv().await {
@@ -356,47 +363,32 @@ fn run_generation(
     backend: &'static LlamaBackend,
     config: LocalLlmConfig,
     mut req: ChatRequest,
+    tools_block: Option<String>,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<ChatChunk, LlmError>>,
 ) {
     let temperature = req.temperature.unwrap_or(config.temperature);
     let max_tokens = req.max_tokens.unwrap_or(config.max_tokens);
 
     // ---- Build the prompt ------------------------------------------------
-    let mut template_messages: Vec<LlamaChatMessage> = Vec::new();
-    if let Some(system) = req.system.as_deref() {
-        match LlamaChatMessage::new("system".to_string(), system.to_string()) {
-            Ok(message) => template_messages.push(message),
+    append_inline_tool_calls(&mut req.messages);
+    let prompt_messages = build_template_messages(
+        req.system.as_deref(),
+        &req.messages,
+        tools_block.as_deref(),
+    );
+    let mut template_messages: Vec<LlamaChatMessage> = Vec::with_capacity(prompt_messages.len());
+    for message in prompt_messages {
+        match LlamaChatMessage::new(message.role.to_string(), message.content) {
+            Ok(converted) => template_messages.push(converted),
             Err(err) => {
+                let kind = if message.role == "system" {
+                    "system"
+                } else {
+                    "chat"
+                };
                 send_error(
                     tx,
-                    LlmError::InvalidConfig(format!("system message rejected by llama.cpp: {err}")),
-                );
-                return;
-            }
-        }
-    }
-    for message in &mut req.messages {
-        // llama.cpp's text-only template API has no tool metadata field.
-        if !message.tool_calls.is_empty() {
-            if !message.content.is_empty() {
-                message.content.push('\n');
-            }
-            message
-                .content
-                .push_str(&serde_json::json!({"tool_calls": message.tool_calls}).to_string());
-        }
-        let role = match message.role {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-        };
-        match LlamaChatMessage::new(role.to_string(), message.content.clone()) {
-            Ok(message) => template_messages.push(message),
-            Err(err) => {
-                send_error(
-                    tx,
-                    LlmError::InvalidConfig(format!("chat message rejected by llama.cpp: {err}")),
+                    LlmError::InvalidConfig(format!("{kind} message rejected by llama.cpp: {err}")),
                 );
                 return;
             }
@@ -412,7 +404,11 @@ fn run_generation(
                     "llama-cpp-local: GGUF chat template failed to apply; \
                      falling back to the generic prompt (documented deviation)"
                 );
-                fallback_prompt(req.system.as_deref(), &req.messages)
+                fallback_prompt_with_tools(
+                    req.system.as_deref(),
+                    &req.messages,
+                    tools_block.as_deref(),
+                )
             }
         },
         Err(err) => {
@@ -421,7 +417,11 @@ fn run_generation(
                 "llama-cpp-local: model has no usable chat template; \
                  falling back to the generic prompt (documented deviation)"
             );
-            fallback_prompt(req.system.as_deref(), &req.messages)
+            fallback_prompt_with_tools(
+                req.system.as_deref(),
+                &req.messages,
+                tools_block.as_deref(),
+            )
         }
     };
 
@@ -500,7 +500,7 @@ fn run_generation(
     // ---- Generation ---------------------------------------------------------
     let mut sampler = sampler_for(temperature, req.top_p, config.seed);
     let mut utf8 = PartialUtf8::new();
-    let mut stop = StopMatcher::with_defaults();
+    let mut pipeline = OutputPipeline::new(tools_block.is_some());
     let mut generated = 0usize;
     let finish_reason: &'static str;
 
@@ -521,7 +521,7 @@ fn run_generation(
         let piece = vocab.token_to_piece(token, false, None);
         let text = utf8.push(&piece);
         if !text.is_empty() {
-            let (emit, hit) = stop.feed(&text);
+            let (emit, hit) = pipeline.feed(&text);
             if !emit.is_empty() && !send_chunk(tx, ChatChunk::text(emit)) {
                 return; // receiver dropped — cancelled
             }
@@ -549,26 +549,19 @@ fn run_generation(
         generated += 1;
     }
 
-    // Flush the partial-UTF-8 tail, then the stop-matcher holdback.
+    // Flush the partial-UTF-8 tail, stop holdback, and any buffered tool calls.
     let tail = utf8.finish();
-    if !tail.is_empty() {
-        let (emit, _) = stop.feed(&tail);
-        if !emit.is_empty() {
-            let _ = send_chunk(tx, ChatChunk::text(emit));
+    for chunk in pipeline.finish(&tail, finish_reason) {
+        if !send_chunk(tx, chunk) {
+            return;
         }
     }
-    let rest = stop.flush();
-    if !rest.is_empty() {
-        let _ = send_chunk(tx, ChatChunk::text(rest));
-    }
-
-    let _ = send_chunk(tx, ChatChunk::finish(finish_reason));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anima_llm::ChatMessage;
+    use anima_llm::{ChatMessage, Role};
 
     #[test]
     fn local_llm_config_defaults_match_spec() {
@@ -742,7 +735,7 @@ mod tests {
 #[cfg(test)]
 mod tdd_w031_tests {
     use super::*;
-    use anima_llm::{ChatMessage, ImagePart};
+    use anima_llm::{ChatMessage, ImagePart, Role};
 
     fn text_request() -> ChatRequest {
         ChatRequest::new(
@@ -994,5 +987,40 @@ mod tdd_w031_tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, PROVIDER_ID);
         assert_eq!(models[0].owned_by.as_deref(), Some("local"));
+    }
+}
+
+#[cfg(test)]
+mod a15_tool_calling_tests {
+    use super::*;
+    use anima_llm::{ChatMessage, Role, ToolSpec};
+
+    #[tokio::test]
+    async fn stream_rejects_malformed_tool_schema_before_loading_model() {
+        let mut req = ChatRequest::new(PROVIDER_ID, vec![ChatMessage::text(Role::User, "hi")]);
+        req.tools.push(ToolSpec::new(
+            "weather::lookup",
+            "Look up current weather",
+            "{not valid json",
+        ));
+        let provider = LlamaChatProvider::new(LocalLlmConfig::new("/nonexistent/model.gguf"));
+        let err = provider
+            .stream(req)
+            .await
+            .err()
+            .expect("malformed tool schema must fail");
+        match err {
+            LlmError::InvalidConfig(msg) => {
+                assert!(
+                    msg.contains("weather::lookup"),
+                    "expected error mentioning tool name, got: {msg}"
+                );
+                assert!(
+                    msg.contains("parameters_schema"),
+                    "expected error mentioning parameters_schema, got: {msg}"
+                );
+            }
+            other => panic!("expected InvalidConfig, got: {other:?}"),
+        }
     }
 }

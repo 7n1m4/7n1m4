@@ -511,10 +511,11 @@ chat path inherit the gate.
 
 ## Track-A Resolution Status (2026-12-16)
 
-- **Resolved (18 / 20 — A1–A14, A16–A19)** via Red→Green TDD across two commits:
+- **Resolved (19 / 20 — A1–A19)** via Red→Green TDD across three commits:
   - **Wave 1 (`f94e8cf89`):** A1, A2, A4, A5, A6, A7, A10, A13, A16; plus Wave-1 foundations for A3 (SQLite card export + scoped journal/summaries), A8 (daemon-side MCP secret resolution), A9 (attachments-only send), A17 (abort-raced synth, duplicate-ID cancel, chat Stop `stopAll()`), and A19 (Rust NaN sanitization).
-  - **Wave 2 (Track-A completion commit):** A3 (full restore of `memory_embeddings`, `echo_chips`, `settings`, `characters`), A8 (MCP Add/Delete UI + masked-secret guard), A9 (chat stream error banner), A11 (`enabled` + composite `provider:instance` enforcement across all 6 non-chat RPCs + sanitized `stmm.rebuild_today` errors), A12 (live `retrieval.search` wired to `MemoryRetrieval`), A14 (`DatingScreen` character resolution/guard), A17 (`PcmPlayer` generation guard on `play`/`playToEnd`), A18 (pacing filler resolution before commit + play-timeout release), A19 (VRM/MMD `kind` branching, vowelless MMD lip-sync, `textureId == 0` rejection), and A20 partial (`StageScreen` wired to `StageControlStripSettings.fromSettings`).
-- **Open (2 / 20):** **A15** (local GGUF `req.tools` injection + `finish_reason: "tool_calls"` emission) and **A20** (product decision on remaining write-only settings fields/surfaces: outfits/VFX, vision, and P2-1 dead fields).
+  - **Wave 2 (`196b32829`):** A3 (full restore of `memory_embeddings`, `echo_chips`, `settings`, `characters`), A8 (MCP Add/Delete UI + masked-secret guard), A9 (chat stream error banner), A11 (`enabled` + composite `provider:instance` enforcement across all 6 non-chat RPCs + sanitized `stmm.rebuild_today` errors), A12 (live `retrieval.search` wired to `MemoryRetrieval`), A14 (`DatingScreen` character resolution/guard), A17 (`PcmPlayer` generation guard on `play`/`playToEnd`), A18 (pacing filler resolution before commit + play-timeout release), A19 (VRM/MMD `kind` branching, vowelless MMD lip-sync, `textureId == 0` rejection), and A20 partial (`StageScreen` wired to `StageControlStripSettings.fromSettings`).
+  - **Wave 3:** A15 (local GGUF `req.tools` prompt injection, tool-call parsing, and streamed `finish_reason: "tool_calls"` emission).
+- **Open (1 / 20):** **A20** (product decision on remaining write-only settings fields/surfaces: outfits/VFX, vision, and P2-1 dead fields).
 
 ### Track A — Immediate runtime bugfixes (Red→Green)
 
@@ -534,7 +535,7 @@ chat path inherit the gate.
 | A12 | Resolved (Wave 2) | `retrieval.search`: wire real `MemoryRetrieval` (chat already does) or report honestly in both verbs | `gateway.rs:3261,3269-3281` | ~30 min |
 | A13 | Resolved (`f94e8cf89`) | Memory scope + ms timestamps in `MemoryScreen` | `memory_screen.dart:158,166,335,354,389` | <15 min |
 | A14 | Resolved (Wave 2) | Dating: resolve/guard `characterId` before `datingSimGet`; wire a chat entry point or remove the dead prompt; fix catalog misroute | `dating_screen.dart:67,113`, `gateway.rs:2977`, `settings_catalog.dart:405-412`, `settings_screen.dart:529` | ~30 min |
-| A15 | Open | Local GGUF: inject `req.tools`, emit `finish_reason: "tool_calls"` | `anima-local-llm/src/lib.rs:365-415,509-565` | ~1 h |
+| A15 | Resolved (Wave 3) | Local GGUF: inject `req.tools`, emit `finish_reason: "tool_calls"` | `anima-local-llm/src/lib.rs:365-415,509-565` | ~1 h |
 | A16 | Resolved (`f94e8cf89`) | Forward MCP `headers` + `cwd` on both client builders | `chat.rs:565-605`, `gateway.rs:5798-5845`, `settings.rs:1615-1630` | ~30 min |
 | A17 | Resolved (`f94e8cf89` + Wave 2) | Speech: race synthesis against abort; fix duplicate-ID orphan; `speechQueue.stopAll()` + `player.stop()` on chat Stop; generation guard on `play`/`playToEnd` | `main.dart:233-239,282-292`, `speech_intent_queue.dart:120,140-160,208-225`, `chat_screen.dart:1247-1255`, `pcm_player.dart:74-171` | ~1–2 h |
 | A18 | Resolved (Wave 2) | Pacing: feed `observeReasoning` (or delete the classifier); resolve filler text before committing category; don't settle silently on hang | `pacing_decisions.dart:548-660,821-825,862-876`, `turn_pacing_controller.dart:311-420` | ~1 h |
