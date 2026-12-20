@@ -1,3 +1,0 @@
-# No ignore patterns: the previous `packages/i18n/src/**` rule named a path
-# family with 0 tracked files at HEAD (retired with the JS toolchain).
-ignore_patterns: []
