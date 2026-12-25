@@ -4,13 +4,14 @@
 //! JSON-RPC 2.0, routes responses to their requests by id.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use anima_jsonrpc::stdio::{PeerChild, Reader, Writer};
 
 use serde_json::Value;
 
@@ -34,8 +35,7 @@ type PendingMap = HashMap<u64, mpsc::Sender<Result<Value, McpError>>>;
 /// Spawns `command` as a child process, wires its stdin/stdout, and runs a
 /// background reader thread that parses newline-delimited JSON-RPC messages
 /// from the child's stdout and routes responses back to the request that was
-/// waiting for them (matched by id). stderr is drained into `tracing` so a
-/// chatty server cannot block on a full pipe.
+/// waiting for them (matched by id). stderr is discarded without logging.
 ///
 /// The wire protocol is JSON-RPC 2.0 as specified by the MCP spec for stdio
 /// transports: one JSON object per line, requests carry a numeric id,
@@ -63,10 +63,10 @@ type PendingMap = HashMap<u64, mpsc::Sender<Result<Value, McpError>>>;
 ///   block forever; notifications from the server are ignored.
 /// * **Streamable HTTP** lives in [`crate::McpHttpClient`].
 pub struct McpStdioClient {
-    child: Option<Child>,
-    stdin: Arc<Mutex<ChildStdin>>,
+    child: Option<PeerChild>,
+    stdin: Arc<Writer>,
     pending: Arc<Mutex<PendingMap>>,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<Reader>,
     next_id: AtomicU64,
     timeout: Duration,
     closed: Arc<AtomicBool>,
@@ -106,7 +106,7 @@ impl McpStdioClient {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         if let Some(entries) = env {
             for (key, value) in entries {
                 cmd.env(key, value);
@@ -116,51 +116,19 @@ impl McpStdioClient {
             cmd.current_dir(dir);
         }
 
-        let mut child = cmd.spawn().map_err(McpError::Spawn)?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| McpError::Protocol("child stdin pipe unavailable".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| McpError::Protocol("child stdout pipe unavailable".into()))?;
-        let stderr = child.stderr.take();
-
-        let stdin = Arc::new(Mutex::new(stdin));
+        let child = cmd.spawn().map_err(McpError::Spawn)?;
+        let (child, stdout, stdin) = PeerChild::attach(child).map_err(McpError::Spawn)?;
         let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
-
-        if let Some(stderr) = stderr {
-            std::thread::Builder::new()
-                .name("airi-mcp-stderr".into())
-                .spawn(move || {
-                    for line in BufReader::new(stderr).lines() {
-                        match line {
-                            Ok(line) => {
-                                let trimmed = line.trim_end();
-                                if !trimmed.is_empty() {
-                                    tracing::debug!(target: "airi-mcp", "server stderr: {trimmed}");
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                })
-                .map_err(|e| {
-                    McpError::Transport(format!("failed to spawn stderr drain thread: {e}"))
-                })?;
-        }
 
         let reader = {
             let pending = Arc::clone(&pending);
             let closed = Arc::clone(&closed);
             let stdin = Arc::clone(&stdin);
-            std::thread::Builder::new()
-                .name("airi-mcp-reader".into())
-                .spawn(move || reader_loop(stdout, pending, closed, stdin))
-                .map_err(|e| McpError::Transport(format!("failed to spawn reader thread: {e}")))?
+            Reader::spawn("airi-mcp-reader", move || {
+                reader_loop(stdout, pending, closed, stdin)
+            })
+            .map_err(|e| McpError::Transport(format!("failed to spawn reader thread: {e}")))?
         };
 
         Ok(Self {
@@ -172,6 +140,11 @@ impl McpStdioClient {
             timeout: DEFAULT_REQUEST_TIMEOUT,
             closed,
         })
+    }
+
+    /// Interrupt both pipe and response waits on owner shutdown, including initialization.
+    pub fn set_stop_signal(&mut self, stop: Arc<AtomicBool>) {
+        self.stdin.set_stop(stop);
     }
 
     /// Overrides the per-request timeout. Defaults to 5 s (see
@@ -187,13 +160,13 @@ impl McpStdioClient {
 
     /// Returns the OS process id of the server, when it is running.
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        self.child.as_ref().map(PeerChild::id)
     }
 
     /// Returns `true` once the server has closed its output stream or the
     /// client has been shut down.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.closed.load(Ordering::SeqCst) || self.stdin.closed()
     }
 
     /// Performs the MCP `initialize` handshake and then sends the
@@ -241,7 +214,7 @@ impl McpStdioClient {
         Ok(parse_tool_result(&result))
     }
 
-    /// Kills the server process and joins the background reader thread.
+    /// Reaps the server process and bounds cleanup of inherited pipe handles.
     ///
     /// Idempotent: dropping the client after `close` is a no-op. Pending
     /// requests are failed with [`McpError::Closed`].
@@ -255,6 +228,7 @@ impl McpStdioClient {
             return Err(McpError::Closed);
         }
 
+        let started = Instant::now();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         self.pending_insert(id, tx)?;
@@ -268,12 +242,15 @@ impl McpStdioClient {
             }
         };
 
-        if let Err(e) = self.write_line(&line) {
+        if let Err(e) = self.write_line(line, method, started) {
             self.pending_remove(id);
             return Err(e);
         }
 
-        match rx.recv_timeout(self.timeout) {
+        match self
+            .stdin
+            .receive(&rx, self.timeout.saturating_sub(started.elapsed()), None)
+        {
             Ok(result) => {
                 map_method_not_found(result, method, |m| McpError::Unsupported { method: m })
             }
@@ -284,7 +261,10 @@ impl McpStdioClient {
                     timeout: self.timeout,
                 })
             }
-            Err(RecvTimeoutError::Disconnected) => Err(McpError::Closed),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.pending_remove(id);
+                Err(McpError::Closed)
+            }
         }
     }
 
@@ -295,18 +275,19 @@ impl McpStdioClient {
         }
         let notification = JsonRpcNotification::new(method, params);
         let line = encode_line::<McpError>(&notification)?;
-        self.write_line(&line)
+        self.write_line(line, method, Instant::now())
     }
 
-    fn write_line(&self, line: &str) -> Result<(), McpError> {
-        let mut stdin = self
-            .stdin
-            .lock()
-            .map_err(|_| McpError::Transport("stdin lock poisoned".into()))?;
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| stdin.flush())
-            .map_err(|e| McpError::Transport(format!("failed to write to server stdin: {e}")))
+    fn write_line(&self, line: String, method: &str, started: Instant) -> Result<(), McpError> {
+        self.stdin
+            .write(line, self.timeout.saturating_sub(started.elapsed()), None)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => McpError::Timeout {
+                    method: method.into(),
+                    timeout: self.timeout,
+                },
+                RecvTimeoutError::Disconnected => McpError::Closed,
+            })
     }
 
     fn pending_insert(
@@ -344,12 +325,10 @@ impl McpStdioClient {
                 let _ = tx.send(Err(McpError::Closed));
             }
         }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stdin.close();
+        drop(self.child.take());
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = reader.finish(Duration::from_millis(100));
         }
     }
 }
@@ -395,14 +374,21 @@ fn registration_after_stdout_eof_fails_even_with_writable_stdin() {
         Some(&[(ROLE.into(), "redirect".into())]),
     )
     .unwrap();
-    client.reader.take().unwrap().join().unwrap();
+    client
+        .reader
+        .take()
+        .unwrap()
+        .finish(Duration::from_secs(2))
+        .unwrap();
     let (tx, _) = mpsc::channel();
     assert!(matches!(
         client.pending_insert(1, tx),
         Err(McpError::Closed)
     ));
     assert!(client.pending.lock().unwrap().is_empty());
-    client.write_line("\n").unwrap();
+    client
+        .write_line("\n".into(), "test", Instant::now())
+        .unwrap();
     assert!(client.child.as_mut().unwrap().wait().unwrap().success());
 }
 
@@ -429,8 +415,15 @@ fn pending_requests_end_on_stdout_eof() {
     let (tx2, rx2) = mpsc::channel();
     client.pending_insert(1, tx1).unwrap();
     client.pending_insert(2, tx2).unwrap();
-    client.write_line("\n").unwrap();
-    client.reader.take().unwrap().join().unwrap();
+    client
+        .write_line("\n".into(), "test", Instant::now())
+        .unwrap();
+    client
+        .reader
+        .take()
+        .unwrap()
+        .finish(Duration::from_secs(2))
+        .unwrap();
     assert!(client.child.as_mut().unwrap().wait().unwrap().success());
     for rx in [rx1, rx2] {
         let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -445,13 +438,14 @@ fn reader_loop(
     stdout: std::process::ChildStdout,
     pending: Arc<Mutex<PendingMap>>,
     closed: Arc<AtomicBool>,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Writer>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
+            Ok(_) if closed.load(Ordering::Acquire) || stdin.closed() => break,
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = line.trim();
@@ -482,7 +476,7 @@ fn reader_loop(
 }
 
 /// Classifies one parsed message and dispatches it.
-fn handle_message(message: &Value, pending: &Mutex<PendingMap>, stdin: &Mutex<ChildStdin>) {
+fn handle_message(message: &Value, pending: &Mutex<PendingMap>, stdin: &Writer) {
     let has_method = message.get("method").is_some();
     let id = message.get("id").cloned();
 
@@ -498,20 +492,17 @@ fn handle_message(message: &Value, pending: &Mutex<PendingMap>, stdin: &Mutex<Ch
                 }
             });
             if let Ok(line) = encode_line::<McpError>(&reply) {
-                if let Ok(mut stdin) = stdin.lock() {
-                    let _ = stdin.write_all(line.as_bytes());
-                    let _ = stdin.flush();
-                }
+                stdin.notify(line);
             }
         }
         // Notification: nothing to route.
         (true, None) => {
-            tracing::trace!(target: "airi-mcp", method = ?message.get("method"), "ignoring server notification");
+            tracing::trace!(target: "airi-mcp", "ignoring server notification");
         }
         // Response: route by id.
         (false, Some(id_value)) => {
             let Some(key) = normalize_response_id(&id_value) else {
-                tracing::debug!(target: "airi-mcp", "dropping response with unusable id: {id_value}");
+                tracing::debug!(target: "airi-mcp", "dropping response with unusable id");
                 return;
             };
             let result = response_to_result(message);
@@ -566,7 +557,11 @@ mod tdd_w111_tests {
         });
         handle_message(&message, &client.pending, &client.stdin);
         match rx.recv().unwrap() {
-            Err(McpError::JsonRpc { code, message, data }) => {
+            Err(McpError::JsonRpc {
+                code,
+                message,
+                data,
+            }) => {
                 assert_eq!(code, -32000);
                 assert_eq!(message, "boom");
                 assert_eq!(data, Some(serde_json::json!({"detail": 1})));
@@ -637,7 +632,10 @@ mod tdd_w111_tests {
         let out_str = out.to_str().unwrap().to_string();
         let mut client = McpStdioClient::spawn(
             "/bin/sh",
-            &["-c", "IFS= read -r line; printf %s \"$line\" > \"$ANIMA_W111_OUT\""],
+            &[
+                "-c",
+                "IFS= read -r line; printf %s \"$line\" > \"$ANIMA_W111_OUT\"",
+            ],
             Some(&[("ANIMA_W111_OUT".to_string(), out_str)]),
         )
         .unwrap();
@@ -650,12 +648,10 @@ mod tdd_w111_tests {
         let reply: Value = serde_json::from_str(reply.trim()).unwrap();
         assert_eq!(reply["id"], serde_json::json!("srv-1"));
         assert_eq!(reply["error"]["code"], serde_json::json!(-32601));
-        assert!(
-            reply["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("server-initiated")
-        );
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("server-initiated"));
     }
 
     #[test]
@@ -686,7 +682,10 @@ mod tdd_w111_tests {
         let expected = dir.canonicalize().unwrap_or(dir.clone());
         client.close();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(actual, expected, "stdio server must run in the configured cwd");
+        assert_eq!(
+            actual, expected,
+            "stdio server must run in the configured cwd"
+        );
     }
 
     #[test]

@@ -1,62 +1,105 @@
 ---
 name: airi-memory-ui-pages
 description: >-
-  Build/debug Flutter memory UI: MemoryScreen scope/search/stale results,
-  STMM summaries, journal entries, echo chips, retrieval/event log, and
-  MemorySignalsScreen dreamState patches. Storage/generation belong to
-  dedicated memory skills; RPC wire belongs to airi-daemon-rpc.
+  Build and debug the native Rune Memory page: explicit scope modes, coherent
+  snapshots, journal search, summary and echo mutations, recall states,
+  cancellation, stale-result rejection, and user-safe failure rendering.
 ---
 
-# Memory UI Pages (Flutter consumption only)
+# Rune Memory page
 
-Own presentation + daemon calls from two screens. Daemon (`crates/anima-daemon/`) owns storage, STMM rebuild, journal search, retrieval, echo persistence; Flutter never fabricates rows. No lifetime-artifact/provisioning UI exists in these screens; do not add resume/restart controls without a daemon verb. No remote sync is started here: `_remoteSyncEnabled` is read from `settingsGet('general')` and only displayed.
+The active memory UI is `apps/anima/src/memory.rs`. It is a Rune view over typed
+`anima-runtime` operations, not a Flutter screen and not an RPC client. Follow
+[AGENTS.md](../../../AGENTS.md). The old Flutter `MemoryScreen` and
+`MemorySignalsScreen` are comparison history; do not add daemon calls or port
+those widgets into the native page.
 
-## Surfaces
+## Source map
 
-| Screen | Path | Client surface |
-| --- | --- | --- |
-| Memory | `apps/flutter/lib/features/memory/memory_screen.dart` (`MemoryScreen`, `_MemoryScreenState`, `_LoadedMemory`) | `DaemonClient` injected as `widget.client` |
-| Signals | `apps/flutter/lib/features/settings/memory_signals_screen.dart` (`MemorySignalsScreen`) | same client; active card via `settingsGet('cards')` -> `activeCardId`/`active_card_id`, then `cardsGet`/`cardsUpdate` |
+- `Memory`, `ScopeMode`, `Section`, `Source`, `Request`, `Snapshot`, and
+  `MemoryCancellation` define page state and request identity.
+- `load` reads one scope snapshot: journal, summaries, character chips, and
+  recall. `refresh`, `leave`, `request`, `set_scope`, and `Memory::complete`
+  control lifecycle and stale-result handling.
+- `mutation`, `append_journal`, `save_summary`, `save_chip`, `ask_delete`, and
+  `delete_confirmed` are the user mutation paths.
+- `journal_view`, `summaries_view`, `chips_view`, `recall_view`, and `view`
+  render the four current sections and their empty/unavailable states.
+- `apps/anima/tests/memory.rs` is the focused UI target. Key cases are
+  `journal_search_clear_append_and_confirmed_delete_use_the_conversation_scope`,
+  `scope_changes_clear_loaded_rows_confirmation_and_unsent_memory_text`,
+  `character_search_clears_the_conversation_universe_and_blank_query_restores_its_entries`,
+  `unavailable_semantic_recall_is_not_reported_as_an_empty_success`, and
+  `a_failed_journal_write_keeps_the_draft_and_hides_database_details_on_retry`.
 
-## MemoryScreen invariants
+## Scope actions
 
-1. `_load()` (via `LatestOperation<_LoadedMemory?>` `_loadOperation` in `apps/flutter/lib/core/async/latest_operation.dart`) fetches one bundle atomically: `vaultStatus()` (null result = `vault.status failed` error, nothing else shown as loaded), `stmmList()`, `journalSearch(characterId:, universeId:)` (empty scope text -> null, i.e. unscoped), `retrievalStatus()`, `settingsGet('general')`, `eventLogRecent()`, `echoList(character)`. Apply all fields together in `onResult`; never patch sections from separate awaits.
-2. Scope changes: `_scopeChanged` invalidates both `_loadOperation` and `_searchOperation`, immediately clears `_entries`/`_chips`, debounces 300 ms, then `_load()`. Empty scope is explicit unscoped, not active-character fallback. Stale A-scope results showing under C is the regression these guards prevent.
-3. Busy is derived: `_busy = _manualBusy > 0 || _loadOperation.isBusy || _searchOperation.isBusy`; manual ops use `_beginManualBusy`/`_endManualBusy`. Do not assign a single bool from one op's completion. All `setState` after awaits go through `_guardedSetState`/`guard(gen, ...)` plus `mounted` checks; dispose cancels timers, disposes operations and every controller.
-4. Search: `_onSearchChanged` debounce -> `_search()` -> `_searchOperation` -> `journalSearch(query, characterId:, universeId:)`, reading the field at execution time; results replace `_entries` directly with no `_load()`. Display filtering is `_visibleEntries` (applied live on every build): `_kindFilter` plus a lowercase substring check against `_searchController` text, so kind/query edits apply instantly to already-loaded rows and to a pending search's results without another RPC. Failure surfaces `DaemonClientException.message`, leaving prior coherent results rather than another scope's rows.
-5. Scope asymmetry: journal verbs (`journalSearch`, `_append`->`journalAppend`) take both character and universe scope (empty -> null); `echoList(character)` and `_createChip`->`echoUpsert` take character scope only — the universe field never filters chips. Do not pass universe to echo calls.
-6. Post-operation flow is per-op, not a universal reload:
-   - Reload via `_load()` after success: delete summary/entry/chip (set status, then reload; `false` = "already gone" status, not error), `_append` (sets "Journal entry $id added", clears controller, reloads), `_createChip` (status, clear, reload), `_saveSummary` (status, clear, reload; invalid day / empty content rejected before any RPC), `_rebuild`/`_rebuildToday` (reload first, then set created/updated/skipped/pruned counts from `StmmRebuildResult`), `_ensureYesterday` (reload first, then set "Created yesterday summary" vs "Yesterday summary already exists" from the single `created` bool — no counts), and inline event-log clear (`eventLogClear()` then `_load()`, no confirm dialog and no error handling — a failure is an unhandled async error, not `_error` state).
-   - No reload: `_search()` sets `_entries` directly; `_retrievalSearch()` sets `_retrievalResults` + "Retrieval search complete" directly.
-   - Deletes are behind confirm dialogs; `_createChip` requires scope character id + non-empty text, payload `{content, type}`; malformed `chipJson` falls back to raw text via `_chipView`.
-7. Retrieval has two distinct verbs/modes, do not conflate them: `retrieval.status` returns core availability (`available: core.available()` in `crates/anima-daemon/src/gateway.rs`) and feeds only the "Retrieval available" row (`_retrievalAvailable`); search controls are not gated on it. `retrieval.search` is currently unwired in the daemon (no embeddings backend) and always replies successfully with `{"available": false, "entries": [], "results": []}` — `retrievalSearch()` in `apps/flutter/lib/daemon_client/daemon_client.dart` (`entries` then `results` fallback) returns an empty list, so `_retrievalSearch` succeeds, shows "Retrieval search complete" / "No retrieved memories", and sets no error. Only a thrown `DaemonClientException` (transport/protocol failure from `_callOk`) populates `_error`; an `available: false` reply never does.
+- Conversation mode uses the selected card and active session. `load` reads the
+  session metadata and rejects a mismatched `characterId`; the session's
+  `universeId` becomes the universe filter.
+- Character mode retains the card and drops the session dimension, allowing all
+  universes for that character.
+- Legacy mode uses `MemoryScope::default()`. Journal rows must have no character;
+  the absent universe does not narrow this search. This is not a missing-card fallback.
+- `set_scope` calls `clear_scope` before the new async load. This cancels the
+  old request, clears rows, confirmation, search, and drafts, increments the
+  scope revision, and prevents outgoing data from painting under the new mode.
 
-## MemorySignalsScreen invariants
+## Request and mutation rules
 
-These controls edit persisted card settings only. They do not trigger dreaming, journaling, retrieval, or any generation job; the daemon may read `dreamState`, but this screen never runs it.
+- `Memory::begin` increments the request version and cancels any prior token.
+  `Memory::complete` accepts only a matching version and `Source`. A stale
+  success or error is ignored.
+- A journal-only search changes only `Snapshot::journal`; summaries, chips, and
+  recall remain the last coherent values for the same source.
+- `mutation` captures both `write_version` and `scope_revision`. It refuses to
+  apply a completion after the page closes, scope changes, or another write
+  supersedes it. Success refreshes the complete snapshot; failure keeps the
+  editor draft and uses a static user-safe error.
+- Delete confirmation stores the row owner and source. `delete_confirmed`
+  rechecks both before calling the runtime and reports a false result as
+  already removed.
+- `view` suppresses the snapshot whenever the current shell selection differs
+  from the stored source. `memory_row` renders the owner returned by runtime;
+  never reconstruct it from the active card.
 
-1. Six `extensions.airi.dreamState` fields of the active card only: `enabled`, `strictAfkGating`, `maxSessionsPerDay` (default 4), `sessionTimeoutMinutes` (60), `minConversationTurns` (4), `journalingThreshold`.
-2. Every edit goes through `_patchDreamState(patch)`: re-read via `cardsGet(cardId)`, spread the fresh whole document, replace only the touched `dreamState` key, `cardsUpdate(id:, name: null, document:)`. Saving a stale cached `_card` clobbers sibling/external edits; whole-card writes without spread are bugs.
-3. Numeric fields: per-field 150 ms debounce (`_numericDebounces`/`_pendingNumericSaves` keyed by field, so two fields do not cancel each other); parse captured at schedule time; empty/unparsable/`0` -> fallback, then clamp to field min/max. `dispose()` sets `_disposing`, flushes pending saves while controllers are readable, then cancels timers.
-4. Save vs refresh are distinct: commit locally + "Dream state updated." after `cardsUpdate` succeeds; `_refreshSaved` failure is only `_syncWarning` ("Saved, but could not refresh..."), never `_error`. Save failure shows sanitized `userSafeConnectionError(e, context: 'dream-state.save')` with no sync warning. Generation counter drops stale `_load` results.
+## Section behavior
 
-## Failure symptoms -> cause
+- Journal search is debounced for typed changes and explicit on the Search
+  button. Query matching and kind filtering are view concerns; runtime still
+  owns scope and bounded scanning.
+- Summary save validates a real calendar day and non-blank content before any
+  runtime call. It is a manual row write, not a generation or rebuild action.
+- Echo chips require a character scope and preserve opaque `chip_json`; malformed
+  display payloads fall back to raw text.
+- Recall has three meaningful states: no snapshot, `Unavailable` because no
+  backend was supplied, and `Available` with zero or more hits. Do not render
+  unavailable recall as an empty successful search.
+- Story owns [event history](../airi-memory-event-log/SKILL.md) and explicit
+  summary rebuilds. Neither action lives in a hidden Memory section.
 
-- Entries/chips from previous character visible after scope edit: missing invalidation/clear in `_scopeChanged`.
-- Spinner stuck after one op ends while another runs: single-bool busy instead of derived `_busy`.
-- Dream-state edit wipes sibling card keys: patch built from cached `_card` instead of fresh `cardsGet` spread.
-- Multi-digit numeric entry saves intermediate values: debounce missing/not per-field.
-- "Saved" values revert visually on refresh failure: refresh error written to `_error` instead of `_syncWarning`.
+## Failure checks
 
-## Verify
+- Old rows flash after switching scope: inspect `clear_scope`, `Source::current`,
+  `view` coherence, and request cancellation together.
+- Search failure from scope A appears under scope B: inspect request version and
+  source checks before changing error rendering.
+- Spinner/status gets stuck: inspect `loading`, `writing`, and their guarded
+  completion paths; do not introduce a second local cache.
+- A success label lacks durable evidence: inspect the runtime row after the
+  post-mutation refresh. Labels alone are not acceptance.
 
-**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
-TDD anchors: `apps/flutter/test/tdd/w288_memory_screen_tdd_test.dart`, `apps/flutter/test/tdd/w277_memory_signals_screen_tdd_test.dart`.
+## Focused checks for the coordinator
 
-```bash
-cd apps/flutter && flutter test test/memory_screen_test.dart test/memory_signals_screen_test.dart test/memory_ui_test.dart
-```
+Do not run checks in this lane. Use
+`cargo test --locked -p anima-app --features ui-test --test memory` for Rune
+behavior and `cargo test --locked -p anima-runtime --test memory` for the typed
+operations behind the page.
 
-Expect: scope-change/stale-search tests keep chips+entries coherent (`changing scope during journal search keeps chips and entries together`, `repeated scope changes discard stale A search for latest C`); `stmm rebuild today`/`stmm ensure yesterday` invoke client and show status; echo create/delete round-trip; dreamState toggle/numeric patches preserve siblings, clamp out-of-range, survive nested edits, distinguish failed save from failed post-save refresh; journal search/kind-filter/delete/summary-upsert paths in `memory_ui_test.dart`.
+## Related native guides
 
-Wire types and verb contracts: [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md). Settings catalog hosting: [airi-settings](../airi-settings/SKILL.md). Prompt consumption of memory: [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
+- [airi-memory-systems](../airi-memory-systems/SKILL.md)
+- [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md)
+- [airi-memory-short-term](../airi-memory-short-term/SKILL.md)
+- [airi-memory-echo-chips](../airi-memory-echo-chips/SKILL.md)
+- [airi-memory-retrieval-engine](../airi-memory-retrieval-engine/SKILL.md)

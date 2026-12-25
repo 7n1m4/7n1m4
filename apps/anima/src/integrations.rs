@@ -1,0 +1,2209 @@
+// SPDX-License-Identifier: MIT
+
+//! Local integration preferences, explicit external-peer consent and single-use approvals.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use anima_core::settings::DiscordSettingsView;
+use anima_runtime::integrations::{
+    AcpEdit, AcpSessionView, DiscordEdit, DiscordStatus, IntegrationError, IntegrationKind,
+    McpCallView, McpEdit, McpToolView, McpTransport, PeerState, PeerView, PermissionDecision,
+    PermissionView, SecretUpdate,
+};
+use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
+use zeroize::Zeroize;
+
+use crate::theme::Selected;
+use crate::{State, theme};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Mcp,
+    Acp,
+    Discord,
+}
+
+struct PermissionCard {
+    permission: PermissionView,
+    busy: Option<u64>,
+    error: Option<&'static str>,
+}
+
+struct Answer {
+    id: String,
+    operation: u64,
+    decision: PermissionDecision,
+}
+
+#[derive(Default)]
+struct PermissionQueue {
+    rows: Vec<PermissionCard>,
+    operation: u64,
+    notice: Option<&'static str>,
+}
+
+impl PermissionQueue {
+    fn replace(&mut self, permissions: Vec<PermissionView>) {
+        let mut previous = std::mem::take(&mut self.rows);
+        for permission in permissions {
+            if permission.id.is_empty()
+                || self
+                    .rows
+                    .iter()
+                    .any(|row| row.permission.id == permission.id)
+            {
+                continue;
+            }
+            if let Some(index) = previous
+                .iter()
+                .position(|row| row.permission.id == permission.id)
+            {
+                let mut card = previous.swap_remove(index);
+                card.permission = permission;
+                self.rows.push(card);
+            } else {
+                self.rows.push(PermissionCard {
+                    permission,
+                    busy: None,
+                    error: None,
+                });
+            }
+        }
+        // A request may leave the service queue before its answer finishes. Keep that
+        // card until the result arrives so failures and expiry still have a visible home.
+        self.rows
+            .extend(previous.into_iter().filter(|card| card.busy.is_some()));
+    }
+
+    fn begin(&mut self, id: &str, decision: PermissionDecision) -> Option<Answer> {
+        let card = self.rows.iter_mut().find(|card| card.permission.id == id)?;
+        if card.busy.is_some()
+            || (matches!(decision, PermissionDecision::AllowOnce)
+                && !card.permission.can_allow_once)
+        {
+            return None;
+        }
+        self.operation = self.operation.wrapping_add(1);
+        card.busy = Some(self.operation);
+        card.error = None;
+        self.notice = None;
+        Some(Answer {
+            id: id.to_owned(),
+            operation: self.operation,
+            decision,
+        })
+    }
+
+    fn finish(&mut self, answer: Answer, result: Result<(), IntegrationError>) {
+        let Some(index) = self.rows.iter().position(|card| {
+            card.permission.id == answer.id && card.busy == Some(answer.operation)
+        }) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                self.rows.remove(index);
+                self.notice = Some(match answer.decision {
+                    PermissionDecision::AllowOnce => "Request allowed once.",
+                    PermissionDecision::Reject => "Request rejected.",
+                });
+            }
+            Err(IntegrationError::Expired) => {
+                self.rows.remove(index);
+                self.notice = Some("That request was already answered or timed out.");
+            }
+            Err(_) => {
+                self.rows[index].busy = None;
+                self.rows[index].error = Some(
+                    "Your answer couldn’t be delivered. The request is still here; try again.",
+                );
+            }
+        }
+    }
+}
+
+struct PeerForm {
+    kind: IntegrationKind,
+    existing: bool,
+    name: TextEdit,
+    enabled: bool,
+    transport: McpTransport,
+    command: TextEdit,
+    cwd: TextEdit,
+    url: TextEdit,
+    token: TextEdit,
+    args: TextEdit,
+    env: TextEdit,
+    headers: TextEdit,
+    clear_token: bool,
+    clear_cwd: bool,
+    clear_args: bool,
+    clear_env: bool,
+    clear_headers: bool,
+}
+
+impl PeerForm {
+    fn new(kind: IntegrationKind) -> Self {
+        Self {
+            kind,
+            existing: false,
+            name: TextEdit::default(),
+            enabled: false,
+            transport: McpTransport::Stdio,
+            command: private_edit(),
+            cwd: private_edit(),
+            url: private_edit(),
+            token: private_edit(),
+            args: private_edit(),
+            env: private_edit(),
+            headers: private_edit(),
+            clear_token: false,
+            clear_cwd: false,
+            clear_args: false,
+            clear_env: false,
+            clear_headers: false,
+        }
+    }
+
+    fn saved(kind: IntegrationKind, peer: &PeerView) -> Self {
+        let mut form = Self::new(kind);
+        form.existing = true;
+        form.name.replace_text(peer.name.clone());
+        form.enabled = peer.enabled;
+        if let Some(transport) = peer.transport {
+            form.transport = transport;
+        }
+        form
+    }
+
+    fn prepare(&mut self, peers: &[PeerView]) -> Result<Change, &'static str> {
+        let name = if self.existing {
+            self.name.text.clone()
+        } else {
+            self.name.text.trim().to_owned()
+        };
+        if name.trim().is_empty() {
+            return Err("Give this integration a name first.");
+        }
+        if !self.existing {
+            if peers.iter().any(|peer| peer.name == name) {
+                return Err(
+                    "That name already exists. Edit the saved integration or choose another name.",
+                );
+            }
+            match (self.kind, self.transport) {
+                (IntegrationKind::Mcp, McpTransport::Http) if self.url.text.trim().is_empty() => {
+                    return Err("Enter a service endpoint first.");
+                }
+                (IntegrationKind::Mcp, McpTransport::Stdio) | (IntegrationKind::Acp, _)
+                    if self.command.text.trim().is_empty() =>
+                {
+                    return Err("Enter the external program to run first.");
+                }
+                _ => {}
+            }
+        }
+        let args = if self.clear_args {
+            Some(Vec::new())
+        } else {
+            argument_lines(&self.args.text)
+        };
+        let env = if self.clear_env {
+            Some(BTreeMap::new())
+        } else {
+            assignments(&self.env.text)?
+        };
+        let headers = if self.clear_headers {
+            Some(BTreeMap::new())
+        } else {
+            assignments(&self.headers.text)?
+        };
+        let command = take_secret(&mut self.command, false);
+        let cwd = take_secret(&mut self.cwd, self.clear_cwd);
+        let url = take_secret(&mut self.url, false);
+        let token = take_secret(&mut self.token, self.clear_token);
+        self.args = private_edit();
+        self.env = private_edit();
+        self.headers = private_edit();
+        Ok(match self.kind {
+            IntegrationKind::Mcp => Change::Mcp(McpEdit {
+                name,
+                enabled: self.enabled,
+                transport: self.transport,
+                command,
+                cwd,
+                url,
+                token,
+                args,
+                env,
+                headers,
+            }),
+            IntegrationKind::Acp => Change::Acp(AcpEdit {
+                name,
+                enabled: self.enabled,
+                command,
+                cwd,
+                args,
+                env,
+            }),
+            IntegrationKind::Discord => unreachable!("Discord has its own typed form"),
+        })
+    }
+}
+
+enum Change {
+    Mcp(McpEdit),
+    Acp(AcpEdit),
+    Remove(IntegrationKind, String),
+    StopMcp(String),
+    StopAcp(String),
+}
+
+enum Confirmation {
+    Start(IntegrationKind, String),
+    Remove(IntegrationKind, String),
+    Call {
+        peer: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
+}
+
+struct ToolBrowser {
+    peer: String,
+    generation: u64,
+    loading: bool,
+    tools: Vec<McpToolView>,
+    selected: Option<String>,
+    arguments: TextEdit,
+    result: Option<McpCallView>,
+    error: Option<&'static str>,
+}
+
+struct DiscordForm {
+    value: DiscordSettingsView,
+    owner: TextEdit,
+    owner_id: TextEdit,
+    token: TextEdit,
+    clear_token: bool,
+    dirty: bool,
+}
+
+impl DiscordForm {
+    fn new(value: DiscordSettingsView) -> Self {
+        Self {
+            owner: TextEdit::new(&value.owner_username),
+            owner_id: TextEdit::new(&value.owner_user_id),
+            value,
+            token: private_edit(),
+            clear_token: false,
+            dirty: false,
+        }
+    }
+}
+
+/// View-owned drafts and secret-free snapshots. Saved peers are never started by reading them.
+pub struct Integrations {
+    page: Page,
+    mcp: Vec<PeerView>,
+    acp: Vec<PeerView>,
+    sessions: Vec<AcpSessionView>,
+    mcp_loaded: bool,
+    acp_loaded: bool,
+    loading: bool,
+    load_generation: u64,
+    operation: u64,
+    busy: Option<u64>,
+    editor: Option<PeerForm>,
+    confirmation: Option<Confirmation>,
+    tools: Option<ToolBrowser>,
+    permissions: PermissionQueue,
+    permission_revision: u64,
+    permission_polling: bool,
+    poll_due: Instant,
+    session: TextEdit,
+    prompt: TextEdit,
+    prompting: Option<(u64, String)>,
+    prompt_generation: u64,
+    cancelling: bool,
+    draining: Option<String>,
+    answer: Option<(String, String)>,
+    discord: Option<DiscordForm>,
+    discord_status: Option<DiscordStatus>,
+    discord_revision: u64,
+    discord_saved: bool,
+    error: Option<&'static str>,
+    status: Option<&'static str>,
+}
+
+impl Default for Integrations {
+    fn default() -> Self {
+        Self {
+            page: Page::Mcp,
+            mcp: Vec::new(),
+            acp: Vec::new(),
+            sessions: Vec::new(),
+            mcp_loaded: false,
+            acp_loaded: false,
+            loading: false,
+            load_generation: 0,
+            operation: 0,
+            busy: None,
+            editor: None,
+            confirmation: None,
+            tools: None,
+            permissions: PermissionQueue::default(),
+            permission_revision: 0,
+            permission_polling: false,
+            poll_due: Instant::now(),
+            session: TextEdit::default(),
+            prompt: TextEdit::default(),
+            prompting: None,
+            prompt_generation: 0,
+            cancelling: false,
+            draining: None,
+            answer: None,
+            discord: None,
+            discord_status: None,
+            discord_revision: 0,
+            discord_saved: false,
+            error: None,
+            status: None,
+        }
+    }
+}
+
+impl Integrations {
+    fn begin(&mut self) -> Option<u64> {
+        if self.busy.is_some() {
+            return None;
+        }
+        self.operation = self.operation.wrapping_add(1);
+        self.busy = Some(self.operation);
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.loading = false;
+        self.error = None;
+        self.status = None;
+        Some(self.operation)
+    }
+
+    fn select_session(&mut self, id: String) {
+        self.session.replace_text(id);
+        self.answer = None;
+        self.error = None;
+        self.status = None;
+    }
+
+    fn start_blocked(&self, kind: IntegrationKind) -> bool {
+        self.busy.is_some()
+            || (kind == IntegrationKind::Acp
+                && (self.prompting.is_some() || self.cancelling || self.draining.is_some()))
+    }
+
+    fn ephemeral(&self) -> bool {
+        self.prompting.is_some()
+            || !self.permissions.rows.is_empty()
+            || (self.page == Page::Acp && self.draining.is_some())
+    }
+}
+
+fn private_edit() -> TextEdit {
+    TextEdit::new("").secure()
+}
+
+fn take_secret(value: &mut TextEdit, clear: bool) -> SecretUpdate {
+    let mut previous = std::mem::replace(value, private_edit());
+    let mut text = std::mem::take(&mut previous.text);
+    if clear {
+        text.zeroize();
+        SecretUpdate::Clear
+    } else if text.trim().is_empty() || text.trim() == "********" {
+        text.zeroize();
+        SecretUpdate::Keep
+    } else {
+        SecretUpdate::Set(text)
+    }
+}
+
+fn argument_lines(value: &str) -> Option<Vec<String>> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    Some(value.lines().map(str::to_owned).collect())
+}
+
+fn assignments(value: &str) -> Result<Option<BTreeMap<String, String>>, &'static str> {
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut map = BTreeMap::new();
+    for line in value.lines().filter(|line| !line.trim().is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .ok_or("Use one NAME=value per line for environment variables and headers.")?;
+        let key = key.trim();
+        if key.is_empty() || map.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err("Give each environment variable or header a unique, non-empty name.");
+        }
+    }
+    Ok(Some(map))
+}
+
+fn tool_arguments(value: &str) -> Result<serde_json::Value, &'static str> {
+    let value: serde_json::Value = serde_json::from_str(value)
+        .map_err(|_| "Enter valid JSON object arguments before running this tool.")?;
+    if !value.is_object() {
+        return Err("Tool arguments must be a JSON object, not an array or a single value.");
+    }
+    Ok(value)
+}
+
+fn error_message(error: &IntegrationError) -> &'static str {
+    match error {
+        IntegrationError::Disabled => {
+            "This integration is disabled. Enable it in its settings before starting it."
+        }
+        IntegrationError::ConsentRequired | IntegrationError::ConsentExpired => {
+            "Start approval expired or the settings changed. Review the integration and confirm again."
+        }
+        IntegrationError::NotFound => {
+            "That integration or session is no longer available. Refresh and choose it again."
+        }
+        IntegrationError::Busy => {
+            "This integration is already working. Wait for it to finish or cancel its current request."
+        }
+        IntegrationError::Unavailable => {
+            "This integration isn’t available on this device. Your settings are still saved."
+        }
+        IntegrationError::Expired => "That request was already answered or timed out.",
+        IntegrationError::Invalid => {
+            "Some integration settings are invalid. Check the fields and try again."
+        }
+        IntegrationError::Storage => {
+            "Couldn’t read or save integration settings. Check the local profile and refresh to try again."
+        }
+        IntegrationError::Failed => {
+            "The integration failed. Check that the program is installed or the service is accessible, then try again."
+        }
+        IntegrationError::Runtime(_) => "The local profile is unavailable. Reopen it to try again.",
+    }
+}
+
+fn peer_error(error: &IntegrationError, http: bool) -> &'static str {
+    if http && matches!(error, IntegrationError::Invalid) {
+        "Check the name and service endpoint. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]."
+    } else {
+        error_message(error)
+    }
+}
+
+fn select_page(s: &mut State, page: Page) {
+    if s.integrations.busy.is_some() {
+        return;
+    }
+    s.integrations.page = page;
+    s.integrations.editor = None;
+    s.integrations.tools = None;
+    s.integrations.confirmation = None;
+    s.integrations.error = None;
+    s.integrations.status = None;
+    refresh(s);
+}
+
+/// Read only local metadata; opening or refreshing this page never connects to a peer.
+pub(crate) fn refresh(s: &mut State) {
+    if !s.ready() || s.integrations.busy.is_some() || s.integrations.editor.is_some() {
+        return;
+    }
+    s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
+    let generation = s.integrations.load_generation;
+    let revision = s.integrations.permission_revision;
+    let discord_revision = s.integrations.discord_revision;
+    let page = s.integrations.page;
+    s.integrations.loading = true;
+    match page {
+        Page::Mcp => s.task(
+            |runtime| async move { runtime.mcp_peers().await },
+            move |s, result| {
+                if generation != s.integrations.load_generation { return; }
+                s.integrations.loading = false;
+                match result {
+                    Ok(peers) => { s.integrations.mcp = peers; s.integrations.mcp_loaded = true; }
+                    Err(error) => {
+                        s.integrations.mcp_loaded = false;
+                        s.integrations.error = Some(error_message(&error));
+                    }
+                }
+            },
+        ),
+        Page::Acp => s.task(
+            |runtime| async move { tokio::join!(runtime.acp_peers(), runtime.acp_sessions(), runtime.acp_permissions()) },
+            move |s, (peers, sessions, permissions)| {
+                if generation != s.integrations.load_generation { return; }
+                s.integrations.loading = false;
+                match peers {
+                    Ok(peers) => { s.integrations.acp = peers; s.integrations.acp_loaded = true; }
+                    Err(error) => {
+                        s.integrations.acp_loaded = false;
+                        s.integrations.error = Some(error_message(&error));
+                    }
+                }
+                match sessions {
+                    Ok(sessions) => {
+                        if s.integrations.answer.as_ref().is_some_and(|(id, _)| !sessions.iter().any(|session| &session.id == id)) {
+                            s.integrations.answer = None;
+                        }
+                        if let Some(id) = &s.integrations.draining
+                            && !sessions.iter().any(|session| &session.id == id && session.busy)
+                        {
+                            s.integrations.draining = None;
+                        }
+                        s.integrations.sessions = sessions;
+                    }
+                    Err(error) => s.integrations.error = Some(error_message(&error)),
+                }
+                if revision == s.integrations.permission_revision {
+                    match permissions {
+                        Ok(permissions) => s.integrations.permissions.replace(permissions),
+                        Err(_) => s.integrations.error = Some("Approval requests couldn’t be read. Refresh to try again; no permission has been granted."),
+                    }
+                }
+            },
+        ),
+        Page::Discord => s.task(
+            |runtime| async move { tokio::join!(runtime.discord_settings(), runtime.discord_status()) },
+            move |s, (settings, status)| {
+                if generation != s.integrations.load_generation { return; }
+                s.integrations.loading = false;
+                match settings {
+                    Ok(settings) if s.integrations.discord.is_none()
+                        || (discord_revision == s.integrations.discord_revision
+                            && s.integrations.discord.as_ref().is_some_and(|form| !form.dirty)) => {
+                        s.integrations.discord = Some(DiscordForm::new(settings));
+                    }
+                    Ok(_) => {}
+                    Err(error) => s.integrations.error = Some(error_message(&error)),
+                }
+                match status {
+                    Ok(status) => s.integrations.discord_status = Some(status),
+                    Err(error) => s.integrations.error = Some(error_message(&error)),
+                }
+            },
+        ),
+    }
+}
+
+fn manual_refresh(s: &mut State) {
+    s.integrations.error = None;
+    refresh(s);
+}
+
+/// Poll only while a prompt, approval or cancellation is outstanding.
+pub(crate) fn poll(s: &mut State) -> bool {
+    if !s.ready()
+        || !s.integrations.ephemeral()
+        || s.integrations.permission_polling
+        || Instant::now() < s.integrations.poll_due
+    {
+        return false;
+    }
+    s.integrations.poll_due = Instant::now() + Duration::from_millis(500);
+    if s.integrations.page == Page::Acp && s.integrations.draining.is_some() {
+        if !s.integrations.loading {
+            refresh(s);
+        }
+        return true;
+    }
+    s.integrations.permission_polling = true;
+    let revision = s.integrations.permission_revision;
+    s.task(
+        |runtime| async move { runtime.acp_permissions().await },
+        move |s, result| {
+            s.integrations.permission_polling = false;
+            if revision != s.integrations.permission_revision { return; }
+            match result {
+                Ok(permissions) => s.integrations.permissions.replace(permissions),
+                Err(_) => s.integrations.error = Some("Approval requests couldn’t be read. Refresh to try again; no permission has been granted."),
+            }
+        },
+    );
+    true
+}
+
+fn open_form(s: &mut State, kind: IntegrationKind, name: Option<String>) {
+    if s.integrations.busy.is_some() {
+        return;
+    }
+    let peer = name.as_deref().and_then(|name| {
+        let peers = match kind {
+            IntegrationKind::Mcp => &s.integrations.mcp,
+            _ => &s.integrations.acp,
+        };
+        peers.iter().find(|peer| peer.name == name)
+    });
+    s.integrations.editor = Some(match peer {
+        Some(peer) => PeerForm::saved(kind, peer),
+        None => PeerForm::new(kind),
+    });
+    s.integrations.error = None;
+    s.integrations.status = None;
+}
+
+fn close_form(s: &mut State) {
+    if s.integrations.busy.is_some() {
+        return;
+    }
+    s.integrations.editor = None;
+    s.integrations.error = None;
+}
+
+fn save_peer(s: &mut State) {
+    if !s.ready() || s.integrations.busy.is_some() {
+        return;
+    }
+    let Some(form) = s.integrations.editor.as_mut() else {
+        return;
+    };
+    let peers = if form.kind == IntegrationKind::Mcp {
+        &s.integrations.mcp
+    } else {
+        &s.integrations.acp
+    };
+    match form.prepare(peers) {
+        Ok(change) => change_peer(s, change),
+        Err(error) => s.integrations.error = Some(error),
+    }
+}
+
+fn change_peer(s: &mut State, change: Change) {
+    if !s.ready() {
+        return;
+    }
+    let Some(operation) = s.integrations.begin() else {
+        return;
+    };
+    let http = matches!(&change, Change::Mcp(edit) if edit.transport == McpTransport::Http);
+    s.task(
+        move |runtime| async move {
+            match change {
+                Change::Mcp(edit) => runtime.save_mcp(edit).await,
+                Change::Acp(edit) => runtime.save_acp(edit).await,
+                Change::Remove(IntegrationKind::Mcp, name) => runtime.remove_mcp(&name).await,
+                Change::Remove(IntegrationKind::Acp, name) => runtime.remove_acp(&name).await,
+                Change::StopMcp(name) => runtime.mcp_stop(&name).await,
+                Change::StopAcp(id) => runtime.acp_stop(&id).await,
+                Change::Remove(IntegrationKind::Discord, _) => {
+                    unreachable!("Discord has no peer entry")
+                }
+            }
+        },
+        move |s, result| {
+            if s.integrations.busy != Some(operation) {
+                return;
+            }
+            s.integrations.busy = None;
+            match result {
+                Ok(()) => {
+                    s.integrations.editor = None;
+                    s.integrations.status = Some("Integration updated.");
+                    refresh(s);
+                }
+                Err(error) => s.integrations.error = Some(peer_error(&error, http)),
+            }
+        },
+    );
+}
+
+fn request_start(s: &mut State, kind: IntegrationKind, name: String) {
+    if !s.ready() || s.integrations.start_blocked(kind) {
+        return;
+    }
+    s.integrations.confirmation = Some(Confirmation::Start(kind, name));
+}
+
+fn confirm(s: &mut State) {
+    if !s.ready() || s.integrations.busy.is_some() {
+        return;
+    }
+    let Some(confirmation) = s.integrations.confirmation.take() else {
+        return;
+    };
+    match confirmation {
+        Confirmation::Remove(kind, name) => change_peer(s, Change::Remove(kind, name)),
+        Confirmation::Call {
+            peer,
+            tool,
+            arguments,
+        } => call_tool(s, peer, tool, arguments),
+        Confirmation::Start(kind, name) => {
+            if s.integrations.start_blocked(kind) {
+                return;
+            }
+            let Some(runtime) = s.runtime_handle() else {
+                return;
+            };
+            let http = kind == IntegrationKind::Mcp
+                && s.integrations
+                    .mcp
+                    .iter()
+                    .any(|peer| peer.name == name && peer.transport == Some(McpTransport::Http));
+            // This is the local confirmation button handler, not a load, model action or import.
+            let consent = match runtime.confirm_integration_start(kind, &name) {
+                Ok(consent) => consent,
+                Err(error) => {
+                    s.integrations.error = Some(error_message(&error));
+                    return;
+                }
+            };
+            let Some(operation) = s.integrations.begin() else {
+                return;
+            };
+            s.task(
+                move |runtime| async move {
+                    match kind {
+                        IntegrationKind::Mcp => {
+                            runtime.mcp_start(&name, consent).await.map(|()| None)
+                        }
+                        IntegrationKind::Acp => runtime.acp_start(&name, consent).await.map(Some),
+                        IntegrationKind::Discord => {
+                            runtime.discord_start(consent).await.map(|()| None)
+                        }
+                    }
+                },
+                move |s, result| {
+                    if s.integrations.busy != Some(operation) {
+                        return;
+                    }
+                    s.integrations.busy = None;
+                    match result {
+                        Ok(session) => {
+                            if let Some(session) = session {
+                                s.integrations.select_session(session.id);
+                            }
+                            s.integrations.status =
+                                Some("Integration started for this app session.");
+                        }
+                        Err(error) => s.integrations.error = Some(peer_error(&error, http)),
+                    }
+                    refresh(s);
+                },
+            );
+        }
+    }
+}
+
+fn discover_tools(s: &mut State, peer: String) {
+    if !s.ready() || s.integrations.busy.is_some() {
+        return;
+    }
+    s.integrations.operation = s.integrations.operation.wrapping_add(1);
+    let generation = s.integrations.operation;
+    s.integrations.tools = Some(ToolBrowser {
+        peer: peer.clone(),
+        generation,
+        loading: true,
+        tools: Vec::new(),
+        selected: None,
+        arguments: private_edit(),
+        result: None,
+        error: None,
+    });
+    s.task(
+        move |runtime| async move { runtime.mcp_tools(&peer).await },
+        move |s, result| {
+            let Some(browser) = s
+                .integrations
+                .tools
+                .as_mut()
+                .filter(|browser| browser.generation == generation)
+            else {
+                return;
+            };
+            browser.loading = false;
+            match result {
+                Ok(tools) => browser.tools = tools,
+                Err(error) => browser.error = Some(error_message(&error)),
+            }
+        },
+    );
+}
+
+fn prepare_tool(s: &mut State) {
+    if s.integrations.busy.is_some() {
+        return;
+    }
+    let Some(browser) = s.integrations.tools.as_mut() else {
+        return;
+    };
+    let Some(tool) = browser
+        .selected
+        .as_ref()
+        .filter(|tool| !tool.trim().is_empty())
+    else {
+        return;
+    };
+    match tool_arguments(&browser.arguments.text) {
+        Ok(arguments) => {
+            s.integrations.confirmation = Some(Confirmation::Call {
+                peer: browser.peer.clone(),
+                tool: tool.clone(),
+                arguments,
+            });
+            browser.error = None;
+        }
+        Err(error) => browser.error = Some(error),
+    }
+}
+
+fn call_tool(s: &mut State, peer: String, tool: String, arguments: serde_json::Value) {
+    let Some(browser) = s.integrations.tools.as_mut() else {
+        return;
+    };
+    let generation = browser.generation;
+    browser.arguments = private_edit();
+    browser.result = None;
+    browser.error = None;
+    let Some(operation) = s.integrations.begin() else {
+        return;
+    };
+    s.task(
+        move |runtime| async move { runtime.mcp_call(&peer, &tool, arguments).await },
+        move |s, result| {
+            if s.integrations.busy != Some(operation) {
+                return;
+            }
+            s.integrations.busy = None;
+            let Some(browser) = s
+                .integrations
+                .tools
+                .as_mut()
+                .filter(|browser| browser.generation == generation)
+            else {
+                return;
+            };
+            match result {
+                Ok(result) => browser.result = Some(result),
+                Err(error) => browser.error = Some(error_message(&error)),
+            }
+        },
+    );
+}
+
+fn prompt_session(s: &mut State) {
+    if !s.ready()
+        || s.integrations.start_blocked(IntegrationKind::Acp)
+        || s.integrations.confirmation.is_some()
+    {
+        return;
+    }
+    let id = s.integrations.session.text.trim().to_owned();
+    if id.is_empty() {
+        s.integrations.error = Some("Enter a session id first.");
+        return;
+    }
+    if s.integrations.prompt.text.trim().is_empty() {
+        s.integrations.error = Some("Enter a prompt first.");
+        return;
+    }
+    let prompt = s.integrations.prompt.text.clone();
+    s.integrations.prompt_generation = s.integrations.prompt_generation.wrapping_add(1);
+    let generation = s.integrations.prompt_generation;
+    s.integrations.prompting = Some((generation, id.clone()));
+    s.integrations.answer = None;
+    s.integrations.error = None;
+    s.integrations.status = None;
+    s.integrations.poll_due = Instant::now();
+    s.task(
+        move |runtime| async move { runtime.acp_prompt(&id, prompt).await },
+        move |s, result| {
+            if !s
+                .integrations
+                .prompting
+                .as_ref()
+                .is_some_and(|(version, _)| *version == generation)
+            {
+                return;
+            }
+            let (_, session) = s.integrations.prompting.take().unwrap();
+            s.integrations.permission_revision = s.integrations.permission_revision.wrapping_add(1);
+            if s.integrations.session.text.trim() != session {
+                refresh(s);
+                return;
+            }
+            match result {
+                Ok(answer) => {
+                    s.integrations.answer = Some((session, answer));
+                    s.integrations.status = Some("Agent reply received.");
+                }
+                Err(IntegrationError::Expired) => {
+                    s.integrations.draining = Some(session);
+                    s.integrations.status = Some("The prompt was cancelled, stopped or timed out.");
+                }
+                Err(error) => s.integrations.error = Some(error_message(&error)),
+            }
+            refresh(s);
+        },
+    );
+}
+
+fn cancel_prompt(s: &mut State) {
+    if !s.ready() || s.integrations.cancelling {
+        return;
+    }
+    let Some((generation, id)) = s.integrations.prompting.clone() else {
+        return;
+    };
+    s.integrations.cancelling = true;
+    s.task(
+        move |runtime| async move { runtime.acp_cancel(&id).await },
+        move |s, result| {
+            if s.integrations.prompt_generation != generation {
+                return;
+            }
+            // Even if the response won the race, a queued cancel must finish
+            // before a new turn in this session becomes admissible.
+            s.integrations.cancelling = false;
+            if s.integrations.prompting.is_none() {
+                return;
+            }
+            match result {
+                Ok(()) => s.integrations.status = Some("Cancellation requested."),
+                Err(error) => s.integrations.error = Some(error_message(&error)),
+            }
+        },
+    );
+}
+
+fn answer_permission(s: &mut State, id: &str, decision: PermissionDecision) {
+    if !s.ready() {
+        return;
+    }
+    let Some(answer) = s.integrations.permissions.begin(id, decision) else {
+        return;
+    };
+    s.integrations.permission_revision = s.integrations.permission_revision.wrapping_add(1);
+    let request_id = answer.id.clone();
+    let decision = answer.decision;
+    s.task(
+        move |runtime| async move { runtime.acp_answer(&request_id, decision).await },
+        move |s, result| {
+            s.integrations.permission_revision = s.integrations.permission_revision.wrapping_add(1);
+            s.integrations.permissions.finish(answer, result);
+        },
+    );
+}
+
+fn discord_changed(s: &mut State) {
+    s.integrations.discord_revision = s.integrations.discord_revision.wrapping_add(1);
+    s.integrations.discord_saved = false;
+    if let Some(form) = s.integrations.discord.as_mut() {
+        form.dirty = true;
+    }
+}
+
+fn save_discord(s: &mut State) {
+    if !s.ready() || s.integrations.busy.is_some() {
+        return;
+    }
+    let Some(form) = s.integrations.discord.as_mut() else {
+        return;
+    };
+    let mut settings = form.value.clone();
+    settings.owner_username = form.owner.text.clone();
+    settings.owner_user_id = form.owner_id.text.clone();
+    let token = take_secret(&mut form.token, form.clear_token);
+    let edit = DiscordEdit { settings, token };
+    s.integrations.discord_saved = false;
+    let Some(operation) = s.integrations.begin() else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            runtime.save_discord(edit).await?;
+            tokio::try_join!(runtime.discord_settings(), runtime.discord_status())
+        },
+        move |s, result| {
+            if s.integrations.busy != Some(operation) {
+                return;
+            }
+            s.integrations.busy = None;
+            match result {
+                Ok((settings, status)) => {
+                    s.integrations.discord = Some(DiscordForm::new(settings));
+                    s.integrations.discord_status = Some(status);
+                    s.integrations.discord_saved = true;
+                }
+                Err(error) => s.integrations.error = Some(error_message(&error)),
+            }
+        },
+    );
+}
+
+fn private_field(
+    s: &State,
+    key: &str,
+    label: &str,
+    value: &TextEdit,
+    edit: fn(&mut State) -> &mut TextEdit,
+    multiline: bool,
+) -> El {
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(theme::hint(&s.theme, label))
+        .child(
+            text_input(value, TextStyle::new(14.0, 400.0))
+                .key(key)
+                .label(label)
+                .secure()
+                .w_full()
+                .h(if multiline { 96.0 } else { 48.0 })
+                .px(12.0)
+                .color(s.theme.text)
+                .fill(s.theme.surface)
+                .radius(8.0)
+                .border(1.0, s.theme.border)
+                .focus_border(s.theme.accent)
+                .return_inserts_newline(multiline)
+                .on_edit(edit)
+                .on_input_change(|s: &mut State, _| {
+                    if s.integrations.page == Page::Discord {
+                        discord_changed(s);
+                    }
+                })
+                .disabled(s.integrations.busy.is_some()),
+        )
+}
+
+fn toggle(
+    s: &State,
+    key: &str,
+    label: &str,
+    checked: bool,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
+    theme::button(&s.theme, key, label, press)
+        .role("switch")
+        .label(label)
+        .checked(checked)
+        .disabled(s.integrations.busy.is_some() || !s.ready())
+}
+
+fn form_view(s: &State, form: &PeerForm) -> El {
+    let t = &s.theme;
+    let locked = s.integrations.busy.is_some();
+    let mcp = matches!(form.kind, IntegrationKind::Mcp);
+    let mut body = col().key("integration-editor").w_full().gap(16.0)
+        .child(theme::button(t, "integration-editor-cancel", "Back to integrations", close_form).disabled(locked))
+        .child(theme::title(t, if form.existing { "Edit integration" } else { "Add an integration" }))
+        .child(theme::hint(t, "Saving only stores settings on this device. It does not start a program, connect to a service or enable tools in chat."))
+        .child(theme::field(t, "integration-name", "Name", &form.name, |s| &mut s.integrations.editor.as_mut().unwrap().name).disabled(locked || form.existing))
+        .child(toggle(s, "integration-enabled", "Available to start", form.enabled, |s| {
+            if let Some(form) = s.integrations.editor.as_mut() { form.enabled = !form.enabled; }
+        }));
+    if mcp {
+        body = body.child(
+            row()
+                .gap(16.0)
+                .child(
+                    theme::button(t, "integration-stdio", "Local program (stdio)", |s| {
+                        if let Some(form) = s.integrations.editor.as_mut() {
+                            form.transport = McpTransport::Stdio;
+                        }
+                    })
+                    .role("radio")
+                    .checked(matches!(form.transport, McpTransport::Stdio))
+                    .disabled(locked),
+                )
+                .child(
+                    theme::button(t, "integration-http", "Web service", |s| {
+                        if let Some(form) = s.integrations.editor.as_mut() {
+                            form.transport = McpTransport::Http;
+                        }
+                    })
+                    .role("radio")
+                    .checked(matches!(form.transport, McpTransport::Http))
+                    .disabled(locked),
+                ),
+        );
+    }
+    body = body.child(theme::hint(t, "Saved commands, arguments, endpoints and credentials are never read back. Leave replacement fields blank to keep them. New values are concealed and cleared when submitted."));
+    if !mcp || matches!(form.transport, McpTransport::Stdio) {
+        body = body
+            .child(private_field(
+                s,
+                "integration-command",
+                "External program (write-only, no shell)",
+                &form.command,
+                |s| &mut s.integrations.editor.as_mut().unwrap().command,
+                false,
+            ))
+            .child(private_field(
+                s,
+                "integration-args",
+                "Arguments (write-only, one argument per line)",
+                &form.args,
+                |s| &mut s.integrations.editor.as_mut().unwrap().args,
+                true,
+            ))
+            .child(toggle(
+                s,
+                "integration-clear-args",
+                "Clear saved arguments",
+                form.clear_args,
+                |s| {
+                    if let Some(form) = s.integrations.editor.as_mut() {
+                        form.clear_args = !form.clear_args;
+                    }
+                },
+            ))
+            .child(private_field(
+                s,
+                "integration-cwd",
+                "Working directory (write-only)",
+                &form.cwd,
+                |s| &mut s.integrations.editor.as_mut().unwrap().cwd,
+                false,
+            ))
+            .child(toggle(
+                s,
+                "integration-clear-cwd",
+                "Clear saved working directory",
+                form.clear_cwd,
+                |s| {
+                    if let Some(form) = s.integrations.editor.as_mut() {
+                        form.clear_cwd = !form.clear_cwd;
+                    }
+                },
+            ))
+            .child(private_field(
+                s,
+                "integration-env",
+                "Environment (write-only, one NAME=value per line)",
+                &form.env,
+                |s| &mut s.integrations.editor.as_mut().unwrap().env,
+                true,
+            ))
+            .child(toggle(
+                s,
+                "integration-clear-env",
+                "Clear saved environment",
+                form.clear_env,
+                |s| {
+                    if let Some(form) = s.integrations.editor.as_mut() {
+                        form.clear_env = !form.clear_env;
+                    }
+                },
+            ));
+    } else {
+        body = body
+            .child(theme::hint(
+                t,
+                "Use HTTPS for remote services. HTTP is limited to localhost, 127.0.0.1 and [::1].",
+            ))
+            .child(private_field(
+                s,
+                "integration-url",
+                "Service endpoint (write-only)",
+                &form.url,
+                |s| &mut s.integrations.editor.as_mut().unwrap().url,
+                false,
+            ))
+            .child(private_field(
+                s,
+                "integration-headers",
+                "Headers (write-only, one NAME=value per line)",
+                &form.headers,
+                |s| &mut s.integrations.editor.as_mut().unwrap().headers,
+                true,
+            ))
+            .child(toggle(
+                s,
+                "integration-clear-headers",
+                "Clear saved headers",
+                form.clear_headers,
+                |s| {
+                    if let Some(form) = s.integrations.editor.as_mut() {
+                        form.clear_headers = !form.clear_headers;
+                    }
+                },
+            ));
+    }
+    if mcp {
+        body = body
+            .child(private_field(
+                s,
+                "integration-token",
+                "Bearer token (write-only)",
+                &form.token,
+                |s| &mut s.integrations.editor.as_mut().unwrap().token,
+                false,
+            ))
+            .child(toggle(
+                s,
+                "integration-clear-token",
+                "Forget saved bearer token",
+                form.clear_token,
+                |s| {
+                    if let Some(form) = s.integrations.editor.as_mut() {
+                        form.clear_token = !form.clear_token;
+                    }
+                },
+            ));
+    } else {
+        body = body.child(theme::hint(t, "Agents always ask before tool access. Only a single-use approval can be granted; there is no blanket or session-wide permission."));
+    }
+    body.child(
+        theme::primary(
+            t,
+            "integration-save",
+            if locked {
+                "Saving…"
+            } else {
+                "Save integration"
+            },
+            save_peer,
+        )
+        .disabled(locked || !s.ready()),
+    )
+}
+
+fn peer_list(s: &State, kind: IntegrationKind) -> El {
+    let t = &s.theme;
+    let mcp = matches!(kind, IntegrationKind::Mcp);
+    let prefix = if mcp { "mcp" } else { "acp" };
+    let peers = if mcp {
+        &s.integrations.mcp
+    } else {
+        &s.integrations.acp
+    };
+    let loaded = if mcp {
+        s.integrations.mcp_loaded
+    } else {
+        s.integrations.acp_loaded
+    };
+    let locked = s.integrations.busy.is_some() || !s.ready();
+    let mut body = col().w_full().gap(16.0)
+        .child(theme::title(t, if mcp { "MCP tools" } else { "ACP agents" }))
+        .child(theme::hint(t, if mcp {
+            "Connect tools you trust. Saved peers stay stopped until you explicitly start one. Tool calls require another confirmation."
+        } else {
+            "Work with an external agent you choose. New sessions require explicit start approval, and tool access is always permission-gated."
+        }))
+        .child(theme::button(t, &format!("{prefix}-add"), if mcp { "Add tool server" } else { "Add agent" }, move |s| open_form(s, kind, None))
+            .disabled(locked || !loaded || s.integrations.loading));
+    if peers.is_empty() && loaded && !s.integrations.loading {
+        body = body.child(
+            theme::hint(
+                t,
+                if mcp {
+                    "No MCP server is configured on this device."
+                } else {
+                    "No ACP agent is registered on this device."
+                },
+            )
+            .key(format!("{prefix}-empty")),
+        );
+    }
+    for peer in peers {
+        let name = peer.name.clone();
+        let edit_name = name.clone();
+        let remove_name = name.clone();
+        let start_name = name.clone();
+        let stop_name = name.clone();
+        let state = match peer.state {
+            PeerState::Stopped => "Stopped",
+            PeerState::Starting => "Starting…",
+            PeerState::Running => "Running",
+        };
+        let mut card = col()
+            .key(format!("{prefix}-peer-{name}"))
+            .w_full()
+            .gap(8.0)
+            .padding(16.0)
+            .radius(16.0)
+            .fill(t.surface)
+            .border(1.0, t.border)
+            .child(text(&name).color(t.text).font(TextStyle::new(16.0, 500.0)))
+            .child(theme::hint(
+                t,
+                &format!(
+                    "{state} · {}",
+                    if peer.enabled {
+                        "Available to start"
+                    } else {
+                        "Disabled"
+                    }
+                ),
+            ))
+            .child(theme::hint(
+                t,
+                match peer.transport {
+                    Some(McpTransport::Stdio) => "Local program (stdio)",
+                    Some(McpTransport::Http) => "Web service",
+                    None => "External agent · Ask before tool access",
+                },
+            ))
+            .child(theme::hint(
+                t,
+                if peer.has_secrets {
+                    "Private configuration is stored. Its values are never displayed."
+                } else {
+                    "No private credential is recorded."
+                },
+            ))
+            .child(
+                theme::button(
+                    t,
+                    &format!("{prefix}-edit-{name}"),
+                    "Edit settings",
+                    move |s| open_form(s, kind, Some(edit_name.clone())),
+                )
+                .disabled(locked),
+            )
+            .child(
+                theme::button(
+                    t,
+                    &format!("{prefix}-remove-{name}"),
+                    "Remove…",
+                    move |s| {
+                        s.integrations.confirmation =
+                            Some(Confirmation::Remove(kind, remove_name.clone()));
+                    },
+                )
+                .disabled(locked),
+            );
+        if matches!(peer.state, PeerState::Stopped) {
+            card = card.child(
+                theme::primary(
+                    t,
+                    &format!("{prefix}-start-{name}"),
+                    if mcp {
+                        "Start…"
+                    } else {
+                        "Start agent session…"
+                    },
+                    move |s| request_start(s, kind, start_name.clone()),
+                )
+                .disabled(!s.ready() || s.integrations.start_blocked(kind) || !peer.enabled),
+            );
+        } else if mcp {
+            card = card.child(
+                theme::button(t, &format!("mcp-stop-{name}"), "Stop server", move |s| {
+                    change_peer(s, Change::StopMcp(stop_name.clone()))
+                })
+                .disabled(locked),
+            );
+        }
+        if mcp && matches!(peer.state, PeerState::Running) {
+            let tools_name = name.clone();
+            card = card.child(
+                theme::button(t, &format!("mcp-tools-{name}"), "Browse tools", move |s| {
+                    discover_tools(s, tools_name.clone())
+                })
+                .disabled(locked),
+            );
+        }
+        body = body.child(card);
+    }
+    body
+}
+
+fn permissions_view(s: &State) -> El {
+    let t = &s.theme;
+    let mut body = col().w_full().gap(16.0);
+    if !s.integrations.permissions.rows.is_empty() {
+        body = body
+            .child(theme::title(t, "Permission requests"))
+            .child(theme::hint(
+                t,
+                "Check the agent and session before approving. Rejecting never grants access.",
+            ));
+    }
+    for card in &s.integrations.permissions.rows {
+        let id = card.permission.id.clone();
+        let reject_id = id.clone();
+        let mut view = col()
+            .key(format!("permission-{id}"))
+            .w_full()
+            .gap(8.0)
+            .padding(16.0)
+            .radius(16.0)
+            .fill(t.surface)
+            .border(1.0, t.border);
+        if let Some(session) = s
+            .integrations
+            .sessions
+            .iter()
+            .find(|session| session.id == card.permission.session_id)
+        {
+            view = view.child(theme::hint(t, &format!("Agent: {}", session.peer)));
+        }
+        view = view
+            .child(theme::hint(
+                t,
+                &format!(
+                    "Session {} · {}",
+                    card.permission.session_id, card.permission.tool
+                ),
+            ))
+            .child(
+                theme::primary(
+                    t,
+                    &format!("permission-allow-{id}"),
+                    "Allow once",
+                    move |s| answer_permission(s, &id, PermissionDecision::AllowOnce),
+                )
+                .disabled(!s.ready() || card.busy.is_some() || !card.permission.can_allow_once),
+            )
+            .child(
+                theme::button(
+                    t,
+                    &format!("permission-reject-{reject_id}"),
+                    "Reject",
+                    move |s| answer_permission(s, &reject_id, PermissionDecision::Reject),
+                )
+                .disabled(!s.ready() || card.busy.is_some()),
+            );
+        if !card.permission.can_allow_once {
+            view = view.child(theme::hint(
+                t,
+                "No one-time approval offered. Only Reject is available.",
+            ));
+        }
+        if card.busy.is_some() {
+            view = view.child(theme::hint(t, "Sending your answer…").role("status"));
+        }
+        if let Some(error) = card.error {
+            view = view.child(text(error).color(t.danger).wrap().role("alert"));
+        }
+        body = body.child(view);
+    }
+    if let Some(notice) = s.integrations.permissions.notice {
+        body = body.child(
+            theme::hint(t, notice)
+                .key("permission-notice")
+                .role("status"),
+        );
+    }
+    body
+}
+
+fn acp_view(s: &State) -> El {
+    let t = &s.theme;
+    let prompting = s.integrations.prompting.is_some();
+    let locked = s.integrations.start_blocked(IntegrationKind::Acp)
+        || s.integrations.confirmation.is_some()
+        || !s.ready();
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(permissions_view(s))
+        .child(peer_list(s, IntegrationKind::Acp))
+        .child(theme::title(t, "Agent sessions"));
+    for session in &s.integrations.sessions {
+        let id = session.id.clone();
+        let stop_id = id.clone();
+        let mut card = col()
+            .w_full()
+            .gap(8.0)
+            .padding(16.0)
+            .radius(16.0)
+            .fill(t.surface)
+            .child(theme::hint(
+                t,
+                &format!(
+                    "{} · {}{}",
+                    session.peer,
+                    session.id,
+                    if session.busy { " · Working" } else { "" }
+                ),
+            ))
+            .child(
+                theme::button(
+                    t,
+                    &format!("acp-select-{id}"),
+                    "Use this session",
+                    move |s| s.integrations.select_session(id.clone()),
+                )
+                .disabled(locked),
+            );
+        card = card.child(
+            theme::button(
+                t,
+                &format!("acp-stop-{stop_id}"),
+                "Stop and close agent session",
+                move |s| change_peer(s, Change::StopAcp(stop_id.clone())),
+            )
+            .disabled(s.integrations.busy.is_some() || !s.ready()),
+        );
+        body = body.child(card);
+    }
+    body = body
+        .child(
+            theme::field_changed(
+                t,
+                "acp-session-id",
+                "Session id",
+                &s.integrations.session,
+                |s| &mut s.integrations.session,
+                |s, _| {
+                    s.integrations.answer = None;
+                    s.integrations.status = None;
+                },
+            )
+            .disabled(locked),
+        )
+        .child(
+            theme::area(
+                t,
+                "acp-prompt-text",
+                "Message to this agent",
+                &s.integrations.prompt,
+                |s| &mut s.integrations.prompt,
+            )
+            .disabled(locked),
+        )
+        .child(
+            theme::primary(
+                t,
+                "acp-prompt",
+                if s.integrations.draining.is_some() || s.integrations.cancelling {
+                    "Waiting for the previous prompt to end…"
+                } else if prompting {
+                    "Waiting for the agent…"
+                } else {
+                    "Prompt session"
+                },
+                prompt_session,
+            )
+            .disabled(locked),
+        );
+    if prompting {
+        body = body.child(theme::hint(t, "The agent may be waiting for your permission above. Requests remain answerable while a reply is pending.").role("status"))
+            .child(theme::button(t, "acp-cancel", if s.integrations.cancelling { "Requesting cancellation…" } else { "Cancel current prompt" }, cancel_prompt).disabled(s.integrations.cancelling));
+    }
+    if let Some((session, answer)) = &s.integrations.answer
+        && s.integrations.session.text.trim() == session
+    {
+        body = body.child(text(answer).key("acp-answer").color(t.text).wrap());
+    }
+    body
+}
+
+fn tools_view(s: &State, browser: &ToolBrowser) -> El {
+    let t = &s.theme;
+    let locked = s.integrations.busy.is_some();
+    let mut body = col().key("integration-tools").w_full().gap(16.0)
+        .child(theme::button(t, "mcp-tools-back", "Back to servers", |s| s.integrations.tools = None).disabled(locked))
+        .child(theme::title(t, &format!("{} tools", browser.peer)))
+        .child(theme::hint(t, "Discovery lists tools only. Nothing runs until you select a tool, provide arguments and confirm."));
+    if browser.loading {
+        body = body.child(theme::hint(t, "Reading available tools…").role("status"));
+    }
+    if browser.tools.is_empty() && !browser.loading && browser.error.is_none() {
+        body = body.child(theme::hint(t, "This server didn’t advertise any tools."));
+    }
+    for (index, tool) in browser
+        .tools
+        .iter()
+        .enumerate()
+        .filter(|(_, tool)| !tool.name.trim().is_empty())
+    {
+        let name = tool.name.clone();
+        body = body.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    theme::button(t, &format!("mcp-tool-{index}"), &tool.name, move |s| {
+                        if let Some(browser) = s.integrations.tools.as_mut() {
+                            browser.selected = Some(name.clone());
+                            browser.arguments = TextEdit::new("{}").secure();
+                            browser.result = None;
+                            browser.error = None;
+                        }
+                    })
+                    .disabled(locked),
+                )
+                .child(theme::hint(t, &tool.description)),
+        );
+    }
+    if let Some(tool) = &browser.selected {
+        body = body
+            .child(theme::hint(t, &format!("Selected tool: {tool}")))
+            .child(private_field(
+                s,
+                "mcp-tool-arguments",
+                "Tool arguments (JSON object, concealed)",
+                &browser.arguments,
+                |s| &mut s.integrations.tools.as_mut().unwrap().arguments,
+                true,
+            ))
+            .child(
+                theme::primary(
+                    t,
+                    "mcp-tool-run",
+                    if locked {
+                        "Running tool…"
+                    } else {
+                        "Review and run…"
+                    },
+                    prepare_tool,
+                )
+                .disabled(locked),
+            );
+    }
+    if let Some(result) = &browser.result {
+        body = body
+            .child(
+                theme::hint(
+                    t,
+                    if result.is_error {
+                        "The tool reported an error."
+                    } else {
+                        "Tool result"
+                    },
+                )
+                .role(if result.is_error { "alert" } else { "status" }),
+            )
+            .child(
+                text(&result.text)
+                    .key("mcp-tool-result")
+                    .color(t.text)
+                    .wrap(),
+            );
+    }
+    if let Some(error) = browser.error {
+        body = body.child(text(error).color(t.danger).role("alert").wrap());
+    }
+    body
+}
+
+fn discord_view(s: &State) -> El {
+    let t = &s.theme;
+    let mut body = col().w_full().gap(16.0).child(theme::title(t, "Discord"));
+    if s.integrations
+        .discord_status
+        .as_ref()
+        .is_some_and(|status| !status.available)
+    {
+        body = body.child(theme::hint(t, "Discord messaging and voice are not available in this app. These preferences are stored locally; saving does not sign in or connect.")
+            .key("discord-unavailable"));
+    }
+    let Some(form) = &s.integrations.discord else {
+        return body;
+    };
+    let locked = s.integrations.busy.is_some() || !s.ready();
+    body = body
+        .child(theme::hint(t, if s.integrations.discord_status.as_ref().map_or(form.value.has_token, |status| status.has_token) {
+            "Bot token configured."
+        } else { "No bot token configured." }))
+        .child(theme::field_changed(t, "discord-owner-name", "Owner username", &form.owner, |s| &mut s.integrations.discord.as_mut().unwrap().owner, |s, _| discord_changed(s)).disabled(locked))
+        .child(theme::field_changed(t, "discord-owner-id", "Owner user id", &form.owner_id, |s| &mut s.integrations.discord.as_mut().unwrap().owner_id, |s, _| discord_changed(s)).disabled(locked))
+        .child(private_field(s, "discord-token", "Bot token (write-only)", &form.token, |s| &mut s.integrations.discord.as_mut().unwrap().token, false))
+        .child(theme::hint(t, "Leave the token blank to keep it. Tokens are never displayed or returned by the settings service."))
+        .child(toggle(s, "discord-clear-token", "Forget saved bot token", form.clear_token, |s| {
+            if let Some(form) = s.integrations.discord.as_mut() { form.clear_token = !form.clear_token; }
+            discord_changed(s);
+        }))
+        .child(toggle(s, "discord-enabled", "Retain enabled preference (does not connect)", form.value.enabled, |s| {
+            if let Some(form) = s.integrations.discord.as_mut() { form.value.enabled = !form.value.enabled; }
+            discord_changed(s);
+        }))
+        .child(toggle(s, "discord-vision", "Retain image processing preference", form.value.vision_enabled, |s| {
+            if let Some(form) = s.integrations.discord.as_mut() { form.value.vision_enabled = !form.value.vision_enabled; }
+            discord_changed(s);
+        }))
+        .child(toggle(s, "discord-dms", "Retain direct message preference", form.value.dms_enabled, |s| {
+            if let Some(form) = s.integrations.discord.as_mut() { form.value.dms_enabled = !form.value.dms_enabled; }
+            discord_changed(s);
+        }));
+    for (label, key, values, current) in [
+        (
+            "Execution preference (saved locally only; does not connect)",
+            "execution",
+            &["local", "remote"][..],
+            form.value.execution_mode.as_str(),
+        ),
+        (
+            "Message handling",
+            "chat",
+            &["followup", "steer", "collect"][..],
+            form.value.chat_mode.as_str(),
+        ),
+        (
+            "Voice handling",
+            "voice",
+            &["puppet", "voicenote", "none"][..],
+            form.value.voice_mode.as_str(),
+        ),
+        (
+            "Voice calls",
+            "call",
+            &["classic", "gemini", "off"][..],
+            form.value.voice_call.as_str(),
+        ),
+    ] {
+        let mut choices = col().w_full().gap(8.0).child(theme::hint(t, label));
+        for &value in values {
+            choices = choices.child(
+                theme::button(t, &format!("discord-{key}-{value}"), value, move |s| {
+                    if let Some(form) = s.integrations.discord.as_mut() {
+                        match key {
+                            "execution" => form.value.execution_mode = value.to_owned(),
+                            "chat" => form.value.chat_mode = value.to_owned(),
+                            "voice" => form.value.voice_mode = value.to_owned(),
+                            _ => form.value.voice_call = value.to_owned(),
+                        }
+                    }
+                    discord_changed(s);
+                })
+                .role("radio")
+                .checked(current == value)
+                .disabled(locked),
+            );
+        }
+        body = body.child(choices);
+    }
+    body = body.child(
+        theme::primary(
+            t,
+            "discord-save",
+            if locked {
+                "Saving…"
+            } else {
+                "Save Discord preferences"
+            },
+            save_discord,
+        )
+        .disabled(locked),
+    );
+    if s.integrations.busy.is_some() {
+        body = body.child(
+            theme::hint(t, "Saving preferences…")
+                .key("discord-saving")
+                .role("status"),
+        );
+    }
+    if s.integrations.discord_saved {
+        body = body.child(
+            theme::hint(t, "Discord settings saved.")
+                .key("discord-saved")
+                .role("status"),
+        );
+    }
+    body
+}
+
+fn confirmation_view(s: &State, confirmation: &Confirmation) -> El {
+    let t = &s.theme;
+    let (title, detail, action) = match confirmation {
+        Confirmation::Start(_, name) => (
+            "Start this integration?",
+            format!(
+                "Starting {name} may run a saved external program or contact its configured service with stored credentials. Only continue if you trust it. This approval applies to this start only."
+            ),
+            "Start integration",
+        ),
+        Confirmation::Remove(_, name) => (
+            "Remove this integration?",
+            format!("Remove the saved settings for {name}? This cannot be undone."),
+            "Remove integration",
+        ),
+        Confirmation::Call { peer, tool, .. } => (
+            "Run this tool?",
+            format!(
+                "Run {tool} on {peer} with the arguments you just entered? The tool can change files or contact services. Cancel if you don’t trust it."
+            ),
+            "Run tool",
+        ),
+    };
+    let dialog = col()
+        .key("integration-confirmation")
+        .role("dialog")
+        .label(title)
+        .w_full()
+        .max_w(440.0)
+        .padding(24.0)
+        .gap(16.0)
+        .radius(24.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .modal_tx(true, |s: &mut State, _| s.integrations.confirmation = None)
+        .on_escape(|s: &mut State, _| s.integrations.confirmation = None)
+        .child(theme::title(t, title))
+        .child(theme::hint(t, &detail))
+        .child(theme::button(
+            t,
+            "integration-confirm-cancel",
+            "Cancel",
+            |s| s.integrations.confirmation = None,
+        ))
+        .child(theme::primary(
+            t,
+            "integration-confirm-accept",
+            action,
+            confirm,
+        ));
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .padding(16.0)
+        .center()
+        .fill(rune::Color::BLACK.alpha(0.35))
+        .child(dialog)
+}
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if s.integrations.ephemeral() {
+        let next = cx.unix_ms() + 500;
+        cx.wake_at_unix(next);
+    }
+    let t = &s.theme;
+    let locked = s.integrations.busy.is_some();
+    let mut body = col().w_full().gap(16.0).child(
+        row()
+            .min_h(44.0)
+            .gap(16.0)
+            .center_y()
+            .child(theme::back(t).disabled(locked))
+            .child(theme::title(t, "Integrations")),
+    );
+    if let Some(form) = &s.integrations.editor {
+        body = body.child(form_view(s, form));
+    } else if let Some(browser) = &s.integrations.tools {
+        body = body.child(tools_view(s, browser));
+    } else {
+        body = body
+            .child(
+                theme::button(t, "integrations-mcp", "MCP tools", |s| {
+                    select_page(s, Page::Mcp)
+                })
+                .role("tab")
+                .selected(s.integrations.page == Page::Mcp)
+                .disabled(locked),
+            )
+            .child(
+                theme::button(
+                    t,
+                    "integrations-acp",
+                    if s.integrations.permissions.rows.is_empty() {
+                        "ACP agents"
+                    } else {
+                        "ACP agents · Approval needed"
+                    },
+                    |s| select_page(s, Page::Acp),
+                )
+                .role("tab")
+                .selected(s.integrations.page == Page::Acp)
+                .disabled(locked),
+            )
+            .child(
+                theme::button(t, "integrations-discord", "Discord preferences", |s| {
+                    select_page(s, Page::Discord)
+                })
+                .role("tab")
+                .selected(s.integrations.page == Page::Discord)
+                .disabled(locked),
+            )
+            .child(
+                theme::button(
+                    t,
+                    "integrations-refresh",
+                    "Refresh saved state",
+                    manual_refresh,
+                )
+                .disabled(locked || s.integrations.loading || !s.ready()),
+            );
+        if s.integrations.loading {
+            body = body.child(
+                theme::hint(t, "Reading saved integration settings…")
+                    .key("integrations-loading")
+                    .role("status"),
+            );
+        }
+        body = body.child(match s.integrations.page {
+            Page::Mcp => peer_list(s, IntegrationKind::Mcp),
+            Page::Acp => acp_view(s),
+            Page::Discord => discord_view(s),
+        });
+    }
+    if let Some(error) = s.integrations.error {
+        body = body.child(
+            text(error)
+                .key("integration-error")
+                .font(TextStyle::new(14.0, 400.0))
+                .color(t.danger)
+                .wrap()
+                .role("alert"),
+        );
+    }
+    if let Some(status) = s.integrations.status {
+        body = body.child(theme::hint(t, status).role("status"));
+    }
+    let mut root = col()
+        .key("integrations-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(t.bg)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(16.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        );
+    if let Some(confirmation) = &s.integrations.confirmation {
+        root = root.child(confirmation_view(s, confirmation));
+    }
+    root
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::*;
+
+    fn permission(id: &str, single_use: bool) -> PermissionView {
+        PermissionView {
+            id: id.into(),
+            session_id: "session-a".into(),
+            tool: "edit_file".into(),
+            can_allow_once: single_use,
+        }
+    }
+
+    #[test]
+    fn repeated_permission_snapshots_preserve_one_independently_busy_card_per_request() {
+        let mut queue = PermissionQueue::default();
+        queue.replace(vec![
+            permission("request-a", true),
+            permission("request-a", true),
+            permission("request-b", true),
+            permission("", true),
+        ]);
+        assert_eq!(queue.rows.len(), 2);
+        let first = queue
+            .begin("request-a", PermissionDecision::Reject)
+            .unwrap();
+        assert!(
+            queue
+                .begin("request-a", PermissionDecision::AllowOnce)
+                .is_none()
+        );
+        queue.replace(vec![
+            permission("request-a", true),
+            permission("request-b", true),
+        ]);
+        assert!(
+            queue
+                .begin("request-a", PermissionDecision::Reject)
+                .is_none()
+        );
+        let second = queue
+            .begin("request-b", PermissionDecision::AllowOnce)
+            .unwrap();
+        assert!(matches!(second.decision, PermissionDecision::AllowOnce));
+        queue.finish(second, Ok(()));
+        assert_eq!(queue.rows[0].permission.id, "request-a");
+        queue.finish(first, Err(IntegrationError::Failed));
+        assert_eq!(queue.rows.len(), 1);
+        assert!(queue.rows[0].error.is_some());
+        assert!(queue.rows[0].busy.is_none());
+        assert!(
+            queue
+                .begin("request-a", PermissionDecision::Reject)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn permission_without_single_use_approval_cannot_be_allowed_but_can_be_rejected() {
+        let mut queue = PermissionQueue::default();
+        queue.replace(vec![permission("always-only", false)]);
+        assert!(
+            queue
+                .begin("always-only", PermissionDecision::AllowOnce)
+                .is_none()
+        );
+        let answer = queue
+            .begin("always-only", PermissionDecision::Reject)
+            .unwrap();
+        assert!(matches!(answer.decision, PermissionDecision::Reject));
+        queue.finish(answer, Ok(()));
+        assert!(queue.rows.is_empty());
+        assert_eq!(queue.notice, Some("Request rejected."));
+    }
+
+    #[test]
+    fn expired_permission_is_removed_with_explanation_without_affecting_the_next_request() {
+        let mut queue = PermissionQueue::default();
+        queue.replace(vec![permission("expired", true), permission("next", true)]);
+        let expired = queue
+            .begin("expired", PermissionDecision::AllowOnce)
+            .unwrap();
+        queue.finish(expired, Err(IntegrationError::Expired));
+        assert_eq!(
+            queue.notice,
+            Some("That request was already answered or timed out.")
+        );
+        assert_eq!(queue.rows.len(), 1);
+        assert_eq!(queue.rows[0].permission.id, "next");
+        let next = queue.begin("next", PermissionDecision::AllowOnce).unwrap();
+        queue.finish(next, Ok(()));
+        assert!(queue.rows.is_empty());
+        assert_eq!(queue.notice, Some("Request allowed once."));
+    }
+
+    #[test]
+    fn rejecting_one_permission_does_not_disable_a_second_queued_approval() {
+        let mut queue = PermissionQueue::default();
+        queue.replace(vec![permission("first", true), permission("second", true)]);
+        let first = queue.begin("first", PermissionDecision::Reject).unwrap();
+        queue.finish(first, Ok(()));
+        assert_eq!(queue.rows.len(), 1);
+        let second = queue
+            .begin("second", PermissionDecision::AllowOnce)
+            .unwrap();
+        assert_eq!(second.id, "second");
+        queue.finish(second, Ok(()));
+        assert!(queue.rows.is_empty());
+    }
+
+    #[test]
+    fn permission_in_flight_keeps_its_card_until_expiry_result_even_after_leaving_the_service_queue()
+     {
+        let mut queue = PermissionQueue::default();
+        queue.replace(vec![permission("being-answered", true)]);
+        let answer = queue
+            .begin("being-answered", PermissionDecision::AllowOnce)
+            .unwrap();
+        queue.replace(Vec::new());
+        assert_eq!(queue.rows.len(), 1);
+        assert!(queue.rows[0].busy.is_some());
+        queue.finish(answer, Err(IntegrationError::Expired));
+        assert!(queue.rows.is_empty());
+        assert_eq!(
+            queue.notice,
+            Some("That request was already answered or timed out.")
+        );
+    }
+
+    #[test]
+    fn blank_or_masked_write_only_fields_preserve_credentials_and_retire_the_edit_model() {
+        for value in ["", "  \t \n", "********"] {
+            let mut draft = TextEdit::new(value).secure();
+            assert!(matches!(take_secret(&mut draft, false), SecretUpdate::Keep));
+            assert!(draft.text.is_empty());
+        }
+        let mut draft = TextEdit::new("new-private-value").secure();
+        assert!(
+            matches!(take_secret(&mut draft, false), SecretUpdate::Set(value) if value == "new-private-value")
+        );
+        assert!(draft.text.is_empty());
+        let mut draft = TextEdit::new("discarded-private-value").secure();
+        assert!(matches!(take_secret(&mut draft, true), SecretUpdate::Clear));
+        assert!(draft.text.is_empty());
+    }
+
+    #[test]
+    fn stale_permission_card_cannot_grant_unsupported_access_and_expiry_is_visible_in_the_real_view()
+     {
+        use rune::Env;
+        use rune::rune_json::Value;
+
+        fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+            if tree.get("key").and_then(Value::as_str) == Some(key) {
+                return Some(tree);
+            }
+            tree.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|child| node(child, key))
+        }
+        fn disabled(node: &Value) -> bool {
+            node.get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|states| {
+                    states
+                        .iter()
+                        .any(|state| state.as_str() == Some("disabled"))
+                })
+        }
+
+        let size = (960.0, 1800.0);
+        let mut rt = crate::test_app("integrations", size)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while rt.state.runtime_handle().is_none() || rt.state.integrations.loading {
+            assert!(Instant::now() < deadline, "local profile did not open");
+            std::thread::yield_now();
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| {
+            s.integrations.page = Page::Acp;
+            s.integrations
+                .permissions
+                .replace(vec![permission("stale", false)]);
+            s.integrations.poll_due = Instant::now() + Duration::from_secs(60);
+        });
+        rt.frame(1.0 / 60.0);
+        let tree = rt.accessibility_json();
+        assert!(disabled(node(&tree, "permission-allow-stale").unwrap()));
+        assert!(!disabled(node(&tree, "permission-reject-stale").unwrap()));
+        assert!(tree.to_string().contains("No one-time approval offered"));
+        rt.click("permission-allow-stale");
+        assert!(node(&rt.accessibility_json(), "permission-stale").is_some());
+        rt.click("permission-reject-stale");
+        while node(&rt.accessibility_json(), "permission-stale").is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "expired permission answer did not settle"
+            );
+            std::thread::yield_now();
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("already answered or timed out")
+        );
+    }
+
+    #[test]
+    fn credential_assignment_values_keep_equals_and_bad_lines_do_not_disappear() {
+        let parsed = assignments("TOKEN=abc=def\nEMPTY=\n NAME = spaced value ")
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.get("TOKEN").map(String::as_str), Some("abc=def"));
+        assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
+        assert_eq!(
+            parsed.get("NAME").map(String::as_str),
+            Some(" spaced value ")
+        );
+        assert!(assignments("TOKEN=one\nnot-an-assignment").is_err());
+        assert!(assignments("=missing-name").is_err());
+        assert!(assignments("TOKEN=one\nTOKEN=two").is_err());
+        assert_eq!(
+            argument_lines("--file\na path with spaces\n--key=value"),
+            Some(vec![
+                "--file".into(),
+                "a path with spaces".into(),
+                "--key=value".into()
+            ])
+        );
+        assert_eq!(argument_lines("  \n"), None);
+    }
+
+    #[test]
+    fn tool_arguments_must_be_an_object_before_confirmation_can_be_requested() {
+        assert!(tool_arguments("[]").is_err());
+        assert!(tool_arguments("null").is_err());
+        assert!(tool_arguments("{broken").is_err());
+        assert_eq!(tool_arguments("{\"count\":2}").unwrap()["count"], 2);
+    }
+}

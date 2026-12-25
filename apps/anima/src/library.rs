@@ -1,0 +1,1794 @@
+// SPDX-License-Identifier: MIT
+//! Library views hold editor drafts and operation identities, never another domain store.
+
+use std::collections::HashSet;
+
+use anima_core::cards::{AiriCompactionStrategy, AiriOutfit, WrappedCard};
+use anima_core::settings::CardsSettings;
+use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome};
+use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
+use anima_store::{CardMetadata, StoredCard, StoredSession};
+use rune::{
+    Cx, El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, row, text, text_input,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{Screen, State, theme};
+
+const PAGE: usize = 200;
+const CARD_FILE_MAX: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct Library {
+    route: Option<Screen>,
+    search: TextEdit,
+    card: Option<CardEditor>,
+    session: Option<SessionEditor>,
+    card_next: Option<CardCursor>,
+    session_next: Option<SessionCursor>,
+    list_revision: u64,
+    request: u64,
+    loading: bool,
+    more: bool,
+    busy: bool,
+    error: Option<String>,
+    status: Option<String>,
+    deleting: Option<Delete>,
+}
+
+#[derive(Clone)]
+enum Delete {
+    Card { id: String, name: String },
+    Session { id: String, name: String },
+}
+
+const GENERATION_NUMBERS: [&str; 4] = ["maxTokens", "temperature", "topP", "contextWidth"];
+
+#[derive(Default)]
+struct DraftField {
+    input: TextEdit,
+    original: String,
+}
+
+impl DraftField {
+    fn load(&mut self, text: String) {
+        self.input.replace_text(&text);
+        self.original = text;
+    }
+
+    fn changed(&self) -> bool {
+        self.input.text != self.original
+    }
+}
+
+#[derive(Default)]
+struct CardEditor {
+    saved: Option<StoredCard>,
+    name: TextEdit,
+    document: TextEdit,
+    description: TextEdit,
+    personality: TextEdit,
+    scenario: TextEdit,
+    system: TextEdit,
+    greeting: TextEdit,
+    original: [String; 5],
+    numbers: [DraftField; 4],
+    compaction: DraftField,
+    metadata: CardMetadata,
+}
+
+impl CardEditor {
+    fn new() -> Self {
+        let mut editor = Self::default();
+        editor.document.replace_text("{\n  \"name\": \"\"\n}");
+        editor
+    }
+
+    fn open(card: StoredCard, metadata: CardMetadata) -> Self {
+        let mut editor = Self::default();
+        editor.name.replace_text(&card.name);
+        editor.document.replace_text(&card.document);
+        if let Ok(value) = serde_json::from_str::<Value>(&card.document) {
+            let data = identity(&value);
+            let fields = [
+                string(data, "description"),
+                string(data, "personality"),
+                string(data, "scenario"),
+                data.get("system_prompt")
+                    .or_else(|| data.get("systemPrompt"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                data.get("greetings")
+                    .and_then(Value::as_array)
+                    .and_then(|list| list.first())
+                    .and_then(Value::as_str)
+                    .or_else(|| data.get("first_mes").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ];
+            editor.description.replace_text(&fields[0]);
+            editor.personality.replace_text(&fields[1]);
+            editor.scenario.replace_text(&fields[2]);
+            editor.system.replace_text(&fields[3]);
+            editor.greeting.replace_text(&fields[4]);
+            editor.original = fields;
+            let generation = &data["extensions"]["airi"]["generation"];
+            for (field, key) in editor.numbers.iter_mut().zip(GENERATION_NUMBERS) {
+                if let Some(number) = generation["known"][key].as_number() {
+                    field.load(number.to_string());
+                }
+            }
+            editor
+                .compaction
+                .load(string(&generation["compaction"], "strategy"));
+        }
+        editor.saved = Some(card);
+        editor.metadata = metadata;
+        editor
+    }
+
+    fn prepare(&self) -> Result<(String, String), String> {
+        let name = self.name.text.trim();
+        if name.is_empty() {
+            return Err("A name is required.".into());
+        }
+        let mut value: Value = serde_json::from_str(&self.document.text)
+            .map_err(|_| "The document is not valid JSON.")?;
+        if !value.is_object() {
+            return Err("The document must be a JSON object.".into());
+        }
+        let fields = [
+            &self.description.text,
+            &self.personality.text,
+            &self.scenario.text,
+            &self.system.text,
+            &self.greeting.text,
+        ];
+        let name_changed = self.saved.as_ref().is_none_or(|saved| saved.name != name);
+        let changed = name_changed
+            || fields
+                .iter()
+                .zip(&self.original)
+                .any(|(value, old)| *value != old);
+        let numbers_changed = self.numbers.iter().any(DraftField::changed);
+        let strategy_changed = self.compaction.changed();
+        if !changed && !numbers_changed && !strategy_changed {
+            return Ok((name.to_owned(), self.document.text.clone()));
+        }
+        let data = identity_mut(&mut value);
+        if name_changed {
+            data["name"] = json!(name);
+        }
+        for (index, key) in ["description", "personality", "scenario", "system_prompt"]
+            .into_iter()
+            .enumerate()
+        {
+            if fields[index] != &self.original[index] {
+                let key = if key == "system_prompt"
+                    && data.get("systemPrompt").is_some()
+                    && data.get("system_prompt").is_none()
+                {
+                    "systemPrompt"
+                } else {
+                    key
+                };
+                data[key] = json!(fields[index]);
+            }
+        }
+        if fields[4] != &self.original[4] {
+            if let Some(greetings) = data.get_mut("greetings") {
+                let greetings = greetings
+                    .as_array_mut()
+                    .ok_or("Repair the greetings list in the JSON document before saving.")?;
+                if greetings.is_empty() {
+                    greetings.push(json!(fields[4]));
+                } else {
+                    greetings[0] = json!(fields[4]);
+                }
+            } else {
+                data["first_mes"] = json!(fields[4]);
+            }
+        }
+        if numbers_changed || strategy_changed {
+            // Patch only edited leaves. Re-serializing the typed generation block
+            // would discard unmodeled keys such as contextWidth and vendor data.
+            let generation = object_at(data, &["extensions", "airi", "generation"])?;
+            if numbers_changed {
+                let known = object_at(generation, &["known"])?.as_object_mut().unwrap();
+                for (field, key) in self.numbers.iter().zip(GENERATION_NUMBERS) {
+                    if !field.changed() {
+                        continue;
+                    }
+                    let text = field.input.text.trim();
+                    if text.is_empty() {
+                        known.remove(key);
+                    } else {
+                        let number = text
+                            .parse()
+                            .map_err(|_| format!("{key} must be a finite number."))?;
+                        known.insert(key.into(), Value::Number(number));
+                    }
+                }
+            }
+            if strategy_changed {
+                let strategy = self.compaction.input.text.trim();
+                let config = object_at(generation, &["compaction"])?;
+                if strategy.is_empty() {
+                    let config = config.as_object_mut().unwrap();
+                    config.remove("strategy");
+                    if config.is_empty() {
+                        generation.as_object_mut().unwrap().remove("compaction");
+                    }
+                } else {
+                    let value = Value::String(strategy.to_owned());
+                    AiriCompactionStrategy::deserialize(&value)
+                        .map_err(|_| "Choose none, prune, winnow or distill for compaction.")?;
+                    config["strategy"] = value;
+                }
+            }
+        }
+        serde_json::to_string_pretty(&value)
+            .map(|document| (name.to_owned(), document))
+            .map_err(|_| "The card could not be prepared for saving.".into())
+    }
+}
+
+fn object_at<'a>(mut value: &'a mut Value, path: &[&str]) -> Result<&'a mut Value, &'static str> {
+    for key in path {
+        value = &mut value[*key];
+        if value.is_null() {
+            *value = json!({});
+        }
+        if !value.is_object() {
+            return Err("Repair the generation settings in the JSON document before saving.");
+        }
+    }
+    Ok(value)
+}
+
+#[derive(Default)]
+struct SessionEditor {
+    saved: Option<StoredSession>,
+    title: TextEdit,
+    universe: TextEdit,
+    character: TextEdit,
+}
+
+impl SessionEditor {
+    fn open(session: StoredSession) -> Self {
+        let mut editor = Self::default();
+        editor.title.replace_text(&session.title);
+        editor
+            .universe
+            .replace_text(string(&session.metadata, "universeId"));
+        editor
+            .character
+            .replace_text(string(&session.metadata, "characterId"));
+        editor.saved = Some(session);
+        editor
+    }
+}
+
+fn identity(value: &Value) -> &Value {
+    if WrappedCard::deserialize(value).is_ok() {
+        &value["data"]
+    } else {
+        value
+    }
+}
+
+fn identity_mut(value: &mut Value) -> &mut Value {
+    if WrappedCard::deserialize(&*value).is_ok() {
+        value.get_mut("data").unwrap()
+    } else {
+        value
+    }
+}
+
+fn string(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn begin(s: &mut State) -> Option<u64> {
+    if !s.ready() || s.library.busy {
+        return None;
+    }
+    s.library.request = s.library.request.wrapping_add(1);
+    s.library.busy = true;
+    s.library.error = None;
+    s.library.status = None;
+    Some(s.library.request)
+}
+
+fn begin_write(s: &mut State) -> Option<u64> {
+    let request = begin(s)?;
+    // A pre-commit list read must not replace rows just committed by this action.
+    s.library.list_revision = s.library.list_revision.wrapping_add(1);
+    s.library.loading = false;
+    s.library.more = false;
+    Some(request)
+}
+
+fn finish(s: &mut State, request: u64) -> bool {
+    if s.library.request != request {
+        return false;
+    }
+    s.library.busy = false;
+    true
+}
+
+fn reset_editor(s: &mut State) {
+    s.library.request = s.library.request.wrapping_add(1);
+    s.library.busy = false;
+    s.library.card = None;
+    s.library.session = None;
+    s.library.deleting = None;
+    s.library.error = None;
+    s.library.status = None;
+}
+
+/// Entry and explicit refresh preserve the selected editor, including unsaved JSON.
+pub(crate) fn refresh(s: &mut State) {
+    if !s.ready() || !matches!(s.screen, Screen::Cards | Screen::Sessions) {
+        return;
+    }
+    if s.library.route != Some(s.screen) {
+        reset_editor(s);
+        s.library.search.replace_text("");
+        s.library.route = Some(s.screen);
+    }
+    s.library.list_revision = s.library.list_revision.wrapping_add(1);
+    let revision = s.library.list_revision;
+    let cards = s.screen == Screen::Cards;
+    s.library.loading = true;
+    s.library.more = false;
+    s.library.error = None;
+    if cards {
+        s.task(|runtime| async move { runtime.cards_page(PAGE, None).await }, move |s, result| {
+            if revision != s.library.list_revision { return; }
+            s.library.loading = false;
+            match result {
+                Ok(page) => { s.cards = page.records; s.library.card_next = page.next; }
+                Err(error) => s.library.error = Some(format!("Could not refresh characters. {error} Your existing list has been kept.")),
+            }
+        });
+    } else {
+        s.task(|runtime| async move { runtime.sessions_page(PageSize::new(PAGE).unwrap(), None).await }, move |s, result| {
+            if revision != s.library.list_revision { return; }
+            s.library.loading = false;
+            match result {
+                Ok(page) => { s.sessions = page.sessions; s.library.session_next = page.next; }
+                Err(error) => s.library.error = Some(format!("Could not refresh conversations. {error} Your existing list has been kept.")),
+            }
+        });
+    }
+}
+
+fn load_more(s: &mut State) {
+    if !s.ready() || s.library.loading || s.library.more {
+        return;
+    }
+    let revision = s.library.list_revision;
+    if s.screen == Screen::Cards {
+        let Some(cursor) = s.library.card_next else {
+            return;
+        };
+        s.library.more = true;
+        s.library.error = None;
+        s.task(
+            move |runtime| async move { runtime.cards_page(PAGE, Some(cursor)).await },
+            move |s, result| {
+                if revision != s.library.list_revision {
+                    return;
+                }
+                s.library.more = false;
+                match result {
+                    Ok(page) => {
+                        for card in page.records {
+                            if !s.cards.iter().any(|saved| saved.id == card.id) {
+                                s.cards.push(card);
+                            }
+                        }
+                        s.library.card_next = page.next;
+                    }
+                    Err(error) => {
+                        s.library.error = Some(format!(
+                            "Could not load more characters. {error} Try again."
+                        ))
+                    }
+                }
+            },
+        );
+    } else {
+        let Some(cursor) = s.library.session_next.clone() else {
+            return;
+        };
+        s.library.more = true;
+        s.library.error = None;
+        s.task(
+            move |runtime| async move {
+                runtime
+                    .sessions_page(PageSize::new(PAGE).unwrap(), Some(cursor))
+                    .await
+            },
+            move |s, result| {
+                if revision != s.library.list_revision {
+                    return;
+                }
+                s.library.more = false;
+                match result {
+                    Ok(page) => {
+                        for session in page.sessions {
+                            if !s.sessions.iter().any(|saved| saved.id == session.id) {
+                                s.sessions.push(session);
+                            }
+                        }
+                        s.library.session_next = page.next;
+                    }
+                    Err(error) => {
+                        s.library.error = Some(format!(
+                            "Could not load more conversations. {error} Try again."
+                        ))
+                    }
+                }
+            },
+        );
+    }
+}
+
+pub(crate) fn edit_card(s: &mut State, id: String) {
+    if !s.ready() {
+        return;
+    }
+    reset_editor(s);
+    let Some(request) = begin(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            let card = runtime.card(&id).await?;
+            let metadata = if card.is_some() {
+                runtime.card_metadata(&id).await?
+            } else {
+                CardMetadata::default()
+            };
+            Ok::<_, anima_runtime::cards::CardError>((card, metadata))
+        },
+        move |s, result| {
+            if !finish(s, request) {
+                return;
+            }
+            match result {
+                Ok((Some(card), metadata)) => {
+                    s.library.card = Some(CardEditor::open(card, metadata))
+                }
+                Ok((None, _)) => {
+                    s.library.error = Some(
+                        "This character is no longer in your library. Refresh to choose another."
+                            .into(),
+                    )
+                }
+                Err(error) => {
+                    s.library.error = Some(format!("Could not open this character. {error}"))
+                }
+            }
+        },
+    );
+}
+
+fn edit_session(s: &mut State, id: String) {
+    if !s.ready() {
+        return;
+    }
+    reset_editor(s);
+    let Some(request) = begin(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move { runtime.session(&id).await },
+        move |s, result| {
+            if !finish(s, request) {
+                return;
+            }
+            match result {
+                Ok(Some(session)) => s.library.session = Some(SessionEditor::open(session)),
+                Ok(None) => {
+                    s.library.error = Some(
+                        "This conversation is no longer available. Refresh to choose another."
+                            .into(),
+                    )
+                }
+                Err(error) => {
+                    s.library.error = Some(format!("Could not open this conversation. {error}"))
+                }
+            }
+        },
+    );
+}
+
+fn put_card(s: &mut State, card: StoredCard) {
+    if let Some(existing) = s.cards.iter_mut().find(|saved| saved.id == card.id) {
+        *existing = card;
+    } else {
+        s.cards.insert(0, card);
+    }
+}
+
+fn put_session(s: &mut State, session: StoredSession) {
+    if let Some(existing) = s.sessions.iter_mut().find(|saved| saved.id == session.id) {
+        *existing = session;
+    } else {
+        s.sessions.insert(0, session);
+    }
+}
+
+fn save_card(s: &mut State) {
+    let Some(editor) = &s.library.card else {
+        return;
+    };
+    s.library.status = None;
+    let (name, document) = match editor.prepare() {
+        Ok(value) => value,
+        Err(error) => {
+            s.library.error = Some(error);
+            return;
+        }
+    };
+    let original = editor.saved.clone();
+    let metadata = editor.metadata;
+    let Some(request) = begin_write(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            match original {
+                Some(card) => {
+                    runtime
+                        .update_card_if_unchanged(card, &name, document)
+                        .await
+                }
+                None => runtime.create_card(&name, document).await,
+            }
+        },
+        move |s, result| match result {
+            Ok(card) => {
+                put_card(s, card.clone());
+                if !finish(s, request) {
+                    return;
+                }
+                s.library.status = Some(format!("Saved \"{}\".", card.name));
+                s.library.card = Some(CardEditor::open(card, metadata));
+                refresh(s);
+            }
+            Err(error) => {
+                if finish(s, request) {
+                    s.library.error = Some(format!("The character was not saved. {error}"));
+                }
+            }
+        },
+    );
+}
+
+fn set_metadata(s: &mut State, liked: bool) {
+    let Some(editor) = &s.library.card else {
+        return;
+    };
+    let Some(card) = &editor.saved else {
+        return;
+    };
+    let id = card.id.clone();
+    let mut flags = editor.metadata;
+    if liked {
+        flags.liked = !flags.liked;
+    } else {
+        flags.bookmarked = !flags.bookmarked;
+    }
+    let Some(request) = begin(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move { runtime.set_card_metadata(&id, flags).await },
+        move |s, result| {
+            if !finish(s, request) {
+                return;
+            }
+            match result {
+                Ok(flags) => {
+                    if let Some(editor) = &mut s.library.card {
+                        editor.metadata = flags;
+                    }
+                }
+                Err(error) => {
+                    s.library.error = Some(format!("Your library flags were not changed. {error}"))
+                }
+            }
+        },
+    );
+}
+
+fn activate_card(s: &mut State) {
+    let Some(card) = s
+        .library
+        .card
+        .as_ref()
+        .and_then(|editor| editor.saved.as_ref())
+    else {
+        return;
+    };
+    let id = card.id.clone();
+    let name = card.name.clone();
+    let Some(request) = begin(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            if runtime
+                .card(&id)
+                .await
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err("This character is no longer available.".to_owned());
+            }
+            runtime
+                .update::<CardsSettings>(move |settings| settings.active_card_id = id)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        move |s, result| {
+            if !finish(s, request) {
+                return;
+            }
+            match result {
+                Ok(_) => {
+                    s.library.status = Some(format!("\"{name}\" is now your stage character."));
+                    s.refresh();
+                }
+                Err(error) => {
+                    s.library.error = Some(format!("The stage character was not changed. {error}"))
+                }
+            }
+        },
+    );
+}
+
+fn outfit_path(value: &Value) -> &'static str {
+    let canonical = if value
+        .pointer("/data/extensions/airi")
+        .is_some_and(Value::is_object)
+    {
+        "/data/extensions/airi/outfits"
+    } else if value
+        .pointer("/extensions/airi")
+        .is_some_and(Value::is_object)
+    {
+        "/extensions/airi/outfits"
+    } else if value.pointer("/data/extensions").is_some() {
+        "/data/extensions/airi/outfits"
+    } else {
+        "/extensions/airi/outfits"
+    };
+    if value.pointer(canonical).is_none_or(Value::is_null) {
+        "/outfits"
+    } else {
+        canonical
+    }
+}
+
+fn outfits(value: &Value) -> Option<&Vec<Value>> {
+    value.pointer(outfit_path(value)).and_then(Value::as_array)
+}
+
+fn choose_outfit(s: &mut State, outfit_id: String) {
+    let Some(editor) = &s.library.card else {
+        return;
+    };
+    let Some(card) = &editor.saved else {
+        return;
+    };
+    // A draft can have more outfits than the saved card. Clear competing
+    // defaults there too, but commit only the selection on the stored card.
+    let draft = (|| {
+        let mut value: Value = serde_json::from_str(&editor.document.text).ok()?;
+        let path = outfit_path(&value);
+        let items = value.pointer_mut(path)?.as_array_mut()?;
+        let mut ids = HashSet::with_capacity(items.len());
+        for item in items {
+            if !item.is_object() {
+                return None;
+            }
+            let outfit = AiriOutfit::deserialize(&*item).ok()?;
+            if outfit.id.trim().is_empty() {
+                return None;
+            }
+            item["defaultEnabled"] = Value::Bool(outfit.id == outfit_id);
+            if !ids.insert(outfit.id) {
+                return None;
+            }
+        }
+        if !ids.contains(&outfit_id) {
+            return None;
+        }
+        serde_json::to_string_pretty(&value).ok()
+    })();
+    let Some(draft) = draft else {
+        s.library.status = None;
+        s.library.error = Some("Fix and save the outfit list in the JSON document before choosing an outfit. No outfit was changed.".into());
+        return;
+    };
+    let original = card.clone();
+    let Some(request) = begin_write(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            runtime
+                .set_card_outfit_if_unchanged(original, &outfit_id)
+                .await
+        },
+        move |s, result| match result {
+            Ok(card) => {
+                put_card(s, card.clone());
+                if !finish(s, request) {
+                    return;
+                }
+                if let Some(editor) = &mut s.library.card {
+                    editor.document.replace_text(&draft);
+                    editor.saved = Some(card);
+                }
+                s.library.status = Some("Outfit saved. Your other edits are still a draft.".into());
+            }
+            Err(error) => {
+                if finish(s, request) {
+                    s.library.error = Some(format!("The outfit was not changed. {error}"));
+                }
+            }
+        },
+    );
+}
+
+#[derive(Clone, Copy)]
+enum SessionAction {
+    Rename,
+    Universe,
+    Character,
+    Fork,
+    Activate,
+    AutoTitle,
+}
+
+fn save_session(s: &mut State, action: SessionAction) {
+    let Some(editor) = &s.library.session else {
+        return;
+    };
+    let id = editor.saved.as_ref().map(|session| session.id.clone());
+    let value = match action {
+        SessionAction::Rename => editor.title.text.trim().to_owned(),
+        SessionAction::Universe => editor.universe.text.trim().to_owned(),
+        SessionAction::Character => editor.character.text.trim().to_owned(),
+        _ => String::new(),
+    };
+    if matches!(
+        action,
+        SessionAction::Rename | SessionAction::Universe | SessionAction::Character
+    ) && value.is_empty()
+    {
+        s.library.error = Some(
+            match action {
+                SessionAction::Rename => "A title is required.",
+                SessionAction::Universe => "A universe identifier is required.",
+                _ => "A character identifier is required.",
+            }
+            .into(),
+        );
+        return;
+    }
+    let Some(request) = begin_write(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            let Some(id) = id else {
+                return runtime
+                    .create_session(&value)
+                    .await
+                    .map_err(|error| error.to_string());
+            };
+            match action {
+                SessionAction::Rename => runtime.rename_session(&id, &value).await,
+                SessionAction::Universe => runtime.set_session_universe(&id, &value).await,
+                SessionAction::Character => runtime.set_session_character(&id, &value).await,
+                SessionAction::Fork => runtime.fork_session(&id, ForkPoint::All).await,
+                SessionAction::AutoTitle => runtime.auto_title_session(&id).await,
+                SessionAction::Activate => {
+                    runtime
+                        .activate_session(Some(&id))
+                        .await
+                        .and_then(|session| {
+                            session.ok_or(anima_runtime::sessions::SessionError::NotFound)
+                        })
+                }
+            }
+            .map_err(|error| error.to_string())
+        },
+        move |s, result| match result {
+            Ok(session) => {
+                put_session(s, session.clone());
+                if !finish(s, request) {
+                    return;
+                }
+                s.library.status = Some(match action {
+                    SessionAction::Fork => format!(
+                        "Forked \"{}\". The original conversation is unchanged.",
+                        session.title
+                    ),
+                    SessionAction::Activate => {
+                        format!("\"{}\" is now the active conversation.", session.title)
+                    }
+                    _ => format!("Saved \"{}\".", session.title),
+                });
+                s.library.session = Some(SessionEditor::open(session));
+                refresh(s);
+            }
+            Err(error) => {
+                if finish(s, request) {
+                    s.library.error = Some(format!("The conversation was not changed. {error}"));
+                }
+            }
+        },
+    );
+}
+
+fn delete(s: &mut State) {
+    let Some(target) = s.library.deleting.clone() else {
+        return;
+    };
+    let Some(request) = begin_write(s) else {
+        return;
+    };
+    match target {
+        Delete::Card { id, name } => {
+            let removed = id.clone();
+            s.task(move |runtime| async move {
+                let deleted = runtime.delete_card(&id).await.map_err(|error| error.to_string())?;
+                let cleanup = runtime.update::<CardsSettings>(move |settings| {
+                    if settings.active_card_id == id { settings.active_card_id.clear(); }
+                }).await.err().map(|error| error.to_string());
+                Ok::<_, String>((deleted, cleanup))
+            }, move |s, result| {
+                match result {
+                    Ok((deleted, cleanup)) => {
+                        s.cards.retain(|card| card.id != removed);
+                        if !finish(s, request) { return; }
+                        s.library.card = None;
+                        s.library.deleting = None;
+                        s.library.status = Some(if deleted { format!("Deleted \"{name}\".") } else { format!("\"{name}\" was already gone.") });
+                        s.refresh();
+                        if let Some(error) = cleanup { s.library.error = Some(format!("The character is gone, but its saved stage selection could not be cleared. {error}")); }
+                    }
+                    Err(error) => if finish(s, request) { s.library.error = Some(format!("The character was not deleted. {error}")); },
+                }
+            });
+        }
+        Delete::Session { id, name } => {
+            let removed = id.clone();
+            s.task(
+                move |runtime| async move { runtime.delete_session(&id).await },
+                move |s, result| match result {
+                    Ok(deleted) => {
+                        s.sessions.retain(|session| session.id != removed);
+                        if !finish(s, request) {
+                            return;
+                        }
+                        s.library.session = None;
+                        s.library.deleting = None;
+                        s.library.status = Some(if deleted {
+                            format!("Deleted \"{name}\".")
+                        } else {
+                            format!("\"{name}\" was already gone.")
+                        });
+                        s.refresh();
+                    }
+                    Err(error) => {
+                        if finish(s, request) {
+                            s.library.error =
+                                Some(format!("The conversation was not deleted. {error}"));
+                        }
+                    }
+                },
+            );
+        }
+    }
+}
+
+fn file_button(
+    s: &State,
+    key: &str,
+    label: &str,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    theme::tx_button(&s.theme, key, label, action).disabled(s.library.busy || !s.ready())
+}
+
+fn pick_import(s: &mut State, tx: &mut Tx) {
+    let Some(request) = begin(s) else {
+        return;
+    };
+    let cards = s.screen == Screen::Cards;
+    let mut options = FileDialogOptions::new().add_to_recent(false);
+    options.title = if cards {
+        "Import character"
+    } else {
+        "Import conversation"
+    }
+    .into();
+    options = if cards {
+        options.filter("Character cards", &["json", "png"])
+    } else {
+        options.filter("Conversation", &["jsonl"])
+    };
+    tx.pick_file(options, move |s: &mut State, result, _| {
+        if s.library.request != request {
+            return;
+        }
+        match result {
+            Ok(None) => {
+                finish(s, request);
+            }
+            Err(_) => {
+                finish(s, request);
+                s.library.error = Some("The file picker could not open. Try again.".into());
+            }
+            Ok(Some(file)) => {
+                let extension = file
+                    .extension()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if cards && !matches!(extension.as_str(), "json" | "png")
+                    || !cards && extension != "jsonl"
+                {
+                    finish(s, request);
+                    s.library.error = Some(
+                        if cards {
+                            "Choose a JSON or PNG character card."
+                        } else {
+                            "Choose a JSONL conversation export."
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+                s.task(
+                    move |runtime| async move {
+                        let limit = if cards {
+                            CARD_FILE_MAX
+                        } else {
+                            anima_runtime::transfer::JSONL_MAX_BYTES
+                        };
+                        let bytes = tokio::task::spawn_blocking(move || read_document(file, limit))
+                            .await
+                            .map_err(|_| "The selected document could not be read.".to_owned())??;
+                        if cards {
+                            let source = if extension == "png" {
+                                CardImport::Png(bytes)
+                            } else {
+                                let document = String::from_utf8(bytes)
+                                    .map_err(|_| "The card file is not UTF-8 JSON.".to_owned())?;
+                                CardImport::Json(import_document(document)?)
+                            };
+                            let outcome = runtime
+                                .import_card(source)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            Ok::<_, String>(Imported::Card(outcome))
+                        } else {
+                            let outcome = runtime
+                                .import_session(bytes)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            Ok(Imported::Session(outcome))
+                        }
+                    },
+                    move |s, result| apply_import(s, request, result),
+                );
+            }
+        }
+    });
+}
+
+fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let size = file.size();
+    if size.is_some_and(|size| size > limit as u64) {
+        return Err(format!(
+            "The document exceeds the {limit} byte import limit."
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.reader()
+        .map_err(|_| "The selected document could not be opened.".to_owned())?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| {
+            "The selected document could not be read completely. Nothing was imported.".to_owned()
+        })?;
+    if bytes.len() > limit {
+        return Err(format!(
+            "The document exceeds the {limit} byte import limit."
+        ));
+    }
+    if bytes.is_empty() {
+        return Err("The selected document is empty. Nothing was imported.".into());
+    }
+    if size.is_some_and(|size| size != bytes.len() as u64) {
+        return Err("The document changed or was only partially read. Choose it again; nothing was imported.".into());
+    }
+    Ok(bytes)
+}
+
+fn import_document(document: String) -> Result<String, String> {
+    let value: Value = serde_json::from_str(&document)
+        .map_err(|_| "The document is not valid JSON.".to_owned())?;
+    if !value.is_object() {
+        return Err("The document must be a JSON object.".into());
+    }
+    if let Some(card) = value.get("card").filter(|value| value.is_object()) {
+        serde_json::to_string(card).map_err(|_| "The card document could not be read.".into())
+    } else {
+        Ok(document)
+    }
+}
+
+enum Imported {
+    Card(CardImportOutcome),
+    Session(anima_core::sessions::ImportOutcome),
+}
+
+fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
+    match result {
+        Ok(Imported::Card(outcome)) => {
+            let (card, renamed) = match outcome {
+                CardImportOutcome::Imported(card) => (card, false),
+                CardImportOutcome::Renamed(card) => (card, true),
+            };
+            put_card(s, card.clone());
+            if !finish(s, request) {
+                return;
+            }
+            s.library.status = Some(if renamed {
+                format!(
+                    "Imported as \"{}\" to keep your existing character.",
+                    card.name
+                )
+            } else {
+                format!("Imported \"{}\".", card.name)
+            });
+            s.library.card = Some(CardEditor::open(card, CardMetadata::default()));
+            refresh(s);
+        }
+        Ok(Imported::Session(outcome)) => {
+            if !finish(s, request) {
+                return;
+            }
+            use anima_core::sessions::ImportStatus;
+            s.library.status = Some(match outcome.status {
+                ImportStatus::Applied => "Conversation imported.",
+                ImportStatus::Duplicate => "This conversation is already up to date. Nothing was changed.",
+                ImportStatus::Older => "This export is older than your saved conversation. Your saved conversation was kept.",
+                ImportStatus::Conflict => "This export conflicts with the saved revision. Your saved conversation was kept.",
+            }.into());
+            if outcome.status == ImportStatus::Applied {
+                refresh(s);
+            }
+        }
+        Err(error) => {
+            if finish(s, request) {
+                s.library.error = Some(format!("Nothing was imported. {error}"));
+            }
+        }
+    }
+}
+
+fn import_json(s: &mut State) {
+    let Some(editor) = &s.library.card else {
+        return;
+    };
+    let document = match import_document(editor.document.text.clone()) {
+        Ok(document) => document,
+        Err(error) => {
+            s.library.error = Some(error);
+            return;
+        }
+    };
+    let Some(request) = begin_write(s) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            runtime
+                .import_card(CardImport::Json(document))
+                .await
+                .map(Imported::Card)
+                .map_err(|error| error.to_string())
+        },
+        move |s, result| apply_import(s, request, result),
+    );
+}
+
+fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
+    let selected = if cards {
+        s.library
+            .card
+            .as_ref()
+            .and_then(|editor| editor.saved.as_ref())
+            .map(|card| (card.id.clone(), "character.json"))
+    } else {
+        s.library
+            .session
+            .as_ref()
+            .and_then(|editor| editor.saved.as_ref())
+            .map(|session| (session.id.clone(), "conversation.jsonl"))
+    };
+    let Some((id, name)) = selected else {
+        return;
+    };
+    let Some(request) = begin(s) else {
+        return;
+    };
+    let mut options = FileDialogOptions::new().add_to_recent(false).filter(
+        if cards {
+            "Character JSON"
+        } else {
+            "Conversation JSONL"
+        },
+        &[if cards { "json" } else { "jsonl" }],
+    );
+    options.title = "Export saved document".into();
+    options.file_name = Some(name.into());
+    tx.pick_save_file(options, move |s: &mut State, result, _| {
+        if s.library.request != request { return; }
+        match result {
+            Ok(None) => { finish(s, request); }
+            Err(_) => { finish(s, request); s.library.error = Some("The save picker could not open. Nothing was exported.".into()); }
+            Ok(Some(file)) => s.task(move |runtime| async move {
+                if let Some(path) = file.path().map(std::path::Path::to_path_buf) {
+                    let saved = if cards { runtime.save_card(&id, path).await } else { runtime.save_session(&id, path).await };
+                    saved.map(|_| ()).map_err(|error| error.to_string())
+                } else {
+                    let bytes = if cards { runtime.export_card(&id).await.map_err(|error| error.to_string())?.into_bytes() } else { runtime.export_session(&id).await.map_err(|error| error.to_string())? };
+                    tokio::task::spawn_blocking(move || file.write_bytes(&bytes)).await.map_err(|_| "The export could not be saved.".to_owned())?.map_err(|_| "The export could not be saved completely. Choose a destination and try again.".to_owned())
+                }
+            }, move |s, result| {
+                if !finish(s, request) { return; }
+                match result {
+                    Ok(()) => s.library.status = Some("Saved document exported. Unsaved edits were not included.".into()),
+                    Err(error) => s.library.error = Some(error),
+                }
+            }),
+        }
+    });
+}
+
+fn field(
+    s: &State,
+    key: &str,
+    label: &str,
+    value: &TextEdit,
+    edit: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    theme::field(&s.theme, key, label, value, edit).disabled(s.library.busy)
+}
+
+fn multiline(
+    s: &State,
+    key: &str,
+    label: &str,
+    value: &TextEdit,
+    edit: fn(&mut State) -> &mut TextEdit,
+    height: f32,
+) -> El {
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(theme::hint(&s.theme, label))
+        .child(
+            text_input(value, rune::tok::type_::BODY)
+                .key(key)
+                .label(label)
+                .return_inserts_newline(true)
+                .indent_with_tab(false)
+                .w_full()
+                .h(height)
+                .padding(12.0)
+                .radius(12.0)
+                .color(s.theme.text)
+                .fill(s.theme.subtle)
+                .border(1.0, s.theme.border)
+                .focus_border(s.theme.accent)
+                .on_edit(edit)
+                .disabled(s.library.busy),
+        )
+}
+
+fn actions(compact: bool) -> El {
+    if compact {
+        col().w_full().gap(8.0)
+    } else {
+        row().w_full().gap(8.0)
+    }
+}
+
+fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
+    let saved = editor.saved.as_ref();
+    let title = saved.map_or("New character", |card| card.name.as_str());
+    let mut form = col()
+        .key(if saved.is_some() {
+            "card-detail"
+        } else {
+            "card-editor"
+        })
+        .role("region")
+        .label(title)
+        .w_full()
+        .gap(16.0)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(theme::button(
+                    &s.theme,
+                    "card-close",
+                    "Back to characters",
+                    reset_editor,
+                ))
+                .child(theme::title(&s.theme, title)),
+        )
+        .child(field(s, "card-name", "Name", &editor.name, |s| {
+            &mut s.library.card.as_mut().unwrap().name
+        }))
+        .child(
+            theme::primary(
+                &s.theme,
+                "card-save",
+                if saved.is_some() {
+                    "Save character"
+                } else {
+                    "Create character"
+                },
+                save_card,
+            )
+            .disabled(s.library.busy),
+        );
+    if let Some(card) = saved {
+        let id = card.id.clone();
+        let delete_id = card.id.clone();
+        let delete_name = card.name.clone();
+        form = form.child(actions(compact)
+            .child(theme::button(&s.theme, "card-chat", "Chat with this character", move |s| s.start_chat(id.clone())).disabled(s.library.busy))
+            .child(theme::button(&s.theme, "card-activate", "Use on stage", activate_card).disabled(s.library.busy)))
+            .child(theme::hint(&s.theme, "Chat selection affects only the conversation. Use on stage saves your companion selection."))
+            .child(actions(compact)
+                .child(theme::button(&s.theme, "card-liked", if editor.metadata.liked { "Liked" } else { "Like" }, |s| set_metadata(s, true)).role("checkbox").label("Liked").checked(editor.metadata.liked).disabled(s.library.busy))
+                .child(theme::button(&s.theme, "card-bookmarked", if editor.metadata.bookmarked { "Bookmarked" } else { "Bookmark" }, |s| set_metadata(s, false)).role("checkbox").label("Bookmarked").checked(editor.metadata.bookmarked).disabled(s.library.busy)))
+            .child(actions(compact)
+                .child(file_button(s, "card-export", "Export saved JSON", |s, tx| pick_export(s, tx, true)))
+                .child(theme::button(&s.theme, "card-delete", "Delete character", move |s| s.library.deleting = Some(Delete::Card { id: delete_id.clone(), name: delete_name.clone() })).disabled(s.library.busy)));
+    }
+    form = form.child(multiline(s, "card-description", "Description", &editor.description, |s| &mut s.library.card.as_mut().unwrap().description, 96.0))
+        .child(field(s, "card-personality", "Personality", &editor.personality, |s| &mut s.library.card.as_mut().unwrap().personality))
+        .child(field(s, "card-scenario", "Scenario", &editor.scenario, |s| &mut s.library.card.as_mut().unwrap().scenario))
+        .child(multiline(s, "card-system", "System prompt", &editor.system, |s| &mut s.library.card.as_mut().unwrap().system, 80.0))
+        .child(multiline(s, "card-greeting", "First greeting", &editor.greeting, |s| &mut s.library.card.as_mut().unwrap().greeting, 80.0))
+        .child(theme::title(&s.theme, "Generation settings"))
+        .child(theme::hint(&s.theme, "Optional overrides. Clear a value to remove it from this card."))
+        .child(field(s, "card-max-tokens", "Maximum tokens", &editor.numbers[0].input, |s| &mut s.library.card.as_mut().unwrap().numbers[0].input))
+        .child(field(s, "card-temperature", "Temperature", &editor.numbers[1].input, |s| &mut s.library.card.as_mut().unwrap().numbers[1].input))
+        .child(field(s, "card-top-p", "Top P", &editor.numbers[2].input, |s| &mut s.library.card.as_mut().unwrap().numbers[2].input))
+        .child(field(s, "card-context-width", "Context width", &editor.numbers[3].input, |s| &mut s.library.card.as_mut().unwrap().numbers[3].input))
+        .child(field(s, "card-compaction", "Compaction strategy (none, prune, winnow or distill)", &editor.compaction.input, |s| &mut s.library.card.as_mut().unwrap().compaction.input))
+        .child(theme::hint(&s.theme, "Changed fields above update the JSON on Save. Untouched fields, later greetings and vendor data are kept."))
+        .child(multiline(s, "card-document", "Full JSON document", &editor.document, |s| &mut s.library.card.as_mut().unwrap().document, 240.0));
+    if saved.is_none() {
+        form = form.child(
+            theme::button(
+                &s.theme,
+                "card-import-json",
+                "Import this JSON as a new character",
+                import_json,
+            )
+            .disabled(s.library.busy),
+        );
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(&editor.document.text)
+        && let Some(items) = outfits(&value)
+    {
+        let saved_document =
+            saved.and_then(|card| serde_json::from_str::<Value>(&card.document).ok());
+        let saved_outfits = saved_document.as_ref().and_then(outfits);
+        form = form.child(theme::title(&s.theme, "Outfits"));
+        for (index, outfit) in items.iter().enumerate() {
+            let Some(id) = outfit.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let label = outfit.get("name").and_then(Value::as_str).unwrap_or(id);
+            let selected = saved_outfits.is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id").and_then(Value::as_str) == Some(id)
+                        && item.get("defaultEnabled").and_then(Value::as_bool) == Some(true)
+                })
+            });
+            let id = id.to_owned();
+            form = form.child(
+                theme::button(&s.theme, &format!("card-outfit-{index}"), label, move |s| {
+                    choose_outfit(s, id.clone())
+                })
+                .role("radio")
+                .checked(selected)
+                .disabled(s.library.busy || saved.is_none()),
+            );
+        }
+    }
+    form
+}
+
+fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
+    let saved = editor.saved.as_ref();
+    let title = saved.map_or("New conversation", |session| session.title.as_str());
+    let mut form = col()
+        .key(if saved.is_some() {
+            "session-detail"
+        } else {
+            "session-editor"
+        })
+        .role("region")
+        .label(title)
+        .w_full()
+        .gap(16.0)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(theme::button(
+                    &s.theme,
+                    "session-close",
+                    "Back to conversations",
+                    reset_editor,
+                ))
+                .child(theme::title(&s.theme, title)),
+        )
+        .child(field(s, "session-title", "Title", &editor.title, |s| {
+            &mut s.library.session.as_mut().unwrap().title
+        }))
+        .child(
+            theme::primary(
+                &s.theme,
+                "session-rename",
+                if saved.is_some() {
+                    "Save title"
+                } else {
+                    "Create conversation"
+                },
+                |s| save_session(s, SessionAction::Rename),
+            )
+            .disabled(s.library.busy),
+        );
+    if let Some(session) = saved {
+        let id = session.id.clone();
+        let delete_id = session.id.clone();
+        let delete_name = session.title.clone();
+        form = form
+            .child(theme::hint(&s.theme, &session.id))
+            .child(
+                actions(compact)
+                    .child(
+                        theme::primary(&s.theme, "session-open", "Open chat", move |s| {
+                            s.open_session(id.clone())
+                        })
+                        .disabled(s.library.busy),
+                    )
+                    .child(
+                        theme::button(&s.theme, "session-activate", "Make active", |s| {
+                            save_session(s, SessionAction::Activate)
+                        })
+                        .disabled(s.library.busy),
+                    ),
+            )
+            .child(
+                actions(compact)
+                    .child(
+                        theme::button(&s.theme, "session-fork", "Fork conversation", |s| {
+                            save_session(s, SessionAction::Fork)
+                        })
+                        .disabled(s.library.busy),
+                    )
+                    .child(
+                        theme::button(
+                            &s.theme,
+                            "session-auto-title",
+                            "Use a title from messages",
+                            |s| save_session(s, SessionAction::AutoTitle),
+                        )
+                        .disabled(s.library.busy),
+                    ),
+            )
+            .child(field(
+                s,
+                "session-universe",
+                "Universe identifier",
+                &editor.universe,
+                |s| &mut s.library.session.as_mut().unwrap().universe,
+            ))
+            .child(theme::hint(
+                &s.theme,
+                "Changing universe also retags memory associated with the previous universe.",
+            ))
+            .child(
+                theme::button(&s.theme, "session-set-universe", "Save universe", |s| {
+                    save_session(s, SessionAction::Universe)
+                })
+                .disabled(s.library.busy),
+            )
+            .child(field(
+                s,
+                "session-character",
+                "Character identifier",
+                &editor.character,
+                |s| &mut s.library.session.as_mut().unwrap().character,
+            ))
+            .child(
+                theme::button(&s.theme, "session-set-character", "Save character", |s| {
+                    save_session(s, SessionAction::Character)
+                })
+                .disabled(s.library.busy),
+            )
+            .child(
+                actions(compact)
+                    .child(file_button(s, "session-export", "Export JSONL", |s, tx| {
+                        pick_export(s, tx, false)
+                    }))
+                    .child(
+                        theme::button(
+                            &s.theme,
+                            "session-delete",
+                            "Delete conversation",
+                            move |s| {
+                                s.library.deleting = Some(Delete::Session {
+                                    id: delete_id.clone(),
+                                    name: delete_name.clone(),
+                                })
+                            },
+                        )
+                        .disabled(s.library.busy),
+                    ),
+            );
+    }
+    form
+}
+
+fn matches(query: &str, title: &str, id: &str) -> bool {
+    query.is_empty() || title.to_lowercase().contains(query) || id.to_lowercase().contains(query)
+}
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let cards = s.screen == Screen::Cards;
+    let compact = cx.core.window_size.0 < 768.0;
+    let t = &s.theme;
+    let detail = if cards {
+        s.library
+            .card
+            .as_ref()
+            .map(|editor| card_form(s, editor, compact))
+    } else {
+        s.library
+            .session
+            .as_ref()
+            .map(|editor| session_form(s, editor, compact))
+    };
+    if let Some(target) = &s.library.deleting {
+        let (name, description) = match target {
+            Delete::Card { name, .. } => (
+                name,
+                "This removes the character and its library flags. Conversations stay.",
+            ),
+            Delete::Session { name, .. } => (
+                name,
+                "This permanently removes this conversation and its messages. Other conversations stay.",
+            ),
+        };
+        let mut dialog = col()
+            .key("library-delete-confirmation")
+            .role("dialog")
+            .label(format!("Delete \"{name}\"?"))
+            .modal(false, |s: &mut State| {
+                if !s.library.busy {
+                    s.library.deleting = None;
+                }
+            })
+            .w_full()
+            .h_full()
+            .padding(24.0)
+            .gap(16.0)
+            .fill(t.bg)
+            .child(theme::title(t, &format!("Delete \"{name}\"?")))
+            .child(theme::hint(t, description))
+            .child(
+                actions(compact)
+                    .child(
+                        theme::button(t, "library-delete-cancel", "Cancel", |s| {
+                            s.library.deleting = None
+                        })
+                        .disabled(s.library.busy),
+                    )
+                    .child(
+                        theme::primary(t, "library-delete-confirm", "Delete", delete)
+                            .disabled(s.library.busy),
+                    ),
+            );
+        if s.library.busy {
+            dialog = dialog.child(
+                theme::hint(t, "Deleting…")
+                    .key("library-working")
+                    .role("status"),
+            );
+        }
+        if let Some(error) = &s.library.error {
+            dialog = dialog.child(
+                text(error.clone())
+                    .key("library-error")
+                    .role("alert")
+                    .color(t.danger)
+                    .wrap(),
+            );
+        }
+        return dialog;
+    }
+    let mut content = col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .fill(t.bg)
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .child(theme::back(t))
+                .child(
+                    theme::title(t, if cards { "Characters" } else { "Conversations" })
+                        .grow(1.0)
+                        .shrink(),
+                ),
+        );
+    if !compact || detail.is_none() {
+        content = content.child(theme::field(
+            t,
+            "library-search",
+            "Search by name or identifier",
+            &s.library.search,
+            |s| &mut s.library.search,
+        ));
+    }
+    let mut controls = actions(compact)
+        .child(
+            theme::button(t, "library-refresh", "Refresh", refresh)
+                .disabled(s.library.loading || !s.ready()),
+        )
+        .child(file_button(
+            s,
+            "library-import-file",
+            "Import file",
+            pick_import,
+        ));
+    controls = if cards {
+        controls.child(
+            theme::primary(t, "card-new", "Create character", |s| {
+                reset_editor(s);
+                s.library.card = Some(CardEditor::new());
+            })
+            .disabled(!s.ready()),
+        )
+    } else {
+        controls
+            .child(
+                theme::primary(t, "session-new", "Create conversation", |s| {
+                    reset_editor(s);
+                    s.library.session = Some(SessionEditor::default());
+                })
+                .disabled(!s.ready()),
+            )
+            .child(
+                theme::button(t, "session-new-chat", "New chat", |s| {
+                    s.start_chat(String::new())
+                })
+                .disabled(!s.ready()),
+            )
+    };
+    content = content.child(controls);
+    if let Some(message) = &s.library.error {
+        content = content.child(
+            text(message.clone())
+                .key("library-error")
+                .role("alert")
+                .color(t.danger)
+                .wrap(),
+        );
+    }
+    if let Some(message) = &s.library.status {
+        content = content.child(
+            text(message.clone())
+                .key("library-status")
+                .role("status")
+                .color(t.text)
+                .wrap(),
+        );
+    }
+    if s.library.loading {
+        content = content.child(
+            theme::hint(t, "Refreshing your library…")
+                .key("library-loading")
+                .role("status"),
+        );
+    }
+    if s.library.busy {
+        content = content.child(
+            theme::hint(t, "Working…")
+                .key("library-working")
+                .role("status"),
+        );
+    }
+    if compact && let Some(detail) = detail {
+        return content.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(detail),
+        );
+    }
+    let query = s.library.search.text.trim().to_lowercase();
+    let mut list = col().w_full().gap(8.0).role("listbox").label(if cards {
+        "Characters"
+    } else {
+        "Conversations"
+    });
+    let mut count = 0;
+    if cards {
+        for card in &s.cards {
+            if !matches(&query, &card.name, &card.id) {
+                continue;
+            }
+            count += 1;
+            let id = card.id.clone();
+            let selected = s
+                .library
+                .card
+                .as_ref()
+                .and_then(|editor| editor.saved.as_ref())
+                .is_some_and(|saved| saved.id == card.id);
+            list = list.child(
+                theme::button(t, &format!("card-{}", card.id), &card.name, move |s| {
+                    edit_card(s, id.clone())
+                })
+                .w_full()
+                .role("option")
+                .checked(selected)
+                .description(&card.id),
+            );
+        }
+    } else {
+        for session in &s.sessions {
+            if !matches(&query, &session.title, &session.id) {
+                continue;
+            }
+            count += 1;
+            let id = session.id.clone();
+            let selected = s
+                .library
+                .session
+                .as_ref()
+                .and_then(|editor| editor.saved.as_ref())
+                .is_some_and(|saved| saved.id == session.id);
+            list = list.child(
+                theme::button(
+                    t,
+                    &format!("session-{}", session.id),
+                    &session.title,
+                    move |s| edit_session(s, id.clone()),
+                )
+                .w_full()
+                .role("option")
+                .checked(selected)
+                .description(&session.id),
+            );
+        }
+    }
+    if count == 0 && !s.library.loading {
+        let empty = if cards {
+            s.cards.is_empty()
+        } else {
+            s.sessions.is_empty()
+        };
+        list = list.child(
+            theme::hint(
+                t,
+                if empty {
+                    if cards {
+                        "No characters yet. Create one or import a character card."
+                    } else {
+                        "No conversations yet. Start a new chat or import a conversation."
+                    }
+                } else {
+                    "No matching results. Try another name or identifier."
+                },
+            )
+            .key(if empty {
+                "library-empty"
+            } else {
+                "library-no-matches"
+            }),
+        );
+    }
+    if (cards && s.library.card_next.is_some()) || (!cards && s.library.session_next.is_some()) {
+        list = list.child(
+            theme::button(
+                t,
+                "library-load-more",
+                if s.library.more {
+                    "Loading more…"
+                } else {
+                    "Load more"
+                },
+                load_more,
+            )
+            .disabled(s.library.loading || s.library.more),
+        );
+    }
+    let list = col()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(list);
+    if compact {
+        content.child(list.w_full().grow(1.0))
+    } else {
+        content.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(16.0)
+                .child(list.w(280.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(detail.unwrap_or_else(|| {
+                            theme::hint(
+                                t,
+                                if cards {
+                                    "Choose a character to view or edit its card."
+                                } else {
+                                    "Choose a conversation to open or manage it."
+                                },
+                            )
+                        })),
+                ),
+        )
+    }
+}

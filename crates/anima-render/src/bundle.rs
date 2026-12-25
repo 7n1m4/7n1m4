@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Generic model-bundle loader for AIRI model packages (Spine `.zip` today,
-//! VRM bundles later).
-//!
-//! [`ModelBundle::open`] reads a `.zip` archive, locates the entries it
-//! knows, and extracts them into an app-wide cache under
-//! `<platform-data>/airi-slint/model-cache/<slug>-<hash>/`.
-//!
-//! The cache always lives in the platform data directory. It is an app
-//! cache, not profile state: `--profile` is intentionally NOT honored here.
+//! ZIP extraction for Spine and MMD. Rune supplies the owning profile's
+//! cache per load. Legacy callers without a profile use the platform cache.
 //!
 //! The cache key is `sha256` of the canonical (as-read) zip bytes plus a
 //! filesystem-friendly slug of the archive file name. A bundle is considered
@@ -63,6 +56,32 @@ struct ManifestEntry {
 const MARKER: &str = ".complete";
 const MANIFEST: &str = "manifest.json";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Flat,
+    // PMX texture references and companion motions are relative to the model.
+    MmdTree,
+}
+
+/// A missing root is the legacy ABI. A scoped load must never fall back to
+/// platform storage, even when creating or opening its directory fails.
+pub(crate) fn load_cache_root(root: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let Some(root) = root else {
+        return model_cache_root();
+    };
+    if root.as_os_str().is_empty()
+        || root
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || root.is_symlink()
+        || root.parent().is_some_and(Path::is_symlink)
+    {
+        bail!("invalid model extraction directory");
+    }
+    fs::create_dir_all(root).context("create profile model cache")?;
+    root.canonicalize().context("resolve profile model cache")
+}
+
 impl ModelBundle {
     /// Open a model bundle zip: hash it, reuse the extraction cache when
     /// present, otherwise extract into a fresh cache directory and mark it
@@ -84,29 +103,45 @@ impl ModelBundle {
         Self::open_bytes_with_root(bytes, name, &cache_root)
     }
 
-    /// Same as [`ModelBundle::open_bytes`] but extracts into an explicit
-    /// cache root instead of the platform data dir. Used by tests; the
-    /// public contract (platform data dir, never `--profile`) is unchanged.
+    /// Extract a Spine bundle into an explicit cache root.
     pub fn open_bytes_with_root(
         bytes: &[u8],
         name: &str,
         cache_root: &Path,
     ) -> anyhow::Result<Self> {
-        let hash = hex_sha256(bytes);
-        let slug = slugify(name);
-        let dest = cache_root.join(format!("{slug}-{}", &hash[..16]));
+        Self::extract(bytes, name, cache_root, Layout::Flat)
+    }
 
-        if dest.join(MARKER).is_file() && dest.join(MANIFEST).is_file() {
-            match Self::from_cache(&dest, &hash) {
-                Ok(bundle) => return Ok(bundle),
-                Err(_) => {
-                    // Corrupt/incomplete cache entry — re-extract.
-                    let _ = fs::remove_dir_all(&dest);
+    pub(crate) fn open_mmd(bytes: &[u8], cache_root: &Path) -> anyhow::Result<Self> {
+        Self::extract(bytes, "mmd", cache_root, Layout::MmdTree)
+    }
+
+    fn extract(
+        bytes: &[u8],
+        name: &str,
+        cache_root: &Path,
+        layout: Layout,
+    ) -> anyhow::Result<Self> {
+        let hash = hex_sha256(bytes);
+        let key = match layout {
+            Layout::Flat => format!("{}-{}", slugify(name), &hash[..16]),
+            Layout::MmdTree => format!("mmd.{}", &hash[..16]),
+        };
+        let dest = cache_root.join(key);
+        if dest.is_symlink() {
+            bail!("model cache entry is a symlink");
+        }
+        if dest.is_dir() {
+            if dest.join(MARKER).is_file() {
+                if let Ok(bundle) = Self::from_cache(&dest, &hash, layout) {
+                    return Ok(bundle);
                 }
             }
+            // A partial or corrupt entry blocks an atomic install until removed.
+            fs::remove_dir_all(&dest).context("discard incomplete model cache entry")?;
         }
 
-        let entries = extract_to_temp_then_rename(bytes, cache_root, &dest, &hash, name)?;
+        let entries = extract_to_temp_then_rename(bytes, cache_root, &dest, &hash, name, layout)?;
         Ok(ModelBundle {
             root: dest,
             entries,
@@ -115,7 +150,10 @@ impl ModelBundle {
         })
     }
 
-    fn from_cache(dest: &Path, hash: &str) -> anyhow::Result<Self> {
+    fn from_cache(dest: &Path, hash: &str, layout: Layout) -> anyhow::Result<Self> {
+        if dest.is_symlink() || dest.join(MANIFEST).is_symlink() || dest.join(MARKER).is_symlink() {
+            bail!("redirected model cache metadata");
+        }
         let manifest_bytes = fs::read(dest.join(MANIFEST)).context("read manifest")?;
         let manifest: Manifest =
             serde_json::from_slice(&manifest_bytes).context("parse manifest")?;
@@ -127,8 +165,20 @@ impl ModelBundle {
         }
         let mut entries = Vec::with_capacity(manifest.entries.len());
         for entry in manifest.entries {
-            let extracted = safe_join(dest, &entry.file_name)
-                .ok_or_else(|| anyhow!("manifest entry escapes cache dir: {}", entry.file_name))?;
+            let extracted = match layout {
+                Layout::Flat => safe_join(dest, &entry.file_name),
+                Layout::MmdTree => sanitize_zip_path(&entry.zip_path)
+                    .filter(|name| name == &entry.zip_path && !name.contains('\\'))
+                    .map(|name| dest.join(name)),
+            }
+            .ok_or_else(|| anyhow!("manifest entry escapes cache dir: {}", entry.file_name))?;
+            if extracted
+                .ancestors()
+                .take_while(|p| *p != dest)
+                .any(Path::is_symlink)
+            {
+                bail!("redirected model cache entry");
+            }
             if !extracted.is_file() {
                 bail!("cached entry missing: {}", entry.file_name);
             }
@@ -250,12 +300,24 @@ fn extract_to_temp_then_rename(
     dest: &Path,
     hash: &str,
     source_name: &str,
+    layout: Layout,
 ) -> anyhow::Result<Vec<BundleEntry>> {
     fs::create_dir_all(cache_root).context("create model-cache root")?;
 
-    let tmp = cache_root.join(format!(".tmp-{}-{}", std::process::id(), &hash[..16]));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).context("create temp extraction dir")?;
+    // A second load of the same model must not remove an in-flight extraction.
+    let mut nonce = 0;
+    let tmp = loop {
+        let candidate = cache_root.join(format!(
+            ".tmp-{}-{}-{nonce}",
+            std::process::id(),
+            &hash[..16]
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => nonce += 1,
+            Err(e) => return Err(e).context("create temp extraction dir"),
+        }
+    };
 
     let result = (|| -> anyhow::Result<Vec<BundleEntry>> {
         let reader = std::io::Cursor::new(bytes);
@@ -273,17 +335,26 @@ fn extract_to_temp_then_rename(
                 .context("read zip member name")?
                 .as_ref()
                 .replace('\\', "/");
+            if raw_name.starts_with('/') {
+                continue;
+            }
             let Some(zip_path) = sanitize_zip_path(&raw_name) else {
-                continue; // skip absolute / parent-escaping members
+                continue;
             };
-            let flat = flatten_name(&zip_path, &mut used_names);
-            let target = tmp.join(&flat);
+            let relative = match layout {
+                Layout::Flat => flatten_name(&zip_path, &mut used_names),
+                Layout::MmdTree => zip_path.clone(),
+            };
+            let target = tmp.join(&relative);
+            if layout == Layout::MmdTree {
+                fs::create_dir_all(target.parent().context("missing model member parent")?)?;
+            }
             let mut out = fs::File::create(&target)
                 .with_context(|| format!("create {}", target.display()))?;
             let len = std::io::copy(&mut member, &mut out).context("extract zip member")?;
             entries.push(BundleEntry {
                 zip_path,
-                extracted_path: dest.join(&flat), // final location after rename
+                extracted_path: dest.join(&relative), // final location after rename
                 len,
             });
         }
@@ -320,7 +391,7 @@ fn extract_to_temp_then_rename(
                 Ok(()) => Ok(entries),
                 Err(_) if dest.join(MARKER).is_file() => {
                     let _ = fs::remove_dir_all(&tmp);
-                    ModelBundle::from_cache(dest, hash).map(|b| b.entries)
+                    ModelBundle::from_cache(dest, hash, layout).map(|b| b.entries)
                 }
                 Err(error) => {
                     let _ = fs::remove_dir_all(&tmp);
@@ -385,11 +456,7 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 fn safe_join(root: &Path, file_name: &str) -> Option<PathBuf> {
-    if file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name == ".."
-        || file_name.is_empty()
-    {
+    if file_name.contains(['/', '\\', ':', '\0']) || file_name == ".." || file_name.is_empty() {
         return None;
     }
     Some(root.join(file_name))
@@ -422,12 +489,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
     out
 }
 
-/// `<platform-data>/airi-slint/model-cache`. Not profile-scoped on purpose: the
-/// extraction cache is app state, not user state.
-///
-/// The cache always lives in the platform data directory and never honors
-/// `--profile`; it holds extracted copies of shipped model data, keyed by
-/// archive hash.
+/// Legacy extraction root for callers that do not supply a profile cache.
 pub fn model_cache_root() -> anyhow::Result<PathBuf> {
     let base = dirs::data_dir().context("failed to resolve platform data directory")?;
     Ok(base.join("airi-slint").join("model-cache"))
@@ -781,11 +843,17 @@ mod tdd_w147_tests {
             sanitize_zip_path("alpha//beta/./tex.png").as_deref(),
             Some("alpha/beta/tex.png")
         );
-        assert_eq!(sanitize_zip_path("./skeleton.json").as_deref(), Some("skeleton.json"));
+        assert_eq!(
+            sanitize_zip_path("./skeleton.json").as_deref(),
+            Some("skeleton.json")
+        );
         assert_eq!(sanitize_zip_path("a/b/").as_deref(), Some("a/b"));
         // A leading slash is stripped (empty component skipped), leaving the
         // relative remainder; the drive-letter/colon form above is rejected.
-        assert_eq!(sanitize_zip_path("/abs/tex.png").as_deref(), Some("abs/tex.png"));
+        assert_eq!(
+            sanitize_zip_path("/abs/tex.png").as_deref(),
+            Some("abs/tex.png")
+        );
     }
 
     #[test]

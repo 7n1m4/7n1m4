@@ -1,86 +1,61 @@
 ---
 name: airi-card-manager-hub
 description: >-
-  Build/debug character-card library and import: Flutter card list paging, detail open, create/update/delete, JSON/PNG import, export, liked/bookmarked metadata, outfit selection. Format parsing uses airi-card-schema; field editing uses airi-card-editor-wizard; outfit storage uses airi-modular-outfits-system.
+  Debug the Rune character library, keyset pagination, selection, file and
+  pasted imports, saved JSON export, local flags and confirmed deletion.
+  Trace library.rs actions into the profile-owned Rust card service.
 ---
 
-# Card Manager Hub
+# Character library
 
-Daemon owns card storage; Flutter renders and calls it.
+`apps/anima/src/library.rs` owns `Screen::Cards` controls, selection and
+unsaved edits. `crates/anima-runtime/src/cards.rs` owns typed operations on
+`StoredCard` and `CardMetadata`. Use the shared runtime handle, not an extra
+store or a client transport. Follow [AGENTS.md](../../../AGENTS.md).
 
-## Anchors
+## Match the symptom to the action
 
-- `apps/flutter/lib/features/cards/cards_screen.dart` — `CardsScreen`,
-  `CardFileSelection`, `_CardsScreenState` (`_load`, `_loadMore`, `_open`,
-  `_runImport`, `_setMetadata`, `_selectOutfit`, `_decodeDocument`).
-- `apps/flutter/lib/daemon_client/daemon_client.dart` — `cardsListPage`,
-  `cardsGet`, `cardsExport`, `cardsCreate`, `cardsUpdate`, `cardsMetadata`,
-  `cardsMetadataSet`, `cardsImport`, `cardsDelete`, `cardsOutfitsSet`.
-- `crates/anima-daemon/src/gateway.rs` — `cards.list|get|export|import|create|
-  update|delete|metadata|metadata.set|outfits.set`.
-- `crates/anima-core/src/cards.rs` — `parse_card_json`,
-  `extract_card_from_png`. Parsing rules: `airi-card-schema`.
+- **Missing or repeated rows:** `refresh` requests `cards_page(PAGE, None)`;
+  `load_more` passes `CardPage::next` unchanged. `scan_cards` sorts by descending
+  `(updated_at, rowid)` and looks one row ahead. Never substitute a count for a
+  `CardCursor`. The search filters **loaded** names and IDs, not unseen pages.
+  Keep old rows on a read error and ignore replies from an old `list_revision`.
+- **Wrong character after switching:** `edit_card` reads the record and flags
+  for one stable ID. `reset_editor`, `begin` and `finish` use `request` to
+  fence old detail, picker and mutation callbacks. A completed import can add a
+  row without taking over the next editor. List refresh must not discard edits.
+- **Flags changed the document:** `set_metadata` submits both flags via
+  `set_card_metadata`; only apply committed values to the matching editor.
+  Flags are not card JSON. `card-chat` starts a conversation; `card-activate`
+  separately saves `CardsSettings.active_card_id` after checking the record.
+- **Deletion:** require `library-delete-confirm` for the captured ID. Runtime
+  `delete_card` removes the record and flags together; `false` means already
+  gone. Clearing the matching stage selection is a separate settings write;
+  report its failure distinctly. Cancelling keeps the editor and conversations.
 
-## Library
+## Import and export boundaries
 
-1. **Paging is keyset.** `_load` calls `cardsListPage()`, stores
-   `_cardCursor`/`_cardsTruncated`; `_loadMore` passes cursor back, stops
-   when null. `_loadGeneration` drops stale list replies — load path only.
-2. **Deep link = tap.** `initialCardId` runs `_load` then `_open(id)`;
-   empty/unknown leaves list usable.
-3. **Detail stamps id.** Daemon stores document verbatim (no `id` inside);
-   `_open` does `{...fetched, 'id': id}`. Row id is the only join key.
-4. **_open guards `mounted` only** — no generation check. It awaits
-   `cardsGet` then `cardsMetadata`, seeds `_outfits`/`_activeOutfitId`
-   from `extensions.airi.outfits` (fallback top-level `outfits`), fills
-   `_documentController` and typed fields via `_populateTypedFields`.
-   Failures set `_error`.
-5. **Create/update serialize raw document.** `_decodeDocument` requires a
-   JSON object; invalid JSON blocks RPC locally.
+`pick_import` uses a Rune file handle. `read_document` caps card files at
+8 MiB and rejects empty, oversized and inconsistent reads. Pass original PNG
+bytes to `CardImport::Png`; UTF-8 JSON files and `card-import-json` use
+`import_document` for a bare object or nested `card` object, then
+`CardImport::Json`. Do not add an internal base64 envelope. `import_card`
+creates a new ID; show `CardImportOutcome::Renamed` if a collision changed the
+name. `pick_export` uses `save_card` for a path or writes `export_card` bytes
+to a handle. Export is saved JSON only, never the draft or library flags.
 
-## Import: exactly one source
+See [editor](../airi-card-editor-wizard/SKILL.md),
+[schema](../airi-card-schema/SKILL.md) and
+[outfits](../airi-modular-outfits-system/SKILL.md). Compare the old
+`apps/flutter/lib/features/cards/cards_screen.dart` for user intent only.
 
-`cardsImport` takes either `card:` document **or** `pngBase64:`, never
-both. Pick one source per import:
+## Focused coordinator checks
 
-- **Pasted JSON** (`_parseImport`) and `.json` files both go through
-  `_decodeImportObject`, in this preference order: string `pngBase64`
-  first (`card: null`, `pngBase64: png`), then nested `card` object if
-  it is a `Map`, else the decoded object itself as the bare document.
-  Non-object/invalid JSON is a local error, no RPC.
-- **File** (`_importFile` via injectable `pickCardFile` /
-  `CardFileSelection(name, bytes)`): picker allows `json|png`. `.png` →
-  `base64Encode(bytes)` as `pngBase64`; `.json` → UTF-8 object, shared
-  `_decodeImportObject` handling. Picker/parse failures set `_error`, no RPC.
-- `_runImport` sends exactly one source, shows daemon-assigned `id` and
-  `renamed` flag, reloads list on success. Binary rules: `airi-binary-safety`.
+```sh
+cargo test --locked -p anima-app --features ui-test --test library
+cargo test --locked -p anima-runtime --test cards
+```
 
-## Metadata vs active selection
-
-- **Liked/bookmarked**: daemon-owned (`cards.metadata.set`, both flags
-  always sent), not in card document. `_setMetadata` uses
-  `identical(selection, _detail)` — replies dropped after reopening.
-- **_selectOutfit** (`cards.outfits.set`): before persisting
-  `defaultEnabled` flags it rejects when persisted outfits are unreadable
-  (`_outfitList(_detail)` length ≠ filtered `_outfits` length), draft is
-  malformed (null list or a non-`Map` entry), or selected id is not
-  unique in draft **and** persisted list. No list-equality check. Draft
-  JSON edits stay local until explicit save.
-- Saved `defaultEnabled` is metadata only; stage playback is runtime
-  (`airi-modular-outfits-system`), not `_activeOutfitId`.
-
-## Symptoms
-
-- Stops after page 1 → `_cardCursor`/`cardsListPage` reply shape.
-- Wrong detail after fast switching → `_open` has no generation guard;
-  only `_setMetadata` identity-checks.
-- Import rejected → wrong single source, or `.json` not a JSON object.
-- Outfit select refuses → unreadable persisted entry, malformed draft,
-  or duplicate/missing selected id (see above).
-
-## Verification
-
-Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/cards_file_import_test.dart` for import, `cargo test -p anima-core cards` for core parsing) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-From `apps/flutter`: `flutter test test/cards_file_import_test.dart test/cards_metadata_test.dart test/cards_crud_test.dart`
-— PNG/JSON import, metadata, CRUD green. Root: `cargo test -p anima-core cards`.
+Include a late file read after changing selection and a tied-timestamp page
+boundary with an intervening insert. Verify actual record IDs and persisted
+flags rather than button presence.

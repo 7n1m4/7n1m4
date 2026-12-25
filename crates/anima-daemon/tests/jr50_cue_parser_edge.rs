@@ -9,7 +9,8 @@
 #[path = "../src/events.rs"]
 mod events;
 
-use anima_channel::{CueKind, EmotionTagData, EventBus, EventLane, EventPayload, EventTopic};
+use anima_channel::{EmotionTagData, EventBus, EventLane, EventPayload, EventTopic};
+use anima_types::CueKind;
 use events::EventPublisher;
 
 fn publisher() -> (EventPublisher, EventLane) {
@@ -73,7 +74,15 @@ fn jr50_cue_parser_json_emotion_intensity_duration() {
 #[test]
 fn jr50_cue_parser_short_form_emotion_and_motion() {
     let (publisher, lane) = publisher();
-    publisher.token_delta("s", "m", r#"<|ACT:emotion="sad",motion="wave"|>"#, 0, true, None, None);
+    publisher.token_delta(
+        "s",
+        "m",
+        r#"<|ACT:emotion="sad",motion="wave"|>"#,
+        0,
+        true,
+        None,
+        None,
+    );
     let got = cues(&lane);
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].tag, "sad");
@@ -148,7 +157,15 @@ fn jr50_cue_parser_oversized_unclosed_tail_resets() {
 
     // Terminal flush resets the bounded parser state.
     publisher.token_delta("s", "m", "", 1, true, None, None);
-    publisher.token_delta("s", "m2", r#"<|ACT:{"emotion":"calm"}|>"#, 0, true, None, None);
+    publisher.token_delta(
+        "s",
+        "m2",
+        r#"<|ACT:{"emotion":"calm"}|>"#,
+        0,
+        true,
+        None,
+        None,
+    );
     let got = cues(&lane);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].tag, "calm");

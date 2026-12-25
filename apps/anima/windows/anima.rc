@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+#pragma code_page(65001)
+#include <winver.h>
+#include "anima-build.h"
+
+LANGUAGE 9, 1
+1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION ANIMA_VERSION_NUMBER
+ PRODUCTVERSION ANIMA_VERSION_NUMBER
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+ FILEFLAGS VS_FF_DEBUG
+#else
+ FILEFLAGS 0
+#endif
+ FILEOS VOS__WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904e4"
+        BEGIN
+            VALUE "CompanyName", "com.example\0"
+            VALUE "FileDescription", "anima_control\0"
+            VALUE "FileVersion", ANIMA_VERSION "\0"
+            VALUE "InternalName", "anima_control\0"
+            VALUE "OriginalFilename", "anima.exe\0"
+            VALUE "ProductName", "anima_control\0"
+            VALUE "ProductVersion", ANIMA_VERSION "\0"
+            VALUE "Branch", ANIMA_BRANCH "\0"
+            VALUE "Commit", ANIMA_COMMIT "\0"
+            VALUE "BuiltOn", ANIMA_BUILT_ON "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

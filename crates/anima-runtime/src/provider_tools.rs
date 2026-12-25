@@ -1,0 +1,1581 @@
+// SPDX-License-Identifier: MIT
+
+//! Explicit provider discovery, validation and honest native-engine lifecycle.
+//!
+//! Catalogue reads never construct or contact a provider. Credentials remain in
+//! the profile and provider adapters; public values and errors have no raw
+//! configuration, endpoint errors or credential-bearing fields.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use anima_core::providers::{clean_instance_infix, is_secret_config_key, MCP_SECRET_MASK};
+use anima_llm::{ProviderConfig, ProviderDef, ProviderRegistry};
+use anima_speech::{TtsProviderDef, TtsProviderKind};
+use anima_store::{ProviderKind, SettingsRepo, StoredProvider};
+use anima_types::ProviderValidationState;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use zeroize::Zeroizing;
+
+use crate::providers::config_hash;
+use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
+
+const VALIDATION_KEY: &str = "settings/provider-validation";
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const CATALOG: &str = include_str!("../../anima-core/assets/free-ai-catalog-baseline.json");
+
+/// Profile-owned sequencing only; constructing it performs no I/O or probes.
+#[derive(Default)]
+pub(crate) struct ProviderTools {
+    attempts: Mutex<BTreeMap<String, u64>>,
+}
+
+impl ProviderTools {
+    fn advance(&self, key: &str) -> Result<u64, ProviderToolsError> {
+        let mut attempts = self.attempts.lock().map_err(|_| RuntimeError::Worker)?;
+        let generation = attempts.entry(key.to_owned()).or_default();
+        *generation += 1;
+        Ok(*generation)
+    }
+
+    fn current(&self, key: &str, generation: u64) -> Result<bool, ProviderToolsError> {
+        Ok(self
+            .attempts
+            .lock()
+            .map_err(|_| RuntimeError::Worker)?
+            .get(key)
+            == Some(&generation))
+    }
+}
+
+/// Provider tools failure, deliberately without third-party error text.
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderToolsError {
+    /// Runtime admission or a worker failed.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    /// No registered definition or saved custom provider exists.
+    #[error("This provider is not available")]
+    UnknownProvider,
+    /// The exact saved account does not exist.
+    #[error("Save this provider account first")]
+    MissingAccount,
+    /// The selected account has been disabled.
+    #[error("Enable this provider account before discovering models")]
+    Disabled,
+    /// Identity or stored data is not a usable provider configuration.
+    #[error("Provider configuration is unavailable")]
+    InvalidConfiguration,
+    /// Discovery failed or returned unsafe metadata.
+    #[error("Model discovery failed; check the provider settings and try again")]
+    DiscoveryFailed,
+    /// This adapter does not expose the requested action.
+    #[error("This action is unavailable for this provider")]
+    Unavailable,
+    /// Account changed while its provider request was in flight.
+    #[error("The provider account changed; try again")]
+    ConfigurationChanged,
+    /// A newer explicit validation owns the result.
+    #[error("A newer validation has replaced this request")]
+    Superseded,
+    /// Profile persistence failed.
+    #[error("Provider storage is unavailable")]
+    Storage,
+    /// Approved local assets could not prepare an inference client.
+    #[error("The local engine could not be prepared; check its model settings")]
+    EngineFailed,
+    /// The bundled curated catalogue could not be decoded.
+    #[error("The provider catalogue is unavailable")]
+    CatalogUnavailable,
+}
+
+impl From<anyhow::Error> for ProviderToolsError {
+    fn from(_: anyhow::Error) -> Self {
+        Self::Storage
+    }
+}
+
+/// Which application capability owns a provider definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ProviderCategory {
+    /// Text conversation.
+    Chat,
+    /// Speech synthesis.
+    Speech,
+    /// Speech recognition.
+    Transcription,
+}
+
+/// Build-time adapter availability, not a network-health claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Availability {
+    /// A real adapter is compiled in; credentials/assets may still be needed.
+    Supported,
+    /// This build omits the adapter's optional native feature.
+    FeatureDisabled,
+    /// No usable adapter exists on this host.
+    Unavailable,
+}
+
+/// Actual operations offered by the compiled adapter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCapabilities {
+    /// Conversation inference is implemented.
+    pub chat: bool,
+    /// Streaming is implemented.
+    pub streaming: bool,
+    /// Conversation tool calls are supported.
+    pub tools: bool,
+    /// Explicit model discovery is implemented.
+    pub models: bool,
+    /// Audible speech synthesis is implemented.
+    pub speech: bool,
+    /// Speech recognition is implemented.
+    pub transcription: bool,
+    /// An actual retained native client can be prepared/released.
+    pub lifecycle: bool,
+    /// Whether this build can use the adapter at all.
+    pub availability: Availability,
+}
+
+/// Field descriptions only, never field values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CredentialField {
+    /// Configuration key understood by the adapter.
+    pub key: String,
+    /// Human-readable field label.
+    pub label: String,
+    /// Values are write-only credentials.
+    pub secret: bool,
+    /// The field is required by the adapter.
+    pub required: bool,
+}
+
+/// One live registry definition, not a saved provider account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderDefinition {
+    /// Canonical registry identifier.
+    pub id: String,
+    /// Human-readable provider name.
+    pub label: String,
+    /// Conversation, synthesis or recognition.
+    pub category: ProviderCategory,
+    /// Public static endpoint default, never a saved endpoint.
+    pub base_url: Option<String>,
+    /// Form metadata; no stored values are included.
+    pub credentials: Vec<CredentialField>,
+    /// Available operations in this build.
+    pub capabilities: ProviderCapabilities,
+}
+
+/// Safe, typed metadata for one exact saved account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderAccount {
+    /// Saved provider family identifier.
+    pub id: String,
+    /// Exact stored instance; an empty value is the default account.
+    pub instance_id: String,
+    /// User-visible account label.
+    pub label: String,
+    /// Whether the account is enabled for new requests.
+    pub enabled: bool,
+    /// Whether it is explicitly the family's primary account.
+    pub primary: bool,
+    /// Saved model, when configured.
+    pub model: Option<String>,
+}
+
+/// Public discovery metadata; provider configuration never crosses this type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderModel {
+    /// Model identifier accepted by the provider.
+    pub id: String,
+    /// Public owner supplied by the provider.
+    pub owned_by: Option<String>,
+}
+
+/// Controlled validation feedback, without external errors or submitted values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
+pub enum ValidationFailure {
+    /// Required credentials are not present.
+    #[error("Missing required credentials")]
+    MissingCredentials,
+    /// The addressed account has not been saved.
+    #[error("Save this provider account first")]
+    MissingAccount,
+    /// The adapter is not usable in this build.
+    #[error("This provider is unavailable in this build")]
+    Unavailable,
+    /// The provider rejected discovery or could not be reached.
+    #[error("Validation failed; check the provider settings and try again")]
+    ProbeFailed,
+    /// Explicit validation bypass was revoked.
+    #[error("This provider has not been validated")]
+    NotValidated,
+    /// A required non-secret configuration field is missing or malformed.
+    #[error("Check the provider configuration")]
+    InvalidConfiguration,
+}
+
+/// The result of validating one exact configuration snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ValidationResult {
+    /// Whether this snapshot is configured, including a permitted bypass.
+    pub valid: bool,
+    /// Whether every required credential is present; no value is exposed.
+    pub has_credentials: bool,
+    /// Whether unchanged stored validation was reused without a probe.
+    pub cached: bool,
+    /// Whether configuration validation actually succeeded without bypass.
+    pub validated: bool,
+    /// Whether validation was deliberately skipped, not proven successful.
+    pub bypassed: bool,
+    /// Safe, actionable failure category.
+    pub reason: Option<ValidationFailure>,
+}
+
+/// Honest lifecycle state of a compiled provider adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum EngineState {
+    /// An outbound provider has no in-process engine to load.
+    Remote,
+    /// A native inference client has not been retained.
+    Unloaded,
+    /// A real client is retained; model initialization remains lazy inference.
+    Prepared,
+    /// An optional native feature is absent from this build.
+    FeatureDisabled,
+    /// No usable native adapter or standalone loader exists.
+    Unavailable,
+}
+
+/// Actual lifecycle observation or action outcome, never fabricated model load.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EngineStatus {
+    /// Requested provider identifier, retaining an exact saved alias spelling.
+    pub provider_id: String,
+    /// Addressed saved instance.
+    pub instance_id: String,
+    /// Current actual client state.
+    pub state: EngineState,
+    /// This disposal call removed a retained inference client.
+    pub disposed: bool,
+}
+
+/// A voice's supported language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VoiceLanguage {
+    /// Language code.
+    pub code: String,
+    /// Human-readable language name.
+    pub title: String,
+}
+
+/// A known voice; availability is reported separately from metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderVoice {
+    /// Voice identifier consumed by synthesis.
+    pub id: String,
+    /// Public voice label.
+    pub name: String,
+    /// Known languages, not invented defaults.
+    pub languages: Vec<VoiceLanguage>,
+    /// Model restrictions, when explicitly present in a saved voice design.
+    pub compatible_models: Vec<String>,
+}
+
+/// Voice metadata with the actual adapter availability.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VoiceCatalog {
+    /// Requested speech provider identifier.
+    pub provider_id: String,
+    /// Whether these voices can be synthesized in this build.
+    pub availability: Availability,
+    /// Known stock and saved-design voices; remote-only discovery may be empty.
+    pub voices: Vec<ProviderVoice>,
+}
+
+/// One platform in the bundled curated catalogue.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogPlatform {
+    /// Public platform identifier.
+    pub id: String,
+    /// Human-readable platform name.
+    pub name: String,
+}
+
+/// Documented free-tier request/token limits; absence means unknown.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogLimits {
+    /// Requests per minute.
+    pub rpm: Option<u64>,
+    /// Requests per day.
+    pub rpd: Option<u64>,
+    /// Tokens per minute.
+    pub tpm: Option<u64>,
+    /// Tokens per day.
+    pub tpd: Option<u64>,
+}
+
+/// Catalogue request formats, interpreted only as display metadata here.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CatalogRequestStyle {
+    /// Raw media body.
+    Binary,
+    /// JSON body.
+    Json,
+    /// Multipart media upload.
+    Multipart,
+    /// A text-only generation prompt.
+    PromptOnly,
+}
+
+/// Non-text modality recorded by the curated catalogue.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogModality {
+    /// Audio generation.
+    Audio,
+    /// Image generation.
+    Image,
+}
+
+/// Scope of one curated provider caveat.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogTarget {
+    /// Target platform.
+    pub platform: String,
+    /// Optional model-name pattern; never executed as a command.
+    pub model_glob: Option<String>,
+}
+
+/// Severity of a curated provider caveat.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogSeverity {
+    /// Informational advice.
+    Info,
+    /// A configuration or quota caveat.
+    Warning,
+}
+
+/// Typed public caveat supplied by the bundled catalogue.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogQuirk {
+    /// Stable caveat identifier.
+    pub slug: String,
+    /// Short title.
+    pub title: String,
+    /// Public explanation.
+    pub body: String,
+    /// Severity for presentation.
+    pub severity: CatalogSeverity,
+    /// Platform/model scope, absent on an inline model caveat.
+    #[serde(default)]
+    pub targets: Vec<CatalogTarget>,
+}
+
+/// Public model metadata shared by the catalogue's model categories.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModel {
+    /// Public platform identifier.
+    pub platform: String,
+    /// Provider model identifier.
+    pub model_id: String,
+    /// Human-readable label.
+    pub display_name: String,
+    /// Whether the curator currently recommends this entry.
+    pub enabled: bool,
+    /// Optional intelligence ordering.
+    pub intelligence_rank: Option<u32>,
+    /// Optional speed ordering.
+    pub speed_rank: Option<u32>,
+    /// Descriptive model-size class.
+    pub size_label: Option<String>,
+    /// Known quotas for a conversation model.
+    pub limits: Option<CatalogLimits>,
+    /// Public monthly token-budget description.
+    pub monthly_token_budget: Option<String>,
+    /// Known context window.
+    pub context_window: Option<u64>,
+    /// Model-specific image-input support, not provider-level inference.
+    pub supports_vision: Option<bool>,
+    /// Model-specific tool support.
+    pub supports_tools: Option<bool>,
+    /// Inline model caveats.
+    #[serde(default)]
+    pub quirks: Vec<CatalogQuirk>,
+    /// Non-text model modality.
+    pub modality: Option<CatalogModality>,
+    /// Provider request format.
+    pub request_style: Option<CatalogRequestStyle>,
+    /// Public media limitation.
+    pub media_note: Option<String>,
+    /// Date at which a premium tier was recorded.
+    pub premium_since: Option<String>,
+    /// Curated ordering for non-conversation categories.
+    pub priority: Option<i32>,
+    /// Human-readable quota explanation.
+    pub quota_label: Option<String>,
+    /// Embedding family, when relevant.
+    pub family: Option<String>,
+    /// Embedding output dimensions.
+    pub dimensions: Option<u32>,
+    /// Maximum embedding input length.
+    pub max_input_tokens: Option<u64>,
+    /// Maximum transcription upload size.
+    pub max_bytes: Option<u64>,
+    /// Supported subtitle formats.
+    #[serde(default)]
+    pub subtitle_formats: Vec<String>,
+}
+
+/// Public search features in the curated catalogue.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSearchFeatures {
+    /// News search support.
+    pub news: bool,
+    /// Provider answer support.
+    pub answer: bool,
+    /// Full-content extraction support.
+    pub full_content: bool,
+}
+
+/// One curated search engine; metadata alone grants no tool authority.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSearchEngine {
+    /// Public platform identifier.
+    pub platform: String,
+    /// Search engine identifier.
+    pub engine_id: String,
+    /// Human-readable label.
+    pub display_name: String,
+    /// Curated ordering.
+    pub priority: i32,
+    /// Whether the curator recommends it.
+    pub enabled: bool,
+    /// Public quota explanation.
+    pub quota_label: String,
+    /// Credits required per query, absent when the curator does not specify it.
+    pub credits_per_query: Option<u32>,
+    /// Actual documented feature metadata.
+    pub features: CatalogSearchFeatures,
+    /// Recorded premium-tier date.
+    pub premium_since: Option<String>,
+}
+
+/// The existing curated catalogue, decoded once on explicit request.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCatalog {
+    /// Bundled catalogue revision, not a live network version.
+    pub version: String,
+    /// Catalogue generation timestamp.
+    pub generated_at: Option<String>,
+    /// Curated tier label.
+    pub tier: Option<String>,
+    /// Declared section counts.
+    pub counts: BTreeMap<String, u64>,
+    /// Public provider platforms.
+    pub platforms: Vec<CatalogPlatform>,
+    /// Conversation and multimodal model metadata.
+    pub models: Vec<CatalogModel>,
+    /// Public provider caveats.
+    pub quirks: Vec<CatalogQuirk>,
+    /// Embedding model metadata.
+    pub embeddings: Vec<CatalogModel>,
+    /// Transcription model metadata.
+    pub transcription_models: Vec<CatalogModel>,
+    /// Video generation model metadata.
+    pub video_models: Vec<CatalogModel>,
+    /// Search engine metadata.
+    pub search_engines: Vec<CatalogSearchEngine>,
+    /// Decision model metadata.
+    pub decision_models: Vec<CatalogModel>,
+}
+
+impl RuntimeHandle {
+    /// Read compiled provider definitions only; never probe saved accounts.
+    pub async fn provider_definitions(
+        &self,
+    ) -> Result<Vec<ProviderDefinition>, ProviderToolsError> {
+        self.read(|_| {
+            let mut definitions: Vec<_> = ProviderRegistry::new()
+                .all()
+                .iter()
+                .map(|definition| definition_view(Definition::Chat(*definition)))
+                .collect();
+            definitions.extend(
+                anima_speech::TTS_PROVIDER_DEFS
+                    .iter()
+                    .map(|definition| definition_view(Definition::Speech(definition))),
+            );
+            definitions.extend(
+                TRANSCRIPTION
+                    .iter()
+                    .map(|definition| definition_view(Definition::Transcription(definition))),
+            );
+            definitions.push(definition_view(Definition::Piper));
+            Ok(definitions)
+        })
+        .await
+    }
+
+    /// Return the immutable curated bundle without network I/O or repeated copies.
+    pub async fn provider_catalog(&self) -> Result<Arc<ProviderCatalog>, ProviderToolsError> {
+        static CATALOGUE: LazyLock<Result<Arc<ProviderCatalog>, ()>> =
+            LazyLock::new(|| serde_json::from_str(CATALOG).map(Arc::new).map_err(|_| ()));
+        self.read(|_| {
+            CATALOGUE
+                .as_ref()
+                .map(Arc::clone)
+                .map_err(|_| ProviderToolsError::CatalogUnavailable)
+        })
+        .await
+    }
+
+    /// Read one exact saved account; an empty selector never selects a named primary.
+    pub async fn provider_account(
+        &self,
+        id: &str,
+        instance: &str,
+    ) -> Result<Option<ProviderAccount>, ProviderToolsError> {
+        let target = Target::new(id, instance)?;
+        self.read(move |services| {
+            let Some(row) = target.row(services)? else {
+                return Ok(None);
+            };
+            let secrets = Secrets::from_config(&row.config);
+            let model = row
+                .config
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|model| !model.is_empty());
+            if [&row.id, &row.instance_id, &row.label]
+                .into_iter()
+                .any(|value| secrets.contains(value))
+                || model.is_some_and(|model| secrets.contains(model))
+            {
+                return Err(ProviderToolsError::InvalidConfiguration);
+            }
+            let model = model.map(str::to_owned);
+            Ok(Some(ProviderAccount {
+                id: row.id,
+                instance_id: row.instance_id,
+                label: row.label,
+                enabled: row.enabled,
+                primary: row.is_primary,
+                model,
+            }))
+        })
+        .await
+    }
+
+    /// Discover models on explicit request for an enabled, exact saved account.
+    pub async fn provider_models(
+        &self,
+        id: &str,
+        instance: &str,
+    ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
+        let permit = self.acquire()?;
+        let target = Target::new(id, instance)?;
+        let query = target.clone();
+        let row = self
+            .read(move |services| {
+                let row = query
+                    .row(services)?
+                    .ok_or(ProviderToolsError::MissingAccount)?;
+                if !row.enabled {
+                    return Err(ProviderToolsError::Disabled);
+                }
+                Ok(row)
+            })
+            .await?;
+        let models = discover(&permit, &target, &row).await?;
+        self.read(move |services| {
+            ensure_unchanged(services, &target, &row)?;
+            Ok(models)
+        })
+        .await
+    }
+
+    /// Read actual compiled capabilities, including custom saved HTTP providers.
+    pub async fn provider_capabilities(
+        &self,
+        id: &str,
+    ) -> Result<ProviderCapabilities, ProviderToolsError> {
+        let target = Target::new(id, "")?;
+        self.read(move |services| {
+            if let Some(definition) = definition(&target.id) {
+                return Ok(capabilities(definition));
+            }
+            let row = target
+                .row(services)?
+                .ok_or(ProviderToolsError::UnknownProvider)?;
+            Ok(capabilities(definition_for_row(&row)?))
+        })
+        .await
+    }
+
+    /// Read stock/saved voice metadata, not a fabricated remote voice list.
+    pub async fn provider_voices(&self, id: &str) -> Result<VoiceCatalog, ProviderToolsError> {
+        let target = Target::new(id, "")?;
+        self.read(move |services| {
+            let definition = definition(&target.id).ok_or(ProviderToolsError::UnknownProvider)?;
+            if !matches!(definition, Definition::Speech(_) | Definition::Piper) {
+                return Err(ProviderToolsError::Unavailable);
+            }
+            let availability = capabilities(definition).availability;
+            let mut voices = stock_voices(&target.id);
+            let store = services.core.settings();
+            let designs = store.load_section::<crate::settings::VoiceDesignsSettings>()?;
+            if let Some(records) = designs.designs.get(&target.id) {
+                for record in records {
+                    let Some(id) = record
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.trim().is_empty())
+                    else {
+                        continue;
+                    };
+                    let name = record.get("name").and_then(Value::as_str).unwrap_or(id);
+                    let secrets = Secrets::from_config(record);
+                    if secrets.contains(id) || secrets.contains(name) {
+                        return Err(ProviderToolsError::InvalidConfiguration);
+                    }
+                    let compatible_models = match record.get("compatibleModels") {
+                        Some(Value::Array(models)) => models
+                            .iter()
+                            .map(|model| {
+                                model
+                                    .as_str()
+                                    .filter(|value| !secrets.contains(value))
+                                    .map(str::to_owned)
+                                    .ok_or(ProviderToolsError::InvalidConfiguration)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                        None => Vec::new(),
+                        Some(_) => return Err(ProviderToolsError::InvalidConfiguration),
+                    };
+                    voices.push(ProviderVoice {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                        languages: Vec::new(),
+                        compatible_models,
+                    });
+                }
+            }
+            Ok(VoiceCatalog {
+                provider_id: target.id,
+                availability,
+                voices,
+            })
+        })
+        .await
+    }
+
+    /// Validate explicitly, reusing a verdict only for the whole unchanged config.
+    ///
+    /// Loopback definitions and adapters with no health endpoint are deliberately
+    /// marked bypassed, not network-proven. An unavailable adapter cannot validate.
+    pub async fn validate_provider(
+        &self,
+        id: &str,
+        instance: &str,
+        force: bool,
+    ) -> Result<ValidationResult, ProviderToolsError> {
+        let permit = self.acquire()?;
+        let target = Target::new(id, instance)?;
+        let query = target.clone();
+        let plan = self
+            .write(move |services| validation_plan(services, &query, force))
+            .await?;
+        match plan {
+            ValidationPlan::Done(result) => Ok(result),
+            ValidationPlan::Probe { row, generation } => {
+                let success = discover(&permit, &target, &row).await.is_ok();
+                self.write(move |services| {
+                    ensure_unchanged(services, &target, &row)?;
+                    if !services.provider_tools.current(&target.key(), generation)? {
+                        return Err(ProviderToolsError::Superseded);
+                    }
+                    let result = verdict(
+                        success,
+                        true,
+                        false,
+                        false,
+                        (!success).then_some(ValidationFailure::ProbeFailed),
+                    );
+                    persist_validation(services, &target, &row.config, Some(&result))?;
+                    Ok(result)
+                })
+                .await
+            }
+        }
+    }
+
+    /// Explicitly bypass or revoke validation without bypassing required credentials.
+    pub async fn set_provider_validation_bypass(
+        &self,
+        id: &str,
+        instance: &str,
+        bypass: bool,
+    ) -> Result<ValidationResult, ProviderToolsError> {
+        let target = Target::new(id, instance)?;
+        self.write(move |services| {
+            let row = target
+                .row(services)?
+                .ok_or(ProviderToolsError::MissingAccount)?;
+            if !row.config.is_object() {
+                return Err(ProviderToolsError::InvalidConfiguration);
+            }
+            let definition = definition_for_row(&row)?;
+            let has_credentials = credentials_present(definition, &row.config);
+            let result = if !bypass {
+                verdict(
+                    false,
+                    has_credentials,
+                    false,
+                    false,
+                    Some(ValidationFailure::NotValidated),
+                )
+            } else if !has_credentials {
+                verdict(
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some(ValidationFailure::MissingCredentials),
+                )
+            } else if capabilities(definition).availability != Availability::Supported {
+                verdict(
+                    false,
+                    has_credentials,
+                    false,
+                    false,
+                    Some(ValidationFailure::Unavailable),
+                )
+            } else {
+                verdict(true, has_credentials, false, true, None)
+            };
+            services.provider_tools.advance(&target.key())?;
+            persist_validation(services, &target, &row.config, bypass.then_some(&result))?;
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Observe a retained local client without loading assets or probing a provider.
+    pub async fn provider_engine_status(
+        &self,
+        id: &str,
+        instance: &str,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(id, instance, EngineAction::Status).await
+    }
+
+    /// Explicitly prepare an actual reusable local client; never download a model.
+    pub async fn load_provider_engine(
+        &self,
+        id: &str,
+        instance: &str,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(id, instance, EngineAction::Prepare)
+            .await
+    }
+
+    /// Remove an actual retained local client; repeat disposal reports false.
+    pub async fn dispose_provider_engine(
+        &self,
+        id: &str,
+        instance: &str,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(id, instance, EngineAction::Dispose)
+            .await
+    }
+
+    async fn engine_action(
+        &self,
+        id: &str,
+        instance: &str,
+        action: EngineAction,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        let _permit = self.acquire()?;
+        let target = Target::new(id, instance)?;
+        let capabilities = self.provider_capabilities(&target.key()).await?;
+        let mut status = EngineStatus {
+            provider_id: target.id,
+            instance_id: target.instance,
+            state: EngineState::Unavailable,
+            disposed: false,
+        };
+        status.state = match capabilities.availability {
+            Availability::FeatureDisabled => EngineState::FeatureDisabled,
+            Availability::Unavailable => EngineState::Unavailable,
+            Availability::Supported if capabilities.lifecycle => {
+                let prepared = match action {
+                    EngineAction::Status => {
+                        self.engine_prepared(&status.provider_id, &status.instance_id)
+                            .await
+                    }
+                    EngineAction::Prepare => {
+                        self.prepare_engine(&status.provider_id, &status.instance_id)
+                            .await
+                    }
+                    EngineAction::Dispose => {
+                        status.disposed = self
+                            .release_engine(&status.provider_id, &status.instance_id)
+                            .await
+                            .map_err(engine_error)?;
+                        self.engine_prepared(&status.provider_id, &status.instance_id)
+                            .await
+                    }
+                }
+                .map_err(engine_error)?;
+                if prepared {
+                    EngineState::Prepared
+                } else {
+                    EngineState::Unloaded
+                }
+            }
+            Availability::Supported if is_local(&status.provider_id) => EngineState::Unavailable,
+            Availability::Supported => EngineState::Remote,
+        };
+        Ok(status)
+    }
+}
+
+#[derive(Clone)]
+struct Target {
+    id: String,
+    instance: String,
+}
+
+impl Target {
+    fn new(id: &str, instance: &str) -> Result<Self, ProviderToolsError> {
+        let (id, inline) = id
+            .trim()
+            .split_once(':')
+            .map_or((id.trim(), ""), |(id, inline)| (id, inline));
+        if id.is_empty() || (!inline.is_empty() && !instance.trim().is_empty()) {
+            return Err(ProviderToolsError::InvalidConfiguration);
+        }
+        let instance =
+            clean_instance_infix(id, Some(if inline.is_empty() { instance } else { inline }));
+        Ok(Self {
+            id: id.to_owned(),
+            instance: if instance == "*" {
+                String::new()
+            } else {
+                instance
+            },
+        })
+    }
+
+    fn key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.id,
+            if self.instance.is_empty() {
+                "*"
+            } else {
+                &self.instance
+            }
+        )
+    }
+
+    fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
+        Ok(services
+            .core
+            .provider_repo()
+            .get_instance(&self.id, &self.instance)?)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Definition {
+    Chat(ProviderDef),
+    Speech(&'static TtsProviderDef),
+    Transcription(&'static Transcription),
+    Piper,
+}
+
+struct Transcription {
+    id: &'static str,
+    label: &'static str,
+    url: Option<&'static str>,
+    supported: bool,
+}
+
+const TRANSCRIPTION: &[Transcription] = &[
+    Transcription {
+        id: "whisper-local",
+        label: "Whisper (Local)",
+        url: None,
+        supported: true,
+    },
+    Transcription {
+        id: "openai-audio-transcription",
+        label: "OpenAI",
+        url: Some("https://api.openai.com/v1"),
+        supported: true,
+    },
+    Transcription {
+        id: "openai-compatible-audio-transcription",
+        label: "OpenAI Compatible",
+        url: None,
+        supported: true,
+    },
+    Transcription {
+        id: "openrouter-audio-transcription",
+        label: "OpenRouter",
+        url: Some("https://openrouter.ai/api/v1"),
+        supported: true,
+    },
+    Transcription {
+        id: "aliyun-nls-transcription",
+        label: "Alibaba Cloud NLS",
+        url: None,
+        supported: false,
+    },
+    Transcription {
+        id: "browser-web-speech-api",
+        label: "Browser Web Speech API",
+        url: None,
+        supported: false,
+    },
+    Transcription {
+        id: "deepgram-transcription",
+        label: "Deepgram",
+        url: Some("https://api.deepgram.com/v1"),
+        supported: true,
+    },
+    Transcription {
+        id: "xai-audio-transcription",
+        label: "xAI",
+        url: Some("https://api.x.ai/v1"),
+        supported: true,
+    },
+    Transcription {
+        id: "comet-api-transcription",
+        label: "CometAPI",
+        url: Some("https://api.cometapi.com/v1"),
+        supported: true,
+    },
+    Transcription {
+        id: "mimo-audio-transcription",
+        label: "Xiaomi MiMo",
+        url: Some("https://api.xiaomimimo.com/v1"),
+        supported: false,
+    },
+];
+
+fn speech_id(id: &str) -> &str {
+    match id {
+        "kokoro" => "kokoro-local",
+        "elevenlabs-native" => "elevenlabs",
+        "moss" => "moss-nano-local",
+        "pocket" => "pocket-tts-local",
+        "ming3" => "ming3-local",
+        "piper" => "piper-local",
+        id => id,
+    }
+}
+
+fn definition(id: &str) -> Option<Definition> {
+    let id = speech_id(id);
+    if let Some(definition) = ProviderRegistry::new().get(id) {
+        return Some(Definition::Chat(*definition));
+    }
+    if let Some(definition) = anima_speech::find_tts_provider(id) {
+        return Some(Definition::Speech(definition));
+    }
+    if let Some(definition) = TRANSCRIPTION.iter().find(|definition| definition.id == id) {
+        return Some(Definition::Transcription(definition));
+    }
+    (id == "piper-local").then_some(Definition::Piper)
+}
+
+/// Custom account ids are not registry ids. Use the same adapter for discovery and inference.
+pub(crate) fn chat_adapter(row: &StoredProvider) -> Option<&'static str> {
+    let definition = definition_for_row(row).ok()?;
+    match definition {
+        Definition::Chat(adapter) if capabilities(definition).chat => Some(adapter.id),
+        _ => None,
+    }
+}
+
+fn definition_for_row(row: &StoredProvider) -> Result<Definition, ProviderToolsError> {
+    if let Some(definition) = definition(&row.id) {
+        return Ok(definition);
+    }
+    let id = match row.kind {
+        ProviderKind::OpenAiCompatible => "openai-compatible",
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::GoogleGemini => "google-generative-ai",
+        ProviderKind::AwsBedrock => "amazon-bedrock",
+        ProviderKind::LocalServer => "ollama",
+    };
+    definition(id).ok_or(ProviderToolsError::UnknownProvider)
+}
+
+fn capabilities(definition: Definition) -> ProviderCapabilities {
+    let mut result = ProviderCapabilities {
+        chat: false,
+        streaming: false,
+        tools: false,
+        models: false,
+        speech: false,
+        transcription: false,
+        lifecycle: false,
+        availability: Availability::Unavailable,
+    };
+    match definition {
+        Definition::Chat(definition) => {
+            result.availability = if definition.id == "llama-cpp-local" {
+                if cfg!(feature = "local-llm") {
+                    Availability::Supported
+                } else {
+                    Availability::FeatureDisabled
+                }
+            } else if definition.compat.chat {
+                Availability::Supported
+            } else {
+                Availability::Unavailable
+            };
+            if result.availability == Availability::Supported {
+                result.chat = true;
+                result.streaming = definition.compat.streaming;
+                result.tools = definition.compat.tools;
+                result.models = definition.compat.models_endpoint;
+            }
+        }
+        Definition::Speech(definition) => {
+            result.availability = match definition.kind {
+                TtsProviderKind::Noop | TtsProviderKind::Unsupported => Availability::Unavailable,
+                TtsProviderKind::KokoroLocal if !cfg!(feature = "kokoro") => {
+                    Availability::FeatureDisabled
+                }
+                _ => Availability::Supported,
+            };
+            result.speech = result.availability == Availability::Supported;
+            result.lifecycle = result.speech && definition.kind == TtsProviderKind::KokoroLocal;
+        }
+        Definition::Transcription(definition) => {
+            result.availability = if !definition.supported {
+                Availability::Unavailable
+            } else if definition.id == "whisper-local" && !cfg!(feature = "whisper-local") {
+                Availability::FeatureDisabled
+            } else {
+                Availability::Supported
+            };
+            result.transcription = result.availability == Availability::Supported;
+            result.lifecycle = result.transcription && definition.id == "whisper-local";
+            result.streaming = result.transcription && definition.id == "deepgram-transcription";
+        }
+        Definition::Piper => {
+            result.availability = if cfg!(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            )) {
+                Availability::Supported
+            } else {
+                Availability::Unavailable
+            };
+            result.speech = result.availability == Availability::Supported;
+        }
+    }
+    result
+}
+
+fn credential(key: &str, label: &str, secret: bool, required: bool) -> CredentialField {
+    CredentialField {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        secret,
+        required,
+    }
+}
+
+fn definition_view(definition: Definition) -> ProviderDefinition {
+    let (id, label, category, url, credentials) = match definition {
+        Definition::Chat(definition) => (
+            definition.id,
+            definition.label,
+            ProviderCategory::Chat,
+            definition.base_url,
+            definition
+                .credential
+                .fields
+                .iter()
+                .map(|field| credential(field.key, field.label, field.secret, field.required))
+                .collect(),
+        ),
+        Definition::Speech(definition) => (
+            definition.id,
+            definition.name,
+            ProviderCategory::Speech,
+            (!definition.default_base_url.is_empty()).then_some(definition.default_base_url),
+            vec![credential(
+                "api_key",
+                "API key",
+                true,
+                definition.requires_api_key,
+            )],
+        ),
+        Definition::Transcription(definition) => (
+            definition.id,
+            definition.label,
+            ProviderCategory::Transcription,
+            definition.url,
+            if definition.id == "whisper-local" {
+                Vec::new()
+            } else {
+                vec![credential("api_key", "API key", true, true)]
+            },
+        ),
+        Definition::Piper => (
+            "piper-local",
+            "Piper",
+            ProviderCategory::Speech,
+            None,
+            Vec::new(),
+        ),
+    };
+    ProviderDefinition {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        category,
+        base_url: url.map(str::to_owned),
+        credentials,
+        capabilities: capabilities(definition),
+    }
+}
+
+fn credentials_present(definition: Definition, config: &Value) -> bool {
+    match definition {
+        Definition::Chat(definition) => definition
+            .credential
+            .fields
+            .iter()
+            .filter(|field| field.secret && field.required)
+            .all(|field| configured(config, field.key)),
+        Definition::Speech(definition) => {
+            !definition.requires_api_key || configured(config, "api_key")
+        }
+        Definition::Transcription(definition) => {
+            definition.id == "whisper-local" || configured(config, "api_key")
+        }
+        Definition::Piper => true,
+    }
+}
+
+fn configured(config: &Value, field: &str) -> bool {
+    let normalize = |key: &str| {
+        key.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let expected = normalize(field);
+    config.as_object().is_some_and(|object| {
+        object.iter().any(|(key, value)| {
+            normalize(key) == expected
+                && value.as_str().is_some_and(|value| {
+                    !value.trim().is_empty() && value.trim() != MCP_SECRET_MASK
+                })
+        })
+    })
+}
+
+fn is_local(id: &str) -> bool {
+    id.ends_with("-local") || id == "piper"
+}
+
+async fn discover(
+    services: &Services,
+    target: &Target,
+    row: &StoredProvider,
+) -> Result<Vec<ProviderModel>, ProviderToolsError> {
+    let injected = {
+        let providers = services
+            .core
+            .providers
+            .lock()
+            .map_err(|_| RuntimeError::Worker)?;
+        let key = if target.instance.is_empty() {
+            target.id.clone()
+        } else {
+            format!("{}:{}", target.id, target.instance)
+        };
+        providers.get(&key).cloned()
+    };
+    let discovered = if let Some(provider) = injected {
+        tokio::time::timeout(DISCOVERY_TIMEOUT, provider.models())
+            .await
+            .map_err(|_| ProviderToolsError::DiscoveryFailed)?
+            .map_err(|_| ProviderToolsError::DiscoveryFailed)?
+    } else {
+        let Definition::Chat(definition) = definition_for_row(row)? else {
+            return Err(ProviderToolsError::Unavailable);
+        };
+        if !capabilities(Definition::Chat(definition)).models {
+            return Err(ProviderToolsError::Unavailable);
+        }
+        let config: ProviderConfig = serde::Deserialize::deserialize(&row.config)
+            .map_err(|_| ProviderToolsError::InvalidConfiguration)?;
+        let client = anima_llm::build_client(&definition, config)
+            .map_err(|_| ProviderToolsError::DiscoveryFailed)?;
+        tokio::time::timeout(DISCOVERY_TIMEOUT, client.models())
+            .await
+            .map_err(|_| ProviderToolsError::DiscoveryFailed)?
+            .map_err(|_| ProviderToolsError::DiscoveryFailed)?
+    };
+    let secrets = Secrets::from_config(&row.config);
+    discovered
+        .into_iter()
+        .map(|model| {
+            if model.id.trim().is_empty()
+                || secrets.contains(&model.id)
+                || model
+                    .owned_by
+                    .as_deref()
+                    .is_some_and(|owner| secrets.contains(owner))
+            {
+                return Err(ProviderToolsError::DiscoveryFailed);
+            }
+            Ok(ProviderModel {
+                id: model.id,
+                owned_by: model.owned_by,
+            })
+        })
+        .collect()
+}
+
+fn ensure_unchanged(
+    services: &Services,
+    target: &Target,
+    previous: &StoredProvider,
+) -> Result<(), ProviderToolsError> {
+    let current = target
+        .row(services)?
+        .ok_or(ProviderToolsError::ConfigurationChanged)?;
+    if current.enabled != previous.enabled
+        || config_hash(&current.config) != config_hash(&previous.config)
+    {
+        return Err(ProviderToolsError::ConfigurationChanged);
+    }
+    Ok(())
+}
+
+enum ValidationPlan {
+    Done(ValidationResult),
+    Probe {
+        row: StoredProvider,
+        generation: u64,
+    },
+}
+
+fn verdict(
+    valid: bool,
+    has_credentials: bool,
+    cached: bool,
+    bypassed: bool,
+    reason: Option<ValidationFailure>,
+) -> ValidationResult {
+    ValidationResult {
+        valid,
+        has_credentials,
+        cached,
+        validated: valid && !bypassed,
+        bypassed,
+        reason,
+    }
+}
+
+fn validation_plan(
+    services: &Services,
+    target: &Target,
+    force: bool,
+) -> Result<ValidationPlan, ProviderToolsError> {
+    let Some(row) = target.row(services)? else {
+        if definition(&target.id).is_none() {
+            return Err(ProviderToolsError::UnknownProvider);
+        }
+        return Ok(ValidationPlan::Done(verdict(
+            false,
+            false,
+            false,
+            false,
+            Some(ValidationFailure::MissingAccount),
+        )));
+    };
+    if !row.config.is_object() {
+        return Err(ProviderToolsError::InvalidConfiguration);
+    }
+    let definition = definition_for_row(&row)?;
+    let credentials = credentials_present(definition, &row.config);
+    let states = validation_blob(services)?.0;
+    let cached = states
+        .get(&target.key())
+        .and_then(|state| ProviderValidationState::deserialize(state).ok())
+        .filter(|state| state.hash == config_hash(&row.config));
+    let failure = if !credentials {
+        Some(ValidationFailure::MissingCredentials)
+    } else if capabilities(definition).availability != Availability::Supported {
+        Some(ValidationFailure::Unavailable)
+    } else {
+        None
+    };
+    if let Some(reason) = failure {
+        services.provider_tools.advance(&target.key())?;
+        let result = verdict(false, credentials, false, false, Some(reason));
+        persist_validation(services, target, &row.config, Some(&result))?;
+        return Ok(ValidationPlan::Done(result));
+    }
+    if !force {
+        if let Some(cached) = cached {
+            let valid = cached.validated || cached.validation_bypassed;
+            return Ok(ValidationPlan::Done(ValidationResult {
+                valid,
+                has_credentials: credentials,
+                cached: true,
+                validated: cached.validated,
+                bypassed: cached.validation_bypassed,
+                reason: (!valid).then_some(ValidationFailure::ProbeFailed),
+            }));
+        }
+    }
+    let generation = services.provider_tools.advance(&target.key())?;
+    match definition {
+        Definition::Chat(definition)
+            if definition.compat.models_endpoint && !without_probe(definition) =>
+        {
+            Ok(ValidationPlan::Probe { row, generation })
+        }
+        Definition::Speech(definition) if definition.kind != TtsProviderKind::KokoroLocal => {
+            let cfg: ProviderConfig = serde::Deserialize::deserialize(&row.config)
+                .map_err(|_| ProviderToolsError::InvalidConfiguration)?;
+            let config = anima_speech::TtsProviderConfig {
+                id: definition.id.to_owned(),
+                api_key: cfg.api_key,
+                base_url: cfg.base_url,
+                model: cfg.model,
+                extra: cfg.extra_json,
+                ..Default::default()
+            };
+            let success = anima_speech::build_tts_client(config).is_ok();
+            let result = verdict(
+                success,
+                credentials,
+                false,
+                false,
+                (!success).then_some(ValidationFailure::InvalidConfiguration),
+            );
+            persist_validation(services, target, &row.config, Some(&result))?;
+            Ok(ValidationPlan::Done(result))
+        }
+        _ => {
+            let result = verdict(true, credentials, false, true, None);
+            persist_validation(services, target, &row.config, Some(&result))?;
+            Ok(ValidationPlan::Done(result))
+        }
+    }
+}
+
+fn without_probe(definition: ProviderDef) -> bool {
+    definition.id == "llama-cpp-local"
+        || definition
+            .base_url
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .is_some_and(|url| {
+                matches!(
+                    url.host_str(),
+                    Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+                )
+            })
+}
+
+fn validation_blob(services: &Services) -> Result<(Map<String, Value>, i64), ProviderToolsError> {
+    match SettingsRepo::new(services.core.db.clone())
+        .get_with_updated_at::<Value>(VALIDATION_KEY)?
+    {
+        None => Ok((Map::new(), 0)),
+        Some((Value::Object(object), stamp)) => Ok((object, stamp)),
+        Some(_) => Err(ProviderToolsError::InvalidConfiguration),
+    }
+}
+
+fn persist_validation(
+    services: &Services,
+    target: &Target,
+    config: &Value,
+    result: Option<&ValidationResult>,
+) -> Result<(), ProviderToolsError> {
+    let settings = SettingsRepo::new(services.core.db.clone());
+    for attempt in 0..3 {
+        let (mut states, stamp) = validation_blob(services)?;
+        if let Some(result) = result {
+            states.insert(
+                target.key(),
+                serde_json::to_value(ProviderValidationState {
+                    instance_id: target.key(),
+                    validated: result.validated,
+                    validation_bypassed: result.bypassed,
+                    hash: config_hash(config),
+                })
+                .map_err(|_| ProviderToolsError::Storage)?,
+            );
+        } else {
+            states.remove(&target.key());
+        }
+        match settings.set_if_unchanged(VALIDATION_KEY, &states, stamp) {
+            Ok(()) => {
+                services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
+                return Ok(());
+            }
+            Err(error) if attempt < 2 && error.to_string().contains("stale snapshot") => continue,
+            Err(_) => return Err(ProviderToolsError::Storage),
+        }
+    }
+    Err(ProviderToolsError::Storage)
+}
+
+enum EngineAction {
+    Status,
+    Prepare,
+    Dispose,
+}
+
+fn engine_error(error: crate::voice::VoiceError) -> ProviderToolsError {
+    match error {
+        crate::voice::VoiceError::Runtime(error) => ProviderToolsError::Runtime(error),
+        _ => ProviderToolsError::EngineFailed,
+    }
+}
+
+struct Secrets<'a> {
+    borrowed: Vec<&'a str>,
+    url_values: Vec<Zeroizing<String>>,
+}
+
+impl<'a> Secrets<'a> {
+    fn from_config(config: &'a Value) -> Self {
+        let mut result = Self {
+            borrowed: Vec::new(),
+            url_values: Vec::new(),
+        };
+        result.collect(config, false);
+        result
+    }
+
+    fn collect(&mut self, value: &'a Value, secret: bool) {
+        match value {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    self.collect(value, secret || is_secret_config_key(key));
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    self.collect(value, secret);
+                }
+            }
+            Value::String(value) if secret => {
+                if !value.trim().is_empty() && value.trim() != MCP_SECRET_MASK {
+                    self.borrowed.push(value);
+                }
+            }
+            Value::String(value)
+                if value.contains("://") && (value.contains('@') || value.contains('?')) =>
+            {
+                if let Ok(url) = reqwest::Url::parse(value) {
+                    if !url.username().is_empty() {
+                        self.url_values
+                            .push(Zeroizing::new(url.username().to_owned()));
+                    }
+                    if let Some(password) = url.password() {
+                        self.url_values.push(Zeroizing::new(password.to_owned()));
+                    }
+                    for (key, value) in url.query_pairs() {
+                        if is_secret_config_key(&key) && !value.is_empty() {
+                            self.url_values.push(Zeroizing::new(value.into_owned()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn contains(&self, public: &str) -> bool {
+        self.borrowed.iter().any(|secret| public.contains(*secret))
+            || self
+                .url_values
+                .iter()
+                .any(|secret| public.contains(secret.as_str()))
+    }
+}
+
+fn stock_voices(id: &str) -> Vec<ProviderVoice> {
+    let stock: &[(&str, &str, &str, &str)] = match speech_id(id) {
+        "kokoro-local" => &[
+            ("af_heart", "Heart", "en-US", "English (US)"),
+            ("af_alloy", "Alloy", "en-US", "English (US)"),
+            ("af_aoede", "Aoede", "en-US", "English (US)"),
+            ("af_bella", "Bella", "en-US", "English (US)"),
+            ("af_jessica", "Jessica", "en-US", "English (US)"),
+            ("af_kore", "Kore", "en-US", "English (US)"),
+            ("af_nicole", "Nicole", "en-US", "English (US)"),
+            ("af_nova", "Nova", "en-US", "English (US)"),
+            ("af_river", "River", "en-US", "English (US)"),
+            ("af_sarah", "Sarah", "en-US", "English (US)"),
+            ("af_sky", "Sky", "en-US", "English (US)"),
+            ("am_adam", "Adam", "en-US", "English (US)"),
+            ("am_echo", "Echo", "en-US", "English (US)"),
+            ("am_eric", "Eric", "en-US", "English (US)"),
+            ("am_fenrir", "Fenrir", "en-US", "English (US)"),
+            ("am_liam", "Liam", "en-US", "English (US)"),
+            ("am_michael", "Michael", "en-US", "English (US)"),
+            ("am_onyx", "Onyx", "en-US", "English (US)"),
+            ("am_puck", "Puck", "en-US", "English (US)"),
+            ("am_santa", "Santa", "en-US", "English (US)"),
+            ("bf_emma", "Emma", "en-GB", "English (UK)"),
+            ("bf_isabella", "Isabella", "en-GB", "English (UK)"),
+            ("bm_george", "George", "en-GB", "English (UK)"),
+            ("bm_lewis", "Lewis", "en-GB", "English (UK)"),
+            ("bf_alice", "Alice", "en-GB", "English (UK)"),
+            ("bf_lily", "Lily", "en-GB", "English (UK)"),
+            ("bm_daniel", "Daniel", "en-GB", "English (UK)"),
+            ("bm_fable", "Fable", "en-GB", "English (UK)"),
+        ],
+        "ming3-local" => &[
+            ("US_Emma", "US Emma", "en-US", "English (US)"),
+            ("US_James", "US James", "en-US", "English (US)"),
+            ("US_Stella", "US Stella", "en-US", "English (US)"),
+            ("UK_George", "UK George", "en-GB", "English (UK)"),
+            ("UK_Charlotte", "UK Charlotte", "en-GB", "English (UK)"),
+        ],
+        _ => &[],
+    };
+    stock
+        .iter()
+        .map(|(id, name, code, title)| ProviderVoice {
+            id: (*id).to_owned(),
+            name: (*name).to_owned(),
+            languages: vec![VoiceLanguage {
+                code: (*code).to_owned(),
+                title: (*title).to_owned(),
+            }],
+            compatible_models: Vec::new(),
+        })
+        .collect()
+}

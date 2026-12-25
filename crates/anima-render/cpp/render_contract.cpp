@@ -21,15 +21,15 @@ struct VrmModel;
 
 // Rust owns ZIP extraction and cache validation. Both formats populate the
 // same session before platform texture registration.
-extern "C" int32_t anima_spine_load_zip(airi_spine_session *session,
-                                       const char *path, const uint8_t *bytes,
-                                       size_t len, char *error, size_t error_cap);
+struct AnimaSpineRaster;
+extern "C" int32_t anima_spine_load_zip_and_raster(
+    airi_spine_session *session, const char *path, const uint8_t *bytes,
+    size_t len, char *error, size_t error_cap, const void *cache_root,
+    float render_scale, AnimaSpineRaster **out_raster);
 
 // CPU Spine rasterizer (Rust `spine_native::raster`); produces the single
 // composited RGBA8 output page the contract reports for Spine models.
-struct AnimaSpineRaster;
 extern "C" {
-AnimaSpineRaster *anima_spine_raster_create_from_zip(const uint8_t *zip_bytes, size_t zip_len, float render_scale);
 AnimaSpineRaster *anima_spine_raster_create_from_dir(const char *asset_path, const char *const *page_names, size_t page_count, float render_scale);
 void anima_spine_raster_set_render_scale(AnimaSpineRaster *raster, float render_scale);
 void anima_spine_raster_render(AnimaSpineRaster *raster, const airi_render_vertex *vertices, size_t vertex_count, const uint32_t *indices, size_t index_count, const airi_render_draw *draws, size_t draw_count);
@@ -41,7 +41,9 @@ void anima_spine_raster_destroy(AnimaSpineRaster *raster);
 // (`mmd_backend.h`, `live2d_backend.h`, `spine_shell.h`); forward-declared
 // here so the frozen dispatch below does not depend on their landing order.
 extern "C" {
-int32_t airi_mmd_load_with_options(struct airi_render_backend *backend, const char *asset_path, const char *options_json, airi_render_handle *out_handle);
+// cache_root is a borrowed Rust path, never dereferenced or retained in C++.
+int32_t airi_render_load_in_cache(airi_render_backend *, const char *, const char *, const void *, airi_render_handle *);
+int32_t airi_mmd_load_in_cache(airi_render_backend *, const char *, const char *, const void *, airi_render_handle *);
 int32_t airi_mmd_set_options(struct airi_render_backend *backend, airi_render_handle handle, const char *options_json);
 int32_t airi_live2d_load_with_options(struct airi_render_backend *backend, const char *asset_path, const char *options_json, airi_render_handle *out_handle);
 int32_t airi_live2d_set_options(struct airi_render_backend *backend, airi_render_handle handle, const char *options_json);
@@ -49,6 +51,8 @@ int32_t airi_live2d_is_available(struct airi_render_backend *backend);
 void airi_spine_set_animation_speed(airi_spine_session *session, float speed);
 void airi_spine_set_render_scale(airi_spine_session *session, float scale);
 int32_t airi_spine_has_animation(const airi_spine_session *session, const char *name);
+int32_t anima_vrm_output(VrmCInstance *, uint64_t, float, airi_render_page *);
+int32_t anima_mmd_output(MmdCInstance *, uint64_t, float, airi_render_page *);
 int32_t anima_vrm_set_visemes(VrmCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
 int32_t anima_mmd_set_visemes(MmdCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
 int32_t anima_vrm_get_visemes(VrmCInstance *renderer, uint64_t id, float *aa, float *ih, float *ou, float *ee, float *oh);
@@ -80,6 +84,25 @@ airi_render_handle make_handle(airi_render_backend *b, uint32_t texture_id) {
     return h;
 }
 
+void rasterizeSpine(AnimaSpineRaster *raster, const SpineFrame &frame) {
+    anima_spine_raster_render(raster, frame.vertices.data(), frame.vertices.size(),
+                              frame.indices.data(), frame.indices.size(),
+                              frame.draws.data(), frame.draws.size());
+}
+
+const SpineFrame &advanceSpine(airi_render_backend *backend, airi_render_handle handle,
+                               ModelEntry &model, float delta_seconds) {
+    delta_seconds = std::isfinite(delta_seconds) ? std::max(0.0f, delta_seconds) : 0.0f;
+    airi_spine_update(model.session, delta_seconds);
+    if (!model.motion_name.empty() && !model.motion_loop) {
+        model.motion_elapsed += delta_seconds * model.motion_time_scale *
+                                airi_spine_get_animation_speed(model.session);
+        if (model.motion_elapsed >= model.motion_duration)
+            airi_render_stop_motion(backend, handle, model.motion_crossfade);
+    }
+    return collectSpineFrame(model.session);
+}
+
 static bool readFile(const char *path, std::vector<uint8_t> &out) {
     FILE *f = std::fopen(path, "rb");
     if (!f) return false;
@@ -104,11 +127,12 @@ static uint32_t rdU32(const uint8_t *p) {
 
 // Decode the original length-prefixed format alongside ordinary ZIP exports.
 static bool loadSpine(airi_spine_session *session, const char *path,
-                      const std::vector<uint8_t> &data, std::string &error) {
+                      const std::vector<uint8_t> &data, std::string &error,
+                      const void *cache_root, float scale, AnimaSpineRaster **raster) {
     if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0) {
         char message[512]{};
-        if (!anima_spine_load_zip(session, path, data.data(), data.size(),
-                                  message, sizeof(message))) {
+        if (!anima_spine_load_zip_and_raster(session, path, data.data(), data.size(),
+                                            message, sizeof(message), cache_root, scale, raster)) {
             error = message;
             return false;
         }
@@ -265,6 +289,14 @@ extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
                                                  const char *asset_path,
                                                  const char *options_json,
                                                  airi_render_handle *out_handle) {
+    return airi_render_load_in_cache(backend, asset_path, options_json, nullptr, out_handle);
+}
+
+extern "C" int32_t airi_render_load_in_cache(airi_render_backend *backend,
+                                            const char *asset_path,
+                                            const char *options_json,
+                                            const void *cache_root,
+                                            airi_render_handle *out_handle) {
     if (!backend || !asset_path || !out_handle) {
         if (backend) backend->lastError = "airi_render_load: null argument";
         return 1;
@@ -280,7 +312,7 @@ extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         airi_render_handle mmd_handle{};
-        int32_t mmd_status = airi_mmd_load_with_options(backend, asset_path, options_json, &mmd_handle);
+        int32_t mmd_status = airi_mmd_load_in_cache(backend, asset_path, options_json, cache_root, &mmd_handle);
         if (mmd_status == 0) *out_handle = mmd_handle;
         return mmd_status;
     }
@@ -301,14 +333,14 @@ extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
         backend->lastError = "airi_render_load: cannot read bundle";
         return 1;
     }
+    SpineOptions opts;
+    parseSpineOptions(options_json, opts, nullptr, nullptr, nullptr, nullptr);
     airi_spine_session *session = airi_spine_create();
-    if (!loadSpine(session, asset_path, data, backend->lastError)) {
+    AnimaSpineRaster *raster = nullptr;
+    if (!loadSpine(session, asset_path, data, backend->lastError, cache_root, opts.renderScale, &raster)) {
         airi_spine_destroy(session);
         return 1;
     }
-
-    SpineOptions opts;
-    parseSpineOptions(options_json, opts, nullptr, nullptr, nullptr, nullptr);
     airi_spine_set_default_mix(session, opts.mixDuration);
     airi_spine_set_animation_speed(session, opts.animationSpeed);
     airi_spine_set_render_scale(session, opts.renderScale);
@@ -318,10 +350,7 @@ extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
 
     // CPU-rasterize the atlas into one composited RGBA8 output page. Exactly
     // one platform texture is minted for that page (never one per atlas page).
-    AnimaSpineRaster *raster = nullptr;
-    if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0) {
-        raster = anima_spine_raster_create_from_zip(data.data(), data.size(), opts.renderScale);
-    } else {
+    if (!raster) {
         size_t count = airi_spine_page_count(session);
         std::vector<const char *> page_names;
         page_names.reserve(count);
@@ -340,33 +369,7 @@ extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
 
     // Pose once so the output page already holds real pixels after load.
     airi_spine_update(session, 0.0f);
-    {
-        size_t nv = 0, ni = 0, nd = 0;
-        airi_spine_draw_counts(session, &nv, &ni, &nd);
-        std::vector<airi_spine_vertex> sv(nv);
-        std::vector<uint16_t> si(ni);
-        std::vector<airi_spine_draw> sd(nd);
-        std::vector<airi_render_vertex> rv(nv);
-        std::vector<uint32_t> ri(ni);
-        std::vector<airi_render_draw> rd(nd);
-        if (airi_spine_collect_draws(session, sv.data(), nv, si.data(), ni, sd.data(), nd) != 0) {
-            for (size_t i = 0; i < nv; ++i) {
-                rv[i].x = sv[i].x; rv[i].y = sv[i].y; rv[i].z = 0.0f;
-                rv[i].u = sv[i].u; rv[i].v = sv[i].v;
-            }
-            for (size_t i = 0; i < ni; ++i) ri[i] = si[i];
-            for (size_t i = 0; i < nd; ++i) {
-                rd[i].page = (uint32_t) sd[i].page_index;
-                rd[i].blend = sd[i].blend_mode;
-                rd[i].alpha = sd[i].alpha;
-                rd[i].vertex_offset = sd[i].vertex_offset;
-                rd[i].vertex_count = sd[i].vertex_count;
-                rd[i].index_offset = sd[i].index_offset;
-                rd[i].index_count = sd[i].index_count;
-            }
-        }
-        anima_spine_raster_render(raster, rv.data(), nv, ri.data(), ni, rd.data(), nd);
-    }
+    rasterizeSpine(raster, collectSpineFrame(session));
 
     uint32_t out_w = 0, out_h = 0;
     const uint8_t *out_pixels = nullptr;
@@ -439,7 +442,7 @@ extern "C" int32_t airi_render_pages(airi_render_backend *backend,
         page.width = out_w;
         page.height = out_h;
         page.format = AIRI_RENDER_TEX_RGBA8;
-        page.premultiplied_alpha = 0;
+        page.premultiplied_alpha = 1;
         page.pixels = out_pixels;
         page.pixels_len = out_pixels_len;
         out_pages[0] = page;
@@ -514,50 +517,45 @@ extern "C" int32_t airi_render_render(airi_render_backend *backend,
         backend->lastError = "airi_render_render: unknown handle";
         return 2;
     }
-    delta_seconds = std::isfinite(delta_seconds) ? std::max(0.0f, delta_seconds) : 0.0f;
-    airi_spine_update(it->second.session, delta_seconds);
-    auto &motion = it->second;
-    if (!motion.motion_name.empty() && !motion.motion_loop) {
-        motion.motion_elapsed += delta_seconds * motion.motion_time_scale * airi_spine_get_animation_speed(motion.session);
-        if (motion.motion_elapsed >= motion.motion_duration)
-            airi_render_stop_motion(backend, handle, motion.motion_crossfade);
-    }
-
-    size_t nv = 0, ni = 0, nd = 0;
-    airi_spine_draw_counts(it->second.session, &nv, &ni, &nd);
-    if (nv > vertex_cap || ni > index_cap || nd > draw_cap) return 3;
-
-    std::vector<airi_spine_vertex> sv(nv);
-    std::vector<uint16_t> si(ni);
-    std::vector<airi_spine_draw> sd(nd);
-    if (airi_spine_collect_draws(it->second.session, sv.data(), nv, si.data(),
-                                 ni, sd.data(), nd) == 0) {
-        backend->lastError = "airi_spine_collect_draws: size mismatch";
-        return 4;
-    }
-    for (size_t i = 0; i < nv; ++i) {
-        out_vertices[i].x = sv[i].x;
-        out_vertices[i].y = sv[i].y;
-        out_vertices[i].z = 0.0f;
-        out_vertices[i].u = sv[i].u;
-        out_vertices[i].v = sv[i].v;
-    }
-    for (size_t i = 0; i < ni; ++i) out_indices[i] = si[i];
-    for (size_t i = 0; i < nd; ++i) {
-        out_draws[i].page = (uint32_t) sd[i].page_index;
-        out_draws[i].blend = sd[i].blend_mode;
-        out_draws[i].alpha = sd[i].alpha;
-        out_draws[i].vertex_offset = sd[i].vertex_offset;
-        out_draws[i].vertex_count = sd[i].vertex_count;
-        out_draws[i].index_offset = sd[i].index_offset;
-        out_draws[i].index_count = sd[i].index_count;
-    }
-    if (it->second.spine_raster) {
-        anima_spine_raster_render(
-            reinterpret_cast<AnimaSpineRaster *>(it->second.spine_raster),
-            out_vertices, nv, out_indices, ni, out_draws, nd);
-    }
+    const auto &frame = advanceSpine(backend, handle, it->second, delta_seconds);
+    if (frame.vertices.size() > vertex_cap || frame.indices.size() > index_cap ||
+        frame.draws.size() > draw_cap) return 3;
+    std::copy(frame.vertices.begin(), frame.vertices.end(), out_vertices);
+    std::copy(frame.indices.begin(), frame.indices.end(), out_indices);
+    std::copy(frame.draws.begin(), frame.draws.end(), out_draws);
+    rasterizeSpine(static_cast<AnimaSpineRaster *>(it->second.spine_raster), frame);
     return 0;
+}
+
+extern "C" int32_t airi_render_output(airi_render_backend *backend,
+                                      airi_render_handle handle,
+                                      float delta_seconds,
+                                      airi_render_page *out_page) {
+    if (!backend || !out_page) return 1;
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_output(backend, handle, delta_seconds, out_page);
+    }
+    auto it = backend->models.find(handle.id);
+    if (it == backend->models.end()) {
+        backend->lastError = "airi_render_output: unknown handle";
+        return 2;
+    }
+    if (backend->kind == AIRI_RENDER_KIND_VRM) {
+        auto *renderer = static_cast<VrmCInstance *>(backend->vrm);
+        const auto rc = anima_vrm_output(renderer, handle.id, delta_seconds, out_page);
+        if (rc != 0) backend->lastError = anima_vrm_last_error(renderer);
+        return rc;
+    }
+    if (backend->kind == AIRI_RENDER_KIND_MMD) {
+        auto *renderer = static_cast<MmdCInstance *>(backend->mmd);
+        const auto rc = anima_mmd_output(renderer, handle.id, delta_seconds, out_page);
+        if (rc != 0) backend->lastError = anima_mmd_last_error(renderer);
+        return rc;
+    }
+    const auto &frame = advanceSpine(backend, handle, it->second, delta_seconds);
+    rasterizeSpine(static_cast<AnimaSpineRaster *>(it->second.spine_raster), frame);
+    size_t count = 0;
+    return airi_render_pages(backend, handle, out_page, 1, &count);
 }
 
 extern "C" int32_t airi_render_set_options(airi_render_backend *backend,

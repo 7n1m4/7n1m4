@@ -1,64 +1,63 @@
 ---
 name: airi-dating-sim-engine
 description: >-
-  Implement/debug dating-sim evaluation, choices, mood/intimacy, storylines,
-  narrative generation, persisted state and Flutter dating screen. Prompt
-  composition uses airi-prompt-builder-engine; settings use airi-settings.
+  Trace the Rune Story view through typed scene requests, saved choices,
+  cancellation, retry and revision-checked persistence. Diagnose narrative
+  generation, per-character progress, mood and intimacy evaluation.
 ---
 
-# Dating Sim Engine (Rust daemon + Flutter UI)
+# Story and dating simulation
 
-Daemon owns state, evaluation, and narrative generation. Flutter only renders daemon replies and persists fail-soft.
+Start in `apps/anima/src/story.rs` (`refresh`, `scene_view`, `advance`,
+`retry`, `cancel_work`, `stop`). `crates/anima-runtime/src/story.rs` owns
+`StoryState`, `StoryRequest`, `StoryAction`, `StoryCancellation` and committed
+`StoryTurn` results. Follow [AGENTS.md](../../../AGENTS.md). The older
+`apps/flutter/lib/features/dating_sim/dating_screen.dart` is a reference for
+visible behavior, not a second persistence or provider path.
 
-## Ownership map
+## Trace a turn
 
-| Concern | Exact source |
-|---|---|
-| Pure metrics, mood, timer | `crates/anima-core/src/dating_sim.rs`: `Variables`, `Variable`, `MoodState`, `DatingSim::{enable,disable,toggle,reset}`, `Variables::{get,set,mood}`. (`apply_delta`, `tick_timer`, and `TimerOutcome` retired; evaluation applies and clamps deltas inline in `evaluate_parameters`.) |
-| LLM payload parsing/evaluation | `crates/anima-core/src/dating_sim_choices.rs`: `extract_json_object`, `parse_choices`, `evaluate_parameters`, `narrative_prompt`, `parse_narrative`, `LiveChoice`, `ParameterOutcome`, `NarrativeOutcome` |
-| Storyline presets/scripts | `crates/anima-core/src/storylines.rs`: `StorylinePreset`, `storyline_preset`, `ScriptCue`, `evaluate_condition`, `execute_assignment`, `execute_script` |
-| Persisted per-character state | `crates/anima-core/src/dating_sim.rs`: `DatingSimService` over `anima_store::DatingSimStateRepo` (`dating_sim_state` table, opaque `state_json`) |
-| Daemon verbs | `crates/anima-daemon/src/gateway.rs`: `dating_sim.get`, `dating_sim.set` (gated), `dating_sim.evaluate`, `dating_sim.generate_narrative` (gated) |
-| Wire types | `crates/anima-channel/src/wire.rs`: `dating_sim_premise`, `dating_sim_appearances`, `dating_sim_scene`; `DatingSimGenerateNarrativeRequest` / reply |
-| Flutter UI | `apps/flutter/lib/features/dating_sim/dating_screen.dart`: `DatingScreen`, `boundedDatingContext` |
-| Flutter client | `apps/flutter/lib/daemon_client/daemon_client.dart`: `datingSimGet`, `datingSimSet`, `datingSimEvaluate`, narrative call |
-| Settings values | `crates/anima-core/src/settings.rs`: `DatingSimSettings` (`settings/dating-sim`, the validation/normalization authority). The former Flutter `dating_sim_values.dart` (`validateDatingSim`/`normalizeDatingSim`) retired in w7378 D1 — do not look for a Dart twin. |
+1. `current_character` prefers the page selection, then stage ID, then first
+   card. No character means a selection prompt. `story_state` loads by ID
+   without inference. `decode_story` reads legacy string/object progress,
+   drops nonfinite metrics and refuses another embedded owner. Distinguish
+   empty legacy data from a storage error; don't offer a premise on a failed
+   read or fabricate a subtitle or choice.
+2. `Begin` needs a nonblank premise and no existing transcript, subtitle or
+   choices. `Choice` must match an offered string. Carry the displayed revision
+   and character through `advance_story`. Only one page operation can be
+   pending; changing characters clears old drafts, recall and pending work.
+3. `bounded_context` keeps a UTF-8-safe 8 KiB tail including the action. Pass
+   saved universe, numeric mood and intimacy to the existing narrative service
+   with the saved provider/model. `crates/anima-core/src/dating_sim_choices.rs`
+   caps the subtitle at 4 KiB and up to four choices at 512 bytes each. No
+   valid output means unavailable, never a locally invented scene.
+4. `commit_story` compares the original row in a transaction, checks
+   cancellation and revision, preserves unknown object fields and publishes
+   `StoryChanged` after commit. Display the committed transcript (action then
+   subtitle), not speculative text. Cancellation can race commit: reload the
+   saved state. On provider failure retain the action for explicit retry; on
+   stale or invalid selection refresh instead of replaying it. Never surface
+   raw provider responses, prompts, SQL or credentials.
 
-## Invariants
+## Keep evaluation separate
 
-- `Variables::default` is exact: intimacy `0`, tension `50`, action_points `5`, time_of_day `12`, timer/scores/turns `0`. `get`/`set` never clamp; evaluator clamps intimacy/tension to `0..=100` after applying deltas (`evaluate_parameters`).
-- Mood (`Variables::mood`, strict): `Max` iff intimacy>80 and tension>80; else `High` iff tension>60; `Low` iff tension<30; else `Normal`. Boundary: intimacy=80, tension=81 is `High` (not `Max`, because intimacy is not >80).
-- `DatingSim::disable` resets metrics and clears `enabled`; `enable` does not reset. There is no live countdown tick: the former timer tick retired, and the `Timer` variable is a plain metric set via `Variables::set`.
-- Saved metadata != active playback: `dating_sim.get`/`dating_sim.set` persist opaque `state_json` per `character_id` in the daemon store. `_load` rehydrates `characterId`, `universeId`, `mood`, `intimacy`, `transcript`, `subtitle`, `choices` (unreadable state renders empty, fail-soft). `_persist` writes JSON with `characterId`/`universeId`/`mood`/`intimacy` only when non-null, plus always `transcript`, `subtitle`, `choices`; it is awaited after every `_choose` attempt, including a failed `datingSimGenerateNarrative`. A persist failure is swallowed (`on Object`) and never blocks or re-renders the turn; the already-rendered `_subtitle`/`_choices` stay, and on narrative error `_unavailable` shows `Narrative unavailable: ...` and hides choice buttons. Settings (`DatingSimSettings`) are separate persisted preferences, not game progress.
-- `dating_sim.evaluate` is pure text-in/metrics-out: first `{`..last `}` JSON, missing/non-numeric deltas leave values untouched, magnitude beyond the prompt's suggested -20..20 is accepted then clamped.
-- `dating_sim.generate_narrative`: daemon resolves provider from `chat-provider` settings / `resolve_provider`; client credentials (`apiKey`, `api_key`, `baseUrl`, `base_url`) are rejected. Context must be non-empty and <=8 KiB (screen: `boundedDatingContext`, tail kept). Reply caps: subtitle 4 KiB, choice 512 B, max 4 choices; empty subtitle/choices fail validation without echoing raw model text.
-- Chat prompt: when a storyline is active, wire `dating_sim_premise`/`dating_sim_appearances`/`dating_sim_scene` replace the card scenario section (see `airi-prompt-builder-engine`); do not reintroduce a Flutter-side scenario override.
+`evaluate_story` uses `evaluate_with_settings` in
+`crates/anima-core/src/dating_sim.rs`. `evaluate_parameters` clamps deltas to
+resulting metrics in 0–100; disabling intimacy progression preserves intimacy
+without freezing tension. Numeric narrative mood, evaluator emotion and
+`Variables::mood()` are distinct: Max needs both metrics above 80; otherwise
+tension above 60 is High, below 30 Low, else Normal. A saved preference is not
+proof of automatic ticks or scenery playback. Summaries and recall follow
+`story_scope` (character and universe); event history is a separate ledger.
 
-## Symptoms -> actions
+## Focused coordinator checks
 
-1. Mood/score wrong at boundary -> check strict comparisons in `Variables::mood` and clamping only in `evaluate_parameters`; do not clamp in `set`.
-2. Choices missing/empty -> `parse_narrative`/`parse_choices`: `topics.slice(0,4)` semantics, string topics get zero weights, ids `t{index}`; empty subtitle or no choices is an error shown as unavailable, never invented content.
-3. State lost on restart -> confirm `datingSimSet` succeeded and `character_id` matches `dating_sim.get`; screen persistence is fail-soft, so a failed write silently keeps only local transcript.
-4. Narrative 401/empty -> provider resolution in gateway, not client headers; credentials on the wire are rejected by design.
-5. Settings rejected -> daemon `DatingSimSettings` validation fails closed on present invalid fields, fills absent keys with defaults, and preserves unknown keys; there is no Flutter validator to fix.
-
-## Verification
-
-**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-core --lib dating_sim --locked` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-```bash
-cargo test -p anima-core --lib dating_sim --locked
+```sh
+cargo test --locked -p anima-runtime --test story
+cargo test --locked -p anima-app --features ui-test --test story
 ```
 
-Run from repo root; expect dating_sim/dating_sim_choices unit tests (mood boundaries, defaults, evaluator clamping) to pass. (The former standalone `storylines` filter retired with that module; storyline coverage lives in the dating_sim tests.)
-
-```bash
-flutter test test/dating_screen_test.dart test/e2e_dating_sim_evaluate_test.dart
-```
-
-Run from `apps/flutter`; expect `DatingScreen` render/load and `dating_sim.evaluate` roundtrip over `ScriptedTransport` to pass with no socket/daemon.
-
-## Peers
-
-- Prompt assembly/grounding: `airi-prompt-builder-engine`
-- Settings sections/catalog: `airi-settings`
+Check a subtitle-only save, unavailable provider, Unicode context, late
+completion after switching characters and a rejected write. Verify durable
+history, not only the disappearance of a progress indicator.

@@ -8,10 +8,84 @@
 //! types in `crate::wire`.
 
 use anima_channel::wire::{
-    CueKind, EmotionTagData, EventPayload, EventTopic, GatewayClientFrame, GatewayEvent,
-    GatewayServerFrame, HeartbeatData, HeartbeatKind, LipSyncRmsData, RpcErrorObject,
+    EmotionTagData, EventPayload, EventTopic, GatewayClientFrame, GatewayEvent, GatewayServerFrame,
+    HeartbeatData, HeartbeatKind, LipSyncRmsData, RpcErrorObject,
 };
+use anima_types::CueKind;
 use serde_json::json;
+
+#[test]
+fn chat_reports_the_first_invalid_descriptor_and_checks_metadata_before_base64() {
+    use anima_channel::wire::ChatSendRequest;
+    use base64::Engine as _;
+
+    let oversized = base64::engine::general_purpose::STANDARD.encode(vec![
+        0;
+        anima_types::CHAT_ATTACHMENT_MAX_BYTES
+            + 1
+    ]);
+    for (first, expected) in [
+        (
+            json!({"mimeType": "application/pdf", "data": "!"}),
+            "unsupported attachment MIME type",
+        ),
+        (
+            json!({"mimeType": "image/png", "fileName": "é".repeat(129), "data": "!"}),
+            "attachment file name too long",
+        ),
+        (
+            json!({"mimeType": "image/png", "url": "x".repeat(2049), "data": "!"}),
+            "attachment URL too long",
+        ),
+        (
+            json!({"mimeType": "image/png", "data": oversized}),
+            "attachment too large",
+        ),
+    ] {
+        let wire: ChatSendRequest = serde_json::from_value(json!({
+            "sessionId": "chat", "content": "look",
+            "attachments": [first, {"mimeType": "image/tiff", "data": "!"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            anima_types::ChatSendRequest::try_from(wire).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn vision_reports_mime_before_image_errors_and_prompt_after_decoding() {
+    use anima_channel::wire::VisionDescribeRequest;
+
+    for (mime, image, expected) in [
+        (
+            "image/tiff",
+            " ",
+            "vision.describe: unsupported image MIME type",
+        ),
+        (
+            "image/tiff",
+            "!",
+            "vision.describe: unsupported image MIME type",
+        ),
+        ("image/png", "!", "vision.describe: invalid image data"),
+        (
+            "image/png",
+            "AQ==",
+            "vision.describe: prompt too large (max 2 KiB)",
+        ),
+    ] {
+        let wire: VisionDescribeRequest = serde_json::from_value(json!({
+            "mimeType": mime, "imageB64": image, "prompt": "x".repeat(2049)
+        }))
+        .unwrap();
+        assert_eq!(
+            anima_types::VisionDescribeRequest::try_from(wire).unwrap_err(),
+            expected
+        );
+    }
+}
 
 /// Round-trip a client frame through a JSON value and back.
 fn client_round_trip(frame: &GatewayClientFrame) -> GatewayClientFrame {
@@ -37,9 +111,16 @@ fn rpc_request_envelope_round_trips_id_action_payload_losslessly() {
 
     let back = client_round_trip(&frame);
     match back {
-        GatewayClientFrame::Rpc { action, payload, id } => {
+        GatewayClientFrame::Rpc {
+            action,
+            payload,
+            id,
+        } => {
             assert_eq!(action, "chat.send");
-            assert_eq!(payload, Some(json!({ "text": "hello", "n": 7, "nest": { "a": [1, 2, 3] } })));
+            assert_eq!(
+                payload,
+                Some(json!({ "text": "hello", "n": 7, "nest": { "a": [1, 2, 3] } }))
+            );
             assert_eq!(id, Some(json!("corr-123")));
         }
         other => panic!("wrong variant after round-trip: {other:?}"),
@@ -61,7 +142,11 @@ fn rpc_request_envelope_omits_optional_fields_when_none() {
     );
     let back: GatewayClientFrame = serde_json::from_value(value).expect("deserialize");
     match back {
-        GatewayClientFrame::Rpc { action, payload, id } => {
+        GatewayClientFrame::Rpc {
+            action,
+            payload,
+            id,
+        } => {
             assert_eq!(action, "runtime.ping");
             assert_eq!(payload, None);
             assert_eq!(id, None);
@@ -84,7 +169,13 @@ fn rpc_ok_response_preserves_correlation_id_and_data() {
 
     let back = server_round_trip(&frame);
     match back {
-        GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+        GatewayServerFrame::Rpc {
+            action,
+            ok,
+            data,
+            error,
+            id,
+        } => {
             assert!(ok);
             assert_eq!(action, "runtime.ping");
             assert_eq!(data, Some(json!({ "pong": true })));
@@ -112,14 +203,23 @@ fn rpc_error_response_preserves_correlation_id_and_error() {
 
     let back = server_round_trip(&frame);
     match back {
-        GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+        GatewayServerFrame::Rpc {
+            action,
+            ok,
+            data,
+            error,
+            id,
+        } => {
             assert!(!ok);
             assert_eq!(action, "renderer.info");
             assert_eq!(data, None);
-            assert_eq!(error, Some(RpcErrorObject {
-                code: "rpc_not_implemented".to_string(),
-                message: "no handler".to_string(),
-            }));
+            assert_eq!(
+                error,
+                Some(RpcErrorObject {
+                    code: "rpc_not_implemented".to_string(),
+                    message: "no handler".to_string(),
+                })
+            );
             assert_eq!(id, Some(json!("err-corr")));
         }
         other => panic!("wrong variant: {other:?}"),

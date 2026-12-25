@@ -1,0 +1,1387 @@
+// SPDX-License-Identifier: MIT
+
+//! Selected speech engines and bounded, one-time media decoding.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anima_core::settings::{HearingSettings, SpeechSettings};
+use anima_speech::{SpeechSynthesizer, SynthesizeOptions, TtsProviderConfig, TtsProviderKind};
+use anima_stt::{SttClient, SttRequest};
+use futures_util::StreamExt;
+use serde_json::{Map, Value};
+
+use crate::voice::{Pcm, VoiceError, VoiceRoute};
+use crate::{RuntimeError, RuntimeHandle, Services};
+
+/// Maximum encoded clip size, retaining the former media-import limit.
+pub const MAX_MEDIA_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum mono PCM16 input length accepted by whole-utterance transcription.
+pub const MAX_TRANSCRIPTION_SAMPLES: usize = MAX_MEDIA_BYTES / 2;
+const MAX_TEXT_BYTES: usize = 100_000;
+const ENGINE_TIMEOUT: Duration = Duration::from_secs(120);
+const DECODE_LIMITS: rune_audio::DecodeLimits = rune_audio::DecodeLimits {
+    max_frames: 16 * 1024 * 1024,
+    max_channels: 32,
+    max_sample_rate: 192_000,
+    max_bytes: 64 * 1024 * 1024,
+};
+
+/// Scan a RIFF/WAVE header for the `fmt ` format tag, if the container is a
+/// WAVE at all. A malformed `fmt` chunk fails closed; foreign containers are
+/// left to the decoder.
+fn wave_pcm_tag(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        if id == b"fmt " {
+            if size < 16 || pos + 10 > bytes.len() {
+                return Some(0);
+            }
+            return Some(u16::from_le_bytes([bytes[pos + 8], bytes[pos + 9]]));
+        }
+        pos += 8 + size + (size & 1);
+    }
+    None
+}
+
+/// Decode one bounded, encoded audio container to owned interleaved PCM.
+///
+/// The container supplies the actual rate and channel count. Unrecognized or
+/// malformed containers are errors, never implicitly reinterpreted as raw PCM.
+/// No device, file, subprocess or network access is performed.
+pub fn decode_audio(bytes: &[u8]) -> Result<Pcm, VoiceError> {
+    decode_limited(bytes, &DECODE_LIMITS)
+}
+
+fn decode_limited(bytes: &[u8], limits: &rune_audio::DecodeLimits) -> Result<Pcm, VoiceError> {
+    if bytes.is_empty() || bytes.len() > MAX_MEDIA_BYTES {
+        return Err(VoiceError::InvalidAudio);
+    }
+    // Legacy WAVE admission accepts linear PCM, IEEE float, G.711 A-law and
+    // mu-law, and extensible containers whose subformat GUID resolves to one
+    // of those. Companded ADPCM and other declarations fail closed.
+    if let Some(tag) = wave_pcm_tag(bytes) {
+        if !matches!(tag, 1 | 3 | 6 | 7 | 0xFFFE) {
+            return Err(VoiceError::InvalidAudio);
+        }
+    }
+    let decoded =
+        rune_audio::decode_with_limits(bytes, limits).map_err(|_| VoiceError::InvalidAudio)?;
+    Ok(Pcm {
+        rate: decoded.info.sample_rate,
+        channels: decoded.info.channels,
+        samples: decoded.samples,
+    })
+}
+
+/// Decode explicitly identified signed little-endian PCM16 without a container.
+///
+/// Metadata must be nonzero and bounded; incomplete samples or channel frames
+/// are rejected. This does not guess a format or substitute a default rate.
+pub fn decode_pcm16(bytes: &[u8], rate: u32, channels: u16) -> Result<Pcm, VoiceError> {
+    if bytes.len() > MAX_MEDIA_BYTES {
+        return Err(VoiceError::InvalidAudio);
+    }
+    DECODE_LIMITS
+        .validate_stream(rate, channels)
+        .map_err(|_| VoiceError::InvalidAudio)?;
+    let mut samples = Vec::new();
+    rune_audio::decode_pcm_packet(
+        rune_audio::EbmlCodec::PcmIntLit,
+        bytes,
+        channels,
+        Some(16),
+        &DECODE_LIMITS,
+        &mut samples,
+    )
+    .map_err(|_| VoiceError::InvalidAudio)?;
+    Ok(Pcm {
+        samples,
+        rate,
+        channels,
+    })
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Identity {
+    family: String,
+    instance: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum NativeSpec {
+    Whisper(PathBuf),
+    Kokoro {
+        model: PathBuf,
+        voices: PathBuf,
+        voice: String,
+        espeak: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone)]
+enum NativeClient {
+    #[cfg_attr(not(feature = "kokoro"), allow(dead_code))]
+    Speech(Arc<dyn SpeechSynthesizer>),
+    #[cfg_attr(not(feature = "whisper-local"), allow(dead_code))]
+    Hearing(Arc<dyn SttClient>),
+}
+
+struct CachedNative {
+    spec: NativeSpec,
+    client: NativeClient,
+}
+
+/// Profile-owned native inference clients, initialized only by explicit use.
+///
+/// A retained client is *prepared*, not proof that its lazy native model has
+/// finished loading. No constructor probes assets, starts engines or downloads.
+#[derive(Default)]
+pub struct Engines {
+    native: Mutex<HashMap<Identity, CachedNative>>,
+}
+
+impl Engines {
+    /// Release this profile's retained clients when admission closes.
+    pub(crate) fn stop(&self) {
+        self.native
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    fn prepare(&self, identity: &Identity, spec: NativeSpec) -> Result<NativeClient, VoiceError> {
+        let mut clients = self.native.lock().map_err(|_| VoiceError::Failed)?;
+        if let Some(cached) = clients.get(identity).filter(|cached| cached.spec == spec) {
+            return Ok(cached.client.clone());
+        }
+        // Constructors are lazy; native inference never runs under this lock.
+        // A failed replacement leaves the previous client owned, but is never
+        // used as a fallback for the rejected configuration.
+        let client = build_native(&spec)?;
+        clients.insert(
+            identity.clone(),
+            CachedNative {
+                spec,
+                client: client.clone(),
+            },
+        );
+        Ok(client)
+    }
+}
+
+struct Account {
+    identity: Identity,
+    config: Map<String, Value>,
+}
+
+struct CloudStt {
+    base_url: String,
+    api_key: Option<String>,
+    model: Option<String>,
+}
+
+struct Transcription {
+    client: Arc<dyn SttClient>,
+    model: Option<String>,
+    language: Option<String>,
+    prompt: Option<String>,
+}
+
+pub(crate) enum Synthesis {
+    Client {
+        client: Arc<dyn SpeechSynthesizer>,
+        voice: String,
+        options: SynthesizeOptions,
+    },
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Piper(PiperPlan),
+}
+
+impl Synthesis {
+    pub(crate) async fn render(&self, text: &str) -> Result<Pcm, VoiceError> {
+        if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
+            return Err(VoiceError::InvalidAudio);
+        }
+        tokio::time::timeout(ENGINE_TIMEOUT, async {
+            let bytes = match self {
+                Synthesis::Client {
+                    client,
+                    voice,
+                    options,
+                } => {
+                    let mut stream = client
+                        .synthesize(text, voice, options)
+                        .await
+                        .map_err(speech_error)?;
+                    let mut bytes = Vec::new();
+                    while let Some(chunk) = stream.next().await {
+                        let chunk = chunk.map_err(speech_error)?;
+                        append_audio(&mut bytes, &chunk, MAX_MEDIA_BYTES)?;
+                    }
+                    bytes
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                Synthesis::Piper(plan) => plan.run(text).await?,
+            };
+            tokio::task::spawn_blocking(move || {
+                let pcm = decode_audio(&bytes)?;
+                if pcm.samples.is_empty() {
+                    return Err(VoiceError::InvalidAudio);
+                }
+                Ok(pcm)
+            })
+            .await
+            .map_err(|_| VoiceError::Failed)?
+        })
+        .await
+        .map_err(|_| VoiceError::Failed)?
+    }
+}
+
+impl VoiceRoute {
+    pub(crate) async fn synthesis_plan(&self) -> Result<Synthesis, VoiceError> {
+        let route = self.clone();
+        // Selection, saved credentials and the revision check must see the
+        // same commit. The writer gate is released before provider I/O.
+        self.handle
+            .write(move |services| {
+                route.check_output()?;
+                synthesis(services)
+            })
+            .await
+    }
+
+    /// Prepare a preview using only the route authorized before the task began.
+    pub async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
+        if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
+            return Err(VoiceError::InvalidAudio);
+        }
+        let _permit = self.handle.acquire()?;
+        let plan = self.synthesis_plan().await?;
+        self.check_output()?;
+        let mut revoked = self.output.clone();
+        tokio::select! {
+            biased;
+            _ = revoked.changed() => Err(VoiceError::Cancelled),
+            result = plan.render(text) => {
+                self.check_output()?;
+                result
+            }
+        }
+    }
+
+    /// Transcribe a recording on the route captured before consent or picking.
+    /// A changed account or listening configuration never receives the samples.
+    pub async fn transcribe(&self, pcm: Vec<i16>) -> Result<String, VoiceError> {
+        if pcm.is_empty() || pcm.len() > MAX_TRANSCRIPTION_SAMPLES {
+            return Err(VoiceError::InvalidAudio);
+        }
+        let _permit = self.handle.acquire()?;
+        let route = self.clone();
+        let selected = self
+            .handle
+            .write(move |services| {
+                route.check_input()?;
+                transcription(services)
+            })
+            .await?;
+        selected.recognize(self, pcm).await
+    }
+}
+
+impl Transcription {
+    async fn recognize(self, route: &VoiceRoute, pcm: Vec<i16>) -> Result<String, VoiceError> {
+        route.check_input()?;
+        let request = SttRequest {
+            pcm_s16le: pcm,
+            sample_rate: anima_stt::SAMPLE_RATE_HZ,
+            model: self.model,
+            language: self.language,
+            prompt: self.prompt,
+        };
+        tokio::select! {
+            biased;
+            _ = route.input_revoked() => Err(VoiceError::Cancelled),
+            result = tokio::time::timeout(ENGINE_TIMEOUT, self.client.transcribe_pcm(request)) => {
+                route.check_input()?;
+                result.map_err(|_| VoiceError::Failed)?.map_err(|_| VoiceError::Failed)
+            }
+        }
+    }
+}
+
+impl RuntimeHandle {
+    /// Synthesize bounded media on the currently selected route without playback.
+    pub async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
+        self.voice_route()?.synthesize(text).await
+    }
+
+    /// Transcribe mono 16 kHz signed PCM16 with the selected whole-utterance engine.
+    /// Use `voice_route` before a deferred picker or microphone operation.
+    pub async fn transcribe(&self, pcm: Vec<i16>) -> Result<String, VoiceError> {
+        self.voice_route()?.transcribe(pcm).await
+    }
+
+    /// Retain a real, lazily initialized Kokoro or Whisper inference client.
+    ///
+    /// `true` means that a client is now retained, including an existing one.
+    /// Asset validation is explicit and never downloads or runs inference.
+    /// It does not claim that the native model has already been loaded.
+    pub async fn prepare_engine(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
+        let identity = native_identity(id, instance)?;
+        self.read(move |services| {
+            let account = account(services, &identity.family, Some(&identity.instance), true)?;
+            let spec = native_spec(services, &account)?;
+            services.engines.prepare(&account.identity, spec)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Release this profile's cached engine client; a second release is false.
+    ///
+    /// An already accepted inference owns its own reference until it finishes.
+    pub async fn release_engine(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
+        let identity = native_identity(id, instance)?;
+        self.read(move |services| {
+            Ok(services
+                .engines
+                .native
+                .lock()
+                .map_err(|_| VoiceError::Failed)?
+                .remove(&identity)
+                .is_some())
+        })
+        .await
+    }
+
+    /// Report real cache ownership, without probing a device, model or server.
+    pub async fn engine_prepared(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
+        let identity = native_identity(id, instance)?;
+        self.read(move |services| {
+            Ok(services
+                .engines
+                .native
+                .lock()
+                .map_err(|_| VoiceError::Failed)?
+                .contains_key(&identity))
+        })
+        .await
+    }
+}
+
+fn append_audio(bytes: &mut Vec<u8>, chunk: &[u8], cap: usize) -> Result<(), VoiceError> {
+    if chunk.len() > cap.saturating_sub(bytes.len()) {
+        return Err(VoiceError::InvalidAudio);
+    }
+    let needed = bytes.len() + chunk.len();
+    if needed > bytes.capacity() {
+        let capacity = bytes.capacity().saturating_mul(2).max(needed).min(cap);
+        bytes
+            .try_reserve_exact(capacity - bytes.len())
+            .map_err(|_| VoiceError::Failed)?;
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn normalize_speech(id: &str) -> &str {
+    match id.trim() {
+        "kokoro" => "kokoro-local",
+        "piper" => "piper-local",
+        "elevenlabs-native" => "elevenlabs",
+        "moss" => "moss-nano-local",
+        "pocket" => "pocket-tts-local",
+        "ming3" => "ming3-local",
+        other => other,
+    }
+}
+
+pub(crate) fn speech_family(id: &str) -> bool {
+    let family = normalize_speech(id);
+    family == "piper-local" || anima_speech::find_tts_provider(family).is_some()
+}
+
+fn split_selection(selected: &str) -> (&str, Option<&str>) {
+    match selected.trim().split_once(':') {
+        Some((family, rest)) => {
+            let family = family.trim();
+            let mut instance = rest.trim();
+            while let Some(rest) = instance
+                .strip_prefix(family)
+                .and_then(|rest| rest.strip_prefix(':'))
+            {
+                instance = rest;
+            }
+            (family, Some(if instance == "*" { "" } else { instance }))
+        }
+        None => (selected.trim(), None),
+    }
+}
+
+fn native_identity(id: &str, instance: &str) -> Result<Identity, VoiceError> {
+    let family = id.trim();
+    if !matches!(normalize_speech(family), "kokoro-local" | "whisper-local") {
+        return Err(VoiceError::Unavailable);
+    }
+    let instance = anima_core::providers::clean_instance_infix(family, Some(instance.trim()));
+    Ok(Identity {
+        family: family.into(),
+        instance: if instance == "*" {
+            String::new()
+        } else {
+            instance
+        },
+    })
+}
+
+fn account(
+    services: &Services,
+    family: &str,
+    instance: Option<&str>,
+    local: bool,
+) -> Result<Account, VoiceError> {
+    let repo = services.core.provider_repo();
+    let row = match instance {
+        Some("") => repo.get_instance(family, "").and_then(|row| {
+            if row.is_some() {
+                Ok(row)
+            } else {
+                repo.get_instance(family, "*")
+            }
+        }),
+        Some(instance) => repo.get_instance(family, instance),
+        None => repo.get(family),
+    }
+    .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+    match row {
+        Some(row) => {
+            if !row.enabled
+                || (instance.is_none()
+                    && !row.is_primary
+                    && !row.instance_id.is_empty()
+                    && row.instance_id != "*")
+            {
+                return Err(VoiceError::Unavailable);
+            }
+            let Value::Object(config) = row.config else {
+                return Err(VoiceError::Unavailable);
+            };
+            let instance = if row.instance_id == "*" {
+                String::new()
+            } else {
+                row.instance_id
+            };
+            Ok(Account {
+                identity: Identity {
+                    family: family.into(),
+                    instance,
+                },
+                config,
+            })
+        }
+        None if local && instance.unwrap_or("").is_empty() => Ok(Account {
+            identity: Identity {
+                family: family.into(),
+                instance: String::new(),
+            },
+            config: Map::new(),
+        }),
+        None => Err(VoiceError::Unavailable),
+    }
+}
+
+fn text_field<'a>(
+    config: &'a Map<String, Value>,
+    keys: &[&str],
+) -> Result<Option<&'a str>, VoiceError> {
+    match keys.iter().find_map(|key| config.get(*key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.trim()).filter(|value| !value.is_empty())),
+        Some(_) => Err(VoiceError::Unavailable),
+    }
+}
+
+fn key_field(config: &Map<String, Value>) -> Result<Option<String>, VoiceError> {
+    Ok(text_field(config, &["api_key", "apiKey"])?
+        .filter(|key| *key != anima_core::providers::MCP_SECRET_MASK)
+        .map(str::to_owned))
+}
+
+fn endpoint(value: &str) -> Result<reqwest::Url, VoiceError> {
+    let url = reqwest::Url::parse(value).map_err(|_| VoiceError::Unavailable)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(VoiceError::Unavailable);
+    }
+    Ok(url)
+}
+
+fn loopback(url: &reqwest::Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+    )
+}
+
+fn remote_speech_config(
+    id: &str,
+    config: &Map<String, Value>,
+    settings: &SpeechSettings,
+) -> Result<TtsProviderConfig, VoiceError> {
+    let definition = anima_speech::find_tts_provider(id).ok_or(VoiceError::Unavailable)?;
+    if matches!(
+        definition.kind,
+        TtsProviderKind::Unsupported | TtsProviderKind::Noop | TtsProviderKind::KokoroLocal
+    ) {
+        return Err(VoiceError::Unavailable);
+    }
+    let api_key = key_field(config)?;
+    if definition.requires_api_key && api_key.is_none() {
+        return Err(VoiceError::Unavailable);
+    }
+    let base_url = text_field(config, &["base_url", "baseUrl"])?;
+    if let Some(base_url) = base_url {
+        let url = endpoint(base_url)?;
+        if matches!(
+            definition.kind,
+            TtsProviderKind::OpenAiCompatible
+                | TtsProviderKind::VoicevoxFamily
+                | TtsProviderKind::Player2
+        ) && endpoint(definition.default_base_url).is_ok_and(|default| loopback(&default))
+            && !loopback(&url)
+        {
+            return Err(VoiceError::Unavailable);
+        }
+    }
+    let model = if settings.active_model.trim().is_empty() {
+        text_field(config, &["model"])?
+    } else {
+        Some(settings.active_model.trim())
+    };
+    let voice = if settings.voice.trim().is_empty() {
+        text_field(config, &["voice"])?
+    } else {
+        Some(settings.voice.trim())
+    };
+    let extra = match config.get("extra") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(extra)) => extra.clone(),
+        Some(_) => return Err(VoiceError::Unavailable),
+    };
+    let mut extra = extra;
+    for (key, value) in config {
+        if !matches!(
+            key.as_str(),
+            "api_key" | "apiKey" | "base_url" | "baseUrl" | "model" | "voice" | "extra"
+        ) {
+            extra.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    Ok(TtsProviderConfig {
+        id: id.into(),
+        kind: None,
+        api_key,
+        base_url: base_url.map(str::to_owned),
+        model: model.map(str::to_owned),
+        voice: voice.map(str::to_owned),
+        extra,
+    })
+}
+
+fn synthesis(services: &Services) -> Result<Synthesis, VoiceError> {
+    let settings = services
+        .core
+        .settings()
+        .load_section::<SpeechSettings>()
+        .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+    let (saved_family, instance) = split_selection(&settings.active_provider);
+    let family = normalize_speech(saved_family);
+    if family.is_empty() || family == "speech-noop" {
+        return Err(VoiceError::Unavailable);
+    }
+    let local = matches!(family, "kokoro-local" | "piper-local");
+    let account = account(services, saved_family, instance, local)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if family == "piper-local" {
+        let model = chosen_path(
+            (!settings.active_model.trim().is_empty()).then_some(settings.active_model.trim()),
+            &account.config,
+            &["model_path", "modelPath", "model"],
+            "PIPER_MODEL",
+            None,
+        )?;
+        let executable = text_field(&account.config, &["executable"])?
+            .map(PathBuf::from)
+            .or_else(|| environment_path("PIPER_PATH"))
+            .unwrap_or_else(|| "piper".into());
+        return Ok(Synthesis::Piper(PiperPlan::prepare(model, executable)?));
+    }
+    let client = if family == "kokoro-local" {
+        let spec = native_spec(services, &account)?;
+        match services.engines.prepare(&account.identity, spec)? {
+            NativeClient::Speech(client) => client,
+            NativeClient::Hearing(_) => return Err(VoiceError::Unavailable),
+        }
+    } else {
+        anima_speech::build_tts_client(remote_speech_config(family, &account.config, &settings)?)
+            .map_err(speech_error)?
+    };
+    let speed = settings.rate as f32;
+    let pitch = settings.pitch as f32;
+    if !speed.is_finite() || speed <= 0.0 || !pitch.is_finite() {
+        return Err(VoiceError::InvalidAudio);
+    }
+    let options = SynthesizeOptions {
+        speed: Some(speed),
+        pitch: Some(pitch),
+        response_format: Some(anima_speech::AudioFormat::Wav),
+        ..Default::default()
+    };
+    Ok(Synthesis::Client {
+        client,
+        voice: settings.voice,
+        options,
+    })
+}
+
+fn cloud_stt(
+    id: &str,
+    config: &Map<String, Value>,
+    hint: Option<&str>,
+) -> Result<CloudStt, VoiceError> {
+    // Deepgram is deliberately absent: its listen protocol is not OpenAI multipart.
+    let default = match id {
+        "openai-audio-transcription" => Some("https://api.openai.com/v1"),
+        "openai-compatible-audio-transcription" => None,
+        "openrouter-audio-transcription" => Some("https://openrouter.ai/api/v1"),
+        "xai-audio-transcription" => Some("https://api.x.ai/v1"),
+        "comet-api-transcription" => Some("https://api.cometapi.com/v1"),
+        _ => return Err(VoiceError::Unavailable),
+    };
+    let base_url = text_field(config, &["base_url", "baseUrl"])?
+        .or(default)
+        .ok_or(VoiceError::Unavailable)?;
+    endpoint(base_url)?;
+    let model = match hint.map(str::trim).filter(|model| !model.is_empty()) {
+        Some(model) => Some(model),
+        None => text_field(config, &["model"])?,
+    };
+    Ok(CloudStt {
+        base_url: base_url.trim_end_matches('/').into(),
+        api_key: key_field(config)?,
+        model: model.map(str::to_owned),
+    })
+}
+
+fn hearing_model(settings: &HearingSettings) -> Result<Option<&str>, VoiceError> {
+    let model = settings.active_model.trim();
+    if model == "custom" {
+        let custom = settings.active_custom_model.trim();
+        if custom.is_empty() {
+            return Err(VoiceError::Unavailable);
+        }
+        Ok(Some(custom))
+    } else {
+        Ok(Some(model).filter(|model| !model.is_empty()))
+    }
+}
+
+fn transcription(services: &Services) -> Result<Transcription, VoiceError> {
+    let settings = services
+        .core
+        .settings()
+        .load_section::<HearingSettings>()
+        .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+    let (family, instance) = split_selection(&settings.active_provider);
+    let family = if family.is_empty() {
+        "whisper-local"
+    } else {
+        family
+    };
+    let account = account(services, family, instance, family == "whisper-local")?;
+    let language = text_field(&account.config, &["language"])?.map(str::to_owned);
+    let prompt = text_field(&account.config, &["prompt"])?.map(str::to_owned);
+    if family == "whisper-local" {
+        let spec = native_spec(services, &account)?;
+        let client = match services.engines.prepare(&account.identity, spec)? {
+            NativeClient::Hearing(client) => client,
+            NativeClient::Speech(_) => return Err(VoiceError::Unavailable),
+        };
+        // Pin the explicit checked path in the client, not a request hint that
+        // could re-enter Whisper's default model-download path.
+        Ok(Transcription {
+            client,
+            model: None,
+            language,
+            prompt,
+        })
+    } else {
+        let selected = cloud_stt(family, &account.config, hearing_model(&settings)?)?;
+        let client = Arc::new(anima_stt::OpenAiTranscribeClient::new(
+            selected.base_url,
+            selected.api_key,
+        ));
+        Ok(Transcription {
+            client,
+            model: selected.model,
+            language,
+            prompt,
+        })
+    }
+}
+
+fn selected_matches(
+    services: &Services,
+    selected: &str,
+    identity: &Identity,
+    hearing: bool,
+) -> Result<bool, VoiceError> {
+    let (family, instance) = split_selection(selected);
+    let family = if hearing && family.is_empty() {
+        "whisper-local"
+    } else {
+        family
+    };
+    if family != identity.family {
+        return Ok(false);
+    }
+    if let Some(instance) = instance {
+        return Ok(instance == identity.instance);
+    }
+    let row = services
+        .core
+        .provider_repo()
+        .get(family)
+        .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+    Ok(row.map_or(identity.instance.is_empty(), |row| {
+        row.instance_id == identity.instance
+            || (row.instance_id == "*" && identity.instance.is_empty())
+    }))
+}
+
+fn environment_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn chosen_path(
+    hint: Option<&str>,
+    config: &Map<String, Value>,
+    keys: &[&str],
+    environment: &str,
+    default: Option<PathBuf>,
+) -> Result<PathBuf, VoiceError> {
+    if let Some(hint) = hint {
+        return Ok(PathBuf::from(hint));
+    }
+    text_field(config, keys)?
+        .map(PathBuf::from)
+        .or_else(|| environment_path(environment))
+        .or(default)
+        .ok_or(VoiceError::Unavailable)
+}
+
+fn present_file(path: &Path) -> Result<(), VoiceError> {
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() != 0) {
+        return Err(VoiceError::Unavailable);
+    }
+    Ok(())
+}
+
+fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, VoiceError> {
+    match normalize_speech(&account.identity.family) {
+        "whisper-local" => {
+            if !cfg!(feature = "whisper-local") {
+                return Err(VoiceError::Unavailable);
+            }
+            let settings = services
+                .core
+                .settings()
+                .load_section::<HearingSettings>()
+                .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+            let hint = if selected_matches(
+                services,
+                &settings.active_provider,
+                &account.identity,
+                true,
+            )? {
+                hearing_model(&settings)?
+            } else {
+                None
+            };
+            let model = chosen_path(
+                hint,
+                &account.config,
+                &["model_path", "modelPath", "model"],
+                "AIRI_QT_WHISPER_MODEL",
+                Some(services.paths.cache.join("models/ggml-base.en.bin")),
+            )?;
+            present_file(&model)?;
+            Ok(NativeSpec::Whisper(model))
+        }
+        "kokoro-local" => {
+            if !cfg!(feature = "kokoro") {
+                return Err(VoiceError::Unavailable);
+            }
+            let settings = services
+                .core
+                .settings()
+                .load_section::<SpeechSettings>()
+                .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+            let selected = selected_matches(
+                services,
+                &settings.active_provider,
+                &account.identity,
+                false,
+            )?;
+            let hint = selected
+                .then(|| settings.active_model.trim())
+                .filter(|model| !model.is_empty());
+            let model = chosen_path(
+                hint,
+                &account.config,
+                &["model_path", "modelPath", "model"],
+                "AIRI_QT_KOKORO_MODEL",
+                Some(services.paths.cache.join("models/kokoro/kokoro-v1.0.onnx")),
+            )?;
+            let voices = chosen_path(
+                None,
+                &account.config,
+                &["voices_dir", "voicesDir"],
+                "AIRI_QT_KOKORO_VOICES_DIR",
+                model.parent().map(|parent| parent.join("voices")),
+            )?;
+            let voice = if selected && !settings.voice.trim().is_empty() {
+                settings.voice.trim()
+            } else {
+                text_field(&account.config, &["voice"])?.unwrap_or("af_heart")
+            };
+            if voice.len() > 32
+                || !voice
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err(VoiceError::Unavailable);
+            }
+            present_file(&model)?;
+            present_file(&voices.join(format!("{voice}.bin")))?;
+            let espeak = optional_espeak(&account.config)?;
+            Ok(NativeSpec::Kokoro {
+                model,
+                voices,
+                voice: voice.into(),
+                espeak,
+            })
+        }
+        _ => Err(VoiceError::Unavailable),
+    }
+}
+
+fn optional_espeak(config: &Map<String, Value>) -> Result<Option<PathBuf>, VoiceError> {
+    let path = text_field(config, &["espeak_path", "espeakPath"])?
+        .map(PathBuf::from)
+        .or_else(|| environment_path("AIRI_QT_ESPEAK"));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if path.is_some() {
+        return Err(VoiceError::Unavailable);
+    }
+    if let Some(path) = &path {
+        present_file(path)?;
+    }
+    Ok(path)
+}
+
+fn build_native(spec: &NativeSpec) -> Result<NativeClient, VoiceError> {
+    match spec {
+        NativeSpec::Whisper(model) => {
+            #[cfg(feature = "whisper-local")]
+            {
+                Ok(NativeClient::Hearing(Arc::new(
+                    anima_stt::WhisperLocalClient::new(Some(model.clone())),
+                )))
+            }
+            #[cfg(not(feature = "whisper-local"))]
+            {
+                let _ = model;
+                Err(VoiceError::Unavailable)
+            }
+        }
+        NativeSpec::Kokoro {
+            model,
+            voices,
+            voice,
+            espeak,
+        } => {
+            #[cfg(feature = "kokoro")]
+            {
+                let client =
+                    anima_speech::KokoroSynthesizer::with_config(anima_speech::KokoroConfig {
+                        model_path: model.clone(),
+                        voices_dir: voices.clone(),
+                        voice: voice.clone(),
+                        auto_download: false,
+                        espeak_path: espeak.clone(),
+                        download_timeout_secs: 0,
+                    })
+                    .map_err(speech_error)?;
+                Ok(NativeClient::Speech(Arc::new(client)))
+            }
+            #[cfg(not(feature = "kokoro"))]
+            {
+                let _ = (model, voices, voice, espeak);
+                Err(VoiceError::Unavailable)
+            }
+        }
+    }
+}
+
+fn speech_error(error: anima_speech::SpeechError) -> VoiceError {
+    match error {
+        anima_speech::SpeechError::InvalidConfig(_)
+        | anima_speech::SpeechError::UnsupportedProvider(_)
+        | anima_speech::SpeechError::Io(_)
+        | anima_speech::SpeechError::Espeak(_) => VoiceError::Unavailable,
+        anima_speech::SpeechError::Transport(_) | anima_speech::SpeechError::Provider(_) => {
+            VoiceError::Failed
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) struct PiperPlan {
+    model: PathBuf,
+    executable: PathBuf,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl PiperPlan {
+    fn prepare(model: PathBuf, executable: PathBuf) -> Result<Self, VoiceError> {
+        present_file(&model)?;
+        let executable = if cfg!(target_os = "windows") && executable.extension().is_none() {
+            executable.with_extension("exe")
+        } else {
+            executable
+        };
+        let mut sidecar = model.as_os_str().to_os_string();
+        sidecar.push(".json");
+        present_file(Path::new(&sidecar))?;
+        let executable = if executable.components().count() > 1 || executable.is_absolute() {
+            executable
+        } else {
+            let path = std::env::var_os("PATH").ok_or(VoiceError::Unavailable)?;
+            std::env::split_paths(&path)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(&executable))
+                .find(|path| executable_file(path))
+                .ok_or(VoiceError::Unavailable)?
+        };
+        if !executable_file(&executable) {
+            return Err(VoiceError::Unavailable);
+        }
+        Ok(Self { model, executable })
+    }
+
+    async fn run(&self, text: &str) -> Result<Vec<u8>, VoiceError> {
+        use std::process::Stdio;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = tempfile::tempdir().map_err(|_| VoiceError::Unavailable)?;
+        let output = directory.path().join("speech.wav");
+        let mut child = tokio::process::Command::new(&self.executable)
+            .arg("--model")
+            .arg(&self.model)
+            .arg("--output_file")
+            .arg(&output)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| VoiceError::Unavailable)?;
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            let mut stdin = child.stdin.take().ok_or(VoiceError::Unavailable)?;
+            stdin
+                .write_all(text.as_bytes())
+                .await
+                .map_err(|_| VoiceError::Unavailable)?;
+            stdin
+                .shutdown()
+                .await
+                .map_err(|_| VoiceError::Unavailable)?;
+            drop(stdin);
+            let status = child.wait().await.map_err(|_| VoiceError::Unavailable)?;
+            if !status.success() {
+                return Err(VoiceError::Unavailable);
+            }
+            let file = tokio::fs::File::open(&output)
+                .await
+                .map_err(|_| VoiceError::Unavailable)?;
+            let metadata = file.metadata().await.map_err(|_| VoiceError::Unavailable)?;
+            if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_MEDIA_BYTES as u64
+            {
+                return Err(VoiceError::InvalidAudio);
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_MEDIA_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| VoiceError::Unavailable)?;
+            if bytes.len() > MAX_MEDIA_BYTES
+                || !bytes.starts_with(b"RIFF")
+                || bytes.get(8..12) != Some(b"WAVE")
+            {
+                return Err(VoiceError::InvalidAudio);
+            }
+            Ok(bytes)
+        })
+        .await;
+        match result {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = child.kill().await;
+                Err(VoiceError::Failed)
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn closing_the_profile_drops_a_blocked_transcription_before_releasing_its_permit() {
+        use tokio::sync::{mpsc, oneshot};
+        struct HeldClient(mpsc::UnboundedSender<(Vec<i16>, oneshot::Sender<String>)>);
+
+        #[async_trait::async_trait]
+        impl SttClient for HeldClient {
+            fn id(&self) -> &str {
+                "held"
+            }
+            async fn transcribe_pcm(
+                &self,
+                request: SttRequest,
+            ) -> Result<String, anima_stt::SttError> {
+                let (reply, wait) = oneshot::channel();
+                self.0.send((request.pcm_s16le, reply)).unwrap();
+                wait.await.map_err(|_| anima_stt::SttError::Finished)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime =
+            crate::Runtime::open(crate::ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let route = runtime.handle().voice_route().unwrap();
+        let (called, mut calls) = mpsc::unbounded_channel();
+        let plan = Transcription {
+            client: Arc::new(HeldClient(called)),
+            model: None,
+            language: None,
+            prompt: None,
+        };
+        let task = tokio::spawn(async move {
+            let _permit = route.handle.acquire().unwrap();
+            plan.recognize(&route, vec![32, -64]).await
+        });
+        let (samples, late) = calls.recv().await.unwrap();
+        assert_eq!(samples, [32, -64]);
+        let (closed, result) = tokio::join!(runtime.shutdown(), async {
+            let result = tokio::time::timeout(Duration::from_secs(2), task).await;
+            let rejected = late.send("stale words".to_owned()).is_err();
+            (result, rejected)
+        });
+        closed.unwrap();
+        assert!(matches!(result, (Ok(Ok(Err(VoiceError::Cancelled))), true)));
+    }
+
+    #[test]
+    fn encoded_collection_refuses_the_first_excess_byte_without_appending_it() {
+        let mut bytes = vec![1, 2];
+        append_audio(&mut bytes, &[3, 4], 4).unwrap();
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        assert!(matches!(
+            append_audio(&mut bytes, &[5], 4),
+            Err(VoiceError::InvalidAudio)
+        ));
+        assert_eq!(bytes, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn decode_limits_reject_frames_and_decoded_allocations_before_output() {
+        let bytes = anima_stt::stt::wav_bytes(&[-32768, 0, 16384], 16_000);
+        let limited = rune_audio::DecodeLimits {
+            max_frames: 2,
+            ..DECODE_LIMITS
+        };
+        assert!(matches!(
+            decode_limited(&bytes, &limited),
+            Err(VoiceError::InvalidAudio)
+        ));
+        let limited = rune_audio::DecodeLimits {
+            max_bytes: 8,
+            ..DECODE_LIMITS
+        };
+        assert!(matches!(
+            decode_limited(&bytes, &limited),
+            Err(VoiceError::InvalidAudio)
+        ));
+        let limited = rune_audio::DecodeLimits {
+            max_frames: 3,
+            max_bytes: 12,
+            ..DECODE_LIMITS
+        };
+        assert_eq!(
+            decode_limited(&bytes, &limited).unwrap().samples,
+            [-1.0, 0.0, 0.5]
+        );
+    }
+
+    #[test]
+    fn cloud_stt_preserves_saved_endpoint_optional_key_and_explicit_model_hint() {
+        let row = json!({"baseUrl":" https://proxy.example.invalid/v1/ ","model":"saved-model"});
+        let selected = cloud_stt(
+            "openai-compatible-audio-transcription",
+            row.as_object().unwrap(),
+            Some("chosen-model"),
+        )
+        .unwrap();
+        assert_eq!(selected.base_url, "https://proxy.example.invalid/v1");
+        assert!(selected.api_key.is_none());
+        assert_eq!(selected.model.as_deref(), Some("chosen-model"));
+        let selected = cloud_stt(
+            "openai-compatible-audio-transcription",
+            row.as_object().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected.model.as_deref(), Some("saved-model"));
+    }
+
+    #[test]
+    fn cloud_stt_rejects_unadmitted_hint_and_bad_saved_credential_types() {
+        for id in [
+            "deepgram-transcription",
+            "aliyun-nls-transcription",
+            "browser-web-speech-api",
+            "mimo-audio-transcription",
+            "unknown",
+        ] {
+            let row = json!({"baseUrl":"https://example.invalid/v1"});
+            assert!(matches!(
+                cloud_stt(id, row.as_object().unwrap(), None),
+                Err(VoiceError::Unavailable)
+            ));
+        }
+        for row in [
+            json!({}),
+            json!({"base_url":" "}),
+            json!({"base_url":"https://example.invalid/v1","apiKey":42}),
+        ] {
+            assert!(matches!(
+                cloud_stt(
+                    "openai-compatible-audio-transcription",
+                    row.as_object().unwrap(),
+                    None
+                ),
+                Err(VoiceError::Unavailable)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn alias_adapter_dispatch_never_borrows_another_saved_family() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::ProfilePaths::preview(directory.path()).unwrap();
+        let runtime = tokio::task::spawn_blocking(move || crate::Runtime::open(paths))
+            .await
+            .unwrap()
+            .unwrap();
+        let handle = runtime.handle();
+        handle
+            .save_provider(crate::providers::ProviderEdit {
+                id: "elevenlabs-native".into(),
+                instance_id: "work".into(),
+                api_key: Some("fixture-only-key".into()),
+                enabled: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        handle
+            .update::<SpeechSettings>(|settings| {
+                settings.active_provider = "elevenlabs-native:work".into();
+                settings.voice = "chosen-voice".into();
+            })
+            .await
+            .unwrap();
+        handle
+            .read(|services| -> Result<(), VoiceError> {
+                let plan = synthesis(services)?;
+                match plan {
+                    Synthesis::Client { client, voice, .. } => {
+                        assert_eq!(client.id(), "elevenlabs");
+                        assert_eq!(voice, "chosen-voice");
+                    }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Synthesis::Piper(_) => panic!("wrong engine family"),
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        handle
+            .update::<SpeechSettings>(|settings| {
+                settings.active_provider = "elevenlabs:work".into()
+            })
+            .await
+            .unwrap();
+        let result: Result<Synthesis, VoiceError> = handle.read(synthesis).await;
+        assert!(matches!(result, Err(VoiceError::Unavailable)));
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn speech_uses_only_saved_credentials_and_keeps_loopback_families_local() {
+        let settings = SpeechSettings::default();
+        for row in [
+            json!({}),
+            json!({"apiKey":"********"}),
+            json!({"api_key":42}),
+        ] {
+            assert!(matches!(
+                remote_speech_config("openai-audio-speech", row.as_object().unwrap(), &settings),
+                Err(VoiceError::Unavailable)
+            ));
+        }
+        let saved = json!({"apiKey":"fixture-only-key","baseUrl":"https://saved.example.invalid/v1","model":"saved-model"});
+        let config =
+            remote_speech_config("openai-audio-speech", saved.as_object().unwrap(), &settings)
+                .unwrap();
+        assert_eq!(config.api_key.as_deref(), Some("fixture-only-key"));
+        assert_eq!(
+            config.base_url.as_deref(),
+            Some("https://saved.example.invalid/v1")
+        );
+        assert_eq!(config.model.as_deref(), Some("saved-model"));
+        let redirected = json!({"base_url":"http://example.invalid:50021"});
+        assert!(matches!(
+            remote_speech_config("voicevox", redirected.as_object().unwrap(), &settings),
+            Err(VoiceError::Unavailable)
+        ));
+        for url in [
+            "http://localhost:50021",
+            "http://127.0.0.1:50021",
+            "http://[::1]:50021",
+        ] {
+            let saved = json!({"base_url":url});
+            assert_eq!(
+                remote_speech_config("voicevox", saved.as_object().unwrap(), &settings)
+                    .unwrap()
+                    .base_url
+                    .as_deref(),
+                Some(url)
+            );
+        }
+    }
+
+    #[cfg(all(feature = "kokoro", not(any(target_os = "android", target_os = "ios"))))]
+    #[tokio::test]
+    async fn preparing_kokoro_uses_its_account_voice_instead_of_another_engines_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::ProfilePaths::preview(directory.path()).unwrap();
+        let runtime = tokio::task::spawn_blocking(move || crate::Runtime::open(paths))
+            .await
+            .unwrap()
+            .unwrap();
+        let handle = runtime.handle();
+        handle
+            .update::<SpeechSettings>(|settings| {
+                settings.active_provider = "openai-audio-speech".into();
+                settings.voice = "alloy".into();
+            })
+            .await
+            .unwrap();
+        let model = directory.path().join("voice.onnx");
+        std::fs::write(&model, b"asset presence only").unwrap();
+        std::fs::write(
+            directory.path().join("af_bella.bin"),
+            b"asset presence only",
+        )
+        .unwrap();
+        let config = json!({"model_path": model, "voices_dir": directory.path(), "voice":"af_bella", "espeak_path": model});
+        handle
+            .read(move |services| -> Result<(), VoiceError> {
+                let account = Account {
+                    identity: native_identity("kokoro-local", "reader")?,
+                    config: config.as_object().unwrap().clone(),
+                };
+                let spec = native_spec(services, &account)?;
+                assert!(matches!(&spec, NativeSpec::Kokoro { voice, .. } if voice == "af_bella"));
+                services.engines.prepare(&account.identity, spec)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(handle
+            .engine_prepared("kokoro-local", "reader")
+            .await
+            .unwrap());
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn piper_requires_model_sidecar_and_executable_before_any_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let model = directory.path().join("voice.onnx");
+        let executable = directory.path().join("missing-piper");
+        assert!(matches!(
+            PiperPlan::prepare(model.clone(), executable.clone()),
+            Err(VoiceError::Unavailable)
+        ));
+        std::fs::write(&model, b"fixture-model-not-loaded").unwrap();
+        assert!(matches!(
+            PiperPlan::prepare(model.clone(), executable.clone()),
+            Err(VoiceError::Unavailable)
+        ));
+        std::fs::write(model.with_extension("onnx.json"), b"{}").unwrap();
+        assert!(matches!(
+            PiperPlan::prepare(model, executable),
+            Err(VoiceError::Unavailable)
+        ));
+    }
+}

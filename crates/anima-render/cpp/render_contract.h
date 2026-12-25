@@ -161,6 +161,13 @@ int32_t airi_render_render(struct airi_render_backend *backend,
                            airi_render_draw *out_draws,
                            size_t draw_cap);
 
+// Advance once without exporting geometry or atlas pages. On success the
+// composited RGBA8 page is borrowed until the next mutation of the backend.
+int32_t airi_render_output(struct airi_render_backend *backend,
+                           airi_render_handle handle,
+                           float delta_seconds,
+                           airi_render_page *out_page);
+
 /* Sinks -------------------------------------------------------------- */
 
 // Additive skeletal-motion API. Names may end in #loop; loop_mode is

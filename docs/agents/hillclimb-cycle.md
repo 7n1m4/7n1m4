@@ -1,65 +1,35 @@
-# Hillclimb cycle
+# Rune migration cycle
 
-One wave = one port/parity push. Steps run in order; the coordinator owns the wave.
+Use the [peer protocol](../../AGENTS.md#11-peer-led-execution) for authority, voting and team limits. The [runbook](hillclimb-runbook.md) covers coordinator commands. A wave improves retained behavior in one local Rust app; it does not certify a platform or authorize a release.
 
-Hard boundaries: obey AGENTS.md. `AGENTS.md` and harness docs (`docs/agents/**`) are coordinator-owned only (never assigned to lane writers) and may be edited mid-wave only after a pre-edit Google AI Mode Senior Architect consult in a fresh thread (never reuse a thread), logged with `[ARCH-CONSULT-NEW-THREAD]` and the verbatim resolution on the active wave bead and carried into the successor brief.
+## 1. Establish a behavior baseline
 
-## 1. Cartographer audit
-A single cartographer reviews closed beads and the last 20 commits inside ~30 seconds. Classify each candidate slice as landed, duplicate, or open. Drop landed and duplicate slices, recording the reason (bead ID plus commit or duplicate-of ID) where the matrix will read it.
+Read [the migration contract](../../ARCHITECTURE.md), the relevant [project skills](../project-specialized-skills.md) and the [feature checklist](../feature-parity-checklist.md). Start with a user action and observable result. Trace the old Flutter feature and the Rust code it called; keep validation, privacy, persistence, failure handling and ordering. Identify which parts are only transport or obsolete UI structure. Do not reimplement those in Rune.
 
-Done when — every closed bead in scope and all 20 commits are accounted for, each dropped slice carries a recorded reason, and every retained slice is open and ready to be assigned in step 2.
+Map each retained behavior to its Rune action, typed runtime operation, domain owner, expected outcome and existing witness. A setting without a consumer is not a feature. Classify claims as evidenced, actionable gap, decision needed or blocked. Keep conflicting evidence visible. Preserve original case identities; do not turn a missing witness into a retirement.
 
-## 2. Ownership matrix
-The coordinator publishes one ownership matrix: exact file paths per lane, the actual dispatched lane count, and 100 slots allocated across scouts, lane leads, and reviewers. Writers cap at 4–5. Assert pairwise path-disjointness across lanes and zero intersection with current `git status` paths. Publish before any dispatch.
+## 2. Partition and dispatch
 
-Done when — the matrix lists exact paths for every lane, the actual writer count is 4–5, all 100 slots are allocated, the pairwise-disjoint assertion passes, no matrix path appears in `git status`, and the matrix is published before the first agent dispatch.
+The coordinator freezes one evidence set for the wave, including the base revision, working-file digests, risk IDs and named test targets. Publish its hash with an ownership matrix. Assign the complete vertical slice to one lead where possible. Explicitly list editable paths, read-only dependencies, required edge cases and the other affected leads. Align the union of assignments with the intended scope, including files already modified in the working tree. No concurrent writers on the same file.
 
-## 3. Wave-0 schema freeze
-Before any consumer writes, freeze the wave's shared schema behind a four-check mechanical gate: regenerate the TS bindings and golden fixtures with a clean diff; run the golden JSON round-trip test; assert every consumer typechecks and its fixtures match; scan ownership so no path falls outside the matrix. Each check passes on command output, not on written acknowledgment.
+Use the [horizontal Kanban board](../../AGENTS.md#horizontal-kanban) in that matrix for implementation and review. Launch independent lanes together. For architecture reviews, pair `task` leads across a boundary, such as a Rune action and the runtime that owns its cancellation. They exchange evidence directly and record disagreements on the card. Use `smol` workers only for bounded supporting research or exclusive mechanical tasks, not architecture verdicts. The coordinator owns shared records and the final join; assign each shared code file to one implementation lead. No delegated checks or formatting.
 
-Done when — all four checks pass (clean regeneration diff, round-trip green, every consumer typecheck/fixture assertion green, ownership scan clean) and no consumer wrote against an unfrozen or drifted schema.
+## 3. Resolve differences horizontally
 
-## 4. Lead handoff
-Dispatch read-only lane-lead agents. Each lead handoff ends with a trailing JSON object `{status, owned_files, dispatch, gate_check}`. The coordinator validates `status`, that `owned_files` is a subset of that lane's matrix row, `dispatch`, and `gate_check` before authorizing that lane's writers. Missing or invalid JSON blocks that lane's dispatch.
+For uncertain APIs and interaction patterns, use the [consultation protocol](../../AGENTS.md#consult-the-framework-and-interaction-leads). Send questions directly to the framework or interaction lead. Record relevant source anchors or observed actions on the existing card, not a separate approval queue.
 
-Done when — every lead returned parseable trailing JSON, every field validated against the matrix, and each lane's writers were dispatched only after its handoff passed; no writer started on an unvalidated handoff.
+Send the affected peers the exact case, anchors and failure mode. Distinguish a missing native behavior from a deliberate constraint: for example, a preview must not adopt a production profile, and an unavailable provider is not an empty successful result. Resolve a shared design by agreement or the [equal-vote process](../../AGENTS.md#horizontal-decisions-and-voting). Record the options, eligible voters, votes, dissent, resolution and affected files. A read-only role does not reduce voting rights. Do not count a proposal, silence or a worker's return status as a vote.
 
-## 5. Red first
-Every implementer writes red first: capture the failing scoped check command and its output, then drive to green. A TS port additionally adds a 500+ case oracle and a mutation proof — mutate the implementation, confirm the oracle fails, restore.
+For authorized repairs, send a confirmed failure directly to the card's named implementer, waking their existing session if necessary. Keep the trigger, proposed outcome, replies and any objection on the same card. Do not spawn a duplicate owner or use the coordinator as a message relay.
 
-Done when — each implementer's log shows the captured red command and output before the first green and a final green run, and every TS port shows a 500+ case oracle result plus a mutation-proof result.
+A shared contract or ownership change needs a versioned update. Stop the previous writer first and notify all affected owners. Continue work elsewhere. Never vote away a safety boundary, the user's direction or a required product decision.
 
-## 6. Review batch
-Fire 4–5 specialized read-only reviewers PER LANE, fired simultaneously in one batch, never staggered. Every lane covers four lenses: Safety/data-loss (mandatory), contract/wire parity, concurrency/state-machine, and test-quality/RED proof. Triage into Must and Should: every Must gets a fix and a focused re-review, and Must count reaches zero at integration. A Must claiming TS parity must cite one discriminating input verified against the reference. Apply Shoulds silently; they never block.
+## 4. Integrate and demonstrate behavior
 
-Done when — each lane dispatched 4–5 specialized read-only reviewers in one simultaneous batch, all four lenses were covered per lane, every Must has a fix plus a focused re-review with zero Must outstanding at integration, every TS-parity Must carries a reference-verified discriminating input, and every Should is applied.
+Use the handoff fields in [AGENTS.md](../../AGENTS.md#evidence-recovery-and-acceptance). Reconcile actual paths, the specific failure being prevented, callers, assertions and open risks. Preserve unverified and missing items. Correct rejected work with bounded assignments instead of repeatedly dispatching the entire sweep.
 
-## 7. Gate and commit
-Run `gate_check` in the background, in parallel with the review batch. Commit only when `gate_check` exits 0 and Must count is zero. Stage explicitly with `git add -- <paths>` derived from the lane's matrix row, then verify staged names.
+Once all edits settle, the coordinator formats the changed Rust files, runs the selected checks and inspects relevant Rune PNGs. Verify failure, cancellation and stale-state paths as well as success. Reconcile exact test names and results against the behavior claims. Keep visual evidence, automated assertions and manual device evidence separate.
 
-Done when — `gate_check` ran concurrently with review and exited 0, zero Must remained, the commit used explicit `git add -- <paths>`, and `git diff --cached --name-only` matches the lane's matrix row exactly.
+## 5. Close the scope, not the migration
 
-## 8. Retro
-Run a mandatory retro with Google AI Mode as senior team lead. Present full round evidence and require a candid assessment, 2–4 prioritized changes, and at least two probing follow-ups with answers. Post a verbatim dated comment on the wave bead. File accepted changes as beads and write the deltas into the successor brief.
-
-Done when — the retro contains full round evidence; the assessment names at least one concrete round weakness or failure with evidence; 2–4 prioritized changes and at least two answered probing follow-ups are recorded; a verbatim dated bead comment exists; each accepted change is a bead; and the successor brief carries the deltas.
-
-## 9. Architecture checkup
-Run a mandatory architecture checkup in a NEW Google AI Mode tab/thread, distinct from the retro thread; never continue or reuse the retro thread. Feed it repo basics: the Rust daemon owns authoritative state; Flutter is the sole thin renderer with no competing state writer; Vue/Electrobun were deleted 2026-12-13 (web-death C1-C3; git history is the sole behaviour reference); Rust serde types in `anima-channel` define the wire contract, and CI checks shared golden JSON for drift with `export-golden-fixtures` and tests Dart codec conformance against those fixtures; the DO NOT START zones declared in AGENTS.md (gateway trust gates, `airi-3cp`); Beads is the ledger. Add this wave's landed symbols, changed paths, and open follow-ups. Ask it to act as SENIOR ARCHITECT and hunt structural drift and classic vibe-coded failure modes: competing state writers, schema drift, duplication/sediment, unowned state, persistence-boundary mistakes, test-parity gaps. Require at least two probing follow-ups; extract each answer only after the processing marker clears. Record a verbatim dated comment on the round bead, file accepted items as beads with the right `--skills`, and carry architectural deltas into the successor brief. If no browser connects, record the blocker on the round bead and continue.
-
-Done when — the checkup comment is on the round bead and any accepted items are filed as beads with their `--skills`, with architectural deltas in the successor brief; or, when no browser connects, the blocker is recorded on the round bead.
-
-## 10. Chain
-Chain unconditionally at the end of every wave; the architecture checkup never gates chaining. Keep the chain single-flight: call `automation.list`, then create at most one successor with `automation.create` — no `to` field. Use trigger `{ type: 'at', at: 'in 10 seconds' }` during an active wave, or the dormant backoff from §11 when no open slices remain. Never duplicate an active automation.
-
-Done when — exactly one successor automation exists, it has no `to`, its trigger matches the active-wave or dormant-backoff state in §11, no active lane is duplicated, and the architecture checkup outcome did not block chaining.
-
-## 11. Continuous Loop & Dormant Fast-Path
-The loop runs continuously; empty generations do not terminate it. Two states:
-
-- **Active wave:** at least one open port slice remains. Chain the successor in 10 seconds with `{ type: 'at', at: 'in 10 seconds' }`.
-- **Dormant fast-path:** zero open slices remain. Chain the successor with a `PARITY_DORMANT_POLL` backoff of 4 hours. Any new open bead resets the poll to the 10-second active-wave cadence.
-
-There is no completion-or-blocked stop signal and no two-empty-generation termination rule. Blocked slices are quarantined per `docs/autonomous-parity/parity-loop-charter.md`, not treated as loop completion.
-
-Done when — every wave chained exactly one successor automation, the trigger is 10 seconds while any open slice exists and `PARITY_DORMANT_POLL` (4h) while none exist, any newly opened bead restored the 10-second cadence, and no generation emitted a completion-or-blocked stop signal.
+Record the evidence and unresolved decisions in the wave pack. Update the product checklist only for substantiated changes. State what was tested, what was blocked and which decisions remain. Do not schedule unattended work, publish, remove the legacy implementation or alter installed profiles as a side effect. The [cutover gates](../../ARCHITECTURE.md#cutover-and-release-gates) govern full replacement.

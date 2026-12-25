@@ -43,7 +43,7 @@ jobs:
         run: cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
       # 2) Run the Rust conformance test suite (round-trip through wire types).
       - name: Run Rust conformance tests
-        run: cargo test -p anima-channel --locked golden_fixtures
+        run: cargo test -p anima-channel --locked --test golden_fixtures
 
   dart-conformance:
     name: 'Dart: Golden Fixtures'

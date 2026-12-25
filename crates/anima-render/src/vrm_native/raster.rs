@@ -26,14 +26,14 @@ pub use crate::contract::raster::{Camera, Image, RasterTarget};
 
 /// Shade every primitive of `engine` into `target`.
 ///
-/// `pages` are the decoded base-colour pages; `page_by_material` maps a glTF
-/// material index to its page. Primitives with no material keep the default
-/// white MToon material.
+/// Both material maps index the same decoded image pool. Emission maps
+/// modulate RGB only; coverage always comes from the base colour.
 pub fn rasterize(
     target: &mut RasterTarget,
     engine: &Engine,
     pages: &[Image],
     page_by_material: &std::collections::HashMap<u32, u32>,
+    emissive_by_material: &std::collections::HashMap<u32, u32>,
     camera: &Camera,
 ) {
     target.clear();
@@ -46,6 +46,7 @@ pub fn rasterize(
         };
         let material = engine.primitive_material(index).unwrap_or(u32::MAX);
         let page = page_by_material.get(&material).copied();
+        let emission = emissive_by_material.get(&material).copied();
         let params = engine.mtoon(material);
         crate::contract::raster::rasterize_primitive(
             target,
@@ -68,7 +69,12 @@ pub fn rasterize(
                 let base = params
                     .map(|p| sample_base_color(pages, page, p.base_color, sample))
                     .unwrap_or([1.0, 1.0, 1.0, 1.0]);
-                shade_fragment(params, sample, base)
+                if let Some(mask_page) = emission {
+                    let mask = sample_base_color(pages, Some(mask_page), [1.0; 4], sample);
+                    shading::shade_with_emission(params, sample, base, mask)
+                } else {
+                    shade_fragment(params, sample, base)
+                }
             },
         );
     }
@@ -91,6 +97,15 @@ pub mod shading {
         sample: &Sample,
         base: [f32; 4],
     ) -> [u8; 4] {
+        shade_with_emission(params, sample, base, [1.0; 4])
+    }
+
+    pub(super) fn shade_with_emission(
+        params: Option<&MToonParams>,
+        sample: &Sample,
+        base: [f32; 4],
+        emission: [f32; 4],
+    ) -> [u8; 4] {
         let Some(params) = params else {
             return to_rgba(base);
         };
@@ -109,9 +124,8 @@ pub mod shading {
             rgb[c] = base[c] * (1.0 - shade) + base[c] * params.shade_color[c] * shade;
         }
 
-        // Emissive adds directly.
         for c in 0..3 {
-            rgb[c] += params.emissive[c];
+            rgb[c] += params.emissive[c] * emission[c];
         }
 
         // Rim: a soft edge term scaled by the material's rim mix.
@@ -120,8 +134,8 @@ pub mod shading {
             let rim = (1.0 - (normal[0] * view[0] + normal[1] * view[1] + normal[2] * view[2]))
                 .clamp(0.0, 1.0);
             let rim = rim * rim * params.rim_mix;
-            for channel in &mut rgb {
-                *channel += rim;
+            for (channel, tint) in rgb.iter_mut().zip(params.rim_color) {
+                *channel += rim * tint;
             }
         }
 
@@ -304,6 +318,7 @@ mod tdd_w145_tests {
             &mut target,
             &engine,
             &[],
+            &HashMap::new(),
             &HashMap::new(),
             &Camera::default(),
         );

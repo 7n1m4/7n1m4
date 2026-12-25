@@ -1,87 +1,35 @@
 ---
 name: airi-memory-chat-sessions
 description: >-
-  Implement/debug chat-session lifecycle: create/list/fork/activate/delete,
-  JSONL export and import, universe/character retagging, auto-title, active
-  session persistence. Prompt/greeting composition uses
-  airi-prompt-builder-engine; wire transport uses airi-daemon-rpc.
+  Trace Rune conversation selection, creation, forks, deletion, titles, scope
+  changes and manual JSONL transfer through Rust RuntimeHandle. Diagnose
+  stale history, cursor misuse, orphaned selection and cross-session data loss.
 ---
 
-# Chat Sessions — Rust Daemon + Flutter UI
+# Profile-local conversations
 
-Daemon owns sessions/messages in SQLite. Flutter (`SessionsScreen`) is
-consumption/UI only: list, fork, activate, retag, import/export, delete.
+`apps/anima/src/library.rs::session_form` owns management actions. `apps/anima/src/chat/mod.rs` owns in-chat actions; `apps/anima/src/shell.rs::open_session` joins selection to chat. Follow [AGENTS.md](../../../AGENTS.md). Use the typed methods in `crates/anima-runtime/src/sessions.rs` and the store's `StoredSession` / `StoredMessage` directly. Never put repository handles in views.
 
-## Owners
+## Follow a user action
 
-- Storage: `SessionRepo`, `StoredSession`, `StoredMessage` in
-  `crates/anima-store/src/lib.rs`. Row: `id`, `title`, `created_at`,
-  `updated_at`, JSON `metadata` (holds `universeId`/`characterId`).
-- Turns: `ChatService` in `crates/anima-core/src/chat.rs` (`new_session`,
-  `ensure_session`, `send_message`, `persist_assistant`, `register_cancel`).
-  User turn persists immediately; assistant once on stream finish; stopped
-  turns persist non-empty partial text, cancelled turns none.
-- Snapshots: `export_bounded` (live export; the former unbounded JSONL export retired), `import_jsonl`,
-  `ExportOutcome`, `ImportOutcome`, `ImportStatus`, `EXPORT_MAX_BYTES` in
-  `crates/anima-core/src/sessions.rs`. Pure SQLite; callers transport payload.
-- Daemon verbs in `crates/anima-daemon/src/gateway.rs`: `sessions.create`,
-  `sessions.list`, `sessions.export`, `sessions.import`, `sessions.delete`,
-  `sessions.fork`, `sessions.activate`, `sessions.universe.set`,
-  `sessions.character.set`, `sessions.auto_title`.
-- Flutter: `apps/flutter/lib/features/sessions/sessions_screen.dart`
-  (`_load`, `_loadMore`, `_export`, `_delete`, `_fork`, `_activate`,
-  `_autoTitle`, `_setUniverse`, `_import`, `_openChat`); client calls in
-  `apps/flutter/lib/daemon_client/daemon_client.dart` (`sessionsListPage`,
-  `sessionsExport`, `sessionsDelete`, `sessionsFork`, `sessionsActivate`,
-  `sessionsUniverseSet`, `sessionsImport`).
+- **List or open.** `sessions_page` orders by descending update time and rowid. `history_page` returns a chronological suffix, breaking timestamp ties by insertion rowid. `PageSize` defaults to 50 and allows 1–200. Cursors belong to the runtime, and history cursors also to one session. Do not turn them into offsets or share them across profiles.
+- **Make active.** `activate_session(Some(id))` checks existence before updating just `settings/chat.activeSessionId`. `active_session` treats an orphan as absent; explicit recovery via `activate_session(None)` prefers a valid saved choice, then the busiest session, then update time and insertion order. An ordinary read must not choose a replacement. Opening a conversation and remembering it are distinct operations.
+- **Create or fork.** `create_session_with_metadata` validates the metadata object and scope keys. `fork_session` copies title, metadata and ordered rows atomically with new identities. `ForkPoint::Prefix(0)` copies no rows; `ThroughMessage(id)` includes the chosen source message, even with tied timestamps or a paged view. The library opens the fork's editor; the chat action opens the new conversation. Never copy a source draft into the fork.
+- **Rename or derive a title.** `rename_session` preserves identity and metadata. `auto_title_session` uses the first user message, then assistant fallback, up to 40 Unicode scalar values. This manual action is distinct from core's provider-assisted first-reply title.
+- **Retag.** `set_session_character` and `set_session_universe` preserve unrelated metadata and history. Reject malformed metadata or blank/overlong scope IDs. Changing a previous universe retags its associated artifacts transactionally; surface this consequence before saving. Do not retag unscoped data by accident.
+- **Delete.** Confirm the destructive action. `delete_session` cancels active work and reports `Busy` until terminal. A successful delete cascades to messages and forgets the live reply. `false` means already absent, not newly deleted; remove stale UI rows without claiming a deletion. Failure must leave the source intact.
 
-## Invariants / pitfalls
+## Manual transfer and recovery
 
-- Import (`ImportStatus::as_str`): `applied` (new/newer revision, replaces
-  atomically), `duplicate` (same revision+content, no-op), `older` (incoming
-  older; local canonical), `conflict` (same revision, divergent; local
-  canonical). Only `applied` is success — Flutter refreshes list only then.
-- Delete replies `SessionDeleteReply { deleted }`: `deleted: false` (missing
-  session) is still success — row removed + list refresh. Missing/misspelled
-  `session_id` → typed `invalid request`, not empty-string delete.
-- Activate: explicit id validated via `SessionRepo::get` before any write;
-  unknown id errors (`unknown session: <id>`) without clobbering stored
-  choice. No id: keep valid stored choice, else heal to busiest session.
-  Reply `{ok, session_id}`. Fork: optional `at_index` (snake/camel), absent
-  forks whole history; activating fork isolates its history from source.
-- `.universe.set`/`.character.set` rewrite only that metadata key; malformed
-  metadata is rejected (`parse_metadata`), never reset to `{}`.
-- Export reads `session_id` only; bounded 8 MiB → `EXPORT_TOO_LARGE`, never
-  truncated. Missing/empty session on send auto-creates (`ensure_session`).
-  Do not start remote/BYOS sync from this layer.
+`crates/anima-runtime/src/transfer.rs` exposes `export_session`, `save_session` and `import_session`. `crates/anima-core/src/sessions.rs` bounds exports at 8 MiB, never a prefix. `import_jsonl` applies a new/newer revision atomically; identical, older and divergent equal revisions report `Duplicate`, `Older` and `Conflict`. Only `Applied` indicates replacement. Do not log the document or add automatic sync.
 
-## Symptoms → first check
+For a lost draft inspect [composer ownership](../airi-desktop-chatbox/references/composer.md); for an unfinished turn inspect [cancellation](../airi-interaction-pipelines/references/cancellation.md). `apps/flutter/lib/features/sessions/sessions_screen.dart` is a comparison for visible states, not a routing dependency.
 
-- "Import succeeded, session unchanged" — `duplicate`/`older`/`conflict`
-  treated as success, or list refresh skipped.
-- "Activate clobbered previous session" — write before existence check, or
-  stale id passed to `_openChat(initialSessionId:)`.
-- "Lost universe/character after retag" — metadata rewritten wholesale.
-- "Delete left stale row" — `deleted: false` treated as failure.
+## Focused coordinator checks
 
-## Verification (unexecuted)
-
-**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
-TDD anchor: `apps/flutter/test/tdd/w287_sessions_screen_tdd_test.dart`.
-
-- From repo root: `cargo test -p anima-daemon session_execution_tests` —
-  expect `sessions_golden_execution_drives_real_handlers_and_store` and
-  `activated_fork_isolates_source_history` green, 0 failures
-  (`crates/anima-daemon/src/session_execution_tests.rs`).
-- Flutter: `apps/flutter/test/sessions_ui_test.dart`,
-  `apps/flutter/test/sessions_delete_test.dart`,
-  `apps/flutter/test/sessions_import_test.dart`,
-  `apps/flutter/test/sessions_golden_execution_test.dart` — expect green;
-  UI tests assert RPC counts and list refresh after delete/import.
-
-## Boundaries
-
-Prompt/greeting: [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
-Wire: [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md). Settings:
-[airi-settings](../airi-settings/SKILL.md). Consuming pillars:
-[airi-memory-systems](../airi-memory-systems/SKILL.md).
+```sh
+cargo test --locked -p anima-runtime --test sessions forks_preserve_exact_message_prefixes_metadata_and_source_identity
+cargo test --locked -p anima-runtime --test sessions activation_heals_missing_choices_without_clobbering_settings_or_valid_selection
+cargo test --locked -p anima-runtime --test sessions failed_universe_retag_rolls_back_session_and_all_artifact_changes
+cargo test --locked -p anima-app --features ui-test --test chat chat_forks_open_the_selected_prefix_or_whole_conversation_and_keep_the_source_draft
+```

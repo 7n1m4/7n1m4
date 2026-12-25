@@ -3,8 +3,10 @@
 //! the C++ contract's existing session (`cpp/spine_shell.{h,cpp}`, called
 //! from `cpp/render_contract.cpp`). No Rust wrapper type is exposed.
 
-use std::ffi::CStr;
+use crate::spine_native::raster::{raster_from_bundle, AnimaSpineRaster};
+use std::ffi::{c_void, CStr};
 use std::os::raw::{c_char, c_int};
+use std::path::Path;
 
 /// Opaque spine-cpp session handle.
 #[repr(C)]
@@ -70,6 +72,36 @@ pub unsafe extern "C" fn anima_spine_load_zip(
     error: *mut c_char,
     error_cap: usize,
 ) -> c_int {
+    unsafe {
+        anima_spine_load_zip_and_raster(
+            session,
+            path,
+            bytes,
+            len,
+            error,
+            error_cap,
+            std::ptr::null(),
+            1.0,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// In addition to `anima_spine_load_zip`'s safety requirements, `cache_root`
+/// must be null or point to the caller's live `&Path` and `out_raster` must
+/// be null or writable. Neither borrow survives the load.
+#[no_mangle]
+unsafe extern "C" fn anima_spine_load_zip_and_raster(
+    session: *mut airi_spine_session,
+    path: *const c_char,
+    bytes: *const u8,
+    len: usize,
+    error: *mut c_char,
+    error_cap: usize,
+    cache_root: *const c_void,
+    render_scale: f32,
+    out_raster: *mut *mut AnimaSpineRaster,
+) -> c_int {
     if session.is_null() || path.is_null() || bytes.is_null() || len == 0 {
         write_error(error, error_cap, "airi_render_load: null argument");
         return 0;
@@ -82,7 +114,10 @@ pub unsafe extern "C" fn anima_spine_load_zip(
         .unwrap_or("model");
     // Safety: non-null and `len > 0` checked above; caller guarantees cover.
     let archive = unsafe { std::slice::from_raw_parts(bytes, len) };
-    let result = crate::bundle::ModelBundle::open_bytes(archive, name).and_then(|bundle| {
+    let root = unsafe { cache_root.cast::<&Path>().as_ref().copied() };
+    let bundle = crate::bundle::load_cache_root(root)
+        .and_then(|root| crate::bundle::ModelBundle::open_bytes_with_root(archive, name, &root));
+    let result = bundle.and_then(|bundle| {
         let layout = bundle
             .spine_layout()
             .ok_or_else(|| anyhow::anyhow!("missing Spine skeleton or atlas"))?;
@@ -116,6 +151,10 @@ pub unsafe extern "C" fn anima_spine_load_zip(
                 "{}",
                 cstr_to_string(unsafe { airi_spine_last_error(session) })
             );
+        }
+        // The session and its texture pages must use the very same extraction.
+        if !out_raster.is_null() {
+            unsafe { out_raster.write(raster_from_bundle(&bundle, render_scale)) };
         }
         Ok(())
     });
@@ -528,7 +567,13 @@ mod tdd_w156_tests {
         let mut buf = [b'X' as c_char; 16];
         write_error(buf.as_mut_ptr(), buf.len(), "héllo");
         let expected: Vec<u8> = "héllo".as_bytes().to_vec();
-        assert_eq!(buf[..expected.len()].iter().map(|b| *b as u8).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            buf[..expected.len()]
+                .iter()
+                .map(|b| *b as u8)
+                .collect::<Vec<_>>(),
+            expected
+        );
         assert_eq!(buf[expected.len()], 0);
 
         // Truncation is byte-based: cap 3 keeps 2 payload bytes, which
@@ -584,7 +629,10 @@ mod tdd_w156_tests {
                 512,
             )
         };
-        assert_eq!(rc, 0, "null error buffer must be a clean no-op, not a crash");
+        assert_eq!(
+            rc, 0,
+            "null error buffer must be a clean no-op, not a crash"
+        );
     }
 
     #[test]

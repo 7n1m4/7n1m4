@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Deterministic integration tests for the secret-free provider validation
-//! wire DTOs, covering only the exact public exports:
-//! `anima_channel::provider::ProviderValidationHash` and
-//! `anima_channel::provider::ProviderValidationState`.
+//! values, covering their public exports from `anima_types`.
 
-use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
+use anima_types::{ProviderValidationHash, ProviderValidationState};
 
 fn hash() -> ProviderValidationHash {
     ProviderValidationHash {
@@ -57,7 +55,10 @@ fn state_serde_uses_camel_case_wire_keys() {
     assert!(json.contains("\"instanceId\":\"prov-1\""), "{json}");
     assert!(json.contains("\"validated\":true"), "{json}");
     assert!(json.contains("\"validationBypassed\":false"), "{json}");
-    assert!(json.contains("\"hash\":{\"algorithm\":\"sha256\",\"value\":\"deadbeef\"}"), "{json}");
+    assert!(
+        json.contains("\"hash\":{\"algorithm\":\"sha256\",\"value\":\"deadbeef\"}"),
+        "{json}"
+    );
     assert!(!json.contains("instance_id"), "{json}");
     assert!(!json.contains("validation_bypassed"), "{json}");
     assert!(!json.contains("validationBypassed\":true"), "{json}");
@@ -94,15 +95,9 @@ fn invalid_payloads_are_rejected() {
     )
     .is_err());
     // Missing required value field on hash.
-    assert!(serde_json::from_str::<ProviderValidationHash>(
-        r#"{"algorithm":"sha256"}"#
-    )
-    .is_err());
+    assert!(serde_json::from_str::<ProviderValidationHash>(r#"{"algorithm":"sha256"}"#).is_err());
     // Missing required algorithm field on hash.
-    assert!(serde_json::from_str::<ProviderValidationHash>(
-        r#"{"value":"abc"}"#
-    )
-    .is_err());
+    assert!(serde_json::from_str::<ProviderValidationHash>(r#"{"value":"abc"}"#).is_err());
     // Wrong type for a bool flag.
     assert!(serde_json::from_str::<ProviderValidationState>(
         r#"{"instanceId":"p2","validated":"yes","validationBypassed":false,"hash":{"algorithm":"sha256","value":"abc"}}"#

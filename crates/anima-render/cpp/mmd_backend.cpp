@@ -21,10 +21,14 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+extern "C" int32_t anima_mmd_load_in_cache(MmdCInstance *, const char *, const char *,
+                                           const void *, uint64_t *, uint32_t *);
+extern "C" int32_t airi_mmd_load_in_cache(airi_render_backend *, const char *, const char *,
+                                          const void *, airi_render_handle *);
 
 namespace {
 
@@ -59,17 +63,11 @@ MmdModel *findMmd(airi_render_backend *backend, uint64_t id) {
 
 /// Copy one page's pixels out of the Rust driver into `page`.
 bool readPage(MmdCInstance *renderer, uint64_t id, size_t index, MmdPage &page) {
-    // Query the real pixel count first: the driver allocates a tightly packed
-    // RGBA8 buffer, so the cap is the page's byte length, not w*h*4 assumed
-    // from the (possibly zero) width/height query.
-    size_t count = 0;
-    if (anima_mmd_page_count(renderer, id, &count) != 0) return false;
-    if (index >= count) return false;
     uint32_t w = 0, h = 0;
     if (anima_mmd_page(renderer, id, index, &w, &h, nullptr, 0) != 0) return false;
     page.width = w;
     page.height = h;
-    page.pixels.assign((size_t) w * (size_t) h * 4, 0);
+    page.pixels.resize((size_t) w * (size_t) h * 4);
     if (page.pixels.empty()) return true;
     return anima_mmd_page(renderer, id, index, &w, &h, page.pixels.data(),
                           page.pixels.size()) == 0;
@@ -100,6 +98,14 @@ extern "C" int32_t airi_mmd_load_with_options(airi_render_backend *backend,
                                               const char *asset_path,
                                               const char *options_json,
                                               airi_render_handle *out_handle) {
+    return airi_mmd_load_in_cache(backend, asset_path, options_json, nullptr, out_handle);
+}
+
+extern "C" int32_t airi_mmd_load_in_cache(airi_render_backend *backend,
+                                         const char *asset_path,
+                                         const char *options_json,
+                                         const void *cache_root,
+                                         airi_render_handle *out_handle) {
     if (!backend || !asset_path || !out_handle) {
         return mmdFail(backend, "airi_mmd_load: null argument");
     }
@@ -113,32 +119,14 @@ extern "C" int32_t airi_mmd_load_with_options(airi_render_backend *backend,
 
     uint64_t id = 0;
     uint32_t output_texture = AIRI_RENDER_NO_TEXTURE;
-    if (anima_mmd_load_with_options(renderer, asset_path, options_json, &id, &output_texture) != 0) {
+    if (anima_mmd_load_in_cache(renderer, asset_path, options_json, cache_root, &id, &output_texture) != 0) {
         backend->lastError = std::string("airi_mmd_load: ")
                            + anima_mmd_last_error(renderer);
         return 2;
     }
 
-    auto model = std::make_unique<MmdModel>();
-    size_t page_count = 0;
-    if (anima_mmd_page_count(renderer, id, &page_count) != 0) {
-        backend->lastError = "airi_mmd_load: page count failed";
-        anima_mmd_dispose(renderer, id);
-        return 2;
-    }
-    model->pages.resize(page_count);
-    for (size_t i = 0; i < page_count; ++i) {
-        if (!readPage(renderer, id, i, model->pages[i])) {
-            backend->lastError = "airi_mmd_load: page read failed";
-            anima_mmd_dispose(renderer, id);
-            return 2;
-        }
-        model->pages[i].name = (i + 1 == page_count)
-                                   ? "mmd-output"
-                                   : "mmd-page-" + std::to_string(i);
-    }
-
-    backend->models[id].mmd = model.release();
+    // Only legacy pages() callers need a C++ snapshot of the source textures.
+    backend->models[id].mmd = new MmdModel();
     out_handle->id = id;
     out_handle->texture_id = output_texture;
     return 0;
@@ -150,8 +138,7 @@ extern "C" int32_t airi_mmd_pages(airi_render_backend *backend,
                                   size_t page_cap,
                                   size_t *out_count) {
     MmdModel *m = findMmd(backend, handle.id);
-    // The shaded output changes every frame, so read the current pixels from
-    // the Rust driver rather than the cached copy taken at load time.
+    // The source pages are immutable; only the shaded output needs refreshing.
     MmdCInstance *renderer = backend ? static_cast<MmdCInstance *>(backend->mmd) : nullptr;
     if (!m || !renderer) return mmdFail(backend, "airi_mmd_pages: unknown handle");
 
@@ -170,7 +157,8 @@ extern "C" int32_t airi_mmd_pages(airi_render_backend *backend,
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        if (!readPage(renderer, handle.id, i, m->pages[i])) {
+        if ((i + 1 == count || m->pages[i].pixels.empty()) &&
+            !readPage(renderer, handle.id, i, m->pages[i])) {
             return mmdFail(backend, "airi_mmd_pages: page read failed");
         }
         airi_render_page page{};
@@ -347,6 +335,10 @@ extern "C" int32_t airi_mmd_dispose(airi_render_backend *backend,
 extern "C" void airi_mmd_shutdown(airi_render_backend *backend) {
     if (!backend) return;
     if (backend->mmd) {
+        for (auto &entry : backend->models) {
+            delete static_cast<MmdModel *>(entry.second.mmd);
+            entry.second.mmd = nullptr;
+        }
         anima_mmd_destroy(static_cast<MmdCInstance *>(backend->mmd));
         backend->mmd = nullptr;
     }

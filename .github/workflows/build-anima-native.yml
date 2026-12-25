@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: MIT
+name: 'Build: Anima Native Preview (unsigned)'
+
+# Called by ordinary CI, never pull_request_target or a release/publish event.
+# Setup is confined to disposable GitHub-hosted runners. No app is installed or
+# launched, no SDK licenses accepted, and no signing material or secrets are read.
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      upload_artifacts:
+        description: Retain unsigned preview downloads for seven days (main only; requires redistribution review)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  AWS_LC_SYS_USE_SYSTEM: '0'
+  RUSTFLAGS: '-C debuginfo=0'
+  AIRI_CUBISM_DISABLE_CACHE: '1'
+  BRANCH: ${{ github.ref_name }}
+  COMMIT: ${{ github.sha }}
+
+jobs:
+  desktop:
+    name: Preview / ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-wayland-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - platform: windows-msvc-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
+          - platform: macos-universal
+            runner: macos-15
+            target: aarch64-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # Notice staging resolves the complete workspace metadata offline, not just
+      # the dependencies downloaded for the host or selected release binary.
+      - name: Fetch locked dependencies for offline staging
+        run: cargo fetch --locked
+      - name: Configure MSVC x64 resource compiler and C++17 linker
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Provision Linux compile dependencies (not an app install)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang cmake lld pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libssl-dev
+      - name: Exercise native package rejection cases
+        if: runner.os == 'Linux'
+        run: python -m unittest scripts/test_anima_notices.py
+      - name: Exercise resource compiler inputs outside Cargo's custom-build target
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tests = Join-Path $env:RUNNER_TEMP 'anima-build-tests.exe'
+          rustc --edition=2024 --test apps/anima/build.rs -o $tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tests
+      - name: Stamp this preview without reading an installed app
+        run: |
+          set -euo pipefail
+          version=$(python -c 'import tomllib; print(tomllib.load(open("apps/anima/Cargo.toml", "rb"))["package"]["version"])')
+          {
+            echo "PACKAGE_VERSION=$version"
+            echo "VERSION=$version-preview"
+            echo "PREVIEW_BUILD=$((GITHUB_RUN_NUMBER + 1))"
+            echo "BUILT_ON=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_ENV"
+      - name: Scoped in-process package tests (no live app or devices)
+        run: |
+          set -euo pipefail
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS PIPER_MODEL PIPER_PATH
+          cargo test --locked --no-default-features \
+            -p anima-types -p anima-runtime -p anima-app \
+            --features anima-app/ui-test --lib --tests -- --test-threads=1
+      # Optional local engines are deliberately not enabled: their target-native
+      # libraries and Cubism licensing require separate provisioned build lanes.
+      - name: Build release preview (no ui-test or mutually exclusive engines)
+        run: cargo build --locked --release --no-default-features -p anima-app --bin anima --target '${{ matrix.target }}'
+      - name: Stage Linux Wayland preview
+        if: runner.os == 'Linux'
+        run: sh scripts/package-anima-linux.sh "$PWD/target/x86_64-unknown-linux-gnu/release/anima"
+      - name: Stage Windows MSVC preview
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = "$PWD/target/x86_64-pc-windows-msvc/release/anima.exe"
+          $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+          if ($version.FileVersion -ne $env:VERSION -or $version.ProductVersion -ne $env:VERSION) {
+            throw 'The release executable is missing the preview version resources.'
+          }
+          ./scripts/package-anima-windows.ps1 -Binary $binary
+      - name: Build second macOS architecture and stage unsigned universal preview
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --no-default-features -p anima-app --bin anima --target x86_64-apple-darwin
+          bash scripts/package-anima-macos.sh \
+            --arm64 "$PWD/target/aarch64-apple-darwin/release/anima" \
+            --x86_64 "$PWD/target/x86_64-apple-darwin/release/anima" \
+            --version "$PACKAGE_VERSION" --build-number "$PREVIEW_BUILD"
+      # Uploading loose files would discard executable modes on Linux and macOS.
+      - name: Archive and inspect the actual desktop download without launching it
+        run: |
+          set -euo pipefail
+          archive='target/anima-native-preview-${{ matrix.platform }}-${{ github.run_id }}.tar.gz'
+          COPYFILE_DISABLE=1 tar -czf "$archive" -C target/anima-packages .
+          python scripts/anima_notices.py verify-desktop '${{ matrix.platform }}' "$archive"
+      - name: Describe actual scope and remaining platform requirements
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### Native desktop preview only
+          Compile/link, existing scoped package tests and staging must all pass; this is not live runtime, GPU/audio, signing, sandbox or upgrade proof.
+          Linux needs a native Wayland session and compatible system libraries at use time; CI never opens a compositor. Windows needs MSVC/UCRT runtime availability. macOS needs Xcode and both Rust targets; the unsigned bundle's staged entitlements do not activate App Sandbox.
+          Native runtime libraries and redistribution rights must be reviewed before distribution. Local inference and proprietary Cubism variants are not exercised. Flutter, Dart coverage, parity and legacy wire gates remain separate and mandatory. No Rust coverage baseline is invented here.
+          SUMMARY
+      # Ordinary CI has no upload input. A direct main-branch dispatch must opt in.
+      - name: Retain the inspected desktop archive on request
+        if: &retain-preview github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: target/anima-native-preview-${{ matrix.platform }}-${{ github.run_id }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: Preview / iOS unsigned ${{ matrix.mode }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: sim
+            target: aarch64-apple-ios-sim
+          - mode: device
+            target: aarch64-apple-ios
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Fetch locked dependencies for offline staging
+        run: cargo fetch --locked
+      - name: Require installed Apple SDK (never accept a license or launch Simulator)
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphonesimulator --show-sdk-path
+      - name: Stamp preview and compile shared Rust host
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("apps/anima/Cargo.toml", "rb"))["package"]["version"])')
+          export VERSION="$version-preview" BUILT_ON="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          build=$((GITHUB_RUN_NUMBER + 1))
+          cargo build --locked --release --no-default-features -p anima-app --bin anima --target '${{ matrix.target }}'
+          # The repository wrapper resolves the approved Rune checkout offline
+          # and supplies --binary/--no-sign with preview bundle identity.
+          bash scripts/package-anima-ios.sh \
+            --binary "$PWD/target/${{ matrix.target }}/release/anima" \
+            --target '${{ matrix.mode }}' --version "$version" --build-number "$build"
+          python3 scripts/anima_notices.py verify-mobile target/anima-packages/ios-${{ matrix.mode }}-preview.*/AnimaPreview-unsigned.ipa
+      - name: Record unsigned Apple limitations
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### iOS preview staging only
+          Requires Xcode with iOS 15-compatible SDK support and the selected Rust target. The packaging wrapper checks Mach-O target/minimum and stages the privacy manifest, licenses and assets. An unsigned .ipa is an inspection archive, not an installable or App Store validated release. No certificate, provisioning profile, device, Simulator, active sandbox, microphone, GPU or upgrade proof is claimed. Preview build numbers are not an assertion about an unknown installed production build.
+          SUMMARY
+      - name: Retain the inspected unsigned Apple archive on request
+        if: *retain-preview
+        uses: actions/upload-artifact@v7
+        with:
+          name: anima-native-preview-ios-${{ matrix.mode }}-${{ github.run_id }}
+          path: target/anima-packages/ios-${{ matrix.mode }}-preview.*/AnimaPreview-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Preview / Android unsigned APK and AAB (three ABIs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+          cache-disabled: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+      - name: Require pre-provisioned Android SDK and NDK (no license acceptance)
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$sdk" ] || [ ! -d "$sdk/platforms/android-36" ] || [ ! -d "$sdk/build-tools/35.0.0" ] ||
+             [ -z "$ndk" ] || [ ! -f "$ndk/source.properties" ]; then
+            echo 'Required runner image: Android platform 36, AGP 8.11 build-tools 35.0.0 and a target-capable installed NDK. Provision the image separately; this job will not accept SDK licenses.' >&2
+            exit 1
+          fi
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+            echo "ANDROID_NDK_HOME=$ndk"
+          } >> "$GITHUB_ENV"
+      - name: Fetch locked Rust dependencies before the offline Gradle/Cargo host
+        run: cargo fetch --locked
+      - name: Build unsigned preview APKs and AAB via the actual native Gradle host
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("apps/anima/Cargo.toml", "rb"))["package"]["version"])')
+          export BRANCH COMMIT
+          export BUILT_ON="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Gradle owns cargo-ndk, per-variant JNI output, libc++ and the 16 KiB
+          # linker page-size flag. No parallel hand-written JNI build path.
+          gradle --no-daemon -p apps/anima/android \
+            -PanimaVersionName="$version" -PanimaVersionCode="$((GITHUB_RUN_NUMBER + 1))" \
+            -PanimaAbis=arm64-v8a,armeabi-v7a,x86_64 \
+            :app:assembleDebug :app:assembleRelease :app:bundleRelease
+      - name: Inspect actual APK/AAB contents without installing or executing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from scripts.anima_notices import locked_rune_root, notice_files, verify_mobile
+
+          notices = notice_files(locked_rune_root())
+          root = Path('target/android-preview/gradle/app/outputs')
+          groups = [list((root / 'apk/debug').glob('*.apk')),
+                    list((root / 'apk/release').glob('*.apk')),
+                    list((root / 'bundle/release').glob('*.aab'))]
+          abis = ('arm64-v8a', 'armeabi-v7a', 'x86_64')
+          for archives in groups:
+              if not archives:
+                  raise SystemExit('Missing requested unsigned Android package')
+              for archive in archives:
+                  with ZipFile(archive) as package:
+                      verify_mobile(package, notices)
+                      names = set(package.namelist())
+                      prefix = 'base/lib' if archive.suffix == '.aab' else 'lib'
+                      for abi in abis:
+                          for library in ('libanima_android.so', 'libc++_shared.so'):
+                              if f'{prefix}/{abi}/{library}' not in names:
+                                  raise SystemExit(f'{archive}: missing {abi}/{library}')
+                      if any(name.endswith(('/libflutter.so', '/libapp.so')) for name in names):
+                          raise SystemExit(f'{archive}: unexpected Flutter runtime')
+                      if any(name.upper().startswith('META-INF/') and
+                             name.upper().endswith(('.RSA', '.DSA', '.EC', '.SF')) for name in names):
+                          raise SystemExit(f'{archive}: unexpected JAR signing material')
+                      if archive.suffix == '.apk':
+                          # APK Signing Block v2/v3 sits immediately before ZIP
+                          # central directory, outside ordinary ZIP entries.
+                          with archive.open('rb') as raw:
+                              raw.seek(max(0, package.start_dir - 16))
+                              if raw.read(16) == b'APK Sig Block 42':
+                                  raise SystemExit(f'{archive}: unexpected APK signature block')
+                  print(f'Inspected unsigned preview: {archive}')
+          PY
+      - name: Record Android requirements and unverified gates
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### Android preview packaging only
+          Requires JDK 17, Gradle 8.14, SDK 36/build-tools 35.0.0, pre-provisioned NDK and cargo-ndk 4.1.2. The native host targets API 26+, uses AGP 8.11.1/Kotlin 2.2.20, a separate .preview identity, and no debug or release signing key. Missing SDK/NDK fails the job rather than accepting licenses or skipping packaging. Packages must contain all three selected JNI ABIs and libc++, with no Flutter runtime or signatures. No emulator/device run, 16 KiB device compatibility, GPU/audio, install, signing or upgrade proof is claimed. Optional native inference libraries remain a separate requirement; preview numbering only exceeds the retained baseline, not an unknown installed app.
+          SUMMARY
+      - name: Retain the inspected unsigned Android packages on request
+        if: *retain-preview
+        uses: actions/upload-artifact@v7
+        with:
+          name: anima-native-preview-android-${{ github.run_id }}
+          path: |
+            target/android-preview/gradle/app/outputs/apk/debug/*.apk
+            target/android-preview/gradle/app/outputs/apk/release/*.apk
+            target/android-preview/gradle/app/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 7

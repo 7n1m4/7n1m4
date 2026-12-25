@@ -1,0 +1,2152 @@
+// SPDX-License-Identifier: MIT
+
+//! Explicitly authorized, profile-owned external integrations.
+//!
+//! Saving a peer is not permission to run it. Every start consumes a short-lived,
+//! profile- and target-bound local confirmation. These methods are deliberately
+//! absent from the model tool registry. External ACP agents always ask for each
+//! permission; neither their configuration nor their output can grant authority.
+
+use crate::{RuntimeError, RuntimeHandle};
+use anima_core::settings::{
+    DiscordSettings, DiscordSettingsView, McpServerSettings, SettingsSection,
+};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+use tokio::sync::{oneshot, watch};
+use zeroize::Zeroize;
+
+const START_TTL: Duration = Duration::from_secs(30);
+const PERMISSION_TTL: Duration = Duration::from_secs(60);
+const PROMPT_TTL: Duration = Duration::from_secs(300);
+const CANCEL_DRAIN: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(25);
+
+/// Fixed, credential-free integration failures safe for user interfaces.
+#[derive(Debug, thiserror::Error)]
+pub enum IntegrationError {
+    /// The profile is closed or a runtime worker failed.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    /// Private configuration could not be read or saved.
+    #[error("Integration settings could not be read or saved.")]
+    Storage,
+    /// A required value or supported choice is invalid.
+    #[error("Check the integration settings and required fields.")]
+    Invalid,
+    /// No running peer or session matches the supplied handle.
+    #[error("That integration or session is not running.")]
+    NotFound,
+    /// The saved peer is disabled.
+    #[error("Enable this integration before starting it.")]
+    Disabled,
+    /// A fresh local confirmation for this exact peer is required.
+    #[error("Confirm this integration start on this device.")]
+    ConsentRequired,
+    /// Confirmation expired or configuration changed after confirmation.
+    #[error("The start confirmation expired. Review the settings and confirm again.")]
+    ConsentExpired,
+    /// Another request is active or the bounded command queue is full.
+    #[error("This integration is busy. Wait for its current action or stop it.")]
+    Busy,
+    /// This build has no implementation of the requested external capability.
+    #[error("This integration is unavailable in this build.")]
+    Unavailable,
+    /// The external peer failed without exposing its error or configuration.
+    #[error("The integration failed. Check its private settings and try again.")]
+    Failed,
+    /// The operation or one-time permission is no longer valid.
+    #[error("That request was already answered, stopped, or timed out.")]
+    Expired,
+}
+
+/// Kind of third-party integration named by a local confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IntegrationKind {
+    /// A configured MCP tool server.
+    Mcp,
+    /// A configured external ACP agent.
+    Acp,
+    /// The retained Discord settings surface; connectivity is unavailable.
+    Discord,
+}
+
+/// Whether an explicitly started external peer is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerState {
+    /// Saved only, stopped, or exited.
+    Stopped,
+    /// An explicitly confirmed start is still negotiating.
+    Starting,
+    /// Initialization completed and the peer has not been stopped.
+    Running,
+}
+
+/// Supported MCP transport. Neither variant connects merely by being saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpTransport {
+    /// A user-selected third-party executable.
+    #[default]
+    Stdio,
+    /// A user-configured outbound HTTP endpoint.
+    Http,
+}
+
+/// Secret-free configuration and process status. No launch material is returned.
+#[derive(Clone, Debug)]
+pub struct PeerView {
+    /// User-assigned local name.
+    pub name: String,
+    /// Whether a future explicitly confirmed start is permitted.
+    pub enabled: bool,
+    /// Actual profile-local process state, never restored from disk.
+    pub state: PeerState,
+    /// Whether any private launch fields or credentials are configured.
+    pub has_secrets: bool,
+    /// MCP transport, absent for ACP agents.
+    pub transport: Option<McpTransport>,
+}
+
+/// Write-only replacement of a private string; Debug never prints its value.
+#[derive(Default)]
+pub enum SecretUpdate {
+    /// Preserve the currently stored value.
+    #[default]
+    Keep,
+    /// Replace with a freshly entered value.
+    Set(String),
+    /// Explicitly remove the stored value.
+    Clear,
+}
+
+impl std::fmt::Debug for SecretUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Keep => "Keep",
+            Self::Set(_) => "Set([private])",
+            Self::Clear => "Clear",
+        })
+    }
+}
+
+impl SecretUpdate {
+    fn apply(self, object: &mut Map<String, Value>, field: &str) {
+        match self {
+            Self::Keep => {}
+            Self::Set(value) => {
+                object.insert(field.into(), Value::String(value));
+            }
+            Self::Clear => {
+                object.insert(field.into(), Value::String(String::new()));
+            }
+        }
+    }
+}
+
+/// Local MCP edit. Omitted lists/maps preserve private stored values; empty ones clear.
+#[derive(Default)]
+pub struct McpEdit {
+    /// Local server name.
+    pub name: String,
+    /// Permit explicit starts; never launch on save or startup.
+    pub enabled: bool,
+    /// Transport for the saved configuration.
+    pub transport: McpTransport,
+    /// Write-only executable.
+    pub command: SecretUpdate,
+    /// Write-only working directory.
+    pub cwd: SecretUpdate,
+    /// Write-only endpoint, which may contain credentials.
+    pub url: SecretUpdate,
+    /// Write-only bearer token.
+    pub token: SecretUpdate,
+    /// Write-only argv, with omission preserving the previous argv.
+    pub args: Option<Vec<String>>,
+    /// Write-only environment overrides.
+    pub env: Option<BTreeMap<String, String>>,
+    /// Write-only HTTP headers.
+    pub headers: Option<BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for McpEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpEdit([private])")
+    }
+}
+
+/// Saved ACP launch edit. Permission policy is always human approval, never imported.
+#[derive(Default)]
+pub struct AcpEdit {
+    /// Local agent name.
+    pub name: String,
+    /// Permit explicit starts, without launching on save.
+    pub enabled: bool,
+    /// Write-only executable.
+    pub command: SecretUpdate,
+    /// Write-only session working directory.
+    pub cwd: SecretUpdate,
+    /// Write-only argv; omission preserves the previous argv.
+    pub args: Option<Vec<String>>,
+    /// Write-only environment overrides.
+    pub env: Option<BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for AcpEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AcpEdit([private])")
+    }
+}
+
+/// Discord preferences and a separately entered write-only token.
+pub struct DiscordEdit {
+    /// Public preferences. `has_token` is ignored on writes.
+    pub settings: DiscordSettingsView,
+    /// Explicit token change, never inferred from a public projection.
+    pub token: SecretUpdate,
+}
+
+impl Default for DiscordEdit {
+    fn default() -> Self {
+        Self {
+            settings: DiscordSettings::default().public_view(),
+            token: SecretUpdate::Keep,
+        }
+    }
+}
+
+impl std::fmt::Debug for DiscordEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DiscordEdit([private])")
+    }
+}
+
+/// Actual Discord availability; a stored enabled flag is not a live connection.
+#[derive(Clone, Debug)]
+pub struct DiscordStatus {
+    /// Always false: this build has no Discord connectivity library.
+    pub running: bool,
+    /// Whether a token has been configured, without exposing it.
+    pub has_token: bool,
+    /// Always false until a real connectivity implementation exists.
+    pub available: bool,
+}
+
+/// Sanitized MCP discovery result.
+#[derive(Clone, Debug)]
+pub struct McpToolView {
+    /// Bare tool name advertised by the running server.
+    pub name: String,
+    /// Description with configured private values removed.
+    pub description: String,
+}
+
+/// Sanitized outcome of an explicitly requested tool invocation.
+#[derive(Clone, Debug)]
+pub struct McpCallView {
+    /// Text and structured content with configured private values removed.
+    pub text: String,
+    /// The tool's own error flag, distinct from transport failure.
+    pub is_error: bool,
+}
+
+/// Opaque, profile-local handle for a live ACP session.
+#[derive(Clone, Debug)]
+pub struct AcpSessionView {
+    /// App-assigned handle; agent-supplied identifiers remain private.
+    pub id: String,
+    /// Saved local peer name.
+    pub peer: String,
+    /// Whether a prompt is awaiting completion or local approval.
+    pub busy: bool,
+}
+
+/// A one-time permission requiring an explicit local decision.
+#[derive(Clone, Debug)]
+pub struct PermissionView {
+    /// App-assigned opaque request handle.
+    pub id: String,
+    /// App-assigned owning session handle.
+    pub session_id: String,
+    /// Sanitized action title; raw tool inputs and options are never exposed.
+    pub tool: String,
+    /// True only when the agent offers a genuine single-use approval.
+    pub can_allow_once: bool,
+}
+
+/// Local permission decisions. No model, session-wide or permanent grants exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    /// Select only the agent's `allow_once` option.
+    AllowOnce,
+    /// Select `reject_once`, or protocol cancellation when none is offered.
+    Reject,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Target {
+    kind: IntegrationKind,
+    name: String,
+}
+
+/// Single-use confirmation minted only by an explicit local user action.
+///
+/// This value cannot be cloned, serialized, imported, or reused across profiles,
+/// targets, settings edits, stops, or its thirty-second confirmation deadline.
+pub struct StartConsent {
+    authority: Weak<Mutex<IntegrationState>>,
+    target: Target,
+    revision: u64,
+    epoch: u64,
+    expires: Instant,
+}
+
+impl std::fmt::Debug for StartConsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StartConsent([local, single-use])")
+    }
+}
+
+/// Profile-owned integration lifecycle. Construction does not read files or launch peers.
+#[derive(Default)]
+pub struct Integrations {
+    state: Arc<Mutex<IntegrationState>>,
+}
+
+#[derive(Default)]
+struct IntegrationState {
+    epoch: u64,
+    revisions: HashMap<Target, u64>,
+    mcp: HashMap<String, Arc<McpHandle>>,
+    acp: HashMap<String, Arc<AgentHandle>>,
+}
+
+impl Integrations {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, IntegrationState>, IntegrationError> {
+        self.state
+            .lock()
+            .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))
+    }
+
+    fn consent(&self, kind: IntegrationKind, name: &str) -> Result<StartConsent, IntegrationError> {
+        valid_name(name)?;
+        let target = Target {
+            kind,
+            name: name.into(),
+        };
+        let state = self.lock()?;
+        Ok(StartConsent {
+            authority: Arc::downgrade(&self.state),
+            revision: *state.revisions.get(&target).unwrap_or(&0),
+            target,
+            epoch: state.epoch,
+            expires: Instant::now() + START_TTL,
+        })
+    }
+
+    fn consume(
+        &self,
+        consent: StartConsent,
+        kind: IntegrationKind,
+        name: &str,
+    ) -> Result<(), IntegrationError> {
+        self.check(&consent, kind, name)
+    }
+
+    fn check(
+        &self,
+        consent: &StartConsent,
+        kind: IntegrationKind,
+        name: &str,
+    ) -> Result<(), IntegrationError> {
+        let state = self.lock()?;
+        self.validate(consent, kind, name, &state)
+    }
+
+    fn validate(
+        &self,
+        consent: &StartConsent,
+        kind: IntegrationKind,
+        name: &str,
+        state: &IntegrationState,
+    ) -> Result<(), IntegrationError> {
+        if !consent.authority.ptr_eq(&Arc::downgrade(&self.state))
+            || consent.target.kind != kind
+            || consent.target.name != name
+        {
+            return Err(IntegrationError::ConsentRequired);
+        }
+        if Instant::now() >= consent.expires
+            || consent.epoch != state.epoch
+            || consent.revision != *state.revisions.get(&consent.target).unwrap_or(&0)
+        {
+            return Err(IntegrationError::ConsentExpired);
+        }
+        Ok(())
+    }
+
+    fn invalidate(&self, kind: IntegrationKind, name: &str) -> Result<(), IntegrationError> {
+        let mut state = self.lock()?;
+        let revision = state
+            .revisions
+            .entry(Target {
+                kind,
+                name: name.into(),
+            })
+            .or_default();
+        *revision = revision.wrapping_add(1);
+        match kind {
+            IntegrationKind::Mcp => {
+                if let Some(peer) = state.mcp.get(name) {
+                    peer.control.stop.store(true, Ordering::Release);
+                }
+            }
+            IntegrationKind::Acp => {
+                for agent in state.acp.values().filter(|agent| agent.peer == name) {
+                    agent.control.stop.store(true, Ordering::Release);
+                }
+            }
+            IntegrationKind::Discord => {}
+        }
+        Ok(())
+    }
+
+    /// Signal every profile-owned peer to stop without blocking a UI or lifecycle callback.
+    pub fn stop(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.epoch = state.epoch.wrapping_add(1);
+            for peer in state.mcp.values() {
+                peer.control.stop.store(true, Ordering::Release);
+            }
+            for agent in state.acp.values() {
+                agent.control.stop.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
+fn valid_name(name: &str) -> Result<(), IntegrationError> {
+    if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        Err(IntegrationError::Invalid)
+    } else {
+        Ok(())
+    }
+}
+
+fn store_error<T>(result: anyhow::Result<T>) -> Result<T, IntegrationError> {
+    result.map_err(|_| IntegrationError::Storage)
+}
+
+fn mcp_document(services: &crate::Services) -> Result<Map<String, Value>, IntegrationError> {
+    let value = store_error(services.core.settings().load_opt::<Value>("settings/mcp"))?
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    match value {
+        Value::Object(document) => Ok(document),
+        _ => Err(IntegrationError::Storage),
+    }
+}
+
+fn acp_document(services: &crate::Services) -> Result<Map<String, Value>, IntegrationError> {
+    let path = services.paths.data.join("acp.json");
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Map::from_iter([(
+                "agents".into(),
+                Value::Object(Map::new()),
+            )]))
+        }
+        Err(_) => return Err(IntegrationError::Storage),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| IntegrationError::Storage)?;
+    let object = match value {
+        Value::Object(object) => object,
+        _ => return Err(IntegrationError::Storage),
+    };
+    if !object.get("agents").is_some_and(Value::is_object) {
+        return Err(IntegrationError::Storage);
+    }
+    Ok(object)
+}
+
+fn decode_config(value: Value) -> Result<McpServerSettings, IntegrationError> {
+    if !value.is_object() {
+        return Err(IntegrationError::Storage);
+    }
+    serde_json::from_value(value).map_err(|_| IntegrationError::Storage)
+}
+
+fn acp_config(value: Value) -> Result<McpServerSettings, IntegrationError> {
+    let config = decode_config(value)?;
+    if config.command.trim().is_empty() {
+        return Err(IntegrationError::Invalid);
+    }
+    Ok(config)
+}
+
+fn patch_lists(
+    object: &mut Map<String, Value>,
+    args: Option<Vec<String>>,
+    env: Option<BTreeMap<String, String>>,
+) -> Result<(), IntegrationError> {
+    if let Some(args) = args {
+        object.insert(
+            "args".into(),
+            serde_json::to_value(args).map_err(|_| IntegrationError::Invalid)?,
+        );
+    }
+    if let Some(env) = env {
+        object.insert(
+            "env".into(),
+            serde_json::to_value(env).map_err(|_| IntegrationError::Invalid)?,
+        );
+    }
+    Ok(())
+}
+
+fn transport(config: &McpServerSettings) -> Result<McpTransport, IntegrationError> {
+    match config.transport.as_str() {
+        "stdio" | "" => Ok(McpTransport::Stdio),
+        "http" => Ok(McpTransport::Http),
+        _ => Err(IntegrationError::Invalid),
+    }
+}
+
+// Reading a legacy entry must still allow repair. Enforce the same policy on
+// new writes and again before starting anything from stored configuration.
+fn validate_mcp_target(config: &McpServerSettings) -> Result<(), IntegrationError> {
+    match transport(config)? {
+        McpTransport::Stdio if config.command.trim().is_empty() => Err(IntegrationError::Invalid),
+        McpTransport::Stdio => Ok(()),
+        McpTransport::Http => {
+            let url = reqwest::Url::parse(&config.url).map_err(|_| IntegrationError::Invalid)?;
+            match (url.scheme(), url.host_str()) {
+                ("https", Some(_)) | ("http", Some("localhost" | "127.0.0.1" | "[::1]")) => Ok(()),
+                _ => Err(IntegrationError::Invalid),
+            }
+        }
+    }
+}
+
+impl RuntimeHandle {
+    /// Mint a single-use start confirmation from an explicit local user action only.
+    /// Never call this from imported data, startup, a model tool, or a saved enabled flag.
+    pub fn confirm_integration_start(
+        &self,
+        kind: IntegrationKind,
+        name: &str,
+    ) -> Result<StartConsent, IntegrationError> {
+        self.acquire()?.integrations.consent(kind, name)
+    }
+
+    /// Read saved MCP names and status, without exposing any launch or credential fields.
+    pub async fn mcp_peers(&self) -> Result<Vec<PeerView>, IntegrationError> {
+        self.read(|services| {
+            let document = mcp_document(services)?;
+            let state = services.integrations.lock()?;
+            let mut peers = Vec::with_capacity(document.len());
+            for (name, value) in document {
+                let config = decode_config(value)?;
+                peers.push(PeerView {
+                    name: name.clone(),
+                    enabled: config.enabled,
+                    state: state
+                        .mcp
+                        .get(&name)
+                        .map(|peer| peer.control.state())
+                        .unwrap_or(PeerState::Stopped),
+                    has_secrets: has_private_config(&config),
+                    transport: Some(transport(&config)?),
+                });
+            }
+            peers.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(peers)
+        })
+        .await
+    }
+
+    /// Persist an explicit write-only MCP edit and revoke old start confirmations.
+    pub async fn save_mcp(&self, edit: McpEdit) -> Result<(), IntegrationError> {
+        valid_name(&edit.name)?;
+        self.write(move |services| {
+            let mut document = mcp_document(services)?;
+            let value = document
+                .entry(edit.name.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
+            object.insert("enabled".into(), edit.enabled.into());
+            object.insert(
+                "transport".into(),
+                match edit.transport {
+                    McpTransport::Stdio => "stdio",
+                    McpTransport::Http => "http",
+                }
+                .into(),
+            );
+            edit.command.apply(object, "command");
+            edit.cwd.apply(object, "cwd");
+            edit.url.apply(object, "url");
+            edit.token.apply(object, "token");
+            patch_lists(object, edit.args, edit.env)?;
+            if let Some(headers) = edit.headers {
+                object.insert(
+                    "headers".into(),
+                    serde_json::to_value(headers).map_err(|_| IntegrationError::Invalid)?,
+                );
+            }
+            let config: McpServerSettings =
+                serde_json::from_value(value.clone()).map_err(|_| IntegrationError::Invalid)?;
+            validate_mcp_target(&config)?;
+            store_error(services.core.settings().save("settings/mcp", &document))?;
+            services
+                .integrations
+                .invalidate(IntegrationKind::Mcp, &edit.name)
+        })
+        .await
+    }
+
+    /// Remove one saved MCP server and stop its current process, without affecting siblings.
+    pub async fn remove_mcp(&self, name: &str) -> Result<(), IntegrationError> {
+        let name = name.to_owned();
+        self.write(move |services| {
+            let mut document = mcp_document(services)?;
+            document.remove(&name);
+            store_error(services.core.settings().save("settings/mcp", &document))?;
+            services
+                .integrations
+                .invalidate(IntegrationKind::Mcp, &name)
+        })
+        .await
+    }
+
+    /// Read ACP peer names without launching or returning registry launch fields.
+    pub async fn acp_peers(&self) -> Result<Vec<PeerView>, IntegrationError> {
+        self.read(|services| {
+            let document = acp_document(services)?;
+            let agents = document["agents"]
+                .as_object()
+                .ok_or(IntegrationError::Storage)?;
+            let state = services.integrations.lock()?;
+            let mut peers = Vec::new();
+            for (name, value) in agents {
+                if !value.is_object() {
+                    continue;
+                }
+                let config = match acp_config(value.clone()) {
+                    Ok(config) => config,
+                    Err(IntegrationError::Invalid) => continue,
+                    Err(error) => return Err(error),
+                };
+                let status = state
+                    .acp
+                    .values()
+                    .find(|agent| {
+                        agent.peer == *name && !agent.control.stop.load(Ordering::Acquire)
+                    })
+                    .map(|agent| agent.control.state())
+                    .unwrap_or(PeerState::Stopped);
+                peers.push(PeerView {
+                    name: name.clone(),
+                    enabled: config.enabled,
+                    state: status,
+                    has_secrets: has_private_config(&config),
+                    transport: None,
+                });
+            }
+            peers.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(peers)
+        })
+        .await
+    }
+
+    /// Save ACP launch details locally. Imported permission policies are never honored.
+    pub async fn save_acp(&self, edit: AcpEdit) -> Result<(), IntegrationError> {
+        valid_name(&edit.name)?;
+        self.write(move |services| {
+            let mut document = acp_document(services)?;
+            let agents = document
+                .get_mut("agents")
+                .and_then(Value::as_object_mut)
+                .ok_or(IntegrationError::Storage)?;
+            let value = agents
+                .entry(edit.name.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
+            object.insert("enabled".into(), edit.enabled.into());
+            object.insert("permissionPolicy".into(), "prompt".into());
+            edit.command.apply(object, "command");
+            edit.cwd.apply(object, "cwd");
+            patch_lists(object, edit.args, edit.env)?;
+            acp_config(value.clone())?;
+            let bytes = serde_json::to_vec(&document).map_err(|_| IntegrationError::Storage)?;
+            crate::atomic_write(&services.paths.data.join("acp.json"), &bytes)
+                .map_err(|_| IntegrationError::Storage)?;
+            services.core.settings().notify_changed("acp");
+            services
+                .integrations
+                .invalidate(IntegrationKind::Acp, &edit.name)
+        })
+        .await
+    }
+
+    /// Remove a saved ACP peer and revoke its current and pending authority.
+    pub async fn remove_acp(&self, name: &str) -> Result<(), IntegrationError> {
+        let name = name.to_owned();
+        self.write(move |services| {
+            let mut document = acp_document(services)?;
+            document
+                .get_mut("agents")
+                .and_then(Value::as_object_mut)
+                .ok_or(IntegrationError::Storage)?
+                .remove(&name);
+            let bytes = serde_json::to_vec(&document).map_err(|_| IntegrationError::Storage)?;
+            crate::atomic_write(&services.paths.data.join("acp.json"), &bytes)
+                .map_err(|_| IntegrationError::Storage)?;
+            services.core.settings().notify_changed("acp");
+            services
+                .integrations
+                .invalidate(IntegrationKind::Acp, &name)
+        })
+        .await
+    }
+
+    /// Read the established, token-free Discord settings projection.
+    pub async fn discord_settings(&self) -> Result<DiscordSettingsView, IntegrationError> {
+        self.read(|services| {
+            let value = store_error(
+                services
+                    .core
+                    .settings()
+                    .load_opt::<Value>(DiscordSettings::KEY),
+            )?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+            if !value.is_object() {
+                return Err(IntegrationError::Storage);
+            }
+            let settings: DiscordSettings =
+                serde_json::from_value(value).map_err(|_| IntegrationError::Storage)?;
+            Ok(settings.public_view())
+        })
+        .await
+    }
+
+    /// Save Discord settings without changing unspecified credentials or initiating connectivity.
+    pub async fn save_discord(&self, edit: DiscordEdit) -> Result<(), IntegrationError> {
+        self.write(move |services| {
+            let view = edit.settings;
+            if !["local", "remote"].contains(&view.execution_mode.as_str())
+                || !["followup", "steer", "collect"].contains(&view.chat_mode.as_str())
+                || !["puppet", "voicenote", "none"].contains(&view.voice_mode.as_str())
+                || !["classic", "gemini", "off"].contains(&view.voice_call.as_str())
+            {
+                return Err(IntegrationError::Invalid);
+            }
+            let mut value = store_error(
+                services
+                    .core
+                    .settings()
+                    .load_opt::<Value>(DiscordSettings::KEY),
+            )?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+            let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
+            let public = serde_json::to_value(view).map_err(|_| IntegrationError::Invalid)?;
+            for (key, value) in public.as_object().ok_or(IntegrationError::Invalid)? {
+                if key != "hasToken" {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+            edit.token.apply(object, "token");
+            let _: DiscordSettings =
+                serde_json::from_value(value.clone()).map_err(|_| IntegrationError::Invalid)?;
+            store_error(services.core.settings().save(DiscordSettings::KEY, &value))?;
+            services
+                .integrations
+                .invalidate(IntegrationKind::Discord, "discord")
+        })
+        .await
+    }
+
+    /// Report actual Discord availability without treating a persisted flag as a connection.
+    pub async fn discord_status(&self) -> Result<DiscordStatus, IntegrationError> {
+        let settings = self.discord_settings().await?;
+        Ok(DiscordStatus {
+            running: false,
+            has_token: settings.has_token,
+            available: false,
+        })
+    }
+
+    /// Consume explicit confirmation and report that no Discord engine is compiled.
+    pub async fn discord_start(&self, consent: StartConsent) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        permit
+            .integrations
+            .consume(consent, IntegrationKind::Discord, "discord")?;
+        Err(IntegrationError::Unavailable)
+    }
+
+    /// Revoke pending Discord confirmations; no connection is fabricated.
+    pub async fn discord_stop(&self) -> Result<(), IntegrationError> {
+        self.acquire()?
+            .integrations
+            .invalidate(IntegrationKind::Discord, "discord")
+    }
+}
+
+fn has_private_config(config: &McpServerSettings) -> bool {
+    !config.command.is_empty()
+        || !config.cwd.is_empty()
+        || !config.url.is_empty()
+        || !config.token.is_empty()
+        || !config.args.is_empty()
+        || !config.env.is_empty()
+        || !config.headers.is_empty()
+}
+
+#[derive(Default)]
+struct Sensitive(Vec<String>);
+
+impl Sensitive {
+    fn from_config(config: &McpServerSettings) -> Self {
+        let mut values = vec![
+            config.command.clone(),
+            config.cwd.clone(),
+            config.url.clone(),
+            config.token.clone(),
+        ];
+        values.extend(config.env.values().cloned());
+        for header in config.headers.values() {
+            values.push(header.clone());
+            if let Some(token) = header
+                .strip_prefix("Bearer ")
+                .or_else(|| header.strip_prefix("bearer "))
+            {
+                values.push(token.into());
+            }
+        }
+        for arg in &config.args {
+            values.push(arg.clone());
+            values.extend(arg.split_whitespace().map(str::to_owned));
+            if let Some((_, value)) = arg.split_once('=') {
+                values.push(value.into());
+            }
+        }
+        if let Ok(url) = reqwest::Url::parse(&config.url) {
+            values.push(url.username().into());
+            if let Some(password) = url.password() {
+                values.push(password.into());
+            }
+            values.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+        }
+        values.retain(|value| !value.is_empty());
+        values.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        Self(values)
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for private in &self.0 {
+            if text.contains(private.as_str()) {
+                text = text.replace(private.as_str(), "[private]");
+            }
+        }
+        text
+    }
+
+    fn scrub_json(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if self.0.iter().any(|private| text.contains(private.as_str())) {
+                    *text = self.scrub(text);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    self.scrub_json(value);
+                }
+            }
+            Value::Object(object) => {
+                for (key, mut value) in std::mem::take(object) {
+                    self.scrub_json(&mut value);
+                    object.insert(self.scrub(&key), value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Sensitive {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+struct Control {
+    stop: Arc<AtomicBool>,
+    ready: AtomicBool,
+    cancel: Arc<AtomicBool>,
+    done: watch::Sender<bool>,
+}
+
+impl Control {
+    fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            ready: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: watch::channel(false).0,
+        }
+    }
+    fn state(&self) -> PeerState {
+        if self.stop.load(Ordering::Acquire) || *self.done.borrow() {
+            PeerState::Stopped
+        } else if self.ready.load(Ordering::Acquire) {
+            PeerState::Running
+        } else {
+            PeerState::Starting
+        }
+    }
+    fn complete(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.done.send_replace(true);
+    }
+    async fn wait(&self) {
+        let mut done = self.done.subscribe();
+        while !*done.borrow_and_update() {
+            if done.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+struct McpHandle {
+    control: Arc<Control>,
+    commands: mpsc::SyncSender<McpCommand>,
+}
+struct AgentHandle {
+    control: Arc<Control>,
+    id: String,
+    peer: String,
+    busy: AtomicBool,
+    commands: mpsc::SyncSender<AgentCommand>,
+    permissions: Mutex<PermissionInbox>,
+    private: Sensitive,
+}
+
+struct PendingPermission {
+    local_session: String,
+    request: anima_acp::PermissionRequest,
+    created: Instant,
+}
+
+impl PendingPermission {
+    fn can_allow_once(&self) -> bool {
+        // The ACP client selects the first matching option, not the first valid id.
+        self.request
+            .options
+            .iter()
+            .find(|option| option.kind == "allow_once")
+            .is_some_and(|option| !option.option_id.trim().is_empty())
+    }
+
+    fn title(&self) -> &str {
+        ["title", "name"]
+            .into_iter()
+            .find_map(|field| {
+                self.request
+                    .tool_call
+                    .get(field)?
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())
+            })
+            .unwrap_or("Tool call")
+    }
+}
+
+#[derive(Default)]
+struct PermissionInbox {
+    pending: BTreeMap<String, PendingPermission>,
+}
+
+impl PermissionInbox {
+    fn insert(
+        &mut self,
+        session: &str,
+        request: anima_acp::PermissionRequest,
+        now: Instant,
+    ) -> String {
+        if let Some((id, _)) = self.pending.iter().find(|(_, pending)| {
+            pending.local_session == session && pending.request.request_id == request.request_id
+        }) {
+            return id.clone();
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.pending.insert(
+            id.clone(),
+            PendingPermission {
+                local_session: session.into(),
+                request,
+                created: now,
+            },
+        );
+        id
+    }
+
+    fn views(&self, private: &Sensitive) -> Vec<PermissionView> {
+        self.pending
+            .iter()
+            .map(|(id, pending)| PermissionView {
+                id: id.clone(),
+                session_id: pending.local_session.clone(),
+                tool: private.scrub(pending.title()),
+                can_allow_once: pending.can_allow_once(),
+            })
+            .collect()
+    }
+
+    fn resolve(
+        &mut self,
+        id: &str,
+        decision: PermissionDecision,
+        now: Instant,
+    ) -> Result<(String, anima_acp::PromptDecision), IntegrationError> {
+        let pending = self.pending.get(id).ok_or(IntegrationError::Expired)?;
+        // Only expire() may remove a timed-out request: the worker needs its
+        // original id to send a rejection and unblock the external agent.
+        if now.duration_since(pending.created) >= PERMISSION_TTL {
+            return Err(IntegrationError::Expired);
+        }
+        if decision == PermissionDecision::AllowOnce && !pending.can_allow_once() {
+            return Err(IntegrationError::Invalid);
+        }
+        let pending = self.pending.remove(id).ok_or(IntegrationError::Expired)?;
+        Ok((
+            pending.request.request_id,
+            match decision {
+                PermissionDecision::AllowOnce => anima_acp::PromptDecision::AllowOnce,
+                PermissionDecision::Reject => anima_acp::PromptDecision::Reject,
+            },
+        ))
+    }
+
+    fn expire(&mut self, now: Instant) -> Vec<String> {
+        let mut expired = Vec::new();
+        self.pending.retain(|_, pending| {
+            if now.duration_since(pending.created) >= PERMISSION_TTL {
+                expired.push(pending.request.request_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        expired
+    }
+}
+
+struct Completion(Arc<Control>, Weak<Mutex<IntegrationState>>);
+impl Drop for Completion {
+    fn drop(&mut self) {
+        if let Some(state) = self.1.upgrade() {
+            if let Ok(mut state) = state.lock() {
+                state
+                    .mcp
+                    .retain(|_, peer| !Arc::ptr_eq(&peer.control, &self.0));
+                state
+                    .acp
+                    .retain(|_, agent| !Arc::ptr_eq(&agent.control, &self.0));
+            }
+        }
+        self.0.complete();
+    }
+}
+
+struct StartWatch(Arc<Control>, bool);
+impl Drop for StartWatch {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.stop.store(true, Ordering::Release);
+        }
+    }
+}
+
+type Reply<T> = oneshot::Sender<Result<T, IntegrationError>>;
+enum McpCommand {
+    Tools(Reply<Vec<McpToolView>>),
+    Call {
+        tool: String,
+        arguments: Value,
+        reply: Reply<McpCallView>,
+    },
+}
+
+enum AgentCommand {
+    Prompt {
+        text: String,
+        reply: Reply<String>,
+    },
+    Answer {
+        id: String,
+        decision: PermissionDecision,
+        reply: Reply<()>,
+    },
+}
+
+enum McpClient {
+    Stdio(anima_mcp::McpStdioClient),
+    Http(anima_mcp::McpHttpClient),
+}
+
+impl McpClient {
+    fn open(config: &McpServerSettings, stop: &Arc<AtomicBool>) -> Result<Self, IntegrationError> {
+        match transport(config)? {
+            McpTransport::Stdio => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    Err(IntegrationError::Unavailable)
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
+                    let env: Vec<_> = config
+                        .env
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect();
+                    let cwd = (!config.cwd.is_empty()).then(|| Path::new(&config.cwd));
+                    let mut client = anima_mcp::McpStdioClient::spawn_with_cwd(
+                        &config.command,
+                        &args,
+                        Some(&env),
+                        cwd,
+                    )
+                    .map_err(mcp_failure)?;
+                    client.set_stop_signal(Arc::clone(stop));
+                    client.initialize().map_err(mcp_failure)?;
+                    Ok(Self::Stdio(client))
+                }
+            }
+            McpTransport::Http => {
+                let headers: Vec<_> = config
+                    .headers
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                let token = (!config.token.is_empty()).then_some(config.token.as_str());
+                let mut client = anima_mcp::McpHttpClient::connect_with_auth_and_headers(
+                    &config.url,
+                    token,
+                    Some(&headers),
+                )
+                .map_err(mcp_failure)?;
+                client.initialize().map_err(mcp_failure)?;
+                Ok(Self::Http(client))
+            }
+        }
+    }
+    fn tools(&self) -> Result<Vec<anima_mcp::McpToolDescriptor>, IntegrationError> {
+        match self {
+            Self::Stdio(client) => client.tools_list(),
+            Self::Http(client) => client.tools_list(),
+        }
+        .map_err(mcp_failure)
+    }
+    fn call(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<anima_mcp::McpToolResult, IntegrationError> {
+        match self {
+            Self::Stdio(client) => client.tools_call(tool, arguments),
+            Self::Http(client) => client.tools_call(tool, arguments),
+        }
+        .map_err(mcp_failure)
+    }
+    fn closed(&self) -> bool {
+        match self {
+            Self::Stdio(client) => client.is_closed(),
+            Self::Http(_) => false,
+        }
+    }
+    fn close(self) {
+        match self {
+            Self::Stdio(client) => client.close(),
+            Self::Http(client) => client.close(),
+        }
+    }
+}
+
+fn mcp_failure(error: anima_mcp::McpError) -> IntegrationError {
+    match error {
+        anima_mcp::McpError::Timeout { .. } => IntegrationError::Expired,
+        anima_mcp::McpError::Unsupported { .. } => IntegrationError::Unavailable,
+        _ => IntegrationError::Failed,
+    }
+}
+
+fn acp_failure(error: anima_acp::AcpError) -> IntegrationError {
+    match error {
+        anima_acp::AcpError::Timeout { .. } | anima_acp::AcpError::UnknownPermissionRequest(_) => {
+            IntegrationError::Expired
+        }
+        anima_acp::AcpError::Unsupported { .. } => IntegrationError::Unavailable,
+        anima_acp::AcpError::SessionNotFound(_) => IntegrationError::NotFound,
+        anima_acp::AcpError::PromptInProgress(_) => IntegrationError::Busy,
+        _ => IntegrationError::Failed,
+    }
+}
+
+fn enqueue<T>(sender: &mpsc::SyncSender<T>, value: T) -> Result<(), IntegrationError> {
+    sender.try_send(value).map_err(|error| match error {
+        mpsc::TrySendError::Full(_) => IntegrationError::Busy,
+        mpsc::TrySendError::Disconnected(_) => IntegrationError::NotFound,
+    })
+}
+
+async fn receive<T>(
+    receiver: oneshot::Receiver<Result<T, IntegrationError>>,
+) -> Result<T, IntegrationError> {
+    receiver.await.map_err(|_| IntegrationError::Failed)?
+}
+
+impl RuntimeHandle {
+    /// Start exactly one saved MCP peer after consuming fresh local confirmation.
+    /// The operation owns the child until stop, exit, or profile shutdown.
+    pub async fn mcp_start(
+        &self,
+        name: &str,
+        consent: StartConsent,
+    ) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        let name = name.to_owned();
+        let control = Arc::new(Control::new());
+        let mut watch = StartWatch(Arc::clone(&control), false);
+        let (ready, receiver) = oneshot::channel();
+        let (commands, source) = mpsc::sync_channel(8);
+        let peer = Arc::new(McpHandle {
+            control: Arc::clone(&control),
+            commands,
+        });
+        tokio::task::spawn_blocking(move || {
+            let _completion = Completion(control, Arc::downgrade(&permit.integrations.state));
+            let setup = (|| {
+                let _write = permit
+                    .write_gate
+                    .lock()
+                    .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?;
+                permit
+                    .integrations
+                    .check(&consent, IntegrationKind::Mcp, &name)?;
+                let document = mcp_document(&permit)?;
+                let config = decode_config(
+                    document
+                        .get(&name)
+                        .cloned()
+                        .ok_or(IntegrationError::NotFound)?,
+                )?;
+                if !config.enabled {
+                    return Err(IntegrationError::Disabled);
+                }
+                validate_mcp_target(&config)?;
+                let mut state = permit.integrations.lock()?;
+                permit
+                    .integrations
+                    .validate(&consent, IntegrationKind::Mcp, &name, &state)?;
+                if state
+                    .mcp
+                    .get(&name)
+                    .is_some_and(|existing| !*existing.control.done.borrow())
+                {
+                    return Err(IntegrationError::Busy);
+                }
+                state.mcp.insert(name, Arc::clone(&peer));
+                Ok(config)
+            })();
+            match setup {
+                Ok(config) => run_mcp(peer, source, config, ready),
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                }
+            }
+        });
+        let result = receive(receiver).await;
+        watch.1 = result.is_ok();
+        result
+    }
+
+    /// Stop one peer and await actual client teardown, revoking unconsumed confirmations.
+    pub async fn mcp_stop(&self, name: &str) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        permit.integrations.invalidate(IntegrationKind::Mcp, name)?;
+        let peer = permit.integrations.lock()?.mcp.get(name).cloned();
+        if let Some(peer) = peer {
+            peer.control.wait().await;
+        }
+        Ok(())
+    }
+
+    /// Discover tools only on an explicitly started peer; never launches from settings.
+    pub async fn mcp_tools(&self, name: &str) -> Result<Vec<McpToolView>, IntegrationError> {
+        let permit = self.acquire()?;
+        let peer = permit
+            .integrations
+            .lock()?
+            .mcp
+            .get(name)
+            .cloned()
+            .ok_or(IntegrationError::NotFound)?;
+        if peer.control.state() != PeerState::Running {
+            return Err(IntegrationError::NotFound);
+        }
+        let (reply, receiver) = oneshot::channel();
+        enqueue(&peer.commands, McpCommand::Tools(reply))?;
+        receive(receiver).await
+    }
+
+    /// Invoke a tool previously discovered on this running peer, from a local user action.
+    /// This method is not registered as a model tool and cannot grant start authority.
+    pub async fn mcp_call(
+        &self,
+        name: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<McpCallView, IntegrationError> {
+        if tool.trim().is_empty() || !arguments.is_object() {
+            return Err(IntegrationError::Invalid);
+        }
+        let permit = self.acquire()?;
+        let peer = permit
+            .integrations
+            .lock()?
+            .mcp
+            .get(name)
+            .cloned()
+            .ok_or(IntegrationError::NotFound)?;
+        if peer.control.state() != PeerState::Running {
+            return Err(IntegrationError::NotFound);
+        }
+        let (reply, receiver) = oneshot::channel();
+        enqueue(
+            &peer.commands,
+            McpCommand::Call {
+                tool: tool.into(),
+                arguments,
+                reply,
+            },
+        )?;
+        receive(receiver).await
+    }
+
+    /// Start an external ACP agent with human approval policy after local confirmation.
+    pub async fn acp_start(
+        &self,
+        name: &str,
+        consent: StartConsent,
+    ) -> Result<AcpSessionView, IntegrationError> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let permit = self.acquire()?;
+            permit
+                .integrations
+                .consume(consent, IntegrationKind::Acp, name)?;
+            return Err(IntegrationError::Unavailable);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let permit = self.acquire()?;
+            let name = name.to_owned();
+            let control = Arc::new(Control::new());
+            let mut watch = StartWatch(Arc::clone(&control), false);
+            let (ready, receiver) = oneshot::channel();
+            tokio::task::spawn_blocking(move || {
+                let _completion = Completion(
+                    Arc::clone(&control),
+                    Arc::downgrade(&permit.integrations.state),
+                );
+                let setup = (|| {
+                    let _write = permit
+                        .write_gate
+                        .lock()
+                        .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?;
+                    permit
+                        .integrations
+                        .check(&consent, IntegrationKind::Acp, &name)?;
+                    let document = acp_document(&permit)?;
+                    let config = acp_config(
+                        document["agents"]
+                            .get(&name)
+                            .cloned()
+                            .ok_or(IntegrationError::NotFound)?,
+                    )?;
+                    if !config.enabled {
+                        return Err(IntegrationError::Disabled);
+                    }
+                    let mut state = permit.integrations.lock()?;
+                    permit
+                        .integrations
+                        .validate(&consent, IntegrationKind::Acp, &name, &state)?;
+                    if state
+                        .acp
+                        .values()
+                        .any(|existing| existing.peer == name && !*existing.control.done.borrow())
+                    {
+                        return Err(IntegrationError::Busy);
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let (commands, source) = mpsc::sync_channel(8);
+                    let agent = Arc::new(AgentHandle {
+                        control: Arc::clone(&control),
+                        id: id.clone(),
+                        peer: name,
+                        busy: AtomicBool::new(false),
+                        commands,
+                        permissions: Mutex::new(PermissionInbox::default()),
+                        private: Sensitive::from_config(&config),
+                    });
+                    state.acp.insert(id, Arc::clone(&agent));
+                    Ok((config, agent, source))
+                })();
+                match setup {
+                    Ok((config, agent, source)) => run_acp(agent, source, config, ready),
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                    }
+                }
+            });
+            let result = receive(receiver).await;
+            watch.1 = result.is_ok();
+            result
+        }
+    }
+
+    /// Read only live, profile-owned ACP session handles, never agent process details.
+    pub async fn acp_sessions(&self) -> Result<Vec<AcpSessionView>, IntegrationError> {
+        let permit = self.acquire()?;
+        let state = permit.integrations.lock()?;
+        let mut sessions: Vec<_> = state
+            .acp
+            .values()
+            .filter(|agent| agent.control.state() == PeerState::Running)
+            .map(|agent| agent.view())
+            .collect();
+        sessions.sort_by(|a, b| a.peer.cmp(&b.peer).then(a.id.cmp(&b.id)));
+        Ok(sessions)
+    }
+
+    /// Send one prompt to an existing session, preserving its approval queue and deadline.
+    /// A stale handle never respawns an agent or changes its permission policy.
+    pub async fn acp_prompt(&self, id: &str, text: String) -> Result<String, IntegrationError> {
+        if text.trim().is_empty() {
+            return Err(IntegrationError::Invalid);
+        }
+        let permit = self.acquire()?;
+        let (reply, receiver) = oneshot::channel();
+        {
+            // Admission and cancel must agree on which prompt owns the signal.
+            let state = permit.integrations.lock()?;
+            let agent = state.acp.get(id).ok_or(IntegrationError::NotFound)?;
+            if agent.control.state() != PeerState::Running {
+                return Err(IntegrationError::NotFound);
+            }
+            if agent.busy.swap(true, Ordering::AcqRel) {
+                return Err(IntegrationError::Busy);
+            }
+            agent.control.cancel.store(false, Ordering::Release);
+            if let Err(error) = enqueue(&agent.commands, AgentCommand::Prompt { text, reply }) {
+                agent.busy.store(false, Ordering::Release);
+                return Err(error);
+            }
+        }
+        receive(receiver).await
+    }
+
+    /// Cancel the current prompt. Reuse is safe only after its terminal response;
+    /// a peer which ignores cancellation is stopped instead.
+    pub async fn acp_cancel(&self, id: &str) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        let state = permit.integrations.lock()?;
+        let agent = state.acp.get(id).ok_or(IntegrationError::NotFound)?;
+        if agent.control.state() != PeerState::Running {
+            return Err(IntegrationError::NotFound);
+        }
+        if agent.busy.load(Ordering::Acquire) {
+            agent.control.cancel.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Stop the external agent and wait until its child and reader are released.
+    pub async fn acp_stop(&self, id: &str) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        let agent = permit
+            .integrations
+            .lock()?
+            .acp
+            .get(id)
+            .cloned()
+            .ok_or(IntegrationError::NotFound)?;
+        permit
+            .integrations
+            .invalidate(IntegrationKind::Acp, &agent.peer)?;
+        agent.control.wait().await;
+        Ok(())
+    }
+
+    /// Snapshot the one-time approval queue without exposing raw peer payloads or credentials.
+    pub async fn acp_permissions(&self) -> Result<Vec<PermissionView>, IntegrationError> {
+        let permit = self.acquire()?;
+        let state = permit.integrations.lock()?;
+        let mut permissions = Vec::new();
+        for agent in state.acp.values().filter(|agent| {
+            agent.control.state() == PeerState::Running
+                && !agent.control.cancel.load(Ordering::Acquire)
+        }) {
+            permissions.extend(
+                agent
+                    .permissions
+                    .lock()
+                    .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?
+                    .views(&agent.private),
+            );
+        }
+        Ok(permissions)
+    }
+
+    /// Resolve one exact request once. No decision can approve a different session or peer.
+    pub async fn acp_answer(
+        &self,
+        id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        let agent = {
+            let state = permit.integrations.lock()?;
+            let mut found = None;
+            for agent in state.acp.values() {
+                if agent
+                    .permissions
+                    .lock()
+                    .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?
+                    .pending
+                    .contains_key(id)
+                {
+                    found = Some(Arc::clone(agent));
+                    break;
+                }
+            }
+            found.ok_or(IntegrationError::Expired)?
+        };
+        let (reply, receiver) = oneshot::channel();
+        enqueue(
+            &agent.commands,
+            AgentCommand::Answer {
+                id: id.into(),
+                decision,
+                reply,
+            },
+        )?;
+        receive(receiver).await
+    }
+}
+
+fn run_mcp(
+    peer: Arc<McpHandle>,
+    source: mpsc::Receiver<McpCommand>,
+    config: McpServerSettings,
+    ready: Reply<()>,
+) {
+    if peer.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        return;
+    }
+    let private = Sensitive::from_config(&config);
+    let client = match McpClient::open(&config, &peer.control.stop) {
+        Ok(client) => client,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    if peer.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        client.close();
+        return;
+    }
+    peer.control.ready.store(true, Ordering::Release);
+    if ready.send(Ok(())).is_err() {
+        client.close();
+        return;
+    }
+    let mut tools = HashMap::new();
+    while !peer.control.stop.load(Ordering::Acquire) && !client.closed() {
+        let command = match source.recv_timeout(POLL) {
+            Ok(command) => command,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        if peer.control.stop.load(Ordering::Acquire) {
+            match command {
+                McpCommand::Tools(reply) => {
+                    let _ = reply.send(Err(IntegrationError::Expired));
+                }
+                McpCommand::Call { reply, .. } => {
+                    let _ = reply.send(Err(IntegrationError::Expired));
+                }
+            }
+            break;
+        }
+        match command {
+            McpCommand::Tools(reply) => {
+                if reply.is_closed() {
+                    continue;
+                }
+                tools.clear();
+                let result = client.tools().map(|descriptors| {
+                    let mut views = Vec::with_capacity(descriptors.len());
+                    for descriptor in descriptors {
+                        let name = private.scrub(&descriptor.name);
+                        if tools.contains_key(&name) {
+                            continue;
+                        }
+                        tools.insert(name.clone(), descriptor.name);
+                        views.push(McpToolView {
+                            name,
+                            description: private
+                                .scrub(descriptor.description.as_deref().unwrap_or("")),
+                        });
+                    }
+                    views
+                });
+                let result = if peer.control.stop.load(Ordering::Acquire) {
+                    Err(IntegrationError::Expired)
+                } else {
+                    result
+                };
+                let teardown = matches!(
+                    &result,
+                    Err(IntegrationError::Expired | IntegrationError::Failed)
+                );
+                let _ = reply.send(result);
+                if teardown {
+                    break;
+                }
+            }
+            McpCommand::Call {
+                tool,
+                arguments,
+                reply,
+            } => {
+                if reply.is_closed() {
+                    continue;
+                }
+                let result = tools
+                    .get(&tool)
+                    .ok_or(IntegrationError::Invalid)
+                    .and_then(|raw| client.call(raw, arguments))
+                    .map(|result| {
+                        let mut text = result.text();
+                        if let Some(mut structured) = result.structured_content {
+                            private.scrub_json(&mut structured);
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&structured.to_string());
+                        }
+                        McpCallView {
+                            text: private.scrub(&text),
+                            is_error: result.is_error,
+                        }
+                    });
+                let result = if peer.control.stop.load(Ordering::Acquire) {
+                    Err(IntegrationError::Expired)
+                } else {
+                    result
+                };
+                let teardown = matches!(
+                    &result,
+                    Err(IntegrationError::Expired | IntegrationError::Failed)
+                );
+                let _ = reply.send(result);
+                if teardown {
+                    break;
+                }
+            }
+        }
+    }
+    client.close();
+}
+
+impl AgentHandle {
+    fn view(&self) -> AcpSessionView {
+        AcpSessionView {
+            id: self.id.clone(),
+            peer: self.peer.clone(),
+            busy: self.busy.load(Ordering::Acquire),
+        }
+    }
+    fn clear_permissions(&self) {
+        if let Ok(mut queue) = self.permissions.lock() {
+            queue.pending.clear();
+        }
+    }
+    fn answer(
+        &self,
+        client: &anima_acp::AcpAgentClient,
+        id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), IntegrationError> {
+        if self.control.stop.load(Ordering::Acquire) || self.control.cancel.load(Ordering::Acquire)
+        {
+            return Err(IntegrationError::Expired);
+        }
+        let (raw, decision) = self
+            .permissions
+            .lock()
+            .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?
+            .resolve(id, decision, Instant::now())?;
+        client
+            .answer_permission(&raw, decision)
+            .map_err(acp_failure)
+    }
+    fn drain_permissions(&self, client: &anima_acp::AcpAgentClient, accepting: Option<&str>) {
+        let requests = client.permission_requests();
+        if let Ok(source) = requests.lock() {
+            // Bound one pass by the channel capacity even if the peer floods it.
+            for request in source.try_iter().take(8) {
+                if accepting == Some(request.session_id.as_str())
+                    && !self.control.cancel.load(Ordering::Acquire)
+                {
+                    if let Ok(mut queue) = self.permissions.lock() {
+                        if queue.pending.len() < 8 {
+                            queue.insert(&self.id, request, Instant::now());
+                            continue;
+                        }
+                    }
+                }
+                let _ = client
+                    .answer_permission(&request.request_id, anima_acp::PromptDecision::Reject);
+            }
+        }
+        let expired = self
+            .permissions
+            .lock()
+            .map(|mut queue| queue.expire(Instant::now()))
+            .unwrap_or_default();
+        for raw in expired {
+            let _ = client.answer_permission(&raw, anima_acp::PromptDecision::Reject);
+        }
+    }
+}
+
+fn run_acp(
+    agent: Arc<AgentHandle>,
+    source: mpsc::Receiver<AgentCommand>,
+    config: McpServerSettings,
+    ready: Reply<AcpSessionView>,
+) {
+    if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        return;
+    }
+    let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
+    let env: Vec<_> = config
+        .env
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut client = match anima_acp::AcpAgentClient::spawn(&config.command, &args, Some(&env)) {
+        Ok(client) => client,
+        Err(error) => {
+            let _ = ready.send(Err(acp_failure(error)));
+            return;
+        }
+    };
+    client.set_interrupts(
+        Arc::clone(&agent.control.stop),
+        Arc::clone(&agent.control.cancel),
+    );
+    client.set_prompt_timeout(PROMPT_TTL);
+    client.set_permission_policy(anima_acp::PermissionPolicy::Prompt);
+    if let Err(error) = client.initialize() {
+        let _ = ready.send(Err(acp_failure(error)));
+        return;
+    }
+    if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        return;
+    }
+    let cwd = (!config.cwd.is_empty()).then(|| Path::new(&config.cwd));
+    let remote = match client.new_session(cwd) {
+        Ok(remote) => remote,
+        Err(error) => {
+            let _ = ready.send(Err(acp_failure(error)));
+            return;
+        }
+    };
+    if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        return;
+    }
+    agent.control.ready.store(true, Ordering::Release);
+    if ready.send(Ok(agent.view())).is_err() {
+        return;
+    }
+    while !agent.control.stop.load(Ordering::Acquire) && !client.is_closed() {
+        agent.drain_permissions(&client, None);
+        let command = match source.recv_timeout(POLL) {
+            Ok(command) => command,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        match command {
+            AgentCommand::Answer {
+                id,
+                decision,
+                reply,
+            } => {
+                let _ = reply.send(agent.answer(&client, &id, decision));
+            }
+            AgentCommand::Prompt { text, reply } => {
+                let mut reply = Some(reply);
+                let result = prompt_acp(&agent, &source, &client, &remote, &text, &mut reply);
+                agent.clear_permissions();
+                // The reader may have queued a request just before the terminal
+                // event. Never deliver that queued item under a replacement turn.
+                agent.drain_permissions(&client, None);
+                if client.is_closed() {
+                    agent.control.stop.store(true, Ordering::Release);
+                }
+                agent.busy.store(false, Ordering::Release);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
+        }
+    }
+    agent.clear_permissions();
+    client.close();
+}
+
+fn prompt_acp(
+    agent: &AgentHandle,
+    source: &mpsc::Receiver<AgentCommand>,
+    client: &anima_acp::AcpAgentClient,
+    remote: &str,
+    text: &str,
+    reply: &mut Option<Reply<String>>,
+) -> Result<String, IntegrationError> {
+    let cancelled = || agent.control.cancel.load(Ordering::Acquire);
+    let stopped = || agent.control.stop.load(Ordering::Acquire);
+    if reply.as_ref().is_none_or(Reply::is_closed) || stopped() || cancelled() {
+        return Err(IntegrationError::Expired);
+    }
+    let mut deadline = Instant::now() + PROMPT_TTL;
+    let mut turn = client.prompt_turn(remote, text).map_err(|error| {
+        if stopped() || cancelled() {
+            IntegrationError::Expired
+        } else {
+            acp_failure(error)
+        }
+    })?;
+    let mut text = String::new();
+    loop {
+        if stopped() || Instant::now() >= deadline {
+            agent.control.stop.store(true, Ordering::Release);
+            return Err(IntegrationError::Expired);
+        }
+        if reply
+            .as_ref()
+            .is_some_and(|reply| reply.is_closed() || cancelled())
+        {
+            // Return promptly to the caller, but keep this generation busy until
+            // the agent acknowledges its end. Notifications carry no turn id.
+            deadline = deadline.min(Instant::now() + CANCEL_DRAIN);
+            turn.cancel();
+            agent.clear_permissions();
+            if let Some(reply) = reply.take() {
+                let _ = reply.send(Err(IntegrationError::Expired));
+            }
+        }
+        agent.drain_permissions(client, reply.is_some().then_some(remote));
+        for command in source.try_iter().take(8) {
+            match command {
+                AgentCommand::Answer {
+                    id,
+                    decision,
+                    reply,
+                } => {
+                    let _ = reply.send(agent.answer(client, &id, decision));
+                }
+                AgentCommand::Prompt { reply, .. } => {
+                    let _ = reply.send(Err(IntegrationError::Busy));
+                }
+            }
+        }
+        match turn.recv_timeout(POLL) {
+            Ok(anima_acp::SessionEvent::Update(update)) => {
+                if reply.is_some() {
+                    if let Some(chunk) = update.agent_text() {
+                        text.push_str(chunk);
+                    }
+                }
+            }
+            Ok(anima_acp::SessionEvent::Finished(result)) => {
+                if reply.is_none() || stopped() || cancelled() || Instant::now() >= deadline {
+                    return Err(IntegrationError::Expired);
+                }
+                result.map_err(acp_failure)?;
+                return Ok(agent.private.scrub(&text));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let expired = stopped() || cancelled();
+                agent.control.stop.store(true, Ordering::Release);
+                return Err(if expired {
+                    IntegrationError::Expired
+                } else {
+                    IntegrationError::Failed
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anima_acp::PermissionOption;
+    use serde_json::json;
+
+    fn request(id: &str, kinds: &[&str]) -> anima_acp::PermissionRequest {
+        anima_acp::PermissionRequest {
+            request_id: id.into(),
+            session_id: "remote-session".into(),
+            tool_call: json!({"title":"edit_file"}),
+            options: kinds
+                .iter()
+                .enumerate()
+                .map(|(index, kind)| PermissionOption {
+                    option_id: format!("option-{index}"),
+                    name: "choice".into(),
+                    kind: (*kind).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn consent_expires_and_cannot_cross_profile_target_or_stop_generation() {
+        let first = Integrations::default();
+        let second = Integrations::default();
+        let mut old = first.consent(IntegrationKind::Mcp, "one").unwrap();
+        old.expires = Instant::now() - Duration::from_secs(1);
+        assert!(matches!(
+            first.consume(old, IntegrationKind::Mcp, "one"),
+            Err(IntegrationError::ConsentExpired)
+        ));
+        let wrong_profile = first.consent(IntegrationKind::Mcp, "one").unwrap();
+        assert!(matches!(
+            second.consume(wrong_profile, IntegrationKind::Mcp, "one"),
+            Err(IntegrationError::ConsentRequired)
+        ));
+        let wrong_target = first.consent(IntegrationKind::Mcp, "one").unwrap();
+        assert!(matches!(
+            first.consume(wrong_target, IntegrationKind::Acp, "one"),
+            Err(IntegrationError::ConsentRequired)
+        ));
+        let stopped = first.consent(IntegrationKind::Mcp, "one").unwrap();
+        first.invalidate(IntegrationKind::Mcp, "one").unwrap();
+        assert!(matches!(
+            first.consume(stopped, IntegrationKind::Mcp, "one"),
+            Err(IntegrationError::ConsentExpired)
+        ));
+    }
+
+    #[test]
+    fn permissions_are_single_use_and_isolated_even_when_remote_ids_collide() {
+        let now = Instant::now();
+        let mut first = PermissionInbox::default();
+        let mut second = PermissionInbox::default();
+        let first_id = first.insert(
+            "local-a",
+            request("same", &["allow_once", "reject_once"]),
+            now,
+        );
+        let second_id = second.insert(
+            "local-b",
+            request("same", &["allow_once", "reject_once"]),
+            now,
+        );
+        assert!(matches!(
+            second.resolve(&first_id, PermissionDecision::AllowOnce, now),
+            Err(IntegrationError::Expired)
+        ));
+        let (raw, answer) = first
+            .resolve(&first_id, PermissionDecision::AllowOnce, now)
+            .unwrap();
+        assert_eq!(raw, "same");
+        assert_eq!(answer, anima_acp::PromptDecision::AllowOnce);
+        assert!(matches!(
+            first.resolve(&first_id, PermissionDecision::Reject, now),
+            Err(IntegrationError::Expired)
+        ));
+        let (_, answer) = second
+            .resolve(&second_id, PermissionDecision::Reject, now)
+            .unwrap();
+        assert_eq!(answer, anima_acp::PromptDecision::Reject);
+    }
+
+    #[test]
+    fn duplicate_permissions_do_not_refresh_expiry_or_grant_permanent_approval() {
+        let now = Instant::now();
+        let mut inbox = PermissionInbox::default();
+        let id = inbox.insert(
+            "session",
+            request("remote", &["allow_always", "reject_once"]),
+            now,
+        );
+        let duplicate = inbox.insert(
+            "session",
+            request("remote", &["allow_once"]),
+            now + Duration::from_secs(10),
+        );
+        assert_eq!(id, duplicate);
+        assert!(!inbox.views(&Sensitive::default())[0].can_allow_once);
+        assert!(matches!(
+            inbox.resolve(&id, PermissionDecision::AllowOnce, now),
+            Err(IntegrationError::Invalid)
+        ));
+        let (_, answer) = inbox.resolve(&id, PermissionDecision::Reject, now).unwrap();
+        assert_eq!(answer, anima_acp::PromptDecision::Reject);
+        let expired = inbox.insert("session", request("later", &["allow_once"]), now);
+        assert!(matches!(
+            inbox.resolve(
+                &expired,
+                PermissionDecision::AllowOnce,
+                now + PERMISSION_TTL
+            ),
+            Err(IntegrationError::Expired)
+        ));
+    }
+
+    #[test]
+    fn a_late_answer_still_delivers_one_denial_to_the_waiting_agent() {
+        let now = Instant::now();
+        let mut inbox = PermissionInbox::default();
+        let id = inbox.insert(
+            "session",
+            request("waiting", &["allow_once", "reject_once"]),
+            now,
+        );
+        let deadline = now + PERMISSION_TTL;
+        assert!(matches!(
+            inbox.resolve(&id, PermissionDecision::AllowOnce, deadline),
+            Err(IntegrationError::Expired)
+        ));
+        assert_eq!(inbox.expire(deadline), ["waiting"]);
+        assert!(inbox.expire(deadline).is_empty());
+    }
+
+    #[test]
+    fn a_named_permission_is_scrubbed_and_cannot_approve_a_blank_first_option() {
+        let now = Instant::now();
+        let mut inbox = PermissionInbox::default();
+        let mut raw = request("waiting", &["allow_once", "allow_once", "reject_once"]);
+        raw.tool_call =
+            json!({"title":" ", "name":"read secret-target", "rawInput":"not for display"});
+        raw.options[0].option_id.clear();
+        let id = inbox.insert("session", raw, now);
+        let view = inbox
+            .views(&Sensitive(vec!["secret-target".into()]))
+            .remove(0);
+        assert_eq!(view.tool, "read [private]");
+        assert!(!view.can_allow_once);
+        assert!(matches!(
+            inbox.resolve(&id, PermissionDecision::AllowOnce, now),
+            Err(IntegrationError::Invalid)
+        ));
+        assert_eq!(
+            inbox
+                .resolve(&id, PermissionDecision::Reject, now)
+                .unwrap()
+                .1,
+            anima_acp::PromptDecision::Reject
+        );
+    }
+
+    #[test]
+    fn queued_permissions_resolve_independently_in_reverse_order() {
+        let now = Instant::now();
+        let mut inbox = PermissionInbox::default();
+        let a = inbox.insert(
+            "session",
+            request("raw-a", &["allow_once", "reject_once"]),
+            now,
+        );
+        let b = inbox.insert(
+            "session",
+            request("raw-b", &["allow_once", "reject_once"]),
+            now,
+        );
+        assert_eq!(
+            inbox
+                .resolve(&b, PermissionDecision::Reject, now)
+                .unwrap()
+                .0,
+            "raw-b"
+        );
+        assert_eq!(inbox.views(&Sensitive::default())[0].id, a);
+        assert_eq!(
+            inbox
+                .resolve(&a, PermissionDecision::AllowOnce, now)
+                .unwrap()
+                .0,
+            "raw-a"
+        );
+    }
+
+    #[test]
+    fn structured_tool_output_scrubs_raw_strings_before_json_escaping() {
+        let private = Sensitive(vec!["secret\nwith\"quotes".into()]);
+        let mut output = json!({"nested":["secret\nwith\"quotes"], "safe":"answer"});
+        private.scrub_json(&mut output);
+        assert_eq!(output, json!({"nested":["[private]"], "safe":"answer"}));
+        assert!(!output.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn peer_text_cannot_echo_bearer_headers_embedded_args_or_url_credentials() {
+        let config = McpServerSettings {
+            headers: HashMap::from([("Authorization".into(), "Bearer header-secret".into())]),
+            args: vec![
+                "--token argument-secret".into(),
+                "--key=equals-secret".into(),
+            ],
+            url: "https://private-user:password-secret@example.invalid/mcp?token=query-secret"
+                .into(),
+            ..Default::default()
+        };
+        let private = Sensitive::from_config(&config);
+        assert_eq!(
+            private
+                .scrub("header-secret argument-secret equals-secret password-secret query-secret"),
+            "[private] [private] [private] [private] [private]"
+        );
+    }
+
+    #[test]
+    fn permission_views_scrub_private_configuration_and_do_not_expose_raw_payloads() {
+        let now = Instant::now();
+        let mut inbox = PermissionInbox::default();
+        let mut raw = request("private-request-token", &["allow_once"]);
+        raw.tool_call = json!({"title":"edit private-config-token", "rawInput":{"token":"private-config-token"}});
+        let id = inbox.insert("local-session", raw, now);
+        let secrets = Sensitive(vec!["private-config-token".into()]);
+        let view = inbox.views(&secrets).remove(0);
+        assert_eq!(view.id, id);
+        assert_eq!(view.session_id, "local-session");
+        assert_eq!(view.tool, "edit [private]");
+        assert!(!format!("{view:?}").contains("private-config-token"));
+        assert!(!format!("{view:?}").contains("private-request-token"));
+    }
+}

@@ -2,15 +2,14 @@
 //! Deterministic integration tests for `anima_render`'s MMD native session
 //! lifecycle, resize/frame raster invariants, cue application, and teardown.
 //!
-//! Exercised through the public `MmdNativeRenderer` surface only (`Model` is
-//! `pub(crate)`), mirroring how the Flutter plugin drives the backend:
+//! Exercised through the public `MmdNativeRenderer` and `RenderBackend` surfaces:
 //! `create -> load -> (render | set_lip_sync | set_emotion | set_options |
 //! set_ambient_phase)* -> dispose`.
 
-use anima_render::mmd_native::{MmdNativeError, MorphSlot, MmdNativeRenderer};
 use anima_render::contract::{
     airi_render_handle, backend::BackendKind, ffi::TextureRegistry, CueStamp, TextureFormat,
 };
+use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot};
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -30,6 +29,10 @@ fn renderer() -> MmdNativeRenderer {
 /// pairs. Includes one vowel morph ("あ") by default so the document can load
 /// (the driver rejects vowel-less models with `NoVowelMorphs`).
 fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
+    build_pmx(morphs, None)
+}
+
+fn build_pmx(morphs: &[(&str, &str)], texture: Option<&str>) -> Vec<u8> {
     let enc = ENC_UTF8;
     let mut buf = base_header(enc, 0);
     w_names(&mut buf, enc);
@@ -51,7 +54,10 @@ fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
     for i in [0_u32, 1, 2] {
         w_index_unsigned(&mut buf, 2, i);
     }
-    w_u32(&mut buf, 0);
+    w_u32(&mut buf, u32::from(texture.is_some()));
+    if let Some(path) = texture {
+        w_str(&mut buf, enc, path);
+    }
     w_u32(&mut buf, 1);
     w_str(&mut buf, enc, "body");
     w_str(&mut buf, enc, "body");
@@ -62,7 +68,7 @@ fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
     for v in [0.0_f32, 0.0, 0.0, 1.0, 1.0] {
         w_f32(&mut buf, v);
     }
-    w_index_signed(&mut buf, 1, -1);
+    w_index_signed(&mut buf, 1, if texture.is_some() { 0 } else { -1 });
     w_index_signed(&mut buf, 1, -1);
     w_u8(&mut buf, 0);
     w_u8(&mut buf, 0);
@@ -186,6 +192,92 @@ fn load_model(dir: &Path, morphs: &[(&str, &str)]) -> (MmdNativeRenderer, airi_r
 // ---------------------------------------------------------------------------
 
 #[test]
+fn mmd_zip_resolves_nested_model_within_each_profile_cache() {
+    use anima_render::contract::ffi::{kind, RenderBackend};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("avatar.zip");
+    let model = build_pmx(&[("あ", "a")], Some("../textures/body.png"));
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file(
+        "nested/avatar.pmx",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&model).unwrap();
+    zip.start_file(
+        "textures/body.png",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([180, 32, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zip.write_all(png.get_ref()).unwrap();
+    zip.finish().unwrap();
+    let registry = TextureRegistry::new(reg, rel, std::ptr::null_mut());
+    let mut backend = RenderBackend::create(kind::MMD, registry);
+    for profile in ["alpha", "beta"] {
+        let root = dir.path().join(profile).join("model-cache");
+        let handle = backend
+            .load_with_options_in_cache(
+                archive.to_str().unwrap(),
+                Some(r#"{"mmdRenderScale":0.5}"#),
+                &root,
+            )
+            .unwrap();
+        let mut pixels = Vec::new();
+        assert_eq!(
+            backend.render_rgba_into(handle, 0.0, &mut pixels).unwrap(),
+            (256, 256)
+        );
+        assert!(pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] != 0 && pixel[0] > pixel[1]));
+        assert_eq!(backend.pages(handle).unwrap()[0].pixels, [180, 32, 0, 255]);
+        let extraction = root.read_dir().unwrap().next().unwrap().unwrap().path();
+        assert_eq!(
+            std::fs::read(extraction.join("nested/avatar.pmx")).unwrap(),
+            model
+        );
+        backend.dispose(handle).unwrap();
+    }
+}
+
+#[test]
+fn scoped_zip_rejects_pmx_texture_paths_outside_the_extraction() {
+    use anima_render::contract::ffi::{kind, RenderBackend};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("avatar.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file(
+        "nested/avatar.pmx",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&build_pmx(&[("あ", "a")], Some("..\\..\\outside.png")))
+        .unwrap();
+    zip.finish().unwrap();
+    let registry = TextureRegistry::new(reg, rel, std::ptr::null_mut());
+    let mut backend = RenderBackend::create(kind::MMD, registry);
+    let error = backend
+        .load_with_options_in_cache(
+            archive.to_str().unwrap(),
+            None,
+            &dir.path().join("model-cache"),
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("texture leaves model bundle"),
+        "{error}"
+    );
+}
+
+#[test]
 fn session_load_returns_handle_and_first_frame() {
     let dir = tempfile::tempdir().expect("dir");
     let path = write_pmx(dir.path(), "life.pmx", &[("あ", "a")]);
@@ -248,7 +340,10 @@ fn session_output_surface_matches_load_scale() {
     // Huge scale clamps to 2048.
     let mut r = renderer();
     let (handle, _) = r
-        .load_with_options(path.to_str().expect("utf8"), Some(r#"{"mmdRenderScale": 100.0}"#))
+        .load_with_options(
+            path.to_str().expect("utf8"),
+            Some(r#"{"mmdRenderScale": 100.0}"#),
+        )
         .expect("load huge scale");
     let pages = r.pages(handle).expect("pages");
     let output = pages
@@ -261,7 +356,10 @@ fn session_output_surface_matches_load_scale() {
     // Zero scale clamps to the 51 px minimum.
     let mut r = renderer();
     let (handle, _) = r
-        .load_with_options(path.to_str().expect("utf8"), Some(r#"{"mmdRenderScale": 0.0}"#))
+        .load_with_options(
+            path.to_str().expect("utf8"),
+            Some(r#"{"mmdRenderScale": 0.0}"#),
+        )
         .expect("load zero scale");
     let pages = r.pages(handle).expect("pages");
     let output = pages
@@ -302,10 +400,7 @@ fn session_render_frame_invariants_across_ticks() {
         first.geometry.vertices.len(),
         second.geometry.vertices.len()
     );
-    assert_eq!(
-        first.geometry.indices.len(),
-        second.geometry.indices.len()
-    );
+    assert_eq!(first.geometry.indices.len(), second.geometry.indices.len());
     assert_eq!(first.geometry.draws.len(), second.geometry.draws.len());
 
     // Draw commands index the output page only; indices reference live vertices.
@@ -317,9 +412,7 @@ fn session_render_frame_invariants_across_ticks() {
             "draw indexes output page"
         );
         assert!(draw.vertex_offset + draw.vertex_count <= vertex_count);
-        assert!(
-            draw.index_offset + draw.index_count <= first.geometry.indices.len() as u32
-        );
+        assert!(draw.index_offset + draw.index_count <= first.geometry.indices.len() as u32);
     }
     for index in &first.geometry.indices {
         assert!(*index < vertex_count, "index references live vertex");
@@ -422,10 +515,7 @@ fn session_motion_and_vfx_cues_record_without_error() {
     );
 
     // Seed a happy facial expression so motion/vfx cues have a baseline to preserve.
-    let s1 = CueStamp {
-        seq: 1,
-        ts_ms: 100,
-    };
+    let s1 = CueStamp { seq: 1, ts_ms: 100 };
     r.set_emotion(handle, "happy", "emotion", 1.0, s1)
         .expect("happy emotion");
     for _ in 0..60 {
@@ -437,10 +527,7 @@ fn session_motion_and_vfx_cues_record_without_error() {
     );
 
     // Non-expression motion cue succeeds and is recorded exactly.
-    let s2 = CueStamp {
-        seq: 2,
-        ts_ms: 200,
-    };
+    let s2 = CueStamp { seq: 2, ts_ms: 200 };
     r.set_emotion(handle, "wave_hand", "motion", 0.75, s2)
         .expect("motion cue");
     for _ in 0..30 {
@@ -452,10 +539,7 @@ fn session_motion_and_vfx_cues_record_without_error() {
     );
 
     // VFX cue even with an expression-matching tag succeeds and is recorded exactly.
-    let s3 = CueStamp {
-        seq: 3,
-        ts_ms: 300,
-    };
+    let s3 = CueStamp { seq: 3, ts_ms: 300 };
     r.set_emotion(handle, "sad", "vfx", 1.5, s3)
         .expect("vfx cue");
     for _ in 0..30 {
@@ -504,7 +588,8 @@ fn session_lip_sync_is_clamped_and_readable() {
     r.set_lip_sync(handle, -2.0).expect("clamped low weight");
     assert_eq!(r.lip_sync(handle).expect("readback"), 0.0);
 
-    r.set_lip_sync(handle, f32::NAN).expect("non-finite weight sanitizes");
+    r.set_lip_sync(handle, f32::NAN)
+        .expect("non-finite weight sanitizes");
     assert_eq!(r.lip_sync(handle).expect("readback"), 0.0);
 }
 
@@ -513,13 +598,16 @@ fn session_ambient_phase_is_clamped_and_readable() {
     let dir = tempfile::tempdir().expect("dir");
     let (mut r, handle) = load_model(dir.path(), &[("あ", "a")]);
 
-    r.set_ambient_phase(handle, 0.25).expect("set ambient phase");
+    r.set_ambient_phase(handle, 0.25)
+        .expect("set ambient phase");
     assert!((r.ambient_phase(handle).expect("readback") - 0.25).abs() < 1e-6);
 
-    r.set_ambient_phase(handle, 1.5).expect("clamped high phase");
+    r.set_ambient_phase(handle, 1.5)
+        .expect("clamped high phase");
     assert_eq!(r.ambient_phase(handle).expect("readback"), 1.0);
 
-    r.set_ambient_phase(handle, f32::NAN).expect("non-finite phase sanitizes");
+    r.set_ambient_phase(handle, f32::NAN)
+        .expect("non-finite phase sanitizes");
     assert_eq!(r.ambient_phase(handle).expect("readback"), 0.0);
 }
 
@@ -570,9 +658,7 @@ fn session_vowelless_model_rejected_with_typed_error() {
     let dir = tempfile::tempdir().expect("dir");
     let path = write_pmx(dir.path(), "vowelless.pmx", &[("笑い", "smile")]);
     let mut r = renderer();
-    let err = r
-        .load(path.to_str().expect("utf8"))
-        .unwrap_err();
+    let err = r.load(path.to_str().expect("utf8")).unwrap_err();
     assert!(
         matches!(err, MmdNativeError::NoVowelMorphs(_)),
         "expected NoVowelMorphs variant, got {err:?}"

@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: MIT
+#![cfg(feature = "ui-test")]
+
+use anima_app::{Screen, State, test_app};
+use rune::rune_json::Value;
+use rune::{BackGestureEvent, ElementInfo, Env, Key, KeyEvent, Runtime, TouchPhase};
+use std::time::{Duration, Instant};
+
+const DT: f64 = 1.0 / 60.0;
+
+fn app(scene: &str, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = test_app(scene, size).headless_runtime(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+    if tree.get("key").and_then(Value::as_str) == Some(key) {
+        return Some(tree);
+    }
+    tree.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|child| node(child, key))
+}
+
+fn draft(rt: &Runtime<State>) -> String {
+    let tree = rt.accessibility_json();
+    node(&tree, "composer")
+        .and_then(|n| n.get("value"))
+        .and_then(Value::as_str)
+        .expect("visible composer value")
+        .to_owned()
+}
+
+fn type_text(rt: &mut Runtime<State>, text: &str) {
+    rt.click("composer");
+    for ch in text.chars() {
+        rt.key(KeyEvent::from(Key::Text(ch.to_string())));
+    }
+    rt.frame(DT);
+}
+
+fn escape(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(DT);
+}
+
+fn swipe(rt: &mut Runtime<State>, key: &str, dx: f32, dy: f32, cancelled: bool) {
+    let [x, y, w, _] = element(rt, key).rect;
+    let (x, y) = (x + w * 0.4, y + 12.0);
+    rt.touch(1, TouchPhase::Started, x, y, 1.0);
+    rt.touch(1, TouchPhase::Moved, x + dx, y + dy, 1.05);
+    rt.touch(
+        1,
+        if cancelled {
+            TouchPhase::Cancelled
+        } else {
+            TouchPhase::Ended
+        },
+        x + dx,
+        y + dy,
+        1.1,
+    );
+    rt.frame(DT);
+}
+
+fn close(a: f32, b: f32) {
+    assert!((a - b).abs() < 0.5, "{a} != {b}");
+}
+
+#[test]
+fn composer_actions_fit_the_padded_phone_and_resized_tablet_without_overlap() {
+    let check = |ui: &mut Runtime<State>, width: f32, bottom: f32| {
+        ui.settle_all();
+        ui.frame(0.0);
+        let [pane_x, pane_y, pane_w, pane_h] = element(ui, "mobile-conversation").rect;
+        close(pane_w, width);
+        let panel = element(ui, "chat-composer");
+        let [x, y, w, h] = panel.rect;
+        let [pl, pt, pr, pb] = panel.inset;
+        assert!(x >= pane_x - 0.5 && x + w <= pane_x + pane_w + 0.5);
+        assert!(y >= pane_y - 0.5 && y + h <= (pane_y + pane_h).min(bottom) + 0.5);
+        let targets = ["chat-add-image", "chat-suggest", "chat-mic", "send"].map(|key| {
+            let button = element(ui, key);
+            assert!(!button.flying);
+            for (visible, raw) in button.visible.into_iter().zip(button.rect) {
+                close(visible, raw);
+            }
+            (key, button.rect)
+        });
+        for (i, (key, [left, top, width, height])) in targets.iter().copied().enumerate() {
+            assert!(
+                width >= 48.0 && height >= 48.0,
+                "{key} lost its touch target"
+            );
+            assert!(
+                left >= x + pl - 0.5 && left + width <= x + w - pr + 0.5,
+                "{key} crosses the padded composer edges at {pane_w} points"
+            );
+            assert!(
+                top >= y + pt - 0.5 && top + height <= y + h - pb + 0.5,
+                "{key} crosses the padded composer height at {pane_w} points"
+            );
+            for &(other, [ox, oy, ow, oh]) in &targets[..i] {
+                assert!(
+                    left >= ox + ow || ox >= left + width || top >= oy + oh || oy >= top + height,
+                    "{key} overlaps {other} at {pane_w} points"
+                );
+            }
+        }
+    };
+    let mut phone = app("phone", (390.0, 844.0));
+    phone.set_keyboard_inset(300.0);
+    phone.frame(DT);
+    check(&mut phone, 390.0, 544.0);
+    phone.set_viewport((320.0, 844.0), 1.0);
+    phone.frame(DT);
+    check(&mut phone, 320.0, 544.0);
+
+    let mut tablet = app("tablet", (1024.0, 768.0));
+    check(&mut tablet, 384.0, 768.0);
+    swipe(&mut tablet, "mobile-chat-resize", 100.0, 0.0, false);
+    check(&mut tablet, 320.0, 768.0);
+}
+
+#[test]
+fn phone_reserves_the_larger_of_keyboard_and_safe_area_not_their_sum() {
+    let mut rt = app("phone", (390.0, 844.0));
+    rt.set_safe_area([47.0, 9.0, 34.0, 7.0]);
+    rt.set_keyboard_inset(300.0);
+    rt.frame(DT);
+
+    let [x, y, w, h] = element(&rt, "mobile-content").rect;
+    close(x, 7.0);
+    close(y, 47.0);
+    close(w, 374.0);
+    close(y + h, 544.0);
+    let composer = element(&rt, "composer").rect;
+    assert!(composer[1] + composer[3] <= 544.5);
+    assert!(composer[3] > 0.0);
+
+    rt.set_keyboard_inset(12.0);
+    rt.frame(DT);
+    let [_, y, _, h] = element(&rt, "mobile-content").rect;
+    close(y + h, 810.0);
+}
+
+#[test]
+fn responsive_reflow_at_768_keeps_the_same_draft_and_selection() {
+    let mut rt = app("phone", (767.0, 900.0));
+    type_text(&mut rt, "Unsent across rotation");
+    let before = element(&rt, "composer").edit_range;
+    let [stage_x, _, stage_w, _] = element(&rt, "mobile-stage").rect;
+    let phone_chat = element(&rt, "mobile-conversation").rect;
+    close(stage_x, phone_chat[0]);
+    close(stage_w, phone_chat[2]);
+
+    rt.set_viewport((768.0, 1024.0), 1.0);
+    rt.frame(DT);
+    let rail = element(&rt, "mobile-rail").rect;
+    let stage = element(&rt, "mobile-stage").rect;
+    let chat = element(&rt, "mobile-conversation").rect;
+    close(rail[2], 56.0);
+    assert!(stage[0] >= rail[0] + rail[2] - 0.5);
+    assert!(stage[0] + stage[2] <= chat[0] + 0.5);
+    assert!(stage[2] >= 240.0 && chat[2] >= 320.0);
+    assert_eq!(draft(&rt), "Unsent across rotation");
+    assert_eq!(element(&rt, "composer").edit_range, before);
+
+    rt.set_viewport((390.0, 844.0), 1.0);
+    rt.frame(DT);
+    assert_eq!(draft(&rt), "Unsent across rotation");
+    assert_eq!(element(&rt, "composer").edit_range, before);
+    let avatar = element(&rt, "mobile-avatar").rect;
+    close(avatar[2], 40.0);
+    close(avatar[3], 40.0);
+    let title = element(&rt, "mobile-title").rect;
+    close(title[0] + title[2] * 0.5, 195.0);
+}
+
+#[test]
+fn tablet_reflows_when_side_insets_leave_no_room_for_both_panes() {
+    let mut rt = app("tablet", (768.0, 900.0));
+    type_text(&mut rt, "Keep the same conversation");
+    let selection = element(&rt, "composer").edit_range;
+    rt.set_safe_area([0.0, 90.0, 0.0, 90.0]);
+    rt.frame(DT);
+    let stage = element(&rt, "mobile-stage").rect;
+    let chat = element(&rt, "mobile-conversation").rect;
+    close(stage[0], 90.0);
+    close(stage[2], 588.0);
+    close(chat[0], stage[0]);
+    close(chat[2], stage[2]);
+    rt.set_safe_area([0.0; 4]);
+    rt.frame(DT);
+    assert!(element(&rt, "mobile-stage").rect[2] >= 240.0);
+    assert!(element(&rt, "mobile-conversation").rect[2] >= 320.0);
+    assert_eq!(draft(&rt), "Keep the same conversation");
+    assert_eq!(element(&rt, "composer").edit_range, selection);
+}
+
+#[test]
+fn phone_settings_keep_editable_content_above_the_keyboard_and_inside_safe_edges() {
+    let mut rt = app("phone", (390.0, 844.0));
+    rt.set_safe_area([47.0, 9.0, 34.0, 7.0]);
+    rt.set_keyboard_inset(300.0);
+    rt.frame(DT);
+    rt.click("mobile-menu");
+    rt.update(|_, tx| tx.scroll_into_view("mobile-menu-settings"));
+    rt.frame(DT);
+    rt.click("mobile-menu-settings");
+    rt.frame(DT);
+    let [x, y, w, h] = element(&rt, "settings-page").rect;
+    close(x, 7.0);
+    close(y, 47.0);
+    close(w, 374.0);
+    close(y + h, 544.0);
+    rt.update(|_, tx| tx.scroll_into_view("general-save"));
+    rt.frame(DT);
+    let [_, top, _, height] = element(&rt, "general-save").rect;
+    assert!(top >= 47.0 && height >= 48.0 && top + height <= 544.5);
+}
+
+#[test]
+fn only_a_committed_56_point_right_swipe_opens_contacts() {
+    let mut rt = app("phone", (390.0, 844.0));
+    for (dx, dy, cancelled) in [
+        (55.0, 0.0, false),
+        (-80.0, 0.0, false),
+        (60.0, 90.0, false),
+        (80.0, 0.0, true),
+    ] {
+        swipe(&mut rt, "mobile-conversation", dx, dy, cancelled);
+        assert!(rt.find("mobile-contacts").is_none());
+    }
+    swipe(&mut rt, "mobile-conversation", 56.0, 0.0, false);
+    assert!(rt.find("mobile-contacts").is_some());
+    escape(&mut rt);
+    assert!(rt.find("mobile-contacts").is_none());
+    rt.click("mobile-contacts-open");
+    assert!(rt.find("mobile-contacts").is_some());
+}
+
+#[test]
+fn drawer_is_top_menu_only_and_only_its_handle_drags_to_dismiss() {
+    let mut rt = app("phone", (390.0, 844.0));
+    swipe(&mut rt, "mobile-stage", 0.0, -160.0, false);
+    assert!(rt.find("mobile-drawer").is_none());
+    rt.click("mobile-menu");
+    let panel = element(&rt, "mobile-drawer").rect;
+    assert!(panel[2] <= 512.0 && panel[3] <= 844.0 * 0.9);
+    close(element(&rt, "mobile-scrim").fill.a, 0.35);
+
+    swipe(&mut rt, "mobile-drawer-body", 0.0, 100.0, false);
+    assert!(
+        rt.find("mobile-drawer").is_some(),
+        "body scroll is not a sheet drag"
+    );
+    swipe(&mut rt, "mobile-drawer-handle", 0.0, 55.0, false);
+    assert!(rt.find("mobile-drawer").is_some());
+    swipe(&mut rt, "mobile-drawer-handle", 0.0, 80.0, true);
+    assert!(rt.find("mobile-drawer").is_some());
+    swipe(&mut rt, "mobile-drawer-handle", 0.0, 56.0, false);
+    assert!(rt.find("mobile-drawer").is_none());
+    assert!(element(&rt, "mobile-menu").focused);
+}
+
+#[test]
+fn tablet_drawer_caps_width_and_uses_only_the_available_height_above_keyboard() {
+    let mut rt = app("tablet", (1024.0, 768.0));
+    rt.set_safe_area([24.0, 12.0, 20.0, 12.0]);
+    rt.set_keyboard_inset(300.0);
+    rt.frame(DT);
+    rt.click("mobile-menu");
+    let [x, y, w, h] = element(&rt, "mobile-drawer").rect;
+    close(w, 512.0);
+    close(x + w * 0.5, 512.0);
+    assert!(h <= (768.0 - 24.0 - 300.0) * 0.9 + 0.5);
+    close(y + h, 468.0);
+    assert!(y >= 24.0);
+}
+
+#[test]
+fn sibling_sheets_replace_each_other_and_back_closes_only_the_top_overlay() {
+    let mut rt = app("phone", (390.0, 844.0));
+    type_text(&mut rt, "Keep this draft");
+    rt.click("mobile-menu");
+    rt.click("mobile-menu-contacts");
+    assert!(rt.find("mobile-drawer").is_none());
+    assert!(rt.find("mobile-contacts").is_some());
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(rt.find("mobile-contacts").is_none());
+    assert!(rt.find("mobile-content").is_some());
+    assert_eq!(draft(&rt), "Keep this draft");
+
+    rt.click("mobile-menu");
+    rt.click("mobile-menu-background");
+    assert!(rt.find("mobile-drawer").is_none());
+    assert!(rt.find("mobile-background").is_some());
+    escape(&mut rt);
+    assert!(rt.find("mobile-background").is_none());
+    assert!(
+        rt.find("mobile-drawer").is_none(),
+        "Back must not reopen a sibling"
+    );
+    assert_eq!(draft(&rt), "Keep this draft");
+}
+
+#[test]
+fn picking_a_contact_closes_the_drawer_and_changes_the_visible_conversation() {
+    let mut rt = app("phone", (390.0, 844.0));
+    let title_path = element(&rt, "mobile-title").path;
+    let original = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.path.starts_with(&title_path) && el.text.is_some())
+        .and_then(|el| el.text)
+        .expect("active character title");
+    rt.click("mobile-contacts-open");
+    let chosen = rt
+        .elements()
+        .into_iter()
+        .find(|el| {
+            el.role == "button"
+                && el.path.contains("mobile-contacts-rail/")
+                && el
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("mobile-contact-"))
+                && el.label.as_deref() != Some(original.as_str())
+        })
+        .expect("another saved character");
+    let key = chosen.key.as_deref().unwrap();
+    let recipient = key.strip_prefix("mobile-contact-").unwrap();
+    rt.click(key);
+    rt.frame(DT);
+    assert!(rt.find("mobile-contacts").is_none());
+
+    // The other contact has no conversation yet. Closing the drawer is
+    // immediate, but the title must follow session creation, not precede it.
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(DT);
+        if rt.state.screen == Screen::Chat
+            && rt.find("chat-loading").is_none()
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.metadata["characterId"].as_str() == Some(recipient))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the chosen contact's conversation did not open"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        rt.elements()
+            .into_iter()
+            .any(|el| el.path.starts_with(&title_path)
+                && el.text.as_deref() == chosen.label.as_deref()),
+        "the chosen contact must become the conversation title"
+    );
+    let page = rt.state.screen;
+    rt.click("mobile-menu");
+    escape(&mut rt);
+    assert!(
+        rt.state.screen == page,
+        "closing a modal must not also pop its page"
+    );
+    assert!(
+        rt.elements()
+            .into_iter()
+            .any(|el| el.path.starts_with(&title_path)
+                && el.text.as_deref() == chosen.label.as_deref()),
+        "dismissing presentation controls must not undo the local selection"
+    );
+}
+
+#[test]
+fn back_dismisses_the_composer_focus_before_leaving_the_mobile_page() {
+    let mut rt = app("phone", (390.0, 844.0));
+    rt.update(|s, _| s.screen = Screen::Chat);
+    rt.frame(DT);
+    type_text(&mut rt, "Do not clear me");
+    assert!(element(&rt, "composer").focused);
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(!element(&rt, "composer").focused);
+    assert!(
+        rt.state.screen == Screen::Chat,
+        "the keyboard must dismiss before page Back"
+    );
+    assert_eq!(draft(&rt), "Do not clear me");
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(rt.state.screen == Screen::Stage);
+    rt.click("composer");
+    let [x, y, w, _] = element(&rt, "mobile-stage").rect;
+    rt.pointer_down(x + w * 0.5, y + 12.0);
+    rt.pointer_up(x + w * 0.5, y + 12.0);
+    rt.frame(DT);
+    assert!(
+        !element(&rt, "composer").focused,
+        "tapping the exposed stage dismisses the keyboard"
+    );
+    assert_eq!(draft(&rt), "Do not clear me");
+}
+
+#[test]
+fn tablet_chat_resizes_without_replacing_the_editor_or_overrunning_stage() {
+    let mut rt = app("tablet", (1024.0, 768.0));
+    type_text(&mut rt, "Still here");
+    let before = element(&rt, "mobile-conversation").rect;
+    swipe(&mut rt, "mobile-chat-resize", -100.0, 0.0, false);
+    let after = element(&rt, "mobile-conversation").rect;
+    assert!(after[2] > before[2]);
+    close(after[0] + after[2], 1024.0);
+    assert!(element(&rt, "mobile-stage").rect[2] >= 240.0);
+    assert_eq!(draft(&rt), "Still here");
+    let resized = after[2];
+    swipe(&mut rt, "mobile-chat-resize", 90.0, 0.0, true);
+    close(element(&rt, "mobile-conversation").rect[2], resized);
+    assert_eq!(draft(&rt), "Still here");
+}

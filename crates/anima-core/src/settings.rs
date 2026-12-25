@@ -20,7 +20,7 @@
 
 use anima_store::{Database, SettingsRepo};
 use anyhow::Result;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -723,7 +723,7 @@ pub struct StageModelSettings {
     pub model_id: String,
     /// Known model descriptors.
     #[serde(default)]
-    pub catalog: Vec<anima_channel::wire::CatalogDescriptor>,
+    pub catalog: Vec<anima_types::CatalogDescriptor>,
 }
 
 impl SettingsSection for StageModelSettings {
@@ -743,7 +743,9 @@ fn default_captions_opacity() -> f64 {
 }
 
 fn default_captions_docking() -> String {
-    "none".to_string()
+    // NOTICE: legacy caption strips dock to the bottom edge at startup
+    // (`StageCaptionDocking.bottom`) until the user moves them.
+    "bottom".to_string()
 }
 
 /// Caption layout mode (`settings/captions.layoutMode`).
@@ -761,15 +763,39 @@ pub enum CaptionLayoutMode {
 }
 
 /// Pixel offset of the in-scene head-tethered caption plank from its head anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadTetheredCaptionOffset {
     /// Horizontal offset in pixels.
-    #[serde(default = "default_head_tethered_caption_offset_x")]
     pub x: f64,
     /// Vertical offset in pixels; negative values move the plank up.
-    #[serde(default = "default_head_tethered_caption_offset_y")]
     pub y: f64,
+}
+
+impl<'de> Deserialize<'de> for HeadTetheredCaptionOffset {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // A derived struct Deserialize also accepts a sequence (`[0, -15]`),
+        // which is not the persisted object shape and must fail closed.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom(
+                "headTetheredCaptionOffset must be an object",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default = "default_head_tethered_caption_offset_x")]
+            x: f64,
+            #[serde(default = "default_head_tethered_caption_offset_y")]
+            y: f64,
+        }
+        let raw: Raw = serde_json::from_value(value)
+            .map_err(|error| serde::de::Error::custom(error.to_string()))?;
+        Ok(Self { x: raw.x, y: raw.y })
+    }
 }
 
 impl Default for HeadTetheredCaptionOffset {
@@ -905,7 +931,7 @@ impl SettingsSection for StageWindowSettings {
 ///
 /// Shared by [`PositioningSettings::models`] and [`SpineSettings::scale_pos`].
 /// `x`/`y` are stage-space offsets; `scale` is a unitless multiplier.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionScale {
     /// Horizontal offset.
@@ -926,6 +952,40 @@ impl Default for PositionScale {
             y: 0.0,
             scale: 1.0,
         }
+    }
+}
+
+// NOTICE: persisted placement shapes fail closed on wrong shapes. A
+// hand-rolled visitor keeps partial maps with defaults while rejecting
+// sequences and scalars, unlike the derived visitor that accepts positional
+// arrays. Unknown keys are ignored so future fields never brick a profile.
+impl<'de> Deserialize<'de> for PositionScale {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PositionScaleVisitor;
+        impl<'de> serde::de::Visitor<'de> for PositionScaleVisitor {
+            type Value = PositionScale;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a placement object with optional x, y and scale numbers")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = PositionScale::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "x" => out.x = map.next_value::<f64>()?,
+                        "y" => out.y = map.next_value::<f64>()?,
+                        "scale" => out.scale = map.next_value::<f64>()?,
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(PositionScaleVisitor)
     }
 }
 
@@ -1137,21 +1197,90 @@ fn default_user_profile_description() -> String {
 /// Maps the Electron keys `settings/user-profile/name`,
 /// `settings/user-profile/description`, `settings/user-profile/prompt`,
 /// and `settings/user-profile/voice-profile-id`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserProfileSettings {
     /// Display name shown to the character.
-    #[serde(default = "default_user_profile_name")]
     pub name: String,
     /// Free-text description of the user fed into the prompt.
-    #[serde(default = "default_user_profile_description")]
     pub description: String,
     /// Extra system-prompt text appended for the user.
-    #[serde(default)]
     pub prompt: String,
     /// Id of the selected voice profile; empty means none.
-    #[serde(default)]
     pub voice_profile_id: String,
+}
+
+/// A profile field that only decodes from a JSON string.
+///
+/// NOTICE: persisted profile values fail closed on wrong types (numbers,
+/// booleans, nulls and containers never coerce), mirroring the legacy
+/// validation that keeps present values uncoerced and rejects the draft.
+fn default_profile_name() -> RequiredText {
+    RequiredText(default_user_profile_name())
+}
+
+fn default_profile_description() -> RequiredText {
+    RequiredText(default_user_profile_description())
+}
+
+#[derive(Debug, Default)]
+struct RequiredText(String);
+
+impl<'de> Deserialize<'de> for RequiredText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // `String::deserialize` refuses nulls, numbers, booleans and
+        // containers, so a wrong-typed stored value fails closed.
+        Ok(Self(String::deserialize(deserializer)?))
+    }
+}
+
+/// A stored voice-profile id: empty (unset) or `[A-Za-z0-9_-]+`.
+///
+/// NOTICE: composite `tenant:voice` and pipe-separated ids are rejected the
+/// same way the legacy validator refused them before any settings write.
+#[derive(Debug, Default, Deserialize)]
+#[serde(try_from = "String")]
+struct StoredVoiceProfileId(String);
+
+impl TryFrom<String> for StoredVoiceProfileId {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        // Opaque stored id: dots stay legal (`v-1_x.y`), while composite
+        // separators `:`, `|`, `/` and whitespace stay rejected (legacy P0).
+        if value.is_empty()
+            || (value.len() <= 64
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+        {
+            return Ok(Self(value));
+        }
+        Err(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for UserProfileSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Shape {
+            #[serde(default = "default_profile_name")]
+            name: RequiredText,
+            #[serde(default = "default_profile_description")]
+            description: RequiredText,
+            #[serde(default)]
+            prompt: RequiredText,
+            #[serde(default)]
+            voice_profile_id: StoredVoiceProfileId,
+        }
+        let shape = Shape::deserialize(deserializer)?;
+        Ok(Self {
+            name: shape.name.0,
+            description: shape.description.0,
+            prompt: shape.prompt.0,
+            voice_profile_id: shape.voice_profile_id.0,
+        })
+    }
 }
 
 impl Default for UserProfileSettings {
@@ -1798,7 +1927,7 @@ fn default_onboarding_vision_prompt_forward() -> &'static str {
 
 /// Module bundle for one V3 archetype, mirroring `ARCHETYPE_MODULE_PRESETS`
 /// in `useOnboardingV3Draft.ts`. Unknown ids use the `casual` bundle.
-fn onboarding_module_preset(archetype: &str) -> serde_json::Value {
+pub fn onboarding_module_preset(archetype: &str) -> serde_json::Value {
     let (hearing, speech, thinking, emotions, memory, vision, proactivity, artistry, tools) =
         match archetype {
             "quiet" => (false, false, false, false, true, false, false, false, true),
@@ -1842,7 +1971,7 @@ fn default_onboarding_v3_draft() -> serde_json::Value {
         "architecture": "local",
         "experienceArchetype": "casual",
         "modules": onboarding_module_preset("casual"),
-        "userName": "Richy",
+        "userName": default_user_profile_name(),
         "userDescription": default_onboarding_user_description(),
         "userGender": "male",
         "pacingPreset": "balanced",
@@ -1984,26 +2113,15 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
         .remove("modules")
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
-    let sensory = modules
-        .get("sensory")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    // Only a *missing* key is legacy; TS treats an explicit value (even
-    // `null`) as authored and does not overwrite it.
-    if !modules.contains_key("screen") {
-        modules.insert("screen".to_string(), serde_json::json!(sensory));
-    }
-    if !modules.contains_key("proactivity") {
-        modules.insert("proactivity".to_string(), serde_json::json!(sensory));
-    }
-    if !modules.contains_key("vision") {
-        modules.insert(
-            "vision".to_string(),
-            serde_json::json!(matches!(
-                archetype.as_str(),
-                "casual" | "muse" | "swiss-army"
-            )),
-        );
+    // Only an *authored* legacy sensory flag fans out to the split modules;
+    // when it is missing, the archetype preset below supplies their defaults.
+    if let Some(sensory) = modules.get("sensory").and_then(|value| value.as_bool()) {
+        if !modules.contains_key("screen") {
+            modules.insert("screen".to_string(), serde_json::json!(sensory));
+        }
+        if !modules.contains_key("proactivity") {
+            modules.insert("proactivity".to_string(), serde_json::json!(sensory));
+        }
     }
     for (key, value) in preset_fields {
         modules.entry(key).or_insert(value);
@@ -2030,13 +2148,12 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
         map.insert("ttsModel".to_string(), serde_json::json!("q4"));
         map.insert("ttsVoiceId".to_string(), serde_json::json!("af_bella"));
     }
-    if matches!(onboarding_text(map, "userName"), "" | "User") {
-        map.insert("userName".to_string(), serde_json::json!("Richy"));
+    // Missing fields already received factory defaults. Only migrate legacy
+    // placeholders: a user can intentionally clear either field.
+    if onboarding_text(map, "userName") == "User" {
+        map.insert("userName".to_string(), default_user_profile_name().into());
     }
-    if matches!(
-        onboarding_text(map, "userDescription"),
-        "" | "An observer/manager of this stage."
-    ) {
+    if onboarding_text(map, "userDescription") == "An observer/manager of this stage." {
         map.insert(
             "userDescription".to_string(),
             serde_json::json!(default_onboarding_user_description()),
@@ -2700,10 +2817,11 @@ mod tests {
         assert!(captions.enabled);
         assert_eq!(captions.font_size, 100.0);
         assert_eq!(captions.opacity, 20.0);
-        assert_eq!(captions.docking, "none");
+        // Ledger 787/788: captions default to the bottom dock, not none.
+        assert_eq!(captions.docking, "bottom");
         let json = serde_json::to_value(&captions).unwrap();
         assert_eq!(json["fontSize"], 100.0);
-        assert_eq!(json["docking"], "none");
+        assert_eq!(json["docking"], "bottom");
 
         let window = StageWindowSettings::default();
         assert!(window.visible);
@@ -3344,6 +3462,28 @@ mod tests {
         assert_eq!(empty, settings);
     }
 
+    #[test]
+    fn onboarding_cleared_biography_survives_reload_while_missing_uses_default() {
+        let dir = tempdir().unwrap();
+        let (store, _rx) = store_and_rx(open_db(&dir));
+        store
+            .save(
+                OnboardingSettings::KEY,
+                &serde_json::json!({"onboarding/v3-draft": {"userName": "Ada"}}),
+            )
+            .unwrap();
+        let mut settings = store.load_section::<OnboardingSettings>().unwrap();
+        assert_eq!(
+            settings.draft["userDescription"],
+            default_onboarding_user_description()
+        );
+        settings.draft["userDescription"] = serde_json::json!("");
+        store.save_section(&settings).unwrap();
+        let restored = store.load_section::<OnboardingSettings>().unwrap();
+        assert_eq!(restored.draft["userDescription"], "");
+        assert_eq!(restored.draft["userName"], "Ada");
+    }
+
     /// airi-vcxy.2: the TS store's legacy shims must survive the port.
     #[test]
     fn onboarding_legacy_draft_applies_ts_migration_shims() {
@@ -3463,7 +3603,11 @@ mod tdd_w069_tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn store() -> (SettingsStore, broadcast::Receiver<CoreEvent>, tempfile::TempDir) {
+    fn store() -> (
+        SettingsStore,
+        broadcast::Receiver<CoreEvent>,
+        tempfile::TempDir,
+    ) {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("w069.sqlite")).unwrap();
         let (tx, rx) = broadcast::channel(32);
@@ -3484,9 +3628,17 @@ mod tdd_w069_tests {
         // load() substitutes Default for an absent key without persisting it.
         let general: GeneralSettings = store.load("missing/general").unwrap();
         assert_eq!(general, GeneralSettings::default());
-        assert_eq!(store.load_opt::<serde_json::Value>("missing/general").unwrap(), None);
+        assert_eq!(
+            store
+                .load_opt::<serde_json::Value>("missing/general")
+                .unwrap(),
+            None
+        );
         store.save("cfg/name", &"alpha".to_string()).unwrap();
-        assert_eq!(store.load_opt::<String>("cfg/name").unwrap().as_deref(), Some("alpha"));
+        assert_eq!(
+            store.load_opt::<String>("cfg/name").unwrap().as_deref(),
+            Some("alpha")
+        );
         assert_eq!(store.load::<String>("cfg/name").unwrap(), "alpha");
     }
 
@@ -3506,15 +3658,27 @@ mod tdd_w069_tests {
         store.notify_changed("external/key");
         assert_eq!(changed(&mut rx), "external/key");
         assert!(store.list_keys(None).unwrap().is_empty());
-        assert_eq!(store.load_opt::<serde_json::Value>("external/key").unwrap(), None);
+        assert_eq!(
+            store.load_opt::<serde_json::Value>("external/key").unwrap(),
+            None
+        );
     }
 
     #[test]
     fn save_pair_persists_both_and_emits_both_events_in_order() {
         let (store, mut rx, _dir) = store();
-        let chat = ChatSettings { send_mode: ChatSendMode::CtrlEnter, ..ChatSettings::default() };
-        let theme = ThemeSettings { hue: 42.5, hue_dynamic: true, ..ThemeSettings::default() };
-        store.save_pair(("settings/chat", &chat), ("settings/theme", &theme)).unwrap();
+        let chat = ChatSettings {
+            send_mode: ChatSendMode::CtrlEnter,
+            ..ChatSettings::default()
+        };
+        let theme = ThemeSettings {
+            hue: 42.5,
+            hue_dynamic: true,
+            ..ThemeSettings::default()
+        };
+        store
+            .save_pair(("settings/chat", &chat), ("settings/theme", &theme))
+            .unwrap();
         assert_eq!(changed(&mut rx), "settings/chat");
         assert_eq!(changed(&mut rx), "settings/theme");
         assert_eq!(store.load_section::<ChatSettings>().unwrap(), chat);
@@ -3524,20 +3688,33 @@ mod tdd_w069_tests {
     #[test]
     fn list_keys_prefix_filtering_and_delete_removes_only_target() {
         let (store, mut rx, _dir) = store();
-        store.save("settings/chat", &serde_json::json!({"sendMode":"enter"})).unwrap();
-        store.save("settings/theme", &serde_json::json!({"hue":1.0})).unwrap();
+        store
+            .save("settings/chat", &serde_json::json!({"sendMode":"enter"}))
+            .unwrap();
+        store
+            .save("settings/theme", &serde_json::json!({"hue":1.0}))
+            .unwrap();
         store.save("other/key", &serde_json::json!(true)).unwrap();
         while rx.try_recv().is_ok() {}
         let mut all = store.list_keys(None).unwrap();
         all.sort();
         assert_eq!(all, vec!["other/key", "settings/chat", "settings/theme"]);
-        assert_eq!(store.list_keys(Some("settings/")).unwrap(), vec!["settings/chat", "settings/theme"]);
+        assert_eq!(
+            store.list_keys(Some("settings/")).unwrap(),
+            vec!["settings/chat", "settings/theme"]
+        );
         assert!(store.list_keys(Some("nope/")).unwrap().is_empty());
         assert!(store.delete("settings/chat").unwrap());
         assert_eq!(changed(&mut rx), "settings/chat");
-        assert_eq!(store.list_keys(Some("settings/")).unwrap(), vec!["settings/theme"]);
+        assert_eq!(
+            store.list_keys(Some("settings/")).unwrap(),
+            vec!["settings/theme"]
+        );
         assert!(!store.delete("settings/chat").unwrap());
-        assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[test]
@@ -3545,17 +3722,24 @@ mod tdd_w069_tests {
         let (store, _rx, _dir) = store();
         let general = store.load_section::<GeneralSettings>().unwrap();
         assert!(general.disable_transitions && general.use_page_specific_transitions);
-        assert!(!general.remote_sync_enabled && !general.websocket_secure_enabled && !general.autostart);
+        assert!(
+            !general.remote_sync_enabled && !general.websocket_secure_enabled && !general.autostart
+        );
         assert_eq!(general.language, "");
         // Partial stored blob: serde defaults fill the rest (dark=true, chroma=1).
-        store.save("settings/theme", &serde_json::json!({"hue": 10.0})).unwrap();
+        store
+            .save("settings/theme", &serde_json::json!({"hue": 10.0}))
+            .unwrap();
         let theme = store.load_section::<ThemeSettings>().unwrap();
         assert_eq!(theme.hue, 10.0);
         assert!(theme.dark);
         assert_eq!(theme.chroma_multiplier, 1.0);
         assert!(!theme.hue_dynamic);
         // Explicit dark=false survives a round trip.
-        let dark_off = ThemeSettings { dark: false, ..ThemeSettings::default() };
+        let dark_off = ThemeSettings {
+            dark: false,
+            ..ThemeSettings::default()
+        };
         store.save_section(&dark_off).unwrap();
         assert!(!store.load_section::<ThemeSettings>().unwrap().dark);
     }
@@ -3563,7 +3747,12 @@ mod tdd_w069_tests {
     #[test]
     fn malformed_stored_blob_is_an_error_not_a_default() {
         let (store, _rx, _dir) = store();
-        store.save("bad/key", &serde_json::json!({"streamIdleTimeoutMs":"not-a-number"})).unwrap();
+        store
+            .save(
+                "bad/key",
+                &serde_json::json!({"streamIdleTimeoutMs":"not-a-number"}),
+            )
+            .unwrap();
         assert!(store.load_opt::<ChatSettings>("bad/key").is_err());
     }
 
@@ -3571,7 +3760,11 @@ mod tdd_w069_tests {
     fn save_section_reload_via_fresh_store_over_same_db() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("shared.sqlite");
-        let chat = ChatSettings { suggest_mode: ChatSuggestMode::Disabled, stream_idle_timeout_ms: 7, ..ChatSettings::default() };
+        let chat = ChatSettings {
+            suggest_mode: ChatSuggestMode::Disabled,
+            stream_idle_timeout_ms: 7,
+            ..ChatSettings::default()
+        };
         {
             let (tx, _rx) = broadcast::channel(8);
             let s1 = SettingsStore::new(Database::open(&path).unwrap(), tx);
@@ -3580,6 +3773,9 @@ mod tdd_w069_tests {
         let (tx2, _rx2) = broadcast::channel(8);
         let s2 = SettingsStore::new(Database::open(&path).unwrap(), tx2);
         assert_eq!(s2.load_section::<ChatSettings>().unwrap(), chat);
-        assert_eq!(s2.list_keys(Some("settings/")).unwrap(), vec!["settings/chat"]);
+        assert_eq!(
+            s2.list_keys(Some("settings/")).unwrap(),
+            vec!["settings/chat"]
+        );
     }
 }

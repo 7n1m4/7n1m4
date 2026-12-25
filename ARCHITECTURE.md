@@ -1,80 +1,84 @@
-# ARCHITECTURE.md — Project Blueprint (Rust Core + Flutter Client)
+# ARCHITECTURE.md — Local Rust/Rune Migration Blueprint
 
-> **Status: normative.** This document states the rules agents must follow. When code and this blueprint disagree, the code wins and this file must be corrected in the same change. Detail lives in [`docs/README.md`](./docs/README.md), [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md), [`docs/decision-bridge-scope.md`](./docs/decision-bridge-scope.md), and the parity ledger [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md). Names below use the repository's real crates; the `airi-protocol` / `airi-core` / `flutter-client` names in older proposals are reference-only aliases, not crates to create.
+> **Status: approved migration contract, not a claim of shipped parity.** At baseline `dd22d8a3a5464ece82f954a0d4b7d5b56bfcb70c`, Flutter and the separate Rust daemon/gateway remain the default implementation and regression reference; no Rune renderer exists there. §§1–3 govern the new local app and coexistence. §4 preserves the legacy transport contract, and §5 retains implementation guidance subject to the new ownership boundaries below. Existing gateway trust gates and Flutter checks remain mandatory until their implementations retire. Record actual capability owners, view actions, evidence and per-target status in [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md); preserve historical designs rather than presenting planned work as shipped.
 
-## 1. Core philosophy & licensing
+## 1. Core philosophy, security & licensing
 
-- **One owner of truth.** `crates/anima-daemon` is the long-lived agent runtime. All state-changing business logic lives in Rust. `apps/flutter` is the primary and only active renderer on desktop and mobile. The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference, not a second authority. "Thin client" means no competing state writer — never a reduced feature surface.
-- **Do not start** gateway trust-gate changes, the gated `airi-3cp` retirement, or a second state writer without explicit authorization. Godot and the Capacitor stage-pocket are purged; do not reintroduce them.
+- **One product process, one local profile owner per device.** The approved replacement is one Rust application using [anomalyco/Rune at `080b6271e3f0d3e15b2d7c0a718265217a6a8084`](https://github.com/anomalyco/rune/tree/080b6271e3f0d3e15b2d7c0a718265217a6a8084), not the unrelated scripting crate. Pin every Rune git dependency to that revision. Target native Wayland Linux, macOS, Windows, Android and iOS from the same runtime and views, with minimal native host glue. Follow [AIRI's Vue experience at `e4874f8f8ac9860989603f1d9c50fb84931270bb`](https://github.com/moeru-ai/airi/tree/e4874f8f8ac9860989603f1d9c50fb84931270bb) for interaction and composition; existing Anima behavior supplies the feature contract. Reference upstream read-only, not as a second implementation to embed.
+- **No Anima-internal IPC.** No listener, socket, loopback RPC, D-Bus control service, pairing, child runtime, single-instance forwarding, inspector server, remote control or WebView — including between windows, rendering and speech. Use direct typed Rust calls, modules, threads and in-process native libraries. Do not invoke the daemon bootstrap or embed Flutter as a fallback. Rune is a separately selectable preview until cutover; Flutter remains the default and regression oracle in the meantime, not a permanent sole-renderer rule.
+- **External boundaries remain explicit.** Outbound provider APIs, opt-in third-party MCP/ACP programs, Piper, optional eSpeak and OS facilities such as Wayland, portals and audio are permitted, but none is a required Anima component or startup dependency. Missing permission, bus, plugin, model or program disables the affected capability with an actionable state, not startup. Godot and the Capacitor runtime remain retired; pinned Vue sources are design references only.
+- **Independent device data.** Preserve existing manual secret-free transfers only; no automatic discovery, upload, sync, desktop control or implicit migration from a previously paired device. First launch offers local setup or explicit import. Do not present an empty local transcript as a successful remote migration.
+
+### Security survives removal of the transport
+
+Explicit user actions replace remote action gates, never a global `allowActions` bypass. Preserve settings whitelists, redacted projections, write-only credentials, masked-field preservation, destructive-action confirmation, tool allowlists and permission prompts. No silent downloads, tool execution or default microphone/screen sensing. Cards, models, imports and generated widgets cannot grant authority. Secrets must not appear in view models, logs, events or manual transfers. Keep outbound TLS validation; preserve the old gateway's authentication, authorization, limits and secret projections unchanged for its remaining life (§4).
 
 ### Licensing (strict)
 
 | Scope | License | Required action |
 | --- | --- | --- |
-| Anima code and documentation, including `crates/**`, `apps/flutter/**` and `packages/flutter_anima_render/**` | [MIT](./LICENSE) | Start new source files with `// SPDX-License-Identifier: MIT` using the language's comment syntax. Set `license = "MIT"` in each crate manifest. |
-| Upstream-derived and other third-party code | Its original license | Preserve upstream headers and attribution. Never relicense upstream code or strip its notices. See [`LICENSES/`](./LICENSES) for license texts. |
-| Golden JSON fixtures | Same license as their source | Regenerate fixtures with the source change and commit them together. Never edit fixtures by hand. |
+| Anima code and documentation, including new Rust app/runtime code and surviving Flutter code | [MIT](./LICENSE) | Start new source files with `SPDX-License-Identifier: MIT` using the language's comment syntax. Set `license = "MIT"` in each crate manifest. |
+| Upstream-derived and other third-party code, assets, fonts, icons and model runtimes | Their original licenses | Preserve headers, attribution and distribution obligations; verify redistribution rights before bundling. Never relicense upstream code or strip notices. See [`LICENSES/`](./LICENSES) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md). |
+| Golden JSON fixtures | Same license as their source | Regenerate with source changes and commit together; never hand-edit. Keep legacy wire goldens until the last consumer retires and durable file-format samples afterward. |
 
-Keep `packaging/LICENSE.txt` and `packages/flutter_anima_render/LICENSE` identical to the root [`LICENSE`](./LICENSE). Keep the Flutter copies of [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) and `LICENSES/` in sync with the originals.
+Keep `packaging/LICENSE.txt` and `packages/flutter_anima_render/LICENSE` identical to the root license, and Flutter's bundled notices/license copies synchronized while that package survives. Native packages must carry required licenses and notices too. Preserve Spine obligations; Live2D remains explicitly unavailable without user-provided Cubism Core. Do not fetch or redistribute that SDK, accept licenses, install, publish or mutate real user profiles/services as development side effects.
 
-### Zero-lag startup (hard requirement)
+### Profile ownership and upgrade safety (required before adoption)
 
-- Time from process launch to a usable first character frame **plus gateway subscription must be < 200 ms** on the reference Linux development machine.
-- Heavy subsystems (STT, TTS, local inference, vector DB, external gateways) initialize **lazily in background tasks** and attach through hot-plug module-status events. No eager model load, network call, or database migration may sit on the startup or first-frame path.
-- Never block the UI isolate on I/O, model loading, or synthesis. A missing worker produces a degraded-but-live avatar, never a blank or frozen one.
-- **Current status:** this budget is not yet instrumented. Any change that adds startup work must include a before/after timing measurement or an equivalent bounded-work argument in its bead evidence.
+- The host passes `ProfilePaths { data, support, cache }` to the runtime. Desktop preview requires `--profile <absolute-directory>` with all roots beneath it; reject production roots, symlink escapes and a missing argument. Mobile preview uses a distinct `.preview` identity/sandbox. Tests use temporary roots and injected external access, never ambient credentials, model caches or hardware. Preview and production must never write the same profile concurrently or silently merge data.
+- Preserve existing production paths, formats, bundle IDs, signing identities and sandboxes at cutover, not paths derived from the new executable name. Desktop DB/config remain under `dirs::data_dir()/airi-slint`; mobile data remains `support/airi-slint`. Preserve Flutter support/cache mappings, drafts, scenes and model-cache identities; confirm exact old-host paths on disposable installations before adoption. Follow [`docs/data-catalog.md`](./docs/data-catalog.md) for persisted keys. Never scan for profiles, read old server-channel credentials/certificates, reseed on an error or fall back to temporary user data.
+- Require the operator to close Flutter and stop/disable old Linux service and D-Bus activation before adoption; explain conflicts without manipulating installed services. Hold an OS-exclusive `std::fs::File::try_lock` on stable `data/anima.lock`, opened read/write without truncation and never unlinked; also hold the legacy Linux PID guard so older daemons respect ownership. Busy, unsupported or ambiguous ownership fails closed; contention offers “Profile already in use”, Retry and Quit, never forwarding or a second writer.
+- Read and validate the existing schema version before WAL or migration; unreadable/future schemas are errors (baseline schema: 15), not empty profiles. Preserve existing transactional migrations and SQLite settings. Before first adoption and later upgrades, take a private, verified SQLite backup including WAL contents through the backup API, plus consistent ACP/draft/scene files and absence records. Publish completion atomically; retain the last complete backup and leave originals untouched on failure. These potentially secret-bearing rollback images are excluded from transfer/cloud backup. Rehearse restore on a disposable clone; never auto-restore over newer data or change schema solely for the UI port.
 
-## 2. Repository structure
+### Startup objective — actual Linux presentation
+
+Process start to **both a first usable character presented and an actual runtime subscription must be <200 ms** on the reference Linux development host. For the planned Rune app, use process-age/launch marks, `App::on_frame_presented` for the first real displayed character, and a timestamp at subscription. Measure a release build in the user's native Wayland session with a provisioned disposable profile and fixed local VRM; report initial and repeat launches separately, including UI-first, subscription and model-ready times. Skeletons, onboarding pages, black captures, unpresented frames and CLI snapshot time do not count. No timing proof is claimed here: instrumentation/presentation timestamps and results remain unverified until observed; a miss or unavailable timestamp blocks cutover, not an invented pass.
+
+Keep model loading, network, audio, inference, indexing and migrations off the interactive-frame path. Open the runtime on a worker; subscribe before reading initial state and reconcile newer invalidations. Heavy services initialize lazily with visible status. A storage failure is an error, never first-run success; an unavailable model is explicit, never a fabricated avatar. Profile actual marks and reuse buffers rather than weakening the launch objective.
+
+### Cutover and release gates
+
+Keep each slice buildable, reversible and separately selectable. Before switching a feature require its retained behavior inventory to have zero pending cases, real runtime ownership and Rune actions, passing scoped tests and observed states; classify intentionally removed transport behavior separately from unsupported/unimplemented features. Preserve legacy checks, wire conformance and Flutter coverage gates during coexistence. Port assertions by behavior, not file/test counts, and measure the Rust coverage baseline independently.
+
+Make Rune the default only after **all five targets** pass native builds/packages, behavior parity, real stage/audio, accessibility/visual review, profile upgrade and rollback rehearsals, and lifecycle/security checks; Linux also requires the launch measurement above. Toolchain, signing, hardware or dependency gaps remain blocked, not emulator or build-only passes. Automated checks stay inside the runtime/production views; live E2E is manual by the operator, on the user's compositor, with no cursor/focus injection, global captures or scripted live harness. Preserve original install identities and record the last working Flutter revision/artifacts. Do not install or publish as part of this migration step.
+
+Retire Flutter, its plugin, the daemon/channel, service/activation packaging and transport-only CI only after zero pending behaviors overall, no legacy-only production capability, relocated durable assets/tests and a verified single-host artifact without internal listeners/services or Flutter/transport dependencies. No fallback feature or shim may bring the old stack back. Preserve historical records and user-owned data/services.
+
+## 2. Repository and dependency direction
+
+The workspace contains the following native preview packages. This is the intended dependency direction, not a claim that every capability has moved:
 
 ```text
-/
-├── Cargo.toml                  # Workspace root
-├── ARCHITECTURE.md             # This blueprint
-├── LICENSE                     # MIT license for Anima
-├── LICENSES/                   # Project and third-party license texts
-├── crates/                     # MIT — the Rust runtime core
-│   ├── anima-channel/          # WS/wss :6121, auth handshake, wire DTOs + events (no heavy deps)
-│   ├── anima-core/             # AppCore: settings, chat, cards, memory, grounding (state owner)
-│   ├── anima-store/            # SQLite repositories and transactions
-│   ├── anima-llm/              # LLM streaming clients, emotion-tag parsing
-│   ├── anima-local-llm/        # Native GGUF/llama.cpp local inference (`llama-cpp-2` bindings, in-process)
-│   ├── anima-speech/           # TTS clients, viseme/RMS seams, local audio cache
-│   ├── anima-stt/              # Transcription workers
-│   ├── anima-render/           # VRM/MMD/Spine native backends (Live2D gated)
-│   ├── anima-mcp/              # MCP (Model Context Protocol) client (JSON-RPC 2.0 over stdio/HTTP)
-│   ├── anima-mmd/              # MMD/PMX model and VMD motion parsers for the renderer
-│   ├── anima-acp/              # ACP (Agent Client Protocol) agent client (stdio)
-│   ├── anima-jsonrpc/          # Shared JSON-RPC 2.0 envelope helpers for stdio clients
-│   ├── anima-a11y/             # AT-SPI2 accessibility-bus awareness (screen focus metadata)
-│   └── anima-daemon/           # Session daemon: gateway host, D-Bus control, privileged integrations
-├── apps/
-│   └── flutter/                # MIT — sole active renderer (desktop + mobile)
-├── packages/                   # MIT — flutter_anima_render (native render plugin)
-└── docs/                       # Canonical design, parity ledger, ADRs
+apps/anima/                    # anima-app: binary anima, shared Rust library anima_app; Rune views/hosts
+        │                      # also links anima-render directly as an rlib
+        ▼
+crates/anima-runtime/          # typed services; rune-audio for decoding, no Rune UI
+        ▼
+crates/anima-core/             # existing domain behavior and SettingsSection/CharacterCard
+crates/anima-store/            # existing SQLite repositories and authoritative stored values
+crates/anima-{llm,speech,stt,render,mcp,acp,...}/  # existing reusable libraries
+crates/anima-types/            # shared values without another neutral owner
 ```
 
-Reference-template mapping: `airi-protocol` → `anima-channel` + `wire.rs`; `airi-core` → `anima-core` / `AppCore`; `airi-modules` → daemon module lifecycle; `airi-llm` → `anima-llm`; `airi-audio` → `anima-speech` + `anima-stt` (client-local seams); `airi-server` → `anima-daemon` + `anima-channel`; `flutter-client` → `apps/flutter`.
+Register new packages in the existing root workspace; no second repository or client package. Move portable orchestration from daemon services **and gateway closures** domain by domain, retaining validation, transactions, scope, ordering, cancellation, permissions and error semantics. Keep the legacy host consuming shared behavior during coexistence, not a fork. Break `anima-core → anima-channel` by moving shared values to neutral ownership; the new app/runtime must not depend on `anima-daemon`, `anima-channel`, the Flutter plugin or a browser stack. Leave transport adaptation and authorization in the legacy host until retirement.
 
-## 3. Concurrency model: one state owner, message passing, strict priority
+Use existing `StoredSession`, `StoredMessage`, memory rows, `CardMetadata`, `CharacterCard`, `SettingsSection`, `CoreEvent`, `ChatEvent` and `ChatProvider` directly for their existing meanings. No duplicate UI domain models, re-export shims, generic JSON command bus, method-name dispatch or internal base64 media. Shared decoded bytes can use `Arc<[u8]>`; JSON/encoding belongs at storage, import/export, extensible-document and third-party boundaries. Views receive sanitized projections for secret-bearing records and never DB handles. Focus, selection, layout, unsaved edits and revision-keyed caches are view state, not another domain reducer.
 
-All mutable character/session state has exactly one owner: the daemon's `AppCore`/`CoreService`. Clients hold view state and client-local audio/render state only.
+**Existing stack retained during migration:** `apps/flutter`, `packages/flutter_anima_render`, `crates/anima-daemon` and `crates/anima-channel` remain the regression/default path until the gates above pass. [`docs/README.md`](./docs/README.md), [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) and [`docs/decision-bridge-scope.md`](./docs/decision-bridge-scope.md) document that baseline and its history, not a mandate to recreate its transport. Older `airi-protocol`/`airi-core`/`flutter-client` template aliases are not new crate names.
 
-### Rules for agents writing Rust
+## 3. Runtime ownership, concurrency and service lifetimes
 
-1. **No new `Arc<Mutex<CharacterState>>`.** Do not share mutable character state across threads. Use `tokio::sync::mpsc` for work queues and `tokio::sync::broadcast` for events. The existing `CoreService` (`crates/anima-daemon/src/core.rs`) is the transitional owner — never widen it with hot-path mutable fields, and route new state through the daemon's repositories and event bus instead.
-2. **Strict priority in the main loop.** Process in this order and never let a lower priority starve a higher one:
+One runtime owns one profile: one `AppCore::new(Database)`, chat service, provider registry and core subscription. The host opens `Runtime::open(ProfilePaths)` on a worker, shares cloneable `RuntimeHandle`s with all windows, and owns async `Runtime::shutdown`. Feature operations are direct async Rust methods with typed errors, not a local server/router or generic request enum. Runtime subscriptions carry typed invalidations, status and cues around existing events, not a second generated model.
 
-   | Priority | Event | Wire / source | Non-negotiable behaviour |
-   | --- | --- | --- | --- |
-   | 1 — highest | `CharacterEvent::UserInterrupt` | `chat.cancel` / VAD semantic | Immediately bump the turn/utterance id, drop the pending TTS queue, publish a terminal cue, and notify every client. |
-   | 2 | `CharacterEvent::AudioFrameReady` | `lip_sync.rms` (~15–40 Hz, 20 ms target) | Keep audio and lip-sync smooth; never fabricate a frame from elapsed time; stale utterance/turn ids are dropped by clients. |
-   | 3 | `CharacterEvent::UserMessage` / `CharacterEvent::LlmToken` | `chat.send` / `token.delta` (with `session_id`, `message_id`, `seq`) | Filter foreign sessions per the `token.delta` session guard in `chat_screen.dart` (`_composer.sessionId` vs `data['session_id']`, ~543-552) / `stage_overlay_state.dart`; cancelled/error finals are terminal even without `final: true`. |
-   | 4 — lowest | `CharacterEvent::ModuleStatus` / `CharacterEvent::IdleTick` | module status, heartbeat, idle/proactivity | Best-effort only; may be skipped under load and must never block priorities 1–3. |
+1. **One executor off the Rune thread.** The host owns Tokio and the native OS event loop; views perform neither SQLite nor network work. Use blocking workers for SQLite's existing mutex, CPU-heavy audio/model work and native loading. Never `block_on` in Tokio/rendering or hold a lock across `.await`. No new shared mutable character-state mutex or competing owner; use bounded operation queues only where ordering/backpressure needs them.
+2. **Cancellation is not queued behind work.** Interrupts bypass inference and queued writes, invalidate the active generation and stop pending speech/capture promptly. Preserve session/message identity and stale-result fencing; old Stop/completion/media must not affect a newer turn. Audio/lip-sync follows real played samples, never elapsed-time fabrication. Lower-priority meters, idle/proactivity and module status must not starve interrupts, text or terminal outcomes.
+3. **State is authoritative, events are not history.** Keep ordered text/terminal records lossless with revisioned authoritative snapshots; meters/frames may be latest-only. Subscribe before snapshot, discard duplicates/older revisions and refresh on lag/resume instead of replaying commands. Preserve bounded split-marker parsing and exactly one terminal outcome per accepted turn. Test cancellation, failed generations and every new turn-state transition; do not claim the baseline already implements an explicit state machine.
+4. **Windows share services, not lifetimes.** Closing a secondary desktop window does not stop shared work. Last close or Quit rejects new commands, flushes drafts (retain the window for Retry/explicit discard on failure), cancels turns, stops capture, closes external sessions/owned children, denies pending permissions, drains accepted writes, releases renderer handles and stops workers; release profile locks last and exit. No tray/daemon remains. Register shutdown handling before permitting edits.
+5. **Mobile durability cannot depend on exit.** Flush on edit/pause, suspend capture/textures, invalidate stale work and rehydrate authoritative state on resume. Rotation/surface loss must not duplicate the runtime, writes or audio owner. Respect OS background/termination limits; test process recreation and permission/interruption paths.
 
-3. **CPU-bound work is off the async runtime.** Audio resampling, Opus encoding, and FFT/viseme math run in `tokio::task::spawn_blocking` or dedicated OS threads and report results through `mpsc`. Existing precedent: `crates/anima-speech/src/client_kokoro.rs` (`spawn_blocking` model download ~372, synthesis ~624).
-4. **State transitions are a test contract.** `Idle → Listening → Thinking → Speaking → Interrupted → Listening` must have unit tests for every edge, including barge-in and failed/cancelled generations. *Current status:* the explicit state machine is not yet landed; turn state is expressed by streaming flags in `anima-core::chat` and the Flutter speech bridge. New turn-state code must add the transition tests as part of the change.
+## 4. Legacy client–server protocol (`anima-channel`)
 
-## 4. Client–server protocol (`anima-channel`)
+> **Scope: surviving daemon/Flutter only, until retirement.** The following trust gates and wire history remain intact for legacy consumers; none authorizes a listener, D-Bus control service or binary media relay in the new local app. Future-transport proposals below are legacy-scoped, not approved Rune work.
 
 One authenticated WebSocket/wss connection on port **6121**, loopback by default; **wss is mandatory beyond loopback** regardless of the config flag. The gateway config, token regeneration and bind state are controlled over the session D-Bus interface `org.moeru.airi.Daemon1` — never over an untrusted RPC.
 
@@ -107,6 +111,5 @@ Utterance ids are monotonically increasing per character; an interrupt publishes
 
 - Use `thiserror` for library crates (`anima-core`, `anima-channel`, etc.); reserve `anyhow` for binary entry points. `anima-core::lib.rs` currently uses `anyhow::Result` — legacy debt, not a pattern to copy into new modules.
 - Target `#![deny(clippy::unwrap_used)]` in `anima-core`. Until the attribute can be enabled, production code must have no `unwrap`/`expect` on untrusted input; tests may use them. Panics in a worker must never take down the character brain.
-- File new source with the correct SPDX header (§1), follow the nearest existing module pattern, and keep the diff scoped to the owning lane: `apps/flutter/**` only for Flutter work; `crates/**` and `packages/flutter_anima_render/**` for Rust work. Never stage another lane's paths.
-- Run `cargo test --workspace --locked`, `cargo fmt` and `cargo clippy` for Rust changes. For wire changes, check fixture drift with `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` and run the [Rust and Dart conformance tests](.github/CONTRIBUTING.md#before-commit). For Dart changes, run `flutter test` and `flutter analyze` on changed files. Only new analyzer errors and warnings matter.
-- Record non-obvious decisions in Beads evidence and in the parity ledger when a capability lands; do not claim parity without a passing assertion.
+- File new source with the correct SPDX header (§1). Match the nearest pattern in `apps/anima` for Rune views and hosts and `crates/` for runtime and domain work. Do not port the transport into the app.
+- Follow the [peer protocol](./AGENTS.md#11-peer-led-execution) and [coordinator checks](./AGENTS.md#8-proportional-validation). Distinguish fixture PNGs, named Rust assertions, and manual live observations. Record substantiated behavior changes in the parity checklist; an audit alone cannot establish parity.

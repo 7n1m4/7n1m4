@@ -43,6 +43,21 @@ pub struct airi_render_page {
     pub pixels_len: usize,
 }
 
+impl airi_render_page {
+    /// Describe a native straight-alpha output, borrowed until the next tick.
+    pub(crate) fn output(name: &'static CStr, width: u32, height: u32, pixels: &[u8]) -> Self {
+        Self {
+            name: name.as_ptr(),
+            width,
+            height,
+            format: AIRI_RENDER_TEX_RGBA8,
+            premultiplied_alpha: 0,
+            pixels: pixels.as_ptr(),
+            pixels_len: pixels.len(),
+        }
+    }
+}
+
 /// One textured vertex in the C ABI layout.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -78,10 +93,11 @@ extern "C" {
         ctx: *mut c_void,
     ) -> *mut airi_render_backend;
     fn airi_render_destroy(backend: *mut airi_render_backend);
-    fn airi_render_load_with_options(
+    fn airi_render_load_in_cache(
         backend: *mut airi_render_backend,
         asset_path: *const c_char,
         options_json: *const c_char,
+        cache_root: *const c_void,
         out_handle: *mut airi_render_handle,
     ) -> i32;
     fn airi_render_set_options(
@@ -97,6 +113,12 @@ extern "C" {
         out_pages: *mut airi_render_page,
         page_cap: usize,
         out_count: *mut usize,
+    ) -> i32;
+    fn airi_render_output(
+        backend: *mut airi_render_backend,
+        handle: airi_render_handle,
+        delta_seconds: f32,
+        out_page: *mut airi_render_page,
     ) -> i32;
     fn airi_render_frame_counts(
         backend: *mut airi_render_backend,
@@ -237,6 +259,10 @@ pub struct RenderBackend {
     /// The wire kind this backend was created with (`kind::*`); the trait's
     /// [`RendererBackend::kind`] reports it instead of guessing.
     wire_kind: i32,
+    frame_vertices: Vec<airi_render_vertex>,
+    frame_indices: Vec<u32>,
+    frame_draws: Vec<airi_render_draw>,
+    page_scratch: Vec<airi_render_page>,
 }
 
 // The backend is confined to one render thread; moving it is fine as long as
@@ -255,6 +281,48 @@ fn decode_texture_format(raw: i32) -> anyhow::Result<TextureFormat> {
     match raw {
         AIRI_RENDER_TEX_RGBA8 => Ok(TextureFormat::Rgba8),
         other => anyhow::bail!("airi_render_pages: unsupported pixel format {other}"),
+    }
+}
+
+fn resize_scratch<T: Clone>(
+    scratch: &mut Vec<T>,
+    len: usize,
+    fill: T,
+    label: &str,
+) -> anyhow::Result<()> {
+    scratch.clear();
+    scratch.try_reserve(len).map_err(|error| {
+        anyhow::anyhow!("cannot reserve {label} scratch for {len} entries: {error}")
+    })?;
+    scratch.resize(len, fill);
+    Ok(())
+}
+
+fn rgba_len(width: u32, height: u32) -> anyhow::Result<usize> {
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("airi_render_pages: RGBA8 dimensions overflow"))?;
+    if len == 0 {
+        anyhow::bail!("airi_render_pages: RGBA8 output has zero dimensions");
+    }
+    Ok(len)
+}
+
+fn unpremultiply_rgba(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            pixel[..3].fill(0);
+            continue;
+        }
+        if alpha == 255 {
+            continue;
+        }
+        for channel in &mut pixel[..3] {
+            let straight = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+            *channel = straight.min(255) as u8;
+        }
     }
 }
 
@@ -283,6 +351,10 @@ impl RenderBackend {
             handle,
             _registry: registry,
             wire_kind: kind,
+            frame_vertices: Vec::new(),
+            frame_indices: Vec::new(),
+            frame_draws: Vec::new(),
+            page_scratch: Vec::new(),
         })
     }
 
@@ -331,6 +403,26 @@ impl RenderBackend {
         asset_path: &str,
         options_json: Option<&str>,
     ) -> anyhow::Result<airi_render_handle> {
+        self.load_scoped(asset_path, options_json, None)
+    }
+
+    /// Load a model using the owning profile's extraction directory. The
+    /// directory is trusted application state, never part of model options.
+    pub fn load_with_options_in_cache(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+        cache_root: &std::path::Path,
+    ) -> anyhow::Result<airi_render_handle> {
+        self.load_scoped(asset_path, options_json, Some(cache_root))
+    }
+
+    fn load_scoped(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+        cache_root: Option<&std::path::Path>,
+    ) -> anyhow::Result<airi_render_handle> {
         let cpath = cstring(asset_path);
         let copts = options_json.map(cstring);
         let mut out = airi_render_handle {
@@ -338,10 +430,15 @@ impl RenderBackend {
             texture_id: 0,
         };
         let rc = unsafe {
-            airi_render_load_with_options(
+            // C++ only forwards this opaque borrow to the synchronous Rust
+            // ZIP loaders. Keep the native Path intact, including non-UTF8.
+            airi_render_load_in_cache(
                 self.handle.as_ptr(),
                 cpath.as_ptr(),
                 copts.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                cache_root
+                    .as_ref()
+                    .map_or(std::ptr::null(), |p| std::ptr::from_ref(p).cast()),
                 &mut out,
             )
         };
@@ -373,47 +470,32 @@ impl RenderBackend {
 
     /// Texture pages for a loaded model (name/format/pma; pixels may be null).
     pub fn pages(&mut self, handle: airi_render_handle) -> anyhow::Result<Vec<TexturePayload>> {
-        let mut count = 0usize;
-        unsafe {
-            airi_render_pages(
-                self.handle.as_ptr(),
-                handle,
-                std::ptr::null_mut(),
-                0,
-                &mut count,
-            )
-        };
-        let mut raw: Vec<airi_render_page> = vec![
-            airi_render_page {
-                name: std::ptr::null(),
-                width: 0,
-                height: 0,
-                format: 0,
-                premultiplied_alpha: 0,
-                pixels: std::ptr::null(),
-                pixels_len: 0,
-            };
-            count
-        ];
-        let rc = unsafe {
-            airi_render_pages(
-                self.handle.as_ptr(),
-                handle,
-                raw.as_mut_ptr(),
-                count,
-                &mut count,
-            )
-        };
-        if rc != 0 {
-            anyhow::bail!("airi_render_pages failed: {}", self.last_error());
-        }
-        let mut pages = Vec::with_capacity(count);
-        for page in raw {
+        let count = self.read_native_pages(handle)?;
+        let mut pages = Vec::new();
+        pages
+            .try_reserve(count)
+            .map_err(|error| anyhow::anyhow!("cannot reserve {count} texture pages: {error}"))?;
+        for page in &self.page_scratch {
             let format = decode_texture_format(page.format)?;
             let pixels = if page.pixels.is_null() || page.pixels_len == 0 {
                 Vec::new()
             } else {
-                unsafe { std::slice::from_raw_parts(page.pixels, page.pixels_len) }.to_vec()
+                let expected_len = rgba_len(page.width, page.height)?;
+                if page.pixels_len != expected_len {
+                    anyhow::bail!(
+                        "airi_render_pages: pixel length {} does not match {}x{} RGBA8 length {expected_len}",
+                        page.pixels_len,
+                        page.width,
+                        page.height
+                    );
+                }
+                let source = unsafe { std::slice::from_raw_parts(page.pixels, page.pixels_len) };
+                let mut pixels = Vec::new();
+                pixels.try_reserve(page.pixels_len).map_err(|error| {
+                    anyhow::anyhow!("cannot reserve {} page bytes: {error}", page.pixels_len)
+                })?;
+                pixels.extend_from_slice(source);
+                pixels
             };
             pages.push(TexturePayload {
                 name: cstr_to_string(page.name),
@@ -427,40 +509,162 @@ impl RenderBackend {
         Ok(pages)
     }
 
+    fn read_native_pages(&mut self, handle: airi_render_handle) -> anyhow::Result<usize> {
+        let mut count = 0usize;
+        let rc = unsafe {
+            airi_render_pages(
+                self.handle.as_ptr(),
+                handle,
+                std::ptr::null_mut(),
+                0,
+                &mut count,
+            )
+        };
+        if rc != 0 && rc != 3 {
+            self.check(rc, "airi_render_pages")?;
+        }
+        if rc == 3 && count == 0 {
+            anyhow::bail!("airi_render_pages failed: page count is zero");
+        }
+        resize_scratch(
+            &mut self.page_scratch,
+            count,
+            airi_render_page {
+                name: std::ptr::null(),
+                width: 0,
+                height: 0,
+                format: 0,
+                premultiplied_alpha: 0,
+                pixels: std::ptr::null(),
+                pixels_len: 0,
+            },
+            "page descriptor",
+        )?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut actual_count = count;
+        let rc = unsafe {
+            airi_render_pages(
+                self.handle.as_ptr(),
+                handle,
+                self.page_scratch.as_mut_ptr(),
+                count,
+                &mut actual_count,
+            )
+        };
+        self.check(rc, "airi_render_pages")?;
+        if actual_count != count {
+            anyhow::bail!(
+                "airi_render_pages returned {actual_count} pages after reporting {count}"
+            );
+        }
+        Ok(count)
+    }
+
+    fn render_geometry(
+        &mut self,
+        handle: airi_render_handle,
+        delta_seconds: f32,
+    ) -> anyhow::Result<()> {
+        let (mut vertex_count, mut index_count, mut draw_count) = (0usize, 0usize, 0usize);
+        unsafe {
+            airi_render_frame_counts(
+                self.handle.as_ptr(),
+                handle,
+                &mut vertex_count,
+                &mut index_count,
+                &mut draw_count,
+            );
+        }
+        resize_scratch(
+            &mut self.frame_vertices,
+            vertex_count,
+            airi_render_vertex::default(),
+            "vertex",
+        )?;
+        resize_scratch(&mut self.frame_indices, index_count, 0, "index")?;
+        resize_scratch(
+            &mut self.frame_draws,
+            draw_count,
+            airi_render_draw::default(),
+            "draw",
+        )?;
+        let rc = unsafe {
+            airi_render_render(
+                self.handle.as_ptr(),
+                handle,
+                delta_seconds,
+                self.frame_vertices.as_mut_ptr(),
+                vertex_count,
+                self.frame_indices.as_mut_ptr(),
+                index_count,
+                self.frame_draws.as_mut_ptr(),
+                draw_count,
+            )
+        };
+        self.check(rc, "airi_render_render")
+    }
+
+    /// Advance the model and copy its shaded output page into caller-owned
+    /// straight-alpha RGBA8 storage. The output vector is cleared before work;
+    /// any error leaves it empty, never exposing a stale prior frame.
+    pub fn render_rgba_into(
+        &mut self,
+        handle: airi_render_handle,
+        dt: f32,
+        rgba: &mut Vec<u8>,
+    ) -> anyhow::Result<(u32, u32)> {
+        rgba.clear();
+        let mut page = std::mem::MaybeUninit::uninit();
+        // The backend initializes the descriptor on success. The returned
+        // pixels stay borrowed until its next mutation; copy before then.
+        let rc = unsafe { airi_render_output(self.handle.as_ptr(), handle, dt, page.as_mut_ptr()) };
+        self.check(rc, "airi_render_output")?;
+        let page = unsafe { page.assume_init() };
+        let format = decode_texture_format(page.format)?;
+        if page.premultiplied_alpha != 0 && page.premultiplied_alpha != 1 {
+            anyhow::bail!(
+                "airi_render_output: invalid premultiplied-alpha flag {}",
+                page.premultiplied_alpha
+            );
+        }
+        let expected_len = rgba_len(page.width, page.height)?;
+        if page.pixels.is_null() {
+            anyhow::bail!("airi_render_output: shaded output pixels are null");
+        }
+        if page.pixels_len != expected_len {
+            anyhow::bail!(
+                "airi_render_output: shaded output length {} does not match {}x{} {format:?} length {expected_len}",
+                page.pixels_len,
+                page.width,
+                page.height
+            );
+        }
+        rgba.try_reserve(expected_len).map_err(|error| {
+            anyhow::anyhow!("cannot reserve {expected_len} RGBA output bytes: {error}")
+        })?;
+        let source = unsafe { std::slice::from_raw_parts(page.pixels, page.pixels_len) };
+        rgba.extend_from_slice(source);
+        if page.premultiplied_alpha == 1 {
+            unpremultiply_rgba(rgba);
+        }
+        Ok((page.width, page.height))
+    }
+
     /// Advance and render one frame, returning the fully-resolved geometry.
     pub fn render(
         &mut self,
         handle: airi_render_handle,
         delta_seconds: f32,
     ) -> anyhow::Result<RenderFrame> {
-        let (mut nv, mut ni, mut nd) = (0usize, 0usize, 0usize);
-        unsafe {
-            airi_render_frame_counts(self.handle.as_ptr(), handle, &mut nv, &mut ni, &mut nd);
-        }
-        let mut vertices = vec![airi_render_vertex::default(); nv];
-        let mut indices = vec![0u32; ni];
-        let mut draws = vec![airi_render_draw::default(); nd];
-        let rc = unsafe {
-            airi_render_render(
-                self.handle.as_ptr(),
-                handle,
-                delta_seconds,
-                vertices.as_mut_ptr(),
-                nv,
-                indices.as_mut_ptr(),
-                ni,
-                draws.as_mut_ptr(),
-                nd,
-            )
-        };
-        if rc != 0 {
-            anyhow::bail!("airi_render_render failed: {}", self.last_error());
-        }
+        self.render_geometry(handle, delta_seconds)?;
         Ok(RenderFrame {
             pages: Vec::new(),
             geometry: FrameGeometry {
-                vertices: vertices
-                    .into_iter()
+                vertices: self
+                    .frame_vertices
+                    .iter()
                     .map(|v| Vertex {
                         x: v.x,
                         y: v.y,
@@ -469,9 +673,10 @@ impl RenderBackend {
                         v: v.v,
                     })
                     .collect(),
-                indices,
-                draws: draws
-                    .into_iter()
+                indices: self.frame_indices.clone(),
+                draws: self
+                    .frame_draws
+                    .iter()
                     .map(|d| DrawCommand {
                         page: d.page,
                         blend: super::frame::BlendMode::from_wire(d.blend),
@@ -840,13 +1045,24 @@ mod tdd_w150_tests {
             TextureFormat::Rgba8
         );
         for unknown in [-1, 1, 2, 99, i32::MIN, i32::MAX] {
-            let err = decode_texture_format(unknown)
-                .expect_err("unknown pixel format must fail loudly");
+            let err =
+                decode_texture_format(unknown).expect_err("unknown pixel format must fail loudly");
             assert!(
                 err.to_string().contains("unsupported pixel format"),
                 "unexpected error for {unknown}: {err}"
             );
         }
     }
-}
 
+    #[test]
+    fn premultiplied_rgba_unpremultiplication_handles_named_alpha_examples() {
+        // Spine's real raster emits half-alpha red as [128, 0, 0, 128].
+        let mut pixels = [
+            128, 0, 0, 128, // premultiplied half-red
+            0, 0, 0, 0, // transparent output stays transparent black
+            25, 50, 75, 255, // opaque channels are unchanged
+        ];
+        unpremultiply_rgba(&mut pixels);
+        assert_eq!(&pixels, &[255, 0, 0, 128, 0, 0, 0, 0, 25, 50, 75, 255,]);
+    }
+}

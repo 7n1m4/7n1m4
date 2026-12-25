@@ -1,0 +1,1022 @@
+// SPDX-License-Identifier: MIT
+#![cfg(feature = "ui-test")]
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anima_app::{State, test_app, test_app_with_runtime};
+use anima_core::event_log::{AiriSystemEvent, EventCategory};
+use anima_core::memory::JournalKind;
+use anima_core::settings::{CardsSettings, DatingSimSettings};
+use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+use anima_runtime::memory::MemoryScope;
+use anima_runtime::story::StoryState;
+use anima_runtime::{ProfilePaths, Runtime as Companion, RuntimeHandle};
+use anima_store::{Database, DatingSimStateRepo, StoredSummary};
+use rune::rune_json::Value;
+use rune::{Env, Key, KeyEvent, Runtime};
+use serde_json::json;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+const SIZE: (f32, f32) = (980.0, 2800.0);
+const DT: f64 = 1.0 / 60.0;
+type Input = UnboundedSender<Result<ChatChunk, LlmError>>;
+
+struct ControlledProvider {
+    requests: Mutex<Vec<ChatRequest>>,
+    streams: Mutex<VecDeque<UnboundedReceiver<Result<ChatChunk, LlmError>>>>,
+}
+
+impl ControlledProvider {
+    fn new(count: usize) -> (Arc<Self>, Vec<Input>) {
+        let mut streams = VecDeque::new();
+        let mut inputs = Vec::new();
+        for _ in 0..count {
+            let (input, stream) = unbounded_channel();
+            inputs.push(input);
+            streams.push_back(stream);
+        }
+        (
+            Arc::new(Self {
+                requests: Mutex::new(Vec::new()),
+                streams: Mutex::new(streams),
+            }),
+            inputs,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl ChatProvider for ControlledProvider {
+    fn id(&self) -> &str {
+        "openai-compatible"
+    }
+    async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        Ok(Vec::new())
+    }
+    async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+        self.requests.lock().unwrap().push(request);
+        let stream = self
+            .streams
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| LlmError::Provider("Unexpected extra narrative request".into()))?;
+        Ok(Box::pin(futures_util::stream::unfold(
+            Some(stream),
+            |stream| async {
+                let mut stream = stream?;
+                let item = stream.recv().await?;
+                // A real provider closes the stream after its terminal chunk.
+                let live = matches!(&item, Ok(chunk) if chunk.finish_reason.is_none());
+                Some((item, live.then_some(stream)))
+            },
+        )))
+    }
+}
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    executor: tokio::runtime::Runtime,
+    runtime: Option<Companion>,
+    handle: RuntimeHandle,
+    paths: ProfilePaths,
+    first: String,
+    second: String,
+}
+
+impl Fixture {
+    fn new(provider: Option<Arc<dyn ChatProvider>>, cards: bool) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        let executor = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let runtime = executor.block_on(async {
+            if let Some(provider) = provider {
+                Companion::open_with_providers(
+                    paths.clone(),
+                    HashMap::from([("openai-compatible".into(), provider)]),
+                )
+                .unwrap()
+            } else {
+                Companion::open(paths.clone()).unwrap()
+            }
+        });
+        let handle = runtime.handle();
+        let (first, second) = if cards {
+            executor.block_on(async {
+                let first = handle
+                    .create_card(
+                        "Hana",
+                        json!({"spec":"chara_card_v3","data":{"name":"Hana"}}).to_string(),
+                    )
+                    .await
+                    .unwrap();
+                let second = handle
+                    .create_card(
+                        "Ren",
+                        json!({"spec":"chara_card_v3","data":{"name":"Ren"}}).to_string(),
+                    )
+                    .await
+                    .unwrap();
+                let selected = first.id.clone();
+                handle
+                    .update::<CardsSettings>(move |s| s.active_card_id = selected)
+                    .await
+                    .unwrap();
+                (first.id, second.id)
+            })
+        } else {
+            (String::new(), String::new())
+        };
+        Self {
+            _directory: directory,
+            executor,
+            runtime: Some(runtime),
+            handle,
+            paths,
+            first,
+            second,
+        }
+    }
+
+    fn seed(
+        &self,
+        character: &str,
+        transcript: &[&str],
+        subtitle: &str,
+        choices: &[&str],
+    ) -> StoryState {
+        self.executor.block_on(async {
+            let mut state = self.handle.story_state(character).await.unwrap();
+            let revision = state.revision;
+            state.universe_id = Some("univ-tokyo".into());
+            state.mood = Some(30.0);
+            state.intimacy = Some(42.5);
+            state.tension = 50.0;
+            state.transcript = transcript.iter().map(|s| (*s).into()).collect();
+            state.subtitle = subtitle.into();
+            state.choices = choices.iter().map(|s| (*s).into()).collect();
+            self.handle.save_story(state, revision).await.unwrap()
+        })
+    }
+
+    fn stored(&self, character: &str) -> StoryState {
+        self.executor
+            .block_on(self.handle.story_state(character))
+            .unwrap()
+    }
+
+    fn app(&mut self) -> Runtime<State> {
+        let _entered = self.executor.enter();
+        let mut ui = test_app_with_runtime("story", SIZE, self.runtime.take().unwrap())
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui
+    }
+
+    fn select_provider(&self) {
+        self.executor
+            .block_on(
+                self.handle
+                    .select_provider("openai-compatible", "narrative-model"),
+            )
+            .unwrap();
+    }
+}
+
+fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+    if tree.get("key").and_then(Value::as_str) == Some(key) {
+        return Some(tree);
+    }
+    tree.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|child| node(child, key))
+}
+
+/// A field's value lives on the inner text-input node, not the outer wrapper.
+fn value_of(tree: &Value, key: &str) -> String {
+    fn walk(tree: &Value) -> Option<String> {
+        if let Some(v) = tree.get("value").and_then(Value::as_str) {
+            return Some(v.to_owned());
+        }
+        tree.get("children")?.as_array()?.iter().find_map(walk)
+    }
+    node(tree, key).and_then(walk).unwrap_or_default()
+}
+
+fn count_named(tree: &Value, name: &str) -> usize {
+    usize::from(tree.get("name").and_then(Value::as_str) == Some(name))
+        + tree
+            .get("children")
+            .and_then(Value::as_array)
+            .map_or(0, |children| {
+                children.iter().map(|child| count_named(child, name)).sum()
+            })
+}
+
+fn named(tree: &Value, name: &str) -> bool {
+    count_named(tree, name) > 0
+}
+
+fn wait_for(ui: &mut Runtime<State>, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui.frame(DT);
+        let tree = ui.accessibility_json();
+        if predicate(&tree) {
+            return tree;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "story did not reach the expected visible state: {tree:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn fill(ui: &mut Runtime<State>, key: &str, old: &str, new: &str) {
+    ui.click(key);
+    ui.key(KeyEvent::from(Key::End));
+    for _ in old.chars() {
+        ui.key(KeyEvent::from(Key::Backspace));
+    }
+    for c in new.chars() {
+        ui.key(KeyEvent::from(Key::Text(c.to_string())));
+    }
+    ui.frame(DT);
+}
+
+fn finish(input: &Input, subtitle: &str, choices: &[&str]) {
+    input
+        .send(Ok(ChatChunk::text(
+            json!({"subtitle":subtitle,"topics":choices}).to_string(),
+        )))
+        .unwrap();
+    input.send(Ok(ChatChunk::finish("stop"))).unwrap();
+}
+
+#[test]
+fn default_story_is_honestly_empty_and_an_empty_profile_offers_character_selection() {
+    let mut ui = test_app("story", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    ui.frame(0.0);
+    let tree = wait_for(&mut ui, |tree| node(tree, "story-empty").is_some());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(node(&tree, "story-begin").is_some());
+    let mut fixture = Fixture::new(None, false);
+    let mut ui = fixture.app();
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-select-character").is_some()
+    });
+    assert!(named(&tree, "Select a character card to begin."));
+    assert!(named(
+        &tree,
+        "No active character is selected for the story yet."
+    ));
+    assert!(node(&tree, "story-loading").is_none());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(node(&tree, "story-begin").is_none());
+}
+
+#[test]
+fn loading_saved_dialogue_keeps_distinct_subtitles_and_deduplicates_matching_subtitles_without_generation()
+ {
+    for (transcript, subtitle, visible) in [
+        (vec!["Opening line"], "Opening line", vec!["Opening line"]),
+        (
+            vec!["Line one"],
+            "Distinct subtitle",
+            vec!["Line one", "Distinct subtitle"],
+        ),
+        (vec!["Only line"], "", vec!["Only line"]),
+    ] {
+        let (provider, _inputs) = ControlledProvider::new(0);
+        let mut fixture = Fixture::new(Some(provider.clone()), true);
+        fixture.select_provider();
+        let before = fixture.seed(&fixture.first, &transcript, subtitle, &["Approach", "Wait"]);
+        let mut ui = fixture.app();
+        let tree = wait_for(&mut ui, |tree| node(tree, "story-choice-1").is_some());
+        for text in visible {
+            assert_eq!(count_named(&tree, text), 1);
+        }
+        assert_eq!(
+            node(&tree, "story-subtitle").is_some(),
+            !subtitle.is_empty() && !transcript.contains(&subtitle)
+        );
+        assert!(
+            node(&tree, "story-line-1").is_none(),
+            "no empty or duplicate transcript line is added"
+        );
+        assert_eq!(
+            node(&tree, "story-choice-0")
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some("Approach")
+        );
+        assert!(named(&tree, "Mood: 30 · Intimacy: 42.5 · Tension: 50"));
+        assert!(provider.requests.lock().unwrap().is_empty());
+        assert_eq!(
+            fixture.stored(&fixture.first),
+            before,
+            "opening a scene must not rewrite it"
+        );
+    }
+}
+
+#[test]
+fn advancing_a_legacy_scene_keeps_the_distinct_visible_subtitle_once() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    fixture.seed(&fixture.first, &["Opening"], "At the gate", &["Knock"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| {
+        named(tree, "At the gate") && named(tree, "Knock")
+    });
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|message| message.content.contains("Opening\nAt the gate\nKnock"))
+    );
+    finish(&inputs[0], "The door opens", &["Enter"]);
+    wait_for(&mut ui, |tree| named(tree, "Enter"));
+    assert_eq!(
+        fixture.stored(&fixture.first).transcript,
+        ["Opening", "At the gate", "Knock", "The door opens"]
+    );
+    ui.update(|s, _| s.navigate(anima_app::Screen::Cards));
+    ui.update(|s, _| s.navigate(anima_app::Screen::Story));
+    let tree = wait_for(&mut ui, |tree| named(tree, "Enter"));
+    assert_eq!(count_named(&tree, "At the gate"), 1);
+}
+
+#[test]
+fn two_real_choice_turns_preserve_metrics_universe_order_and_only_one_pending_submission() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    fixture.seed(
+        &fixture.first,
+        &["Opening line"],
+        "Opening line",
+        &["Approach", "Wait"],
+    );
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-choice-0").is_some());
+    ui.click("story-choice-0");
+    let tree = wait_for(&mut ui, |tree| node(tree, "story-generating").is_some());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(node(&tree, "story-choice-1").is_none());
+    assert!(
+        ui.try_click("story-choice-1").is_err(),
+        "a second offered choice cannot be dispatched while the first is pending"
+    );
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    {
+        let requests = provider.requests.lock().unwrap();
+        let request = &requests[0];
+        assert!(
+            request
+                .messages
+                .iter()
+                .any(|m| m.content.contains("Opening line\nApproach"))
+        );
+        assert!(
+            request
+                .messages
+                .iter()
+                .any(|m| m.content.contains("Current mood: 30")
+                    && m.content.contains("Current intimacy: 42.5"))
+        );
+    }
+    finish(&inputs[0], "Next scene", &["Stay", "Leave"]);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Stay") && node(tree, "story-generating").is_none()
+    });
+    let saved = fixture.stored(&fixture.first);
+    assert_eq!(saved.transcript, ["Opening line", "Approach", "Next scene"]);
+    assert_eq!((saved.mood, saved.intimacy), (Some(30.0), Some(42.5)));
+    assert_eq!(saved.universe_id.as_deref(), Some("univ-tokyo"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    assert!(
+        provider.requests.lock().unwrap()[1]
+            .messages
+            .iter()
+            .any(|m| m
+                .content
+                .contains("Opening line\nApproach\nNext scene\nStay"))
+    );
+    finish(&inputs[1], "Third scene", &["Wave"]);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Third scene") && named(tree, "Wave")
+    });
+    let saved = fixture.stored(&fixture.first);
+    assert_eq!(
+        saved.transcript,
+        [
+            "Opening line",
+            "Approach",
+            "Next scene",
+            "Stay",
+            "Third scene"
+        ]
+    );
+    assert_eq!(saved.character_id, fixture.first);
+    assert_eq!((saved.mood, saved.intimacy), (Some(30.0), Some(42.5)));
+    assert_eq!(saved.universe_id.as_deref(), Some("univ-tokyo"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn failed_narrative_clears_progress_hides_choices_and_keeps_the_saved_scene_for_explicit_retry() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(&fixture.first, &["Opening line"], "", &["Approach"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-choice-0").is_some());
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    inputs[0]
+        .send(Err(LlmError::Provider(
+            "private failure token=abc123".into(),
+        )))
+        .unwrap();
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-generation-error").is_some()
+    });
+    assert!(node(&tree, "story-generating").is_none());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(node(&tree, "story-retry").is_some());
+    assert!(!format!("{tree:?}").contains("token=abc123"));
+    assert!(!named(&tree, "Next scene"));
+    assert_eq!(fixture.stored(&fixture.first), before);
+    ui.click("story-retry");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    finish(&inputs[1], "Recovered scene", &["Stay"]);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Recovered scene") && named(tree, "Stay")
+    });
+    assert_eq!(
+        fixture.stored(&fixture.first).transcript,
+        ["Opening line", "Approach", "Recovered scene"]
+    );
+}
+
+#[test]
+fn changing_character_cancels_pending_generation_and_clears_the_outgoing_story() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let first = fixture.seed(&fixture.first, &["Hana rooftop"], "", &["Offer tea"]);
+    let second = fixture.seed(&fixture.second, &["Ren cafe"], "", &["Wave back"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Offer tea"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    ui.click(&format!("story-character-{}", fixture.second));
+    let tree = ui.accessibility_json();
+    assert!(!named(&tree, "Hana rooftop"));
+    wait_for(&mut ui, |tree| {
+        named(tree, "Ren cafe") && named(tree, "Wave back")
+    });
+    let _ = inputs[0].send(Ok(ChatChunk::text(
+        r#"{"subtitle":"Late Hana result","topics":["Wrong choice"]}"#,
+    )));
+    let _ = inputs[0].send(Ok(ChatChunk::finish("stop")));
+    ui.frame(DT);
+    assert!(!named(&ui.accessibility_json(), "Late Hana result"));
+    assert_eq!(fixture.stored(&fixture.first), first);
+    assert_eq!(fixture.stored(&fixture.second), second);
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.settings::<CardsSettings>())
+            .unwrap()
+            .active_card_id,
+        fixture.first,
+        "choosing a story character must not silently change the stage character"
+    );
+}
+
+#[test]
+fn a_deleted_story_selection_cannot_be_reused_on_return_or_after_live_deletion() {
+    let mut fixture = Fixture::new(None, true);
+    fixture.seed(&fixture.first, &["Hana saved scene"], "", &["Hana choice"]);
+    let prior = fixture.seed(&fixture.second, &["Ren saved scene"], "", &["Ren choice"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Hana choice"));
+    ui.click(&format!("story-character-{}", fixture.second));
+    wait_for(&mut ui, |tree| named(tree, "Ren choice"));
+    ui.update(|s, _| s.navigate(anima_app::Screen::Cards));
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.delete_card(&fixture.second))
+            .unwrap()
+    );
+    ui.update(|s, _| s.navigate(anima_app::Screen::Story));
+    let tree = wait_for(&mut ui, |tree| named(tree, "Hana choice"));
+    assert!(!named(&tree, "Ren saved scene"));
+    assert_eq!(fixture.stored(&fixture.second), prior);
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.delete_card(&fixture.first))
+            .unwrap()
+    );
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-select-character").is_some()
+    });
+    assert!(!named(&tree, "Hana choice"));
+    assert!(node(&tree, "story-begin").is_none());
+}
+
+#[test]
+fn active_character_and_first_card_fallback_load_their_actual_saved_scenes() {
+    for use_active in [true, false] {
+        let mut fixture = Fixture::new(None, true);
+        fixture.seed(&fixture.first, &["Hana saved scene"], "", &["Hana choice"]);
+        fixture.seed(&fixture.second, &["Ren saved scene"], "", &["Ren choice"]);
+        let selected = if use_active {
+            fixture.second.clone()
+        } else {
+            String::new()
+        };
+        fixture
+            .executor
+            .block_on(
+                fixture
+                    .handle
+                    .update::<CardsSettings>(move |s| s.active_card_id = selected),
+            )
+            .unwrap();
+        let expected = if use_active {
+            fixture.second.clone()
+        } else {
+            fixture.executor.block_on(fixture.handle.cards()).unwrap()[0]
+                .id
+                .clone()
+        };
+        let mut ui = fixture.app();
+        let expected_text = if expected == fixture.first {
+            "Hana saved scene"
+        } else {
+            "Ren saved scene"
+        };
+        let tree = wait_for(&mut ui, |tree| named(tree, expected_text));
+        let other = if expected == fixture.first {
+            "Ren saved scene"
+        } else {
+            "Hana saved scene"
+        };
+        assert!(!named(&tree, other));
+    }
+}
+
+#[test]
+fn malformed_legacy_state_is_empty_and_bare_strings_are_displayed_without_becoming_choices() {
+    for (raw, expected) in [
+        (r#""A bare string scene""#, Some("A bare string scene")),
+        (r#""Bare opening""#, Some("Bare opening")),
+        (r#""Solo line""#, Some("Solo line")),
+        (r#""""#, None),
+        ("{not valid json", None),
+        (r#"["a","b"]"#, None),
+        (r#"{"characterId":"c1","mood":"#, None),
+    ] {
+        let (provider, _inputs) = ControlledProvider::new(0);
+        let mut fixture = Fixture::new(Some(provider.clone()), true);
+        fixture.select_provider();
+        let database = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+        let repository = DatingSimStateRepo::new(database);
+        repository.set(&fixture.first, raw).unwrap();
+        let mut ui = fixture.app();
+        let tree = wait_for(&mut ui, |tree| {
+            node(tree, "story-loading").is_none()
+                && (node(tree, "story-empty").is_some()
+                    || expected.is_some_and(|text| named(tree, text)))
+        });
+        if let Some(expected) = expected {
+            assert_eq!(count_named(&tree, expected), 1);
+            assert!(node(&tree, "story-empty").is_none());
+        } else {
+            assert!(node(&tree, "story-empty").is_some());
+            assert!(!named(&tree, "a"));
+        }
+        assert!(node(&tree, "story-choice-0").is_none());
+        assert!(
+            provider.requests.lock().unwrap().is_empty(),
+            "reading legacy progress never invokes inference"
+        );
+        assert_eq!(
+            repository.get(&fixture.first).unwrap().as_deref(),
+            Some(raw),
+            "reading legacy progress never rewrites it"
+        );
+    }
+}
+
+#[test]
+fn a_premise_requires_explicit_submission_and_cancel_never_invents_a_scene() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.stored(&fixture.first);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-empty").is_some());
+    fill(&mut ui, "story-premise", "", "A quiet observatory at dusk");
+    assert!(
+        provider.requests.lock().unwrap().is_empty(),
+        "editing a premise is not consent to invoke the provider"
+    );
+    ui.click("story-begin");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("A quiet observatory at dusk"))
+    );
+    ui.click("story-cancel");
+    let _ = inputs[0].send(Ok(ChatChunk::text(
+        r#"{"subtitle":"Unwanted scene","topics":["Unwanted choice"]}"#,
+    )));
+    let _ = inputs[0].send(Ok(ChatChunk::finish("stop")));
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-empty").is_some() && node(tree, "story-loading").is_none()
+    });
+    assert!(!named(&tree, "Unwanted scene"));
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert_eq!(fixture.stored(&fixture.first), before);
+}
+
+#[test]
+fn an_unavailable_provider_reports_an_actionable_failure_without_saving_the_choice() {
+    let mut fixture = Fixture::new(None, true);
+    let before = fixture.seed(&fixture.first, &["Existing scene"], "", &["Stay"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-choice-0").is_some());
+    ui.click("story-choice-0");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-generation-error").is_some()
+    });
+    assert!(node(&tree, "story-provider-setup").is_some());
+    assert!(node(&tree, "story-generating").is_none());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert_eq!(fixture.stored(&fixture.first), before);
+}
+
+#[test]
+fn changing_character_discards_an_unsent_premise_without_writing_either_story() {
+    let mut fixture = Fixture::new(None, true);
+    let first = fixture.stored(&fixture.first);
+    let second = fixture.stored(&fixture.second);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-empty").is_some());
+    fill(&mut ui, "story-premise", "", "Hana-only draft");
+    ui.click(&format!("story-character-{}", fixture.second));
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-empty").is_some() && node(tree, "story-loading").is_none()
+    });
+    assert_eq!(value_of(&tree, "story-premise"), "");
+    assert!(!format!("{tree:?}").contains("Hana-only draft"));
+    assert_eq!(fixture.stored(&fixture.first), first);
+    assert_eq!(fixture.stored(&fixture.second), second);
+}
+
+#[test]
+fn a_story_read_failure_is_not_narrative_failure_and_never_displays_raw_storage_details() {
+    let mut fixture = Fixture::new(None, true);
+    let database = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    database
+        .with_connection(|conn| {
+            conn.execute_batch("DROP TABLE dating_sim_state")?;
+            Ok(())
+        })
+        .unwrap();
+    let mut ui = fixture.app();
+    let tree = wait_for(&mut ui, |tree| node(tree, "story-load-error").is_some());
+    assert!(node(&tree, "story-empty").is_some());
+    assert!(!named(
+        &tree,
+        "Write a premise below to begin a scene with your saved provider."
+    ));
+    assert!(node(&tree, "story-premise").is_none());
+    assert!(node(&tree, "story-loading").is_none());
+    assert!(node(&tree, "story-generation-error").is_none());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(!format!("{tree:?}").contains("dating_sim_state"));
+}
+
+#[test]
+fn rebuilding_uses_the_selected_story_universe_and_renders_the_saved_real_summary() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let story = fixture.seed(&fixture.first, &["Opening story"], "", &[]);
+    let session = fixture
+        .executor
+        .block_on(fixture.handle.create_session_with_metadata(
+            "Rooftop",
+            json!({
+                "characterId": fixture.first, "universeId": "univ-tokyo"
+            }),
+        ))
+        .unwrap();
+    let database = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    let messages = anima_store::MessageRepo::new(database);
+    for (id, role, content, at) in [
+        ("source-user", "user", "We watched a meteor shower.", 1),
+        (
+            "source-assistant",
+            "assistant",
+            "I will remember the bright blue meteor.",
+            2,
+        ),
+    ] {
+        messages
+            .insert(&anima_store::StoredMessage {
+                id: id.into(),
+                session_id: session.id.clone(),
+                role: role.into(),
+                content: content.into(),
+                created_at: at,
+                metadata: json!({}),
+            })
+            .unwrap();
+    }
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Opening story"));
+    ui.click("story-tab-summaries");
+    wait_for(&mut ui, |tree| {
+        node(tree, "story-summaries-empty").is_some()
+    });
+    ui.click("story-rebuild-all");
+    assert!(
+        provider.requests.lock().unwrap().is_empty(),
+        "confirmation must precede provider use"
+    );
+    ui.click("story-rebuild-confirm");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("We watched a meteor shower."))
+    );
+    inputs[0]
+        .send(Ok(ChatChunk::text(
+            "We shared a meteor shower and remembered a blue meteor.",
+        )))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    let tree = wait_for(&mut ui, |tree| {
+        named(
+            tree,
+            "We shared a meteor shower and remembered a blue meteor.",
+        )
+    });
+    assert!(node(&tree, "story-rebuilding").is_none());
+    let scope = MemoryScope::new(Some(&fixture.first), Some("univ-tokyo")).unwrap();
+    let summaries = fixture
+        .executor
+        .block_on(fixture.handle.summaries(scope, None))
+        .unwrap();
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["We shared a meteor shower and remembered a blue meteor."]
+    );
+    assert_eq!(
+        summaries[0].character_id.as_deref(),
+        Some(fixture.first.as_str())
+    );
+    assert_eq!(summaries[0].universe_id.as_deref(), Some("univ-tokyo"));
+    assert_eq!(fixture.stored(&fixture.first), story);
+}
+
+#[test]
+fn story_preferences_save_only_user_edits_and_retain_invalid_numeric_drafts() {
+    let mut fixture = Fixture::new(None, true);
+    fixture
+        .executor
+        .block_on(fixture.handle.update::<DatingSimSettings>(|s| {
+            s.intimacy_gating = true;
+            s.game_mode = "goal_driven".into();
+            s.context_depth = 9;
+            s.max_score = 23;
+            s.max_turns = 31;
+            s.lightning_rounds = false;
+        }))
+        .unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-empty").is_some());
+    ui.click("story-tab-settings");
+    wait_for(&mut ui, |tree| node(tree, "story-settings-save").is_some());
+    ui.click("story-intimacy-gating");
+    ui.click("story-mode-open_ended");
+    fill(&mut ui, "story-context-depth", "9", "4");
+    fill(&mut ui, "story-max-score", "23", "99");
+    fill(&mut ui, "story-max-turns", "31", "not a number");
+    ui.click("story-settings-save");
+    wait_for(&mut ui, |tree| node(tree, "story-settings-error").is_some());
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.settings::<DatingSimSettings>())
+            .unwrap()
+            .max_score,
+        23
+    );
+    assert_eq!(
+        value_of(&ui.accessibility_json(), "story-max-turns"),
+        "not a number"
+    );
+    fixture
+        .executor
+        .block_on(
+            fixture
+                .handle
+                .update::<DatingSimSettings>(|s| s.lightning_rounds = true),
+        )
+        .unwrap();
+    fill(&mut ui, "story-max-turns", "not a number", "13");
+    ui.click("story-settings-save");
+    wait_for(&mut ui, |tree| node(tree, "story-settings-saved").is_some());
+    let saved = fixture
+        .executor
+        .block_on(fixture.handle.settings::<DatingSimSettings>())
+        .unwrap();
+    assert!(!saved.intimacy_gating);
+    assert_eq!(
+        (
+            saved.game_mode.as_str(),
+            saved.context_depth,
+            saved.max_score,
+            saved.max_turns
+        ),
+        ("open_ended", 4, 99, 13)
+    );
+    assert!(
+        saved.lightning_rounds,
+        "a stale editor must not overwrite a preference it did not edit"
+    );
+}
+
+#[test]
+fn summaries_and_journal_retrieval_stay_in_the_selected_story_scope_and_recall_is_honest() {
+    let mut fixture = Fixture::new(None, true);
+    fixture.seed(&fixture.first, &["Opening"], "", &[]);
+    let scope = MemoryScope::new(Some(&fixture.first), Some("univ-tokyo")).unwrap();
+    let foreign = MemoryScope::new(Some(&fixture.second), Some("univ-tokyo")).unwrap();
+    fixture.executor.block_on(async {
+        for (scope, id, content) in [
+            (&scope, "own-summary", "Rooftop summary"),
+            (&foreign, "foreign-summary", "Private Ren summary"),
+        ] {
+            fixture
+                .handle
+                .upsert_summaries(
+                    scope.clone(),
+                    vec![StoredSummary {
+                        id: id.into(),
+                        day: "2026-12-20".into(),
+                        content: content.into(),
+                        source_session_ids: Vec::new(),
+                        token_estimate: 3,
+                        created_at: 1,
+                        character_id: scope.character_id().map(str::to_owned),
+                        universe_id: scope.universe_id().map(str::to_owned),
+                    }],
+                )
+                .await
+                .unwrap();
+        }
+        fixture
+            .handle
+            .append_journal(
+                scope.clone(),
+                JournalKind::Note,
+                "A rooftop lantern".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        fixture
+            .handle
+            .append_journal(
+                foreign,
+                JournalKind::Note,
+                "Private Ren lantern".into(),
+                None,
+            )
+            .await
+            .unwrap();
+    });
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Opening"));
+    ui.click("story-tab-summaries");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Rooftop summary"));
+    assert!(!named(&tree, "Private Ren summary"));
+    let before = fixture
+        .executor
+        .block_on(fixture.handle.summaries(scope.clone(), None))
+        .unwrap();
+    ui.click("story-rebuild-all");
+    ui.click("story-rebuild-cancel");
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.summaries(scope.clone(), None))
+            .unwrap(),
+        before
+    );
+    ui.click("story-rebuild-all");
+    ui.click("story-rebuild-confirm");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-summaries-error").is_some()
+    });
+    assert!(named(&tree, "Rooftop summary"));
+    assert!(node(&tree, "story-rebuilding").is_none());
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.summaries(scope, None))
+            .unwrap(),
+        before
+    );
+    ui.click("story-tab-recall");
+    fill(&mut ui, "story-recall-query", "", "lantern");
+    ui.click("story-recall-search");
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "A rooftop lantern") && node(tree, "story-recall-unavailable").is_some()
+    });
+    assert!(!named(&tree, "Private Ren lantern"));
+    assert!(
+        node(&tree, "story-recall-empty").is_none(),
+        "an absent embedding backend is not an empty successful retrieval"
+    );
+}
+
+#[test]
+fn event_history_clear_requires_confirmation_and_does_not_change_saved_story() {
+    let mut fixture = Fixture::new(None, true);
+    let before = fixture.seed(&fixture.first, &["Saved story"], "", &["Stay"]);
+    fixture
+        .executor
+        .block_on(fixture.handle.append_event(AiriSystemEvent {
+            id: "memory-event".into(),
+            timestamp: 1,
+            iso_time: String::new(),
+            category: EventCategory::Memory,
+            event_type: "summary".into(),
+            source: "memory".into(),
+            text_summary: "A summary was rebuilt".into(),
+            autonomous: None,
+            payload: None,
+            inspectable: None,
+        }))
+        .unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Saved story"));
+    ui.click("story-tab-events");
+    wait_for(&mut ui, |tree| named(tree, "A summary was rebuilt"));
+    ui.click("story-events-clear");
+    wait_for(&mut ui, |tree| {
+        node(tree, "story-clear-confirmation").is_some()
+    });
+    ui.click("story-events-clear-cancel");
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.recent_events(50))
+            .unwrap()
+            .len(),
+        1
+    );
+    ui.click("story-events-clear");
+    ui.click("story-events-clear-confirm");
+    let tree = wait_for(&mut ui, |tree| node(tree, "story-events-empty").is_some());
+    assert!(!named(&tree, "A summary was rebuilt"));
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.recent_events(50))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fixture.stored(&fixture.first), before);
+}

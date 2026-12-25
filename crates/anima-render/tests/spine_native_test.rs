@@ -173,6 +173,109 @@ fn assert_rasterized_page(page: &TexturePayload, fill: &str) {
 }
 
 #[test]
+fn spine_zip_uses_only_the_requested_profile_cache_per_load() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/test-models/synthetic/synthetic.zip");
+    let path = archive.to_str().unwrap();
+    let mut state = RecordingRegistry::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let first = temp.path().join("first/model-cache");
+    let second = temp.path().join("second/model-cache");
+    let blocked = temp.path().join("not-a-directory");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    assert!(backend
+        .load_with_options_in_cache(path, None, &blocked)
+        .is_err());
+    assert!(backend
+        .load_with_options_in_cache(path, None, std::path::Path::new(""))
+        .is_err());
+    assert_eq!(state.registered.load(Ordering::SeqCst), 0);
+
+    let mut pixels = Vec::new();
+    for (load, root) in [&first, &second, &first, &first].into_iter().enumerate() {
+        let handle = backend
+            .load_with_options_in_cache(path, Some(r#"{"renderScale":0.5}"#), root)
+            .unwrap();
+        assert_eq!(
+            backend.render_rgba_into(handle, 0.0, &mut pixels).unwrap(),
+            (256, 256)
+        );
+        assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[0] != p[2]));
+        let mut entries = root.read_dir().unwrap();
+        let extracted = entries.next().unwrap().unwrap().path();
+        assert!(
+            entries.next().is_none(),
+            "session and atlas must share one extraction"
+        );
+        assert!(extracted.join("skeleton.json").is_file());
+        assert!(extracted.join("synthetic.atlas").is_file());
+        assert!(extracted.join("synthetic.png").is_file());
+        assert!(extracted.join("manifest.json").is_file());
+        assert!(extracted.join(".complete").is_file());
+        let sentinel = extracted.join("reuse-probe");
+        match load {
+            0 => std::fs::write(sentinel, b"first profile").unwrap(),
+            2 => {
+                assert_eq!(std::fs::read(sentinel).unwrap(), b"first profile");
+                std::fs::remove_file(extracted.join(".complete")).unwrap();
+            }
+            _ => assert!(!sentinel.exists()),
+        }
+        backend.dispose(handle).unwrap();
+    }
+    assert_eq!(state.released.load(Ordering::SeqCst), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn spine_zip_never_extracts_through_a_redirected_profile_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("model.zip");
+    let bytes = write_spine_zip(&archive, true);
+    let path = archive.to_str().unwrap();
+    let mut state = RecordingRegistry::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let other = temp.path().join("other");
+    let root = temp.path().join("model-cache");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &root).unwrap();
+    assert!(backend
+        .load_with_options_in_cache(path, None, &root)
+        .is_err());
+    assert!(other.read_dir().unwrap().next().is_none());
+
+    std::fs::remove_file(&root).unwrap();
+    let bundle =
+        anima_render::bundle::ModelBundle::open_bytes_with_root(&bytes, "model", &root).unwrap();
+    let moved = other.join("moved");
+    std::fs::rename(&bundle.root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &bundle.root).unwrap();
+    assert!(backend
+        .load_with_options_in_cache(path, None, &root)
+        .is_err());
+    assert_eq!(state.registered.load(Ordering::SeqCst), 0);
+
+    // A bad member invalidates the local entry, never the symlink target.
+    std::fs::remove_file(&bundle.root).unwrap();
+    std::fs::rename(&moved, &bundle.root).unwrap();
+    let png = bundle.root.join("synthetic.png");
+    let outside = other.join("outside.png");
+    std::fs::write(&outside, b"unrelated").unwrap();
+    std::fs::remove_file(&png).unwrap();
+    std::os::unix::fs::symlink(&outside, &png).unwrap();
+    let handle = backend
+        .load_with_options_in_cache(path, None, &root)
+        .unwrap();
+    assert_rasterized_page(&backend.pages(handle).unwrap()[0], "repaired atlas");
+    assert!(!png.is_symlink());
+    assert_eq!(std::fs::read(outside).unwrap(), b"unrelated");
+    backend.dispose(handle).unwrap();
+}
+
+#[test]
 fn spine_zip_renders_on_cache_miss_and_hit() {
     use anima_render::bundle::{model_cache_root, ModelBundle};
     use std::io::{Cursor, Write};

@@ -1,66 +1,33 @@
 ---
 name: airi-binary-safety
 description: >-
-  Prevent/debug binary corruption at Rust/Flutter boundaries: base64 wire payloads,
-  Uint8List picker bytes, ZIP vault archives, scrubbed inline images, model-asset
-  cache writes. Storage design uses airi-data-persistence; wire verbs use airi-daemon-rpc.
+  Protect bytes in Rune file pickers, local Rust chat and vision, card imports,
+  vault ZIPs, media scrub and model caches. Diagnose truncation, duplicate
+  encoding, malformed input, unsafe paths and authority leaks at file boundaries.
 ---
 
-# Binary Safety
+# Preserve bytes in the local app
 
-Corruption happens when bytes are text-decoded, base64-ed twice, or renamed
-into a cache before complete. Daemon owns stored bytes; Flutter carries bytes
-only at an explicit boundary. Keep bytes as `Uint8List`/`Vec<u8>`/`&[u8]`;
-base64 only for the JSON wire field, `utf8` only for proven-text payloads.
+Follow [AGENTS.md](../../../AGENTS.md). Keep bytes decoded between `apps/anima` and `crates/anima-runtime`. Use shared `anima_types` values, not a media envelope. Encode only where an existing file format or external provider requires it. Never log a document, audio sample, image, credential or encoded payload.
 
-## Boundaries
+## Chat and vision
 
-- Asset DTOs: retired. `crates/anima-channel/src/asset.rs` (`AssetCatalogEntry`,
-  `AssetCatalogManifest`, `AssetDownloadMetadata`, `ASSET_METADATA_*`) was
-  deleted in w7380 Ra with its two golden fixtures; no daemon verb or Dart
-  codec consumed it, so there is no asset-metadata budget to apply. If an
-  `asset.*` verb is ever ratified, reintroduce DTO + fixtures as one unit.
-  Symptom: a metadata reply exceeding one frame is a
-  `MAX_WS_PAYLOAD_BYTES` (`crates/anima-channel/src/ws.rs`) breach.
-- Encoding: `crates/anima-channel/src/base64.rs` — `base64_encode(&[u8])`
-  only (RFC 4648, padded); no decoder there. Decode at the receiver; verify
-  decoded length/hash at the boundary that produced the bytes.
-- Daemon vault (daemon-owned storage, not Flutter cache):
-  `crates/anima-core/src/vault.rs` — `zip_stored`, `zip_read`,
-  `collect_archive`, `inspect_archive`, `commit_archive`. Stored ZIP of
-  `[u8]`; names use `/`, never absolute or `..`. `commit_archive`:
-  `INSERT OR IGNORE`, existing rows win; providers/characters → `not_applied`.
-- Media scrub (verified): `scrub_session_media` in
-  `crates/anima-core/src/vault.rs` decodes inline base64 image spans
-  (`base64_image_spans`, `STANDARD.decode(payload.trim())`), hashes decoded
-  bytes with `fnv1a(&decoded)`, writes `<backgrounds>/scrubbed/{hash:016x}.<ext>`,
-  rewrites message to `![image](airi-asset://<file>)` (replaced back-to-front);
-  bad base64 is skipped. `create_backup=true` writes a pre-scrub vault ZIP to
-  `<backgrounds>/scrub-backups/pre-scrub-<millis>.zip` first.
-- Flutter cards import: `apps/flutter/lib/features/cards/cards_screen.dart` —
-  `_pickCardFile` → `CardFileSelection(name, bytes)` via `readAsBytes()`;
-  `_importFile` base64-encodes PNG (`base64Encode(selection.bytes)`) or
-  `utf8.decode`s JSON. Never `utf8.decode` PNG/model bytes.
-- Flutter vault ports: `apps/flutter/lib/features/data/daemon_vault_ports.dart`
-  — `VaultFilePorts`/`NativeVaultFilePorts` carry `Uint8List` through picker
-  `saveFile(bytes: …)`. Pass bytes, not a text-decoded string.
-- Flutter model cache (device cache, distinct from daemon vault):
-  `apps/flutter/lib/features/stage/model_asset_resolver.dart` —
-  `ModelAssetResolver.resolve`, `ResolvedModelAsset`, `modelCacheDirectory`.
-  Local `file:` resolves in place, never copied. Remote downloads as
-  `List<int>`, writes `<key>.bin.tmp` (`flush:true`) under `path_provider`
-  application-cache `model-cache/`, then renames to `<key>.bin`; on error temp
-  cleanup is best-effort and the typed error surfaces. Codes: `missing-asset`, `no-downloader`,
-  `download-failed`, `cache-failed`, `cache-directory`. Never `systemTemp`.
-  FNV-1a fingerprints (`_defaultFingerprint`) are cache keys, not security hashes.
+1. `apps/anima/src/chat/mod.rs::pick_images` pins the originating session. Explicit MIME wins; infer a case-insensitive extension only when absent. Read at most the per-file limit plus one byte so oversized input is rejected rather than silently truncated. Preview decoding is bounded and off the UI thread; a thumbnail is not the payload.
+2. `crates/anima-types/src/media.rs` owns `AttachmentDescriptor.data: Arc<[u8]>`, `validate_chat_attachments` and `ChatSendRequest::validate`. Accept PNG/JPEG/WebP/GIF, at most four images, 128 KiB each, 384 KiB combined. Count filename/URL limits in UTF-8 **bytes** (256/2,048). `SavedDraft::add_files` validates the existing selection plus the new batch before replacing anything. `VisionDescribeRequest` separately requires nonempty input and permits up to 384 KiB.
+3. `crates/anima-runtime/src/chat.rs::accept` normalizes MIME before storage and forwarding. `crates/anima-core/src/attachments.rs::persisted_metadata` preserves the legacy camelCase storage shape using padded standard base64: `[1,2,3,4]` becomes `AQIDBA==`. `crates/anima-core/src/chat.rs` describes images separately for grounding; a trigger-only retry must not resubmit them. Compare the original and decoded stored bytes in a disposable profile, not the encoded length.
 
-## Verification (narrow, unexecuted)
+## Files, archives and assets
 
-Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test --locked -p anima-channel base64_rfc4648_vectors` for encoding, `flutter test test/cards_file_import_test.dart` for picker bytes) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+- `apps/anima/src/library.rs::read_document` checks both advertised and actual lengths. Keep `CardImport::Png` binary; only JSON goes through UTF-8 parsing. A changed, empty or partially read file must not replace a saved record.
+- `crates/anima-runtime/src/transfer.rs` bounds JSONL and vault bytes separately. `inspect_vault` checks manifest and actual members, rejects credential domains and duplicate/unsupported entries. Pass the same profile-bound `VaultImport` to `apply_vault` only after consent. Never include private rollback data. `scrub_media` can write a backup before extraction; a rewritten `airi-asset://` reference is neither portable image data nor permission to open a local file.
+- `apps/anima/src/stage/mod.rs::resolve_asset` resolves local files in place. URL-backed models require an existing regular file under the profile's `model-cache`; `cache_key` is an identity mapping, not proof of authenticity. Surface an unavailable model rather than fetching it silently. Do not grant generated Markdown access to that cache.
 
-- Repo root: `cargo test --locked -p anima-channel base64_rfc4648_vectors` — RFC 4648 vectors pass.
-- Repo root: `cargo test --locked -p anima-core scrub_extracts_inline_image_and_records_run` — decoded-byte hash, `airi-asset://` pointer, no `base64` left, valid backup ZIP.
-- `apps/flutter`: `flutter test test/cards_file_import_test.dart test/stage_asset_resolver_test.dart` — exact picked bytes base64-ed; local in-place, one download serves repeats, failed download leaves no cache entry.
+Flutter picker encodings are historical comparison evidence, not a native transport. See [composer](../airi-desktop-chatbox/references/composer.md) and [vault operations](../airi-vault-backup/SKILL.md).
 
-Peers: [airi-data-persistence](../airi-data-persistence/SKILL.md),
-[airi-daemon-rpc](../airi-daemon-rpc/SKILL.md).
+## Focused coordinator checks
+
+```sh
+cargo test --locked -p anima-app --features ui-test --test chat-legacy-f rejected_picked_images_keep_the_draft_and_existing_selection
+cargo test --locked -p anima-runtime --test chat decoded_attachment_limits_reject_before_creating_any_state
+cargo test --locked -p anima-runtime --test chat accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_count
+```

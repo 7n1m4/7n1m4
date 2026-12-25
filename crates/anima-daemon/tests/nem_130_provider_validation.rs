@@ -6,12 +6,12 @@
 //! `record_validation`, `SETTINGS_KEY`, `HASH_ALGORITHM`, `CoreService::open`.
 //! No live network calls; every config is hashed locally.
 
-use anima_channel::provider::ProviderValidationHash;
 use anima_daemon::core::CoreService;
 use anima_daemon::provider_validation::{
-    cached_is_configured, config_hash, HASH_ALGORITHM, load_states, record_validation, state,
+    cached_is_configured, config_hash, load_states, record_validation, state, HASH_ALGORITHM,
     SETTINGS_KEY,
 };
+use anima_types::ProviderValidationHash;
 use serde_json::json;
 
 fn core_at(dir: &tempfile::TempDir) -> CoreService {
@@ -85,14 +85,33 @@ fn record_validation_and_state_never_leak_credentials() {
         "secret-value",
         "token-value",
     ] {
-        assert!(!blob_text.contains(needle), "credential value in blob: {needle}");
-        assert!(!value_text.contains(needle), "credential value in reply: {needle}");
+        assert!(
+            !blob_text.contains(needle),
+            "credential value in blob: {needle}"
+        );
+        assert!(
+            !value_text.contains(needle),
+            "credential value in reply: {needle}"
+        );
     }
     let lower_blob = blob_text.to_ascii_lowercase();
     let lower_value = value_text.to_ascii_lowercase();
-    for field in ["apikey", "secret", "token", "password", "credential", "authorization"] {
-        assert!(!lower_blob.contains(field), "credential field in blob: {field}");
-        assert!(!lower_value.contains(field), "credential field in reply: {field}");
+    for field in [
+        "apikey",
+        "secret",
+        "token",
+        "password",
+        "credential",
+        "authorization",
+    ] {
+        assert!(
+            !lower_blob.contains(field),
+            "credential field in blob: {field}"
+        );
+        assert!(
+            !lower_value.contains(field),
+            "credential field in reply: {field}"
+        );
     }
 
     // Round-trip stability: state and hash are reproducible.
@@ -221,7 +240,10 @@ fn malformed_entries_are_skipped_by_the_typed_view_but_survive_the_raw_blob() {
         .get::<serde_json::Value>(SETTINGS_KEY)
         .expect("settings read")
         .expect("validation blob exists");
-    assert_eq!(raw["bad:one"], missing_fields, "raw malformed entry preserved");
+    assert_eq!(
+        raw["bad:one"], missing_fields,
+        "raw malformed entry preserved"
+    );
     assert_eq!(raw["bad:two"], wrong_types, "raw malformed entry preserved");
     let loaded = load_states(&core).unwrap();
     assert_eq!(loaded.len(), 2);
@@ -260,12 +282,7 @@ fn non_object_blob_is_an_error_for_load_state_and_cache() {
     let dir = tempfile::tempdir().unwrap();
     let core = core_at(&dir);
     let config = json!({ "model": "m" });
-    for blob in [
-        json!([]),
-        json!("nope"),
-        json!(42),
-        json!(true),
-    ] {
+    for blob in [json!([]), json!("nope"), json!(42), json!(true)] {
         seed_blob(&core, &blob);
         assert_eq!(
             load_states(&core).unwrap_err(),
@@ -294,14 +311,8 @@ fn hash_distinguishes_types_array_order_and_shape_confusions() {
         (json!({ "v": false }), json!({ "v": 0 })),
         (json!({ "v": "" }), json!({ "v": null })),
         (json!(1), json!(1.0)),
-        (
-            json!({ "t": ["a", "b"] }),
-            json!({ "t": ["b", "a"] }),
-        ),
-        (
-            json!({ "a": [1, 2] }),
-            json!({ "a": { "0": 1, "1": 2 } }),
-        ),
+        (json!({ "t": ["a", "b"] }), json!({ "t": ["b", "a"] })),
+        (json!({ "a": [1, 2] }), json!({ "a": { "0": 1, "1": 2 } })),
         (json!({}), json!([])),
         (json!({ "a": 1 }), json!({ "a": 1, "b": null })),
     ];
@@ -326,7 +337,8 @@ fn parsed_and_constructed_configs_hash_identically() {
     });
     assert_eq!(config_hash(&parsed), config_hash(&built));
 
-    let duplicated: serde_json::Value = serde_json::from_str("{\"model\":\"a\",\"model\":\"b\"}").unwrap();
+    let duplicated: serde_json::Value =
+        serde_json::from_str("{\"model\":\"a\",\"model\":\"b\"}").unwrap();
     assert_eq!(
         config_hash(&duplicated),
         config_hash(&json!({ "model": "b" }))

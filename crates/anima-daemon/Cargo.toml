@@ -15,7 +15,7 @@ name = "anima-daemon"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = { workspace = true }
 dbus = { workspace = true }
 dirs = { workspace = true }
 serde = { workspace = true, features = [ "derive" ] }
@@ -28,8 +28,9 @@ zeroize = { workspace = true }
 anima-a11y = { path = "../anima-a11y" }
 anima-acp = { path = "../anima-acp" }
 anima-channel = { path = "../anima-channel" }
- anima-core = { path = "../anima-core", default-features = false }
- anima-llm = { path = "../anima-llm" }
+anima-types = { path = "../anima-types" }
+anima-core = { path = "../anima-core", default-features = false }
+anima-llm = { path = "../anima-llm" }
 anima-mcp = { path = "../anima-mcp" }
 anima-speech = { path = "../anima-speech" }
 anima-stt = { path = "../anima-stt" }

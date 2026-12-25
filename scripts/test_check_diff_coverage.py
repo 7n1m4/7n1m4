@@ -532,6 +532,20 @@ end_of_record
         self.assertEqual(rc, 1)
         self.assertIn("0 branch records (BRDA)", out)
 
+    def test_unmeasured_surface_cannot_pass_with_empty_or_line_only_lcov(self) -> None:
+        cfg = {"surfaces": {"preview": {
+            "include_globs": ["apps/anima/src/**/*.rs"],
+            "baseline_pending": True,
+            "require_branches": True,
+        }}}
+        for source in ["", "DA:1,1\n", "DA:1,1\nBRDA:1,0,0,1\n"]:
+            with self.subTest(source=source):
+                data = cdc.parse_lcov_text(f"SF:apps/anima/src/main.rs\n{source}end_of_record\n")
+                result, = cdc.evaluate_floor(data, cfg)
+                self.assertFalse(result.passed)
+                self.assertIn("pending", " ".join(result.reasons))
+                self.assertEqual("0 branch records" in " ".join(result.reasons), "BRDA" not in source)
+
     def test_repo_coverage_floor_config_is_valid(self) -> None:
         cfg = json.loads(FLOOR_PATH.read_text(encoding="utf-8"))
         self.assertEqual(cfg["diff_gate"]["min_diff_line_pct"], 90.0)

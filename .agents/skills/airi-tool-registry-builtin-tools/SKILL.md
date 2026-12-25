@@ -1,58 +1,64 @@
 ---
 name: airi-tool-registry-builtin-tools
 description: >-
-  Trace/debug daemon tool availability, built-in tool registration, MCP server
-  tools in a chat turn, allowedTools gates, missing tools, tool-call loops.
-  MCP config/transports use airi-mcp-integration; daemon verbs use
-  airi-daemon-rpc; LLM dispatch use airi-llm-dispatch-gateway.
+  Trace model-tool advertisement, local permission gates, hosted search and
+  bounded execution in the Rust runtime/core; distinguish real callable tools
+  from card instructions, registry metadata and retired legacy transport.
 ---
 
-# AIRI Tool Registry & Builtin Tools
+# Tool authority and registration
 
-Rust daemon owns tool collection/execution; Flutter is sole renderer, sends no tool specs.
+The Rune application is one local Rust process. Start at
+`crates/anima-runtime/src/chat.rs::RuntimeHandle::send`: a `ChatSendRequest`
+with `tools_enabled` is rejected with `TurnError::PermissionRequired`. A request
+boolean, saved peer, card field, generated widget or model output is not local
+execution authority. Do not remove this guard to make a legacy tool appear.
 
-## Registered surfaces
+The shared inference implementation remains in `crates/anima-core/src/chat.rs`:
 
-- MCP chat tools: `collect_tool_specs` in `crates/anima-core/src/chat.rs` — enabled `settings/mcp` servers, `initialize_and_list`, qualified `server::tool` by `tool_spec_for` (`anima_mcp::TOOL_NAME_SEPARATOR`). Daemon-side only.
-- Hosted search: `OPENROUTER_WEB_SEARCH_TOOL`/`openrouter_web_search_spec()` in `crates/anima-core/src/chat.rs` — provider-executed spec.
-- `crates/anima-core/src/tool_bridge.rs` (`parse_bridge_arguments` retired in w7423, `#[cfg(test)]`-gated; prod parses via `parse_tool_arguments` in `chat.rs`): argument-string parsing seam only, no registry/caller. The former marker-recognition surface retired. Live recovery is `drain_tool_calls` in `chat.rs` (JSON-object calls when finish=`tool_calls` but no structured calls).
-- Card-name strings are not tools: `text_journal`/`image_journal` appear in Flutter `allows()` instructions (`apps/flutter/lib/features/chat/chat_composer_controller.dart`) and a `chat.rs` test ACL; neither registers a callable spec.
+- `collect_tool_specs` is the catalog/advertisement seam for explicitly enabled
+  MCP servers; qualified names use the shared `server::tool` spelling;
+- `run_tool_call` checks advertised specs before dispatch and rejects unknown
+  names rather than forwarding arbitrary model text;
+- `MAX_TOOL_ROUNDS` bounds the tool loop and cancellation remains active;
+- hosted search is provider-executed, separate from MCP execution.
+  `server_web_search_enabled`, `is_openrouter_provider` and
+  `web_search_tool_allowed` must all agree; hosted calls must not be routed to a
+  local executor.
 
-## Turn flow and gates
+`crates/anima-runtime/src/provider_tools.rs::ProviderCapabilities::tools`
+reports adapter ability only. It never grants a model a tool, starts a server,
+or substitutes for a user confirmation. `crates/anima-runtime/src/integrations.rs`
+owns explicit external MCP/ACP program lifetimes: `mcp_start` consumes a
+single-use `StartConsent`; `mcp_tools` and `mcp_call` operate only on a running
+peer. `apps/anima/src/integrations.rs::prepare_tool` requires an object-shaped
+argument draft and a `Confirmation::Call` before the typed `mcp_call` action.
+This manual browser is not a model-tool permission path.
 
-1. `DaemonClient.chatSend` (`apps/flutter/lib/daemon_client/daemon_client.dart`) sends `sessionId/content/genUi/persona/attachments` only — never `toolsEnabled`.
-2. `chat.send` (`crates/anima-daemon/src/gateway.rs`) reads `ChatSendRequest.tools_enabled` (`crates/anima-channel/src/wire.rs`), default `false`.
-3. `TurnOptions.tools_enabled`: enabled+no override → `collect_tool_specs()`; disabled → empty specs. Internal `tools_override` is not a Flutter surface.
-4. Loop: `WaitingOnTool`; `run_tool_call` matches advertised spec (unknown → `"tool error: unknown tool ..."` tool-text reply, never reaches a server); `split_tool_name` unqualifies; `MAX_TOOL_ROUNDS = 8`; cancel honoured.
-5. Hosted search is independent of `toolsEnabled` (comment+code: advertised "even on a tools-disabled turn"): gates are `server_web_search_enabled` (`settings/model-favorites`), `is_openrouter_provider`, `web_search_tool_allowed()`. Returned hosted calls are stripped before `run_tool_call`.
+## Card and parser boundaries
 
-## Card ACL
+`crates/anima-runtime/src/chat.rs::card_persona` consults the card's
+`generation.known.allowed_tools` to decide whether journal/sandbox **prompt
+instructions** are included. `image_journal`, `text_journal` and `bash` strings
+are not registered executors. An allowlist is a restriction, never a grant.
 
-- Field: `extensions.airi.generation.known.allowedTools` (`allowed_tools`, `crates/anima-core/src/cards.rs`).
-- Daemon: `web_search_tool_allowed()` requires `web_search` or `mcp_web_search`; absent/no allowlist → hosted search off. No per-tool filtering of MCP specs.
-- Flutter: `allows()` in `chat_composer_controller.dart` gates `image_journal`/`text_journal` persona instructions (no allowlist or listed) and `bash` sandbox instruction (listed only). Instructions, not tools.
+`crates/anima-core/src/tool_bridge.rs` is a historical pure/test-only argument
+parser. `parse_bridge_arguments` is gated by `#[cfg(test)]`; it is not a
+production registry, caller or transport. Keep executable argument parsing and
+spec matching at the actual runtime/core tool boundary. Do not add a generic
+JSON command bus, hidden IPC, daemon verb or Flutter fallback.
 
-## MCP verbs (gates explicit)
+## Focused checks
 
-Gateway `crates/anima-daemon/src/gateway.rs` registers `mcp.list_servers`, `mcp.tools_list`, `mcp.tools_call`, `mcp.config.get`, `mcp.config.set`, `mcp.status`, `mcp.test`.
-`gated()` wraps mutating/executing verbs with per-call `require_actions()`: literal `true` for `"allowActions"` in `config.json` (fail-closed; missing/wrong type/invalid JSON refused), plus literal `true` for `"allowRemoteActions"` on non-loopback binds. `authToken` still gates the connection separately. `tools_list/tools_call/list_servers/test/config.set` are gated; `config.get`/`status` are plain `handler()`. Replies secret-free; `config.set` never echoes config.
-Consumer: `apps/flutter/lib/features/modules/mcp_config_screen.dart`. `crates/anima-mcp/src/lib.rs`: one server per client, bare wire names; qualification lives in `chat.rs`.
+```text
+cargo test --locked -p anima-runtime --test chat persisted_peers_cards_and_user_text_cannot_authorize_model_tools
+cargo test --locked -p anima-runtime --test integrations-legacy-d mcp_stdio_call_rejects_unknown_tool_and_non_object_arguments
+cargo test --locked -p anima-runtime --test integrations stale_session_and_permission_identifiers_never_spawn_or_echo_secrets
+```
 
-## Pitfalls
-
-- Configured MCP server advertises nothing until a caller sends `toolsEnabled: true`; Flutter does not, so no-tools-in-chat is expected. Do not "fix" by expecting text-emitted recovery to advertise specs.
-- Hosted search works with `toolsEnabled` absent; do not gate it behind the MCP loop.
-- Unknown/failed tool results are tool-text replies for model self-correction, not stream errors.
-- MCP ≠ ACP: `crates/anima-acp/` agents register no MCP tools and vice versa.
-
-## Verification
-
-**Red→Green TDD:** any tool-registry bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-core --lib tools_enabled_flag_controls_tool_advertisement` red → minimal fix → same green; Dart anchor `apps/flutter/test/tdd/w197_mcp_config_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-- Cwd repo root: `cargo test -p anima-core --lib tools_enabled_flag_controls_tool_advertisement` — opt-in advertisement (single filter; other chat tests: `tools_are_not_advertised_by_default`, `tool_loop_stops_at_the_round_cap`, `hosted_call_is_not_routed_to_tool_executor`).
-- Cwd repo root, both sides for wire changes: `cargo test -p anima-channel --test golden_fixtures` and cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart`.
-- Cwd `apps/flutter`: `flutter test test/mcp_config_edit_test.dart test/e2e_mcp_tools_list_test.dart`.
-
-## Peers
-
-`airi-mcp-integration`, `airi-daemon-rpc`, `airi-llm-dispatch-gateway`, `airi-interaction-pipelines`, `airi-acp-integration`.
+Use temporary profiles and injected peers; live E2E is manual only. Legacy
+`crates/anima-daemon/src/gateway.rs`/Flutter actions are comparison and
+retirement evidence, not an implementation direction. Follow
+[`../../../AGENTS.md`](../../../AGENTS.md),
+[`airi-llm-dispatch-gateway`](../airi-llm-dispatch-gateway/SKILL.md) and
+[`airi-mcp-integration`](../airi-mcp-integration/SKILL.md).

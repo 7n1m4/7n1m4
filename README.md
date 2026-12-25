@@ -1,36 +1,36 @@
 # Project Anima
 
-Project Anima is a local-first runtime for AI characters. A character's conversations,
-memories and settings live in a background service that can keep running when you
-close the UI.
+Project Anima is a local-first companion for AI characters. The native preview
+combines the interface and runtime in one Rust application using [Rune](https://github.com/anomalyco/rune).
 
 > **Under construction.** Anima is experimental and is not a daily driver.
 > The instructions below cover development from source on Linux.
 
-## Architecture
+## Rust preview on Linux
 
-The Rust daemon, `anima-daemon`, owns application state and business logic. Flutter
-is the sole desktop and mobile renderer. As a thin client, it manages view state,
-local audio and native character rendering without becoming a competing writer to
-the daemon's store. Requests, replies and events travel over an authenticated
-WebSocket gateway. The Rust types in `anima-channel` define the serde JSON wire
-format, and Rust and Dart check it against the same golden fixtures. The former
-Vue web and Electrobun desktop clients are retired.
+Use a native Wayland session and an isolated, disposable profile. From the
+workspace root, with Rust, the native build toolchain and audio libraries installed:
 
-```text
-Flutter UI and native plugins
-          ↕
-Flutter daemon client
-          ↕  authenticated WebSocket · serde JSON
-anima-daemon gateway  ↔  anima-core  ↔  anima-store (SQLite)
+```sh
+cargo run --locked -p anima-app --bin anima -- --profile "$(mktemp -d)"
 ```
 
-On Linux the session D-Bus interface `org.moeru.airi.Daemon1` provides gateway
-configuration and discovery. Application requests still go over WebSocket.
-See the [gateway design](./docs/design-daemon-gateway.md) and the
-[Flutter client contract](./docs/design-flutter-godot-pivot.md).
+Keep the directory path if you want to reopen that preview. Do not point it at
+an installed profile. No Flutter client, Anima service, pairing or gateway is
+needed. Rune views call typed runtime operations in the same process. For
+an offscreen preview without a live session, see [Rune PNG snapshots](./docs/agents/hillclimb-runbook.md#inspect-a-rune-png-without-driving-the-desktop).
 
-## Current scope
+The [architecture](./ARCHITECTURE.md) defines the replacement and its release
+gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
+native evidence from earlier Flutter coverage. The existing Flutter/daemon build
+remains a regression reference until cutover, not a fallback in the Rust app.
+
+## Legacy reference: Flutter and the Rust daemon
+
+The earlier build connects Flutter to a separate service over an authenticated
+WebSocket. See the [gateway design](./docs/design-daemon-gateway.md) and
+[Flutter client contract](./docs/design-flutter-godot-pivot.md). The scope and
+two-terminal instructions below describe that build only.
 
 - **Chat and continuity.** The client can stream replies, cancel a turn and browse
   sessions. The daemon manages character cards, conversation history and memory.
@@ -44,7 +44,7 @@ Use the **Flutter column** in the [feature parity checklist](./docs/feature-pari
 to check a specific capability. Some rows describe partial implementations or
 stubs. A daemon operation alone does not establish that a user can reach it in Flutter.
 
-## Quick start on Linux
+## Running the legacy reference on Linux
 
 Use two terminals in the same desktop session. Start each at the repository root.
 
@@ -98,6 +98,9 @@ flutter run -d linux
 | Path | Responsibility |
 | --- | --- |
 | [Cargo.toml](./Cargo.toml) | Rust workspace members and shared dependencies |
+| [apps/anima](./apps/anima/) | Rust application, Rune views, desktop and mobile hosts |
+| [crates/anima-runtime](./crates/anima-runtime/) | Profile ownership and typed, in-process operations |
+| [crates/anima-types](./crates/anima-types/) | Shared values used by multiple domain owners |
 | [crates/anima-daemon](./crates/anima-daemon/) | [Process entry point](./crates/anima-daemon/src/main.rs), session integration and [gateway dispatch](./crates/anima-daemon/src/gateway.rs) |
 | [crates/anima-channel](./crates/anima-channel/) | Authentication, WebSocket transport and [wire types](./crates/anima-channel/src/wire.rs) |
 | [crates/anima-core](./crates/anima-core/) | Character, chat, memory and settings logic |
@@ -112,7 +115,14 @@ Run checks for the affected component. For broader changes, see
 [AGENTS.md §8](./AGENTS.md#8-proportional-validation) and the
 [verification guide](./.agents/skills/airi-codebase-verification/SKILL.md).
 
-### Backend checks
+### Native checks
+
+```sh
+cargo test --locked -p anima-runtime --test chat
+cargo test --locked -p anima-app --features ui-test --test chat
+```
+
+### Storage and legacy backend checks
 
 From the repository root, select the affected crate or test filter. For example,
 these commands cover storage and daemon gateway tests respectively.
@@ -147,16 +157,15 @@ third checks the Dart codec.
 ## Contributing and security
 
 - Read [AGENTS.md](./AGENTS.md) and the relevant guides in the
-  [skill catalog](./docs/project-specialized-skills.md). Trace changes through the
-  daemon handler, Dart client and a production screen. Update the parity checklist
-  when coverage changes.
-- Preserve local-first ownership. Route shared state changes through the daemon.
+  [skill catalog](./docs/project-specialized-skills.md). Trace changes from a Rune
+  action to its runtime owner and back. Update the checklist with actual evidence.
+- Preserve local-first ownership. Route shared changes through the runtime.
   A hosted provider can receive request data, so review its terms before use.
-- Keep the [gateway trust gates](./.agents/skills/airi-gateway-websocket-protocol/SKILL.md).
+- For the legacy build, keep the [gateway trust gates](./.agents/skills/airi-gateway-websocket-protocol/SKILL.md).
   Authenticate even on loopback. Beyond loopback, use `wss://` and verify the daemon's
   CA certificate. Keep the gateway off the public internet.
 - Gated operations require explicit `allowActions` permission. A non-loopback bind
-  also requires `allowRemoteActions` for those operations. Keep remote sync opt-in.
+  also requires `allowRemoteActions` for those operations. Do not restore remote sync.
 - Keep gateway tokens, provider keys, private keys and personal data out of source
   control, logs, screenshots and issue reports.
 

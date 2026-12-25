@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -276,7 +276,10 @@ fn wait_for_unix_socket(sock: &Path, child: &mut Child, timeout: Duration) {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    panic!("timed out waiting for private dbus-daemon at {}", sock.display());
+    panic!(
+        "timed out waiting for private dbus-daemon at {}",
+        sock.display()
+    );
 }
 
 fn wait_for_tcp_port(
@@ -475,9 +478,7 @@ impl WsClient {
                     panic!("unexpected frame while waiting for rpc '{action}': {v}");
                 }
                 WsFrame::Close(code, reason) => {
-                    panic!(
-                        "socket closed ({code:?}, {reason:?}) while waiting for rpc '{action}'"
-                    );
+                    panic!("socket closed ({code:?}, {reason:?}) while waiting for rpc '{action}'");
                 }
             }
         }
@@ -564,9 +565,11 @@ impl WsClient {
     where
         F: FnMut(&Value) -> bool,
     {
-        if let Some(pos) = self.buffered_events.iter().position(|ev| {
-            ev.get("topic").and_then(Value::as_str) == Some(topic) && predicate(ev)
-        }) {
+        if let Some(pos) = self
+            .buffered_events
+            .iter()
+            .position(|ev| ev.get("topic").and_then(Value::as_str) == Some(topic) && predicate(ev))
+        {
             return self.buffered_events.remove(pos).unwrap();
         }
 
@@ -589,9 +592,7 @@ impl WsClient {
                     }
                 }
                 WsFrame::Close(code, reason) => {
-                    panic!(
-                        "socket closed ({code:?}, {reason:?}) while awaiting event '{topic}'"
-                    );
+                    panic!("socket closed ({code:?}, {reason:?}) while awaiting event '{topic}'");
                 }
             }
         }
@@ -617,12 +618,20 @@ pub struct RecordedHttpRequest {
     pub body: Vec<u8>,
 }
 
+/// Only the first streaming request claims this receiver. Sharing the slot
+/// across script snapshots lets later requests run without another release.
+#[derive(Debug)]
+struct FirstChunkGate {
+    resume: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
 /// Mutable response script for [`MockOpenAiServer`].
 #[derive(Debug, Clone)]
 pub struct MockOpenAiConfig {
     pub models: Vec<String>,
     pub chat_chunks: Vec<String>,
     pub chat_chunk_delay: Duration,
+    first_chunk_gate: Option<Arc<FirstChunkGate>>,
     pub chat_response: String,
     pub stt_text: String,
     pub tts_bytes: Vec<u8>,
@@ -635,6 +644,7 @@ impl Default for MockOpenAiConfig {
             models: vec!["mock-gpt-4o".to_string(), "mock-mini".to_string()],
             chat_chunks: vec!["Hello ".to_string(), "world!".to_string()],
             chat_chunk_delay: Duration::ZERO,
+            first_chunk_gate: None,
             chat_response: "Hello from mock OpenAI".to_string(),
             stt_text: "hello from mock stt".to_string(),
             tts_bytes: minimal_wav_pcm_bytes(),
@@ -665,7 +675,10 @@ impl MockOpenAiServer {
 
     pub fn start_with_config(initial: MockOpenAiConfig) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock openai listener");
-        let port = listener.local_addr().expect("mock openai local_addr").port();
+        let port = listener
+            .local_addr()
+            .expect("mock openai local_addr")
+            .port();
         let shutdown = Arc::new(AtomicBool::new(false));
         let config = Arc::new(Mutex::new(initial));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -729,6 +742,17 @@ impl MockOpenAiServer {
 
     pub fn set_chat_chunks(&self, chunks: Vec<String>) {
         self.update_config(|c| c.chat_chunks = chunks);
+    }
+
+    /// Hold the next streaming response after flushing its first chunk.
+    /// Sending `()` resumes it; dropping the sender aborts the response.
+    pub fn pause_after_first_chat_chunk(&self) -> mpsc::Sender<()> {
+        let (resume, receiver) = mpsc::channel();
+        let gate = Arc::new(FirstChunkGate {
+            resume: Mutex::new(Some(receiver)),
+        });
+        self.update_config(|c| c.first_chunk_gate = Some(gate));
+        resume
     }
 
     pub fn set_chat_chunk_delay(&self, delay: Duration) {
@@ -877,6 +901,10 @@ fn handle_mock_http_connection(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
                 )?;
                 write_stream.flush()?;
+                let mut gate = cfg
+                    .first_chunk_gate
+                    .as_ref()
+                    .and_then(|gate| gate.resume.lock().unwrap().take());
                 for chunk in &cfg.chat_chunks {
                     if !cfg.chat_chunk_delay.is_zero() {
                         std::thread::sleep(cfg.chat_chunk_delay);
@@ -895,6 +923,11 @@ fn handle_mock_http_connection(
                         return Ok(());
                     }
                     let _ = write_stream.flush();
+                    if let Some(resume) = gate.take() {
+                        if resume.recv_timeout(Duration::from_secs(15)).is_err() {
+                            return Ok(());
+                        }
+                    }
                 }
                 let final_ev = json!({
                     "id": "chatcmpl-mock",

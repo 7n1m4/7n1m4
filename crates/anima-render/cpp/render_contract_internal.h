@@ -18,6 +18,18 @@
 
 struct airi_spine_session;
 
+// Owned by the session. The draw view lasts until the next collection and
+// reuses its storage as animated attachments appear and disappear.
+struct SpineFrame {
+    std::vector<airi_render_vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<airi_render_draw> draws;
+};
+const SpineFrame &collectSpineFrame(airi_spine_session *session);
+
+int32_t airi_live2d_output(airi_render_backend *backend, airi_render_handle handle,
+                           float delta_seconds, airi_render_page *out_page);
+
 /// One loaded model's slot. Exactly one of `session` (Spine) or `vrm` (VRM) is
 /// populated, chosen by the backend's kind; the sink fields are shared because
 /// the frozen getters read them for every kind.

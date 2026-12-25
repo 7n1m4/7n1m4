@@ -63,22 +63,70 @@ type Register = unsafe extern "C" fn(*mut c_void, u32, u32) -> u32;
 type Release = unsafe extern "C" fn(*mut c_void, u32);
 
 unsafe extern "C" {
-    fn airi_render_create(kind: i32, r: Option<Register>, rel: Option<Release>, ctx: *mut c_void) -> *mut Backend;
+    fn airi_render_create(
+        kind: i32,
+        r: Option<Register>,
+        rel: Option<Release>,
+        ctx: *mut c_void,
+    ) -> *mut Backend;
     fn airi_render_destroy(b: *mut Backend);
     fn airi_render_load(b: *mut Backend, p: *const c_char, o: *mut Handle) -> i32;
-    fn airi_render_load_with_options(b: *mut Backend, p: *const c_char, opts: *const c_char, o: *mut Handle) -> i32;
+    fn airi_render_load_with_options(
+        b: *mut Backend,
+        p: *const c_char,
+        opts: *const c_char,
+        o: *mut Handle,
+    ) -> i32;
     fn airi_render_last_error(b: *mut Backend) -> *const c_char;
     fn airi_render_is_available(b: *mut Backend) -> i32;
-    fn airi_render_pages(b: *mut Backend, h: Handle, out: *mut Page, cap: usize, cnt: *mut usize) -> i32;
-    fn airi_render_frame_counts(b: *mut Backend, h: Handle, v: *mut usize, i: *mut usize, d: *mut usize);
-    fn airi_render_render(b: *mut Backend, h: Handle, dt: f32, v: *mut Vertex, vc: usize, idx: *mut u32, ic: usize, d: *mut Draw, dc: usize) -> i32;
+    fn airi_render_pages(
+        b: *mut Backend,
+        h: Handle,
+        out: *mut Page,
+        cap: usize,
+        cnt: *mut usize,
+    ) -> i32;
+    fn airi_render_frame_counts(
+        b: *mut Backend,
+        h: Handle,
+        v: *mut usize,
+        i: *mut usize,
+        d: *mut usize,
+    );
+    fn airi_render_render(
+        b: *mut Backend,
+        h: Handle,
+        dt: f32,
+        v: *mut Vertex,
+        vc: usize,
+        idx: *mut u32,
+        ic: usize,
+        d: *mut Draw,
+        dc: usize,
+    ) -> i32;
     fn airi_render_set_options(b: *mut Backend, h: Handle, opts: *const c_char) -> i32;
     fn airi_render_set_lip_sync(b: *mut Backend, h: Handle, w: f32) -> i32;
-    fn airi_render_set_emotion(b: *mut Backend, h: Handle, tag: *const c_char, kind: *const c_char, inten: f32, seq: u64, ts: i64) -> i32;
+    fn airi_render_set_emotion(
+        b: *mut Backend,
+        h: Handle,
+        tag: *const c_char,
+        kind: *const c_char,
+        inten: f32,
+        seq: u64,
+        ts: i64,
+    ) -> i32;
     fn airi_render_set_ambient_phase(b: *mut Backend, h: Handle, phase: f32) -> i32;
     fn airi_render_dispose(b: *mut Backend, h: Handle) -> i32;
     fn airi_render_get_lip_sync(b: *mut Backend, h: Handle, out: *mut f32) -> i32;
-    fn airi_render_get_emotion(b: *mut Backend, h: Handle, tag: *mut *const c_char, kind: *mut *const c_char, inten: *mut f32, seq: *mut u64, ts: *mut i64) -> i32;
+    fn airi_render_get_emotion(
+        b: *mut Backend,
+        h: Handle,
+        tag: *mut *const c_char,
+        kind: *mut *const c_char,
+        inten: *mut f32,
+        seq: *mut u64,
+        ts: *mut i64,
+    ) -> i32;
     fn airi_render_get_ambient_phase(b: *mut Backend, h: Handle, out: *mut f32) -> i32;
 }
 
@@ -118,7 +166,8 @@ fn make_backend(kind: i32) -> (Guard, *mut RegistryState) {
         last_w: AtomicU32::new(0),
         last_h: AtomicU32::new(0),
     }));
-    let b = unsafe { airi_render_create(kind, Some(register), Some(release), state as *mut c_void) };
+    let b =
+        unsafe { airi_render_create(kind, Some(register), Some(release), state as *mut c_void) };
     assert!(!b.is_null());
     (Guard(b), state)
 }
@@ -179,7 +228,10 @@ fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::Pat
 }
 fn load_good(g: &Guard, path: &std::path::Path) -> Handle {
     let cp = c(path.to_str().unwrap());
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     let rc = unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) };
     assert_eq!(rc, 0, "load failed: {}", err(g));
     assert_ne!(h.id, 0);
@@ -223,37 +275,111 @@ fn counts(g: &Guard, h: Handle) -> (usize, usize, usize) {
     unsafe { airi_render_frame_counts(g.0, h, &mut v, &mut i, &mut d) };
     (v, i, d)
 }
-const BOGUS: Handle = Handle { id: 999_999, texture_id: 0 };
+const BOGUS: Handle = Handle {
+    id: 999_999,
+    texture_id: 0,
+};
 
 #[test]
 fn null_backend_calls_return_documented_codes_and_empty_error() {
     unsafe {
         let h = BOGUS;
         let path = c("/nonexistent.bundle");
-        let mut out = Handle { id: 7, texture_id: 7 };
-        assert_eq!(airi_render_load(std::ptr::null_mut(), path.as_ptr(), &mut out), 1);
-        assert_eq!(airi_render_load_with_options(std::ptr::null_mut(), path.as_ptr(), std::ptr::null(), &mut out), 1);
-        assert_eq!((out.id, out.texture_id), (7, 7), "null load must not write the handle");
+        let mut out = Handle {
+            id: 7,
+            texture_id: 7,
+        };
+        assert_eq!(
+            airi_render_load(std::ptr::null_mut(), path.as_ptr(), &mut out),
+            1
+        );
+        assert_eq!(
+            airi_render_load_with_options(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                std::ptr::null(),
+                &mut out
+            ),
+            1
+        );
+        assert_eq!(
+            (out.id, out.texture_id),
+            (7, 7),
+            "null load must not write the handle"
+        );
         let mut count = 5usize;
-        assert_eq!(airi_render_pages(std::ptr::null_mut(), h, std::ptr::null_mut(), 0, &mut count), 1);
+        assert_eq!(
+            airi_render_pages(std::ptr::null_mut(), h, std::ptr::null_mut(), 0, &mut count),
+            1
+        );
         assert_eq!(count, 5);
-        assert_eq!(airi_render_render(std::ptr::null_mut(), h, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0), 1);
-        assert_eq!(airi_render_set_options(std::ptr::null_mut(), h, c("{}").as_ptr()), 1);
+        assert_eq!(
+            airi_render_render(
+                std::ptr::null_mut(),
+                h,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            airi_render_set_options(std::ptr::null_mut(), h, c("{}").as_ptr()),
+            1
+        );
         assert_eq!(airi_render_set_lip_sync(std::ptr::null_mut(), h, 0.5), 1);
-        assert_eq!(airi_render_set_emotion(std::ptr::null_mut(), h, std::ptr::null(), std::ptr::null(), 0.5, 1, 2), 1);
-        assert_eq!(airi_render_set_ambient_phase(std::ptr::null_mut(), h, 0.5), 1);
+        assert_eq!(
+            airi_render_set_emotion(
+                std::ptr::null_mut(),
+                h,
+                std::ptr::null(),
+                std::ptr::null(),
+                0.5,
+                1,
+                2
+            ),
+            1
+        );
+        assert_eq!(
+            airi_render_set_ambient_phase(std::ptr::null_mut(), h, 0.5),
+            1
+        );
         assert_eq!(airi_render_dispose(std::ptr::null_mut(), h), 1);
         let mut f = 9.0f32;
         assert_eq!(airi_render_get_lip_sync(std::ptr::null_mut(), h, &mut f), 1);
         assert_eq!(f, 9.0);
-        assert_eq!(airi_render_get_emotion(std::ptr::null_mut(), h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 1);
-        assert_eq!(airi_render_get_ambient_phase(std::ptr::null_mut(), h, &mut f), 1);
+        assert_eq!(
+            airi_render_get_emotion(
+                std::ptr::null_mut(),
+                h,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            1
+        );
+        assert_eq!(
+            airi_render_get_ambient_phase(std::ptr::null_mut(), h, &mut f),
+            1
+        );
         assert_eq!(airi_render_is_available(std::ptr::null_mut()), 0);
         assert_eq!(txt(airi_render_last_error(std::ptr::null_mut())), "");
         let (mut nv, mut ni, mut nd) = (9usize, 9usize, 9usize);
         airi_render_frame_counts(std::ptr::null_mut(), h, &mut nv, &mut ni, &mut nd);
         assert_eq!((nv, ni, nd), (0, 0, 0), "null backend zeroes frame counts");
-        airi_render_frame_counts(std::ptr::null_mut(), h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        airi_render_frame_counts(
+            std::ptr::null_mut(),
+            h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
         airi_render_destroy(std::ptr::null_mut()); // must be a safe no-op
     }
 }
@@ -264,7 +390,10 @@ fn load_null_arguments_fail_rc1_exact_message_and_null_options_succeed() {
     let bundle = write_file(dir.path(), "m.bundle", &encode_bundle());
     let (g, state) = make_backend(KIND_SPINE);
     let cp = c(bundle.to_str().unwrap());
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     unsafe {
         assert_eq!(airi_render_load(g.0, std::ptr::null(), &mut h), 1);
         assert_eq!(err(&g), "airi_render_load: null argument");
@@ -272,7 +401,12 @@ fn load_null_arguments_fail_rc1_exact_message_and_null_options_succeed() {
         assert_eq!(err(&g), "airi_render_load: null argument");
         assert_eq!(minted(state), 0, "null-argument loads must not mint");
         // NULL options_json is the documented default path, not an error.
-        assert_eq!(airi_render_load_with_options(g.0, cp.as_ptr(), std::ptr::null(), &mut h), 0, "{}", err(&g));
+        assert_eq!(
+            airi_render_load_with_options(g.0, cp.as_ptr(), std::ptr::null(), &mut h),
+            0,
+            "{}",
+            err(&g)
+        );
     }
     assert_ne!(h.id, 0);
     assert_eq!(minted(state), 1);
@@ -296,8 +430,14 @@ fn fresh_spine_handle_sink_defaults_read_back_zero_and_empty() {
         assert_eq!(phase, 0.0);
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (-1.0f32, 9u64, 9i64);
-        assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
-        assert_eq!((txt(tag), txt(kind), inten, seq, ts), (String::new(), String::new(), 0.0, 0, 0));
+        assert_eq!(
+            airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            0
+        );
+        assert_eq!(
+            (txt(tag), txt(kind), inten, seq, ts),
+            (String::new(), String::new(), 0.0, 0, 0)
+        );
     }
     assert_eq!(unsafe { airi_render_dispose(g.0, h) }, 0);
     drop(g);
@@ -321,7 +461,10 @@ fn lip_and_ambient_clamp_to_unit_interval_on_readback() {
         assert_eq!(unsafe { airi_render_set_lip_sync(g.0, h, set) }, 0);
         let mut lip = -1.0f32;
         assert_eq!(unsafe { airi_render_get_lip_sync(g.0, h, &mut lip) }, 0);
-        assert!((lip - want).abs() < 1e-6, "lip set {set} read {lip}, want {want}");
+        assert!(
+            (lip - want).abs() < 1e-6,
+            "lip set {set} read {lip}, want {want}"
+        );
     }
     for (set, want) in [
         (-0.5f32, 0.0f32),
@@ -333,8 +476,14 @@ fn lip_and_ambient_clamp_to_unit_interval_on_readback() {
     ] {
         assert_eq!(unsafe { airi_render_set_ambient_phase(g.0, h, set) }, 0);
         let mut phase = -1.0f32;
-        assert_eq!(unsafe { airi_render_get_ambient_phase(g.0, h, &mut phase) }, 0);
-        assert!((phase - want).abs() < 1e-6, "phase set {set} read {phase}, want {want}");
+        assert_eq!(
+            unsafe { airi_render_get_ambient_phase(g.0, h, &mut phase) },
+            0
+        );
+        assert!(
+            (phase - want).abs() < 1e-6,
+            "phase set {set} read {phase}, want {want}"
+        );
     }
     drop(g);
     reclaim(state);
@@ -347,33 +496,61 @@ fn emotion_roundtrip_clamps_intensity_preserves_stamp_and_null_strings() {
     let (g, state) = make_backend(KIND_SPINE);
     let h = load_good(&g, &bundle);
     let (tag_c, kind_c) = (c("happy"), c("emotion"));
-    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, tag_c.as_ptr(), kind_c.as_ptr(), 1.7, 42, -12345) }, 0);
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(g.0, h, tag_c.as_ptr(), kind_c.as_ptr(), 1.7, 42, -12345)
+        },
+        0
+    );
     unsafe {
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (0.0f32, 0u64, 0i64);
-        assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
+        assert_eq!(
+            airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            0
+        );
         assert_eq!(txt(tag), "happy");
         assert_eq!(txt(kind), "emotion");
-        assert!((inten - 1.0).abs() < 1e-6, "intensity 1.7 must clamp to 1, got {inten}");
+        assert!(
+            (inten - 1.0).abs() < 1e-6,
+            "intensity 1.7 must clamp to 1, got {inten}"
+        );
         assert_eq!((seq, ts), (42, -12345), "stamp must round-trip verbatim");
     }
     // NULL tag and kind become empty strings; negative intensity clamps to 0.
-    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, std::ptr::null(), std::ptr::null(), -0.5, 43, 100) }, 0);
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(g.0, h, std::ptr::null(), std::ptr::null(), -0.5, 43, 100)
+        },
+        0
+    );
     unsafe {
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (9.0f32, 0u64, 0i64);
-        assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
+        assert_eq!(
+            airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            0
+        );
         assert_eq!((txt(tag), txt(kind)), (String::new(), String::new()));
         assert_eq!((inten, seq, ts), (0.0, 43, 100));
     }
     // Explicit empty tag also succeeds cleanly without aborting.
     let empty_c = c("");
-    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, empty_c.as_ptr(), kind_c.as_ptr(), 0.5, 44, 101) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_emotion(g.0, h, empty_c.as_ptr(), kind_c.as_ptr(), 0.5, 44, 101) },
+        0
+    );
     unsafe {
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (9.0f32, 0u64, 0i64);
-        assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
-        assert_eq!((txt(tag), txt(kind)), (String::new(), "emotion".to_string()));
+        assert_eq!(
+            airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            0
+        );
+        assert_eq!(
+            (txt(tag), txt(kind)),
+            (String::new(), "emotion".to_string())
+        );
         assert_eq!((inten, seq, ts), (0.5, 44, 101));
     }
     drop(g);
@@ -389,8 +566,22 @@ fn getters_tolerate_null_outs_and_unknown_handle_preserves_sentinels() {
     unsafe {
         // Valid handle, every out NULL: documented no-op success.
         assert_eq!(airi_render_get_lip_sync(g.0, h, std::ptr::null_mut()), 0);
-        assert_eq!(airi_render_get_ambient_phase(g.0, h, std::ptr::null_mut()), 0);
-        assert_eq!(airi_render_get_emotion(g.0, h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
+        assert_eq!(
+            airi_render_get_ambient_phase(g.0, h, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            airi_render_get_emotion(
+                g.0,
+                h,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            0
+        );
         // Unknown handle: rc 2 and outs untouched.
         let mut lip = 3.0f32;
         assert_eq!(airi_render_get_lip_sync(g.0, BOGUS, &mut lip), 2);
@@ -405,7 +596,10 @@ fn getters_tolerate_null_outs_and_unknown_handle_preserves_sentinels() {
             c("keep").into_raw() as *const c_char,
         );
         let (mut inten, mut seq, mut ts) = (5.0f32, 6u64, 7i64);
-        assert_eq!(airi_render_get_emotion(g.0, BOGUS, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 2);
+        assert_eq!(
+            airi_render_get_emotion(g.0, BOGUS, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            2
+        );
         assert_eq!((inten, seq, ts), (5.0, 6, 7));
         assert_eq!(err(&g), "airi_render_get_emotion: unknown handle");
         let _ = CString::from_raw(tag as *mut c_char);
@@ -423,15 +617,37 @@ fn unknown_handle_verbs_return_rc2_exact_messages_and_dispose_is_idempotent() {
     let h = load_good(&g, &bundle);
     unsafe {
         let mut count = 0usize;
-        let mut page = Page { name: std::ptr::null(), width: 0, height: 0, format: 0, premultiplied_alpha: 0, pixels: std::ptr::null(), pixels_len: 0 };
+        let mut page = Page {
+            name: std::ptr::null(),
+            width: 0,
+            height: 0,
+            format: 0,
+            premultiplied_alpha: 0,
+            pixels: std::ptr::null(),
+            pixels_len: 0,
+        };
         assert_eq!(airi_render_pages(g.0, BOGUS, &mut page, 1, &mut count), 2);
         assert_eq!(err(&g), "airi_render_pages: unknown handle");
         let (mut v, mut i, mut d) = (Vertex::default(), 0u32, Draw::default());
-        assert_eq!(airi_render_render(g.0, BOGUS, 0.0, &mut v, 1, &mut i, 1, &mut d, 1), 2);
+        assert_eq!(
+            airi_render_render(g.0, BOGUS, 0.0, &mut v, 1, &mut i, 1, &mut d, 1),
+            2
+        );
         assert_eq!(err(&g), "airi_render_render: unknown handle");
         assert_eq!(airi_render_set_lip_sync(g.0, BOGUS, 0.5), 2);
         assert_eq!(err(&g), "airi_render_set_lip_sync: unknown handle");
-        assert_eq!(airi_render_set_emotion(g.0, BOGUS, c("happy").as_ptr(), c("emotion").as_ptr(), 0.5, 1, 1), 2);
+        assert_eq!(
+            airi_render_set_emotion(
+                g.0,
+                BOGUS,
+                c("happy").as_ptr(),
+                c("emotion").as_ptr(),
+                0.5,
+                1,
+                1
+            ),
+            2
+        );
         assert_eq!(err(&g), "airi_render_set_emotion: unknown handle");
         assert_eq!(airi_render_set_ambient_phase(g.0, BOGUS, 0.5), 2);
         assert_eq!(err(&g), "airi_render_set_ambient_phase: unknown handle");
@@ -439,10 +655,18 @@ fn unknown_handle_verbs_return_rc2_exact_messages_and_dispose_is_idempotent() {
         assert_eq!(err(&g), "airi_render_set_options: unknown handle");
         // Dispose of an unknown handle is the one idempotent success.
         assert_eq!(airi_render_dispose(g.0, BOGUS), 0);
-        assert_eq!(released(state), 0, "bogus dispose must not release the live texture");
+        assert_eq!(
+            released(state),
+            0,
+            "bogus dispose must not release the live texture"
+        );
         assert_eq!(airi_render_dispose(g.0, h), 0);
         assert_eq!(released(state), 1);
-        assert_eq!(airi_render_dispose(g.0, h), 0, "second dispose stays idempotent");
+        assert_eq!(
+            airi_render_dispose(g.0, h),
+            0,
+            "second dispose stays idempotent"
+        );
         assert_eq!(released(state), 1, "no double release");
     }
     drop(g);
@@ -457,15 +681,27 @@ fn pages_cap_zero_returns_rc3_reports_count_one_and_null_count_fails() {
     let h = load_good(&g, &bundle);
     unsafe {
         let mut count = 99usize;
-        assert_eq!(airi_render_pages(g.0, h, std::ptr::null_mut(), 0, &mut count), 3);
-        assert_eq!(count, 1, "cap-0 probe must still report the one composited page");
-        assert_eq!(airi_render_pages(g.0, h, std::ptr::null_mut(), 1, std::ptr::null_mut()), 1);
+        assert_eq!(
+            airi_render_pages(g.0, h, std::ptr::null_mut(), 0, &mut count),
+            3
+        );
+        assert_eq!(
+            count, 1,
+            "cap-0 probe must still report the one composited page"
+        );
+        assert_eq!(
+            airi_render_pages(g.0, h, std::ptr::null_mut(), 1, std::ptr::null_mut()),
+            1
+        );
     }
     let p = pages1(&g, h);
     assert_eq!(p.name, "synthetic.png");
     assert_eq!((p.width, p.height), (512, 512));
     assert_eq!(p.format, 0, "AIRI_RENDER_TEX_RGBA8");
-    assert_eq!(p.pma, 0, "Spine output page is not premultiplied at the contract");
+    assert_eq!(
+        p.pma, 1,
+        "Spine output page is premultiplied and the Rune surface unpremultiplies it once"
+    );
     assert!(p.pixels_nonnull);
     assert_eq!(p.pixels_len, 512 * 512 * 4);
     drop(g);
@@ -485,7 +721,13 @@ fn frame_counts_exact_unknown_zeroes_and_null_outs_tolerated() {
         airi_render_frame_counts(g.0, BOGUS, &mut v, &mut i, &mut d);
         assert_eq!((v, i, d), (0, 0, 0), "unknown handle must zero all counts");
         let mut only_i = 0usize;
-        airi_render_frame_counts(g.0, h, std::ptr::null_mut(), &mut only_i, std::ptr::null_mut());
+        airi_render_frame_counts(
+            g.0,
+            h,
+            std::ptr::null_mut(),
+            &mut only_i,
+            std::ptr::null_mut(),
+        );
         assert_eq!(only_i, 12);
     }
     drop(g);
@@ -504,27 +746,94 @@ fn render_undersized_caps_return_rc3_then_exact_caps_fill_valid_geometry() {
     let mut idx = vec![0u32; ni];
     let mut draws = vec![Draw::default(); nd];
     unsafe {
-        assert_eq!(airi_render_render(g.0, h, 0.0, verts.as_mut_ptr(), nv - 1, idx.as_mut_ptr(), ni, draws.as_mut_ptr(), nd), 3, "vertex cap nv-1");
-        assert_eq!(airi_render_render(g.0, h, 0.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni - 1, draws.as_mut_ptr(), nd), 3, "index cap ni-1");
-        assert_eq!(airi_render_render(g.0, h, 0.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni, draws.as_mut_ptr(), nd - 1), 3, "draw cap nd-1");
-        assert_eq!(airi_render_render(g.0, h, 1.0 / 60.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni, draws.as_mut_ptr(), nd), 0, "{}", err(&g));
+        assert_eq!(
+            airi_render_render(
+                g.0,
+                h,
+                0.0,
+                verts.as_mut_ptr(),
+                nv - 1,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd
+            ),
+            3,
+            "vertex cap nv-1"
+        );
+        assert_eq!(
+            airi_render_render(
+                g.0,
+                h,
+                0.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni - 1,
+                draws.as_mut_ptr(),
+                nd
+            ),
+            3,
+            "index cap ni-1"
+        );
+        assert_eq!(
+            airi_render_render(
+                g.0,
+                h,
+                0.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd - 1
+            ),
+            3,
+            "draw cap nd-1"
+        );
+        assert_eq!(
+            airi_render_render(
+                g.0,
+                h,
+                1.0 / 60.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd
+            ),
+            0,
+            "{}",
+            err(&g)
+        );
     }
     for vtx in &verts {
         assert_eq!(vtx.z, 0.0, "flat 2D contract pins z=0");
         assert!(vtx.x.is_finite() && vtx.y.is_finite());
-        assert!((0.0..=1.0).contains(&vtx.u) && (0.0..=1.0).contains(&vtx.v), "uv out of page: {vtx:?}");
+        assert!(
+            (0.0..=1.0).contains(&vtx.u) && (0.0..=1.0).contains(&vtx.v),
+            "uv out of page: {vtx:?}"
+        );
     }
     for &index in &idx {
         assert!((index as usize) < nv, "index {index} out of vertex range");
     }
     for d in &draws {
         assert_eq!(d.page, 0, "single composited output page");
-        assert!(d.alpha.is_finite() && (0.0..=1.0).contains(&d.alpha), "alpha {}", d.alpha);
+        assert!(
+            d.alpha.is_finite() && (0.0..=1.0).contains(&d.alpha),
+            "alpha {}",
+            d.alpha
+        );
         assert!((d.vertex_offset + d.vertex_count) as usize <= nv);
         assert!((d.index_offset + d.index_count) as usize <= ni);
     }
     let covered: u32 = draws.iter().map(|d| d.vertex_count).sum();
-    assert_eq!(covered as usize, nv, "draws must cover every vertex exactly");
+    assert_eq!(
+        covered as usize, nv,
+        "draws must cover every vertex exactly"
+    );
     drop(g);
     reclaim(state);
 }
@@ -535,18 +844,35 @@ fn unknown_kind_load_is_rc2_unavailable_and_set_options_rc2() {
     let bundle = write_file(dir.path(), "m.bundle", &encode_bundle());
     for (kind, available) in [(0, 1), (1, 1), (2, 1), (KIND_UNKNOWN, 0), (-1, 0)] {
         let (g, state) = make_backend(kind);
-        assert_eq!(unsafe { airi_render_is_available(g.0) }, available, "kind {kind}");
+        assert_eq!(
+            unsafe { airi_render_is_available(g.0) },
+            available,
+            "kind {kind}"
+        );
         drop(g);
         reclaim(state);
     }
     let (g, state) = make_backend(KIND_UNKNOWN);
     let cp = c(bundle.to_str().unwrap());
-    let mut h = Handle { id: 3, texture_id: 3 };
+    let mut h = Handle {
+        id: 3,
+        texture_id: 3,
+    };
     assert_eq!(unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) }, 2);
-    assert_eq!(err(&g), "airi_render_load: no native backend for this model kind yet");
-    assert_eq!((h.id, h.texture_id), (3, 3), "failed load must not write the handle");
+    assert_eq!(
+        err(&g),
+        "airi_render_load: no native backend for this model kind yet"
+    );
+    assert_eq!(
+        (h.id, h.texture_id),
+        (3, 3),
+        "failed load must not write the handle"
+    );
     assert_eq!(minted(state), 0);
-    assert_eq!(unsafe { airi_render_set_options(g.0, h, c("{}").as_ptr()) }, 2);
+    assert_eq!(
+        unsafe { airi_render_set_options(g.0, h, c("{}").as_ptr()) },
+        2
+    );
     drop(g);
     reclaim(state);
 }
@@ -576,8 +902,15 @@ fn malformed_spine_bundles_fail_rc1_no_mint_distinct_messages_then_recover() {
     for (i, (bytes, want_err)) in cases.into_iter().enumerate() {
         let p = write_file(dir.path(), &format!("bad{i}.bundle"), &bytes);
         let cp = c(p.to_str().unwrap());
-        let mut h = Handle { id: 0, texture_id: 0 };
-        assert_eq!(unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) }, 1, "case {i}");
+        let mut h = Handle {
+            id: 0,
+            texture_id: 0,
+        };
+        assert_eq!(
+            unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) },
+            1,
+            "case {i}"
+        );
         assert_eq!(err(&g), want_err, "case {i}");
         assert_eq!(minted(state), 0, "case {i} minted a texture");
     }
@@ -594,15 +927,25 @@ fn malformed_spine_bundles_fail_rc1_no_mint_distinct_messages_then_recover() {
             &encode_bundle_parts(bad_skel, ATLAS.as_bytes()),
         );
         let cp = c(p.to_str().unwrap());
-        let mut h = Handle { id: 0, texture_id: 0 };
-        assert_eq!(unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) }, 1, "bad_skel {idx}");
+        let mut h = Handle {
+            id: 0,
+            texture_id: 0,
+        };
+        assert_eq!(
+            unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) },
+            1,
+            "bad_skel {idx}"
+        );
         assert!(!err(&g).is_empty(), "bad_skel {idx} must set last_error");
         assert_eq!(minted(state), 0, "bad_skel {idx} must not mint a texture");
     }
 
     // Unreadable path.
     let cp = c("/nonexistent/airi-render-contract/missing.bundle");
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     assert_eq!(unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) }, 1);
     assert_eq!(err(&g), "airi_render_load: cannot read bundle");
     assert_eq!(minted(state), 0);
@@ -631,18 +974,33 @@ fn set_options_clamps_render_scale_absent_and_malformed_keys_preserve_it() {
         let ptr = json.map(|j| c(j).into_raw());
         let rc = unsafe { airi_render_set_options(g.0, h, ptr.unwrap_or(core::ptr::null_mut())) };
         if let Some(p) = ptr {
-            unsafe { let _ = CString::from_raw(p); }
+            unsafe {
+                let _ = CString::from_raw(p);
+            }
         }
         rc
     };
     assert_eq!(set(&g, Some(r#"{"renderScale":10}"#)), 0);
     assert_eq!(pages1(&g, h).width, 2048, "renderScale 10 clamps to 4");
     assert_eq!(set(&g, Some(r#"{"renderScale":0.01}"#)), 0);
-    assert_eq!(pages1(&g, h).width, 64, "renderScale 0.01 clamps to 0.1 then edge to 64");
+    assert_eq!(
+        pages1(&g, h).width,
+        64,
+        "renderScale 0.01 clamps to 0.1 then edge to 64"
+    );
     // Absent key, malformed value, and NULL json all preserve the last scale.
-    for json in [Some("{}"), Some(r#"{"renderScale":}"#), Some(r#"{"mixDuration":1.0}"#), None] {
+    for json in [
+        Some("{}"),
+        Some(r#"{"renderScale":}"#),
+        Some(r#"{"mixDuration":1.0}"#),
+        None,
+    ] {
         assert_eq!(set(&g, json), 0, "json {json:?}");
-        assert_eq!(pages1(&g, h).width, 64, "json {json:?} must not change scale");
+        assert_eq!(
+            pages1(&g, h).width,
+            64,
+            "json {json:?} must not change scale"
+        );
     }
     // Whitespace/newlines around ':' are skipped by the tiny extractor.
     assert_eq!(set(&g, Some("{\n \"renderScale\" \t : \n 0.5 }")), 0);
@@ -664,7 +1022,11 @@ fn two_models_independent_handles_sinks_and_destroy_releases_only_survivor() {
     let (g, state) = make_backend(KIND_SPINE);
     let h1 = load_good(&g, &bundle);
     let h2 = load_good(&g, &bundle);
-    assert_eq!(h2.id, h1.id + 1, "ids come from the monotonic nextId counter");
+    assert_eq!(
+        h2.id,
+        h1.id + 1,
+        "ids come from the monotonic nextId counter"
+    );
     assert_ne!(h1.texture_id, h2.texture_id);
     assert_eq!(minted(state), 2);
 
@@ -672,12 +1034,24 @@ fn two_models_independent_handles_sinks_and_destroy_releases_only_survivor() {
     let mut lip2 = -1.0f32;
     assert_eq!(unsafe { airi_render_get_lip_sync(g.0, h2, &mut lip2) }, 0);
     assert_eq!(lip2, 0.0, "sinks are per-model, not per-backend");
-    assert_eq!(unsafe { airi_render_set_emotion(g.0, h2, c("sad").as_ptr(), c("emotion").as_ptr(), 0.6, 9, 9) }, 0);
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(g.0, h2, c("sad").as_ptr(), c("emotion").as_ptr(), 0.6, 9, 9)
+        },
+        0
+    );
     unsafe {
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (0.0f32, 0u64, 0i64);
-        assert_eq!(airi_render_get_emotion(g.0, h1, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
-        assert_eq!((txt(tag), seq), (String::new(), 0), "h1 must not see h2's emotion");
+        assert_eq!(
+            airi_render_get_emotion(g.0, h1, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts),
+            0
+        );
+        assert_eq!(
+            (txt(tag), seq),
+            (String::new(), 0),
+            "h1 must not see h2's emotion"
+        );
     }
 
     assert_eq!(unsafe { airi_render_dispose(g.0, h1) }, 0);
@@ -699,8 +1073,15 @@ fn null_texture_callbacks_yield_zero_texture_id_and_safe_dispose_destroy() {
     assert!(!b.is_null());
     let g = Guard(b);
     let h = load_good(&g, &bundle);
-    assert_eq!(h.texture_id, 0, "no register callback means texture id 0, never fabricated");
-    assert_eq!(pages1(&g, h).width, 512, "null callbacks must not block the CPU raster page");
+    assert_eq!(
+        h.texture_id, 0,
+        "no register callback means texture id 0, never fabricated"
+    );
+    assert_eq!(
+        pages1(&g, h).width,
+        512,
+        "null callbacks must not block the CPU raster page"
+    );
     assert_eq!(unsafe { airi_render_dispose(g.0, h) }, 0);
     drop(g); // destroy with a live-null release callback must not crash
 }

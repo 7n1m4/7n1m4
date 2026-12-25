@@ -1,51 +1,32 @@
 ---
 name: airi-i18n-localization
 description: >-
-  Add/update Flutter translations in app_en.arb, regenerate app_localizations*.dart, and edit onboarding copy in OnboardingStrings. Fix missing ARB keys, Locale('en') gaps, stale generated getters, and hardcoded onboarding strings.
+  Trace Rune interface copy, requested language codes, English fallback, setup step labels and accessible names in apps/anima. Diagnose GeneralSettings language saves and distinguish interface language from speech or historical Flutter translations.
 ---
 
-# Flutter Localization (ARB + Onboarding Strings)
+# Rune language preferences and interface copy
 
-Rust owns state; Flutter is the sole renderer. This skill covers Flutter copy only.
+Start at `apps/anima/src/settings.rs` (`general_preferences`, `GeneralEditor`, `valid_locale`, `save_general`) and `apps/anima/src/onboarding.rs` (`STEPS`, `step_label`, `content`, `view`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../ARCHITECTURE.md).
 
-## Owned surfaces
+**Requested language is not a translation catalog.** Rune currently renders English literals. A saved `ja` or `fr-FR` is a preference, not evidence of translated menus. Keep the fallback visible; do not replace a valid request with `en` just because no matching translation ships.
 
-- `apps/flutter/lib/l10n/app_en.arb` — only ARB template; flat camelCase keys (`navChat`, `connectionToken`), `"@@locale": "en"`.
-- `apps/flutter/l10n.yaml` — `arb-dir: lib/l10n`, `template-arb-file: app_en.arb`, `output-localization-file: app_localizations.dart`; paths relative to `apps/flutter`.
-- `apps/flutter/pubspec.yaml` — `generate: true`, `flutter_localizations` (sdk), `intl` constraint.
-- `apps/flutter/lib/l10n/app_localizations.dart` + `app_localizations_en.dart` — generated `AppLocalizations` (`of`, `delegate`, `localizationsDelegates`, `supportedLocales=[Locale('en')]`) and `AppLocalizationsEn`. Never hand-edit — sole exception: after regeneration, re-apply the `material_ui`/`cupertino_ui` imports (see `apps/flutter/README.md`).
-- `apps/flutter/lib/features/onboarding/onboarding_strings.dart` / `onboarding_strings.g.dart` — library + checked-in part: `final class OnboardingStrings`, `static const OnboardingStrings.instance`. No surviving generator found; edit getters directly, sync call sites.
+## Trace the preference
 
-## ARB strings
+- Search Settings for **locale** to reach **General Preferences → Language code**. The editor trims an explicit edit on Save. Blank requests the system default; otherwise use 2–3 ASCII letters followed by zero or more hyphen-separated 2–8 character ASCII alphanumeric subtags (for example `zh-Hant` or `es-419`). This is the retained editor rule, not a complete BCP 47 parser. Reject invalid input before scheduling a write and keep it editable.
+- `GeneralSettings::language` in `crates/anima-core/src/settings.rs` is the stored string. `RuntimeHandle::update::<GeneralSettings>` in `crates/anima-runtime/src/settings.rs` edits the latest section. Do not normalize stored values on read or overwrite unrelated preferences. `shell.rs` reads the profile snapshot; `settings::apply_snapshot` reconciles untouched controls without replacing an unsaved language edit.
+- Setup's **Language & Appearance** choice uses `setup-language-en` and the draft field `language`. `crates/anima-runtime/src/onboarding.rs` stages a supplied language into `GeneralSettings` on commit. Skipping setup is not a save. `voice-language` in `apps/anima/src/voice.rs` edits speech synthesis, not the interface.
 
-1. Add/change the camelCase key in `app_en.arb`, regenerate from `apps/flutter` so `l10n.yaml` resolves. Dart-only key = stale output; ARB-only key = generation not run.
-2. Consume via `AppLocalizations.of(context)!.<key>`, e.g. `apps/flutter/lib/navigation/navigation_shell.dart` (`navControl`…`navStage`). Null from `of` = enclosing `MaterialApp` lacks `AppLocalizations.delegate`.
-3. Production wiring: `_AnimaAppState.build` in `apps/flutter/lib/app.dart` — `AppLocalizations.delegate` plus `supportedLocales: const <Locale>[Locale('en')]`. Tests mirror it via `AppLocalizations.localizationsDelegates` / `.supportedLocales`. Only `en` exists; a new locale needs `app_<code>.arb`, regeneration, and both lists updated.
-4. Hardcoded nav/chat/connection label → move into ARB (e.g. `connectionToken`), not a parallel const map.
+## Change words, not identities
 
-## Onboarding strings
+- Keep display text, accessible names/descriptions, keyboard hints and visible search aliases consistent. Preserve `Destination.id`, `Screen`, field keys, setup step IDs and persisted values. In `settings.rs`, `SearchItem::new` folds the title, description, category and keywords; internal route text alone cannot create a match.
+- Format progress from the actual visible step sequence. Keep `Step … of …`, the named shortcut and the selected step aligned after pruning; never show literal placeholders. Keep user names, language codes and license text intact. Exercise long labels at phone widths and with assistive technology.
+- For comparison only, `apps/flutter/lib/l10n/app_en.arb` is the English template and `app_localizations*.dart` is generated Flutter output. Neither supplies Rune strings. Do not regenerate Dart, copy retired connection labels or add a second language store to change native copy.
 
-1. No ARB/`BuildContext` lookup. Callers read `OnboardingStrings.instance.<getter>` in `features/onboarding/onboarding_flow.dart`, `step_defs.dart`, `steps/onboarding_step_view.dart`.
-2. Getters are const literals; placeholders stay literal (`stepperStepCount => 'Step {current} of {total}'`) — caller formats values in.
-3. Change copy in `onboarding_strings.g.dart` (keep `part of` header), then update every `OnboardingStrings.instance.<getter>` call site; a stale call site is a compile error, the intended signal.
-4. No test asserts this copy (nothing under `apps/flutter/test` references `OnboardingFlow`/`OnboardingStrings`). Concrete check: pump `AnimaApp` with `firstRunDecision: FirstRunDecision.onboard` (test-only override in `lib/app.dart`); welcome step must render `stepsWelcomeHeroTitle`, shell must show `shellNext` ("Continue").
+## Evidence for the coordinator
 
-## Symptoms → cause
+```sh
+cargo test --locked -p anima-app --features ui-test --test settings language
+cargo test --locked -p anima-app --features ui-test --test settings-legacy-d general_language
+```
 
-- Raw key or stale label after an ARB edit → regeneration not run, or the Dart file was hand-edited and then overwritten.
-- `AppLocalizations.of(context)` returns null in a widget test → that test's `MaterialApp` omitted `localizationsDelegates: AppLocalizations.localizationsDelegates`.
-- Nav label missing in one locale list → `lib/app.dart` `supportedLocales` and generated `supportedLocales` disagree; only `Locale('en')` is wired today.
-- Wizard shows `{count}` literally → caller passed the raw getter without formatting; getters never substitute placeholders.
-- Compile error naming `OnboardingStrings` after a rename → a call site in `onboarding_flow.dart`, `step_defs.dart`, or `steps/onboarding_step_view.dart` still uses the old getter.
-
-## Verification
-
-**Red→Green (required):** any copy/behavior change starts with the smallest failing scoped check below (`flutter test test/navigation_tab_activation_refresh_test.dart` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-- ARB: from `apps/flutter`, run `flutter gen-l10n`, re-apply the `material_ui`/`cupertino_ui` imports if the template restored `flutter_localizations` ones, run `flutter analyze`, then `flutter test test/navigation_tab_activation_refresh_test.dart`. Regenerated files gain the getter and the test passes.
-- Onboarding: the `AnimaApp(firstRunDecision: onboard)` render check shows new copy (`app_theme_test.dart` drives `AnimaApp` but asserts theme only).
-
-## Boundaries
-
-- Onboarding flow/step wiring: `airi-onboarding-v3`.
-- Theme surfaces consuming labels: `airi-ui-design-conventions`.
+Check invalid input produces no write, blank resets the request, valid codes survive a refresh, and English remains honestly identified. For copy-only changes review the actual visible and accessible labels; a saved locale alone is not translation or layout evidence.

@@ -489,6 +489,13 @@ pub unsafe extern "C" fn anima_spine_raster_create_from_zip(
         }
     };
 
+    raster_from_bundle(&bundle, render_scale)
+}
+
+pub(crate) fn raster_from_bundle(
+    bundle: &crate::bundle::ModelBundle,
+    render_scale: f32,
+) -> *mut AnimaSpineRaster {
     // Atlas page order (authoritative for `draw.page`) plus every image
     // entry in the bundle as the fallback pool.
     let layout = bundle.spine_layout();
@@ -1765,7 +1772,10 @@ mod tdd_w158_tests {
         ));
         let mut bytes = Vec::new();
         image
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
             .expect("encode png");
         let page = decode_page(&bytes).expect("valid png decodes");
         assert_eq!((page.width, page.height), (2, 1));
@@ -1830,8 +1840,14 @@ mod tdd_w158_tests {
             height: 2,
             pixels: vec![0, 0, 0, 255],
         };
-        near4(sample_page(Some(&truncated), 0.0, 1.0), [0.0, 0.0, 0.0, 1.0]);
-        near4(sample_page(Some(&truncated), 1.0, 0.0), [1.0, 1.0, 1.0, 1.0]);
+        near4(
+            sample_page(Some(&truncated), 0.0, 1.0),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        near4(
+            sample_page(Some(&truncated), 1.0, 0.0),
+            [1.0, 1.0, 1.0, 1.0],
+        );
         // Zero dimension with non-empty pixels still counts as missing.
         let zero_height = PageImage {
             width: 2,
@@ -1927,7 +1943,7 @@ mod tdd_w158_tests {
 
     #[test]
     fn composite_unknown_modes_fall_back_to_normal() {
-        let cases: &[( [u8; 4], [f32; 4])] = &[
+        let cases: &[([u8; 4], [f32; 4])] = &[
             ([128, 0, 0, 128], [0.0, 1.0, 0.0, 0.5]),
             ([0, 0, 0, 0], [1.0, 0.5, 0.25, 0.5]),
             ([255, 255, 255, 255], [0.0, 0.0, 0.0, 0.25]),

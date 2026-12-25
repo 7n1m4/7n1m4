@@ -6,14 +6,18 @@
 //! env-var races with the crate's own unit tests (integration tests run in a
 //! separate target).
 
-use anima_stt::{
-    AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, SttError, SttEvent, SttRequest,
-    SttClient, WhisperLocalClient, SAMPLE_RATE_HZ,
-};
-use anima_stt::stt::{s16le_bytes, wav_bytes};
+#[cfg(feature = "whisper-local")]
 use anima_stt::stt::whisper_local::{
     check_request, resolve_model_path, WhisperModelError, WhisperRunConfig,
 };
+use anima_stt::stt::{s16le_bytes, wav_bytes};
+use anima_stt::{
+    AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, SttError, SttEvent, SttRequest,
+    SAMPLE_RATE_HZ,
+};
+#[cfg(feature = "whisper-local")]
+use anima_stt::{SttClient, WhisperLocalClient};
+#[cfg(feature = "whisper-local")]
 use std::path::PathBuf;
 
 fn mk_req(pcm: Vec<i16>, sample_rate: u32, language: Option<&str>) -> SttRequest {
@@ -58,6 +62,7 @@ fn stt_request_fields_round_trip_preserves_all_optionals() {
 // 2. Empty audio / invalid WAV header -> explicit error, no panic, no text.
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "whisper-local")]
 #[test]
 fn empty_audio_and_invalid_sample_rate_reject_without_fabrication() {
     // Empty PCM blob is rejected before any model or WAV work.
@@ -71,8 +76,10 @@ fn empty_audio_and_invalid_sample_rate_reject_without_fabrication() {
         other => panic!("expected Config, got {other:?}"),
     };
     assert!(msg.contains("8000") || msg.contains("16 kHz"), "got {msg}");
+}
 
-    // wav_bytes itself never panics on empty input; it emits a valid header.
+#[test]
+fn empty_wav_has_valid_header() {
     let empty_wav = wav_bytes(&[], 8000);
     assert_eq!(empty_wav.len(), 44);
     assert_eq!(&empty_wav[0..4], b"RIFF");
@@ -95,11 +102,10 @@ fn missing_credentials_fail_loudly() {
     assert!(matches!(err, SttError::Config(_)));
 }
 
+#[cfg(feature = "whisper-local")]
 #[tokio::test]
 async fn missing_local_model_path_fails_without_fabricated_text() {
-    let client = WhisperLocalClient::new(Some(PathBuf::from(
-        "/definitely/missing/model.bin",
-    )));
+    let client = WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/model.bin")));
     let req = mk_req(vec![0; 1600], SAMPLE_RATE_HZ, None);
 
     let err = client.transcribe_pcm(req).await.unwrap_err();
@@ -162,7 +168,11 @@ fn language_and_sample_rate_option_handling_matches_source() {
     assert_eq!(req.language.as_deref(), Some("zh"));
     let req = mk_req(vec![1, 2, 3], SAMPLE_RATE_HZ, None);
     assert_eq!(req.language, None);
+}
 
+#[cfg(feature = "whisper-local")]
+#[test]
+fn whisper_language_and_sample_rate_option_handling_matches_source() {
     // WhisperRunConfig default auto-detects (None); empty string is distinct.
     let cfg = WhisperRunConfig::default();
     assert_eq!(cfg.language, None);
@@ -185,7 +195,10 @@ fn language_and_sample_rate_option_handling_matches_source() {
             SttError::Config(msg) => msg.clone(),
             other => panic!("expected Config, got {other:?}"),
         };
-        assert!(msg.contains(&rate.to_string()), "rate {rate} should be named, got {msg}");
+        assert!(
+            msg.contains(&rate.to_string()),
+            "rate {rate} should be named, got {msg}"
+        );
     }
 }
 
@@ -206,10 +219,7 @@ fn s16le_exact_bytes_and_event_equality() {
         SttError::Config("missing key".to_string()).to_string(),
         "configuration: missing key"
     );
-    assert_eq!(
-        SttError::Finished.to_string(),
-        "stream is already finished"
-    );
+    assert_eq!(SttError::Finished.to_string(), "stream is already finished");
 
     let interim = SttEvent::Interim {
         text: "same".to_string(),
@@ -225,6 +235,7 @@ fn s16le_exact_bytes_and_event_equality() {
 // resolve_model_path: explicit wins verbatim (no download path exercised).
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "whisper-local")]
 #[test]
 fn resolve_model_path_explicit_wins_verbatim() {
     let explicit = PathBuf::from("/tmp/somewhere/model.bin");

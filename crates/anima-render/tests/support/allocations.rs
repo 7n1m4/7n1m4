@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 thread_local! {
-    static COUNT: Cell<Option<usize>> = const { Cell::new(None) };
+    static COUNT: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
 }
 
 #[global_allocator]
@@ -16,8 +16,8 @@ struct CountingAllocator;
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         COUNT.with(|count| {
-            if let Some(n) = count.get() {
-                count.set(Some(n + 1));
+            if let Some((n, bytes)) = count.get() {
+                count.set(Some((n + 1, bytes.saturating_add(layout.size()))));
             }
         });
         unsafe { System.alloc(layout) }
@@ -29,7 +29,13 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 pub fn measure<T>(run: impl FnOnce() -> T) -> (T, usize) {
-    COUNT.set(Some(0));
+    let (result, n, _) = measure_with_bytes(run);
+    (result, n)
+}
+
+pub fn measure_with_bytes<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+    COUNT.set(Some((0, 0)));
     let result = run();
-    (result, COUNT.replace(None).unwrap())
+    let (n, bytes) = COUNT.replace(None).unwrap();
+    (result, n, bytes)
 }

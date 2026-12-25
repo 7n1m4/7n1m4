@@ -93,7 +93,7 @@ pub mod config;
 pub mod control;
 pub mod dispatch;
 pub mod event_bus;
-pub mod provider;
+mod media;
 pub mod server;
 pub mod session;
 pub mod sha1;
@@ -115,14 +115,14 @@ pub use server::{ChannelServer, ServerHandle, HANDLER_DEADLINE};
 pub use session::{CloseInfo, Session, SessionOutcome, SessionState, CLOSE_POLICY_VIOLATION};
 pub use wire::{
     AcpEventData, AcpEventKind, AcpPermissionOption, AuthenticatedData, CardInfo,
-    CardMetadataReply, CardMetadataSetRequest, ChatMessage, CoreStatusReply, CueKind,
-    EmotionTagData, EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply,
-    GatewayClientFrame, GatewayConfigReply, GatewayEvent, GatewayServerFrame, HeartbeatData,
-    HeartbeatKind, LipSyncRmsData, LiveSessionCloseReply, LiveSessionCloseRequest,
-    LiveSessionConnectReply, LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply,
-    LiveSessionSendRequest, ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply,
-    RuntimeStatusReply, SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData,
-    StmmSummary, SttTranscribeRequest, TokenDeltaData, CANONICAL_EMOTION_KEYS,
+    CardMetadataReply, CardMetadataSetRequest, ChatMessage, CoreStatusReply, EmotionTagData,
+    EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply, GatewayClientFrame,
+    GatewayConfigReply, GatewayEvent, GatewayServerFrame, HeartbeatData, HeartbeatKind,
+    LipSyncRmsData, LiveSessionCloseReply, LiveSessionCloseRequest, LiveSessionConnectReply,
+    LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply, LiveSessionSendRequest,
+    ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
+    SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData, StmmSummary,
+    SttTranscribeRequest, TokenDeltaData,
 };
 pub use ws::{accept_key, encode_frame, Frame, FrameDecoder, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT};
 
@@ -151,7 +151,8 @@ mod tdd_w091_tests {
         install_default_crypto_provider();
         install_default_crypto_provider();
         install_default_crypto_provider();
-        let provider = rustls::crypto::CryptoProvider::get_default().expect("default crypto provider must be installed");
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("default crypto provider must be installed");
         // aws-lc-rs provider carries the TLS 1.3 / common cipher suites.
         assert!(!provider.cipher_suites.is_empty());
         assert!(provider
@@ -182,18 +183,28 @@ mod tdd_w091_tests {
         let encoded = encode_frame(OP_TEXT, b"hi", None);
         assert_eq!(encoded, vec![0x81u8, 2, b'h', b'i']);
         // Frame re-export constructs with FIN/opcode/payload fields.
-        let frame = Frame { fin: true, opcode: OP_PING, payload: vec![1, 2, 3] };
+        let frame = Frame {
+            fin: true,
+            opcode: OP_PING,
+            payload: vec![1, 2, 3],
+        };
         assert!(frame.fin);
         assert_eq!(frame.opcode, OP_PING);
         assert_eq!(frame.payload, vec![1, 2, 3]);
-        assert_eq!(encode_frame(frame.opcode, &frame.payload, None)[0], 0x80 | OP_PING);
+        assert_eq!(
+            encode_frame(frame.opcode, &frame.payload, None)[0],
+            0x80 | OP_PING
+        );
     }
 
     #[test]
     fn reexported_event_bus_default_capacity_is_applied() {
         assert_eq!(DEFAULT_LANE_CAPACITY, 256);
         assert_eq!(EventBus::new(7).lane_capacity(), 7);
-        assert_eq!(EventBus::with_defaults().lane_capacity(), DEFAULT_LANE_CAPACITY);
+        assert_eq!(
+            EventBus::with_defaults().lane_capacity(),
+            DEFAULT_LANE_CAPACITY
+        );
         // Distinct capacities are retained per instance (no shared global).
         let a = EventBus::new(1);
         let b = EventBus::new(99);

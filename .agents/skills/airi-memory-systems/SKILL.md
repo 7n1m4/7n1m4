@@ -1,62 +1,93 @@
 ---
 name: airi-memory-systems
 description: >-
-  Map/trace AIRI memory ownership across Rust daemon and Flutter UI: journal, STMM, echo chips, retrieval, sessions, event log, grounding, universe scope. Debug cross-pillar scope leaks, unavailable-vs-empty RPC, stale prompt context. Prompt assembly uses airi-prompt-builder-engine; wire calls use airi-daemon-rpc.
+  Map native memory ownership across the Rune page and anima-runtime, including
+  journal, summaries, echo chips, recall, scope transitions and cancellation.
+  Trace Story event history and rebuilds separately from chat grounding.
 ---
 
-# AIRI Memory Systems — ownership hub
+# Native memory systems map
 
-Daemon owns persistence and business logic; Flutter is sole UI and only consumes/renders daemon replies. Never fabricate memory rows in Dart, and do not start remote sync from memory surfaces.
+Rune (`apps/anima`) owns view state and user actions; `anima-runtime` owns
+profile operations. Core supplies storage services and chat grounding. No
+internal IPC or Flutter fallback is involved. Follow
+[AGENTS.md](../../../AGENTS.md).
 
 ## Pillar map
 
-| Pillar | Owning code | Guide |
-|---|---|---|
-| Chat sessions | `crates/anima-core/src/sessions.rs` (`export_bounded`, `import_jsonl`); `sessions`/`messages` tables in `crates/anima-store/src/lib.rs` | [airi-memory-chat-sessions](../airi-memory-chat-sessions/SKILL.md) |
-| Text journal | `crates/anima-core/src/memory/journal.rs` (`TextJournalService`, `JournalKind`) over `JournalRepo`; `journal_entries` table | [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md) |
-| Short-term memory | `crates/anima-core/src/memory/short_term.rs` (`ShortTermMemoryService`, `bucket_sessions_by_day`, `session_scope`); `summaries` table | [airi-memory-short-term](../airi-memory-short-term/SKILL.md) |
-| Retrieval / embeddings | `crates/anima-core/src/memory/retrieval.rs` (`MemoryRetrieval`, `search_scoped`, `search`), `crates/anima-core/src/memory/embedding.rs` (`Embedder`, `EmbeddingClient`); `memory_embeddings` table | [airi-memory-retrieval-engine](../airi-memory-retrieval-engine/SKILL.md) |
-| Echo chips | `crates/anima-core/src/memory/echo.rs` (`EchoService`, `EchoChip`); `echo_chips` table | [airi-memory-echo-chips](../airi-memory-echo-chips/SKILL.md) |
-| Event log | `crates/anima-core/src/event_log.rs` (`EventLogService`, `AiriSystemEvent`) — in-memory only, cap 500 | [airi-memory-event-log](../airi-memory-event-log/SKILL.md) |
-| Grounding | `crates/anima-core/src/grounding.rs` (`GroundingBlock`, `assemble`, `budget_grounding_messages`); pure formatting/budgeting, no storage | [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md) |
-| Memory UI | `apps/flutter/lib/features/memory/memory_screen.dart`, `apps/flutter/lib/features/settings/memory_signals_screen.dart` | [airi-memory-ui-pages](../airi-memory-ui-pages/SKILL.md) |
+| Pillar | Native owner | Rune surface | Current status |
+| --- | --- | --- | --- |
+| Journal | `crates/anima-runtime/src/memory.rs`: `append_journal`, `search_journal`, `delete_journal` | `append_journal`, `journal_view`, `delete_confirmed` in `apps/anima/src/memory.rs` | Active, append-only storage with explicit deletion |
+| Summaries | `summaries`, `upsert_summaries`, `delete_summary` in `crates/anima-runtime/src/memory.rs`; `rebuild_summaries` in `crates/anima-runtime/src/story.rs` | Memory edits rows; Story explicitly requests generation | Rebuild validates source and scope before commit |
+| Echo chips | `echo_chips`, `upsert_echo_chip`, `delete_echo_chip` | `chips_view`, `save_chip` | Active manual opaque chips |
+| Recall | `retrieve_memories` and `RetrievalResult` | `recall_view` | Typed seam active; current page supplies no backend, so it reports unavailable |
+| Events | `EventLogService` via `crates/anima-runtime/src/story.rs` | Story event history, confirmed clear | In memory, newest first, profile-wide, 500 entries |
+| Prompt grounding | `crates/anima-runtime/src/chat.rs` → `crates/anima-core/src/chat.rs` | Send in Chat | Recent summaries, optional retrieval and recent topics use the admitted session scope |
 
-Storage handle: `Database` in `crates/anima-store/src/lib.rs`. Errors and empty results are distinct: an RPC/protocol error or unavailable verb is a failure state, while a successful reply with zero rows is genuinely empty — never render an error as “no memories” or vice versa.
+The Memory page is not the sole consumer. Look in Story for rebuilds and event
+history, and inspect the outgoing provider request for prompt behavior. Neither
+an unavailable Recall tab nor an empty journal rules out scoped chat grounding.
 
-## Retrieval paths (do not conflate)
+## Scope model
 
-- `journal.search` (gateway in `crates/anima-daemon/src/gateway.rs`, client `journalSearch` in `apps/flutter/lib/daemon_client/daemon_client.dart`) queries `journal_entries` directly: lexical by default, cosine-ranked when a query embedding is supplied.
-- `retrieval.status` does **not** mirror search: gateway handler returns `{ "available": core.available() }`, so it can be `true` whenever the core is up. Only `retrieval.search` always replies `available: false` with empty `entries`/`results` (no embeddings backend wired at the gateway) — an empty result there means unavailable, not “no matches”. Check `retrievalStatus()` before interpreting emptiness.
-- In-chat retrieval is separate: `crates/anima-core/src/chat.rs` opts in only when `grounding_memory_enabled()` and an embedder exist, then calls `MemoryRetrieval::search_scoped(query, None, RETRIEVAL_TOP_K, &scope)` and maps positive-score hits into `GroundingBlock::SemanticMemories`. Two distinct degradations: **no embedder** (`retrieval_embedder()` returns `None` — provider/settings resolution failure) skips the block entirely and never aborts the turn; **embedder present but query-embedding call errors** inside `search_scoped` degrades to lexical-only ranking (`query_vector = None`, `hybrid_score` yields the lexical score alone) and still returns hits. DB errors still propagate.
+`apps/anima/src/memory.rs` uses three explicit modes:
 
-## Lifetime text (consumption only)
+- `Conversation`: `Source::current` carries the selected card and session. The
+  loader reads session metadata, rejects a session whose `characterId` conflicts
+  with the selected card, and derives the universe from `universeId`.
+- `Character`: the selected card is retained while the session dimension is
+  absent, so journal and summary reads cover that character's universes.
+- `Legacy`: no character or universe is selected. Journal search matches
+  NULL-character rows across universes; do not infer the same filter for recall.
 
-No lifetime generation/provisioning pipeline is asserted. The only anchored consumption is in `crates/anima-core/src/chat.rs`: the active card's `eternal_record` is formatted by `format_eternal_record_block` and pushed as `GroundingBlock::LifetimeMemory`, rendered by `format_lifetime_memory_block` in `crates/anima-core/src/grounding.rs`. Missing/empty record pushes nothing. Do not invent a build verb, table, or resume flow.
+`MemoryScope` trims identifiers, turns empty values into NULL, and rejects
+identifiers over 128 characters. Null is a deliberate owner/filter state; it
+never means “all characters.” Journal queries use exact character matching and
+an optional universe filter. Summary and chip visibility retain their existing
+NULL-global behavior. Mutations require exact ownership.
 
-## Scopes and invariants
+## Request and mutation flow
 
-- Rows carry nullable `character_id`/`universe_id`. Distinguish three states: scoped to a character/universe, NULL-scoped (legacy/global), and unscoped `JournalScope::all()` / default `SummaryScope` — they are not interchangeable, and conflating them leaks memory across universes. Match with `session_matches_scope`/`session_scope` in `short_term.rs` and scoped repo queries in `crates/anima-store/src/lib.rs`.
-- `retag_universe` in `crates/anima-store/src/lib.rs` moves only `universe_id` on `journal_entries`, `summaries`, `echo_chips`; content/timestamps untouched, NULL rows untouched, re-run is a no-op.
-- Journal core is append-only: `TextJournalService` exposes append/list/count, no update/delete. `journal.delete` is an explicit gateway/UI-layer exception — do not add core update paths or rewrite entries during retagging.
-- Event log is non-persistent (`Arc<Mutex<...>>`, newest-first, truncated at 500): disappearance on daemon restart is expected, not sync loss. `event_log.append/recent/clear` are the only surfaces.
-- Grounding budgets truncate in insertion order (`DEFAULT_MAX_TOTAL_CHARS`, `DEFAULT_MAX_PER_BLOCK_CHARS` in `grounding.rs`). Memory present in DB but absent from prompt usually means wrong scope first, budget truncation second.
-- STMM day keys are local-time (`format_local_day_key`/`local_day_key`, `bucket_sessions_by_day` in `short_term.rs`); regrouping by UTC makes today/yesterday summaries vanish or duplicate.
-- Session export is bounded: `export_bounded` in `sessions.rs` fails oversized exports instead of silently truncating.
+1. `refresh` or a scope/search action creates a revisioned `Request` with a
+   `MemoryCancellation` token.
+2. `load` performs the selected journal read, then summaries, chips, and recall
+   for one coherent `Snapshot`.
+3. `Memory::complete` accepts a result only when request version and `Source`
+   still match; a journal-only search replaces only the journal portion of the
+   existing snapshot.
+4. `mutation` captures the scope revision and write version, invokes one typed
+   runtime method, then refreshes the complete snapshot on success. A stale or
+   closed page cannot paint a late result.
+5. `MemoryChanged` is a runtime notification after durable writes; it is not a
+   memory data channel and must not become an event-log substitute.
 
-## Flow
+## Invariants and failure boundaries
 
-Session rows → STMM rebuild (daemon) → journal appends index lexically in `JournalRepo` → optional embeddings enable cosine ranking → grounding assembles budget-limited blocks → Flutter renders daemon replies only. Search typing is presentation (debounce/kind filter in `memory_screen.dart`); scoring and scope stay daemon-side.
+- A successful empty list is different from `MemoryError`, `Cancelled`, or
+  retrieval `Unavailable`. Keep those states visible to the user.
+- Scope changes clear rows, confirmation, search, and unsent drafts immediately.
+  This prevents an outgoing character/universe from appearing under a new one.
+- Rows render their returned owner after `MemoryScope::new`; the view does not
+  reconstruct ownership from the active selection.
+- Journal content is immutable after append. Summary and chip writes are
+  explicit user mutations with exact-owner checks.
+- Manual echo edits and explicit Story rebuilds do not establish background
+  synthesis. Event history is not durable storage. Verify chat grounding with
+  a captured provider request, not a list of rows visible in Memory.
 
-## Verification artifacts (named, not run here)
+## Focused checks for the coordinator
 
-**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
-TDD anchors: `apps/flutter/test/tdd/w288_memory_screen_tdd_test.dart`, `apps/flutter/test/tdd/w277_memory_signals_screen_tdd_test.dart`.
+Do not run checks in this lane. Use
+`cargo test --locked -p anima-app --features ui-test --test memory` for Rune
+scope/snapshot actions and
+`cargo test --locked -p anima-runtime --test memory` for typed storage and
+retrieval. The named tests in the pillar guides are the narrow follow-ups.
 
-- `crates/anima-store/tests/journal_scoping.rs` — scope isolation.
-- `apps/flutter/test/memory_ui_test.dart` — real `journal.search` verb, presentation-only filtering, unavailable surfaces fabricate nothing; plus `apps/flutter/test/journal_scope_test.dart`.
-- `crates/anima-daemon/src/stmm_upsert_tests.rs`, `crates/anima-daemon/src/journal_retrieval_execution_tests.rs`, `crates/anima-daemon/src/session_execution_tests.rs`.
-- Narrow command (cwd = repo root, not run here): `cargo test -p anima-core --locked --lib memory::retrieval` — expect retrieval unit tests green, including lexical-fallback-on-embedding-error; from `apps/flutter/`: `flutter test test/memory_ui_test.dart` — expect journal search to call the real verb and unavailable surfaces to fabricate nothing.
+## Related native guides
 
-## Related
-
-- [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md), [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md), [airi-settings](../airi-settings/SKILL.md)
+- [airi-memory-ui-pages](../airi-memory-ui-pages/SKILL.md)
+- [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md)
+- [airi-memory-short-term](../airi-memory-short-term/SKILL.md)
+- [airi-memory-echo-chips](../airi-memory-echo-chips/SKILL.md)
+- [airi-memory-retrieval-engine](../airi-memory-retrieval-engine/SKILL.md)
+- [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md)

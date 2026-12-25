@@ -1,83 +1,73 @@
 ---
 name: airi-infra-library-references
 description: >-
-  Reconcile Rust workspace and Flutter dependency pins against Cargo.lock and
-  pubspec.lock, inspect consumers before bumps, and tighten docs prose.
-  Daemon/anima-channel protocol and Flutter renderer boundaries stay in peers.
+  Reconcile the anomalyco/Rune revision, Cargo workspace features, lockfile and
+  native package consumers for anima-app and anima-runtime. Use the prose
+  reference for accurate user-facing and migration language.
 ---
 
-# AIRI Infra & Library References
+# Dependencies of the local Rust app
 
-The Rust daemon (`crates/anima-daemon`) owns state and business logic and
-hosts the gateway; `crates/anima-channel` defines the wire protocol. Flutter
-(`apps/flutter`) is the sole renderer on desktop and mobile and a thin
-WebSocket client of that gateway. See `docs/README.md`. This skill covers
-only manifest/lockfile reconciliation and prose; domain behavior lives in peers.
+Follow [AGENTS.md](../../../AGENTS.md) and the [dependency direction](../../../ARCHITECTURE.md).
+`apps/anima` owns Rune views and hosts. `crates/anima-runtime` uses `rune-audio`
+for media, not the Rune UI. Reuse existing core and store types or neutral
+`crates/anima-types` values. Workspace membership is **not** a dependency edge:
+`anima-daemon` and `anima-channel` remain reference consumers, not app libraries.
+Do not bridge through a client, socket, embedded Flutter or generic JSON dispatch.
 
-## Manifests promise ranges; lockfiles resolve them
+## Reconcile before changing a pin
 
-| Manifest | Declared | Resolved in lockfile |
-| :--- | :--- | :--- |
-| `Cargo.toml` `[workspace.dependencies]` | `serde = "1"` | `Cargo.lock`: serde 1.0.229 |
-| `apps/flutter/pubspec.yaml` | `web_socket_channel: ^3.0.0` | `apps/flutter/pubspec.lock`: 3.0.3 |
+1. Read root `Cargo.toml` (`resolver = "2"`, `[workspace.dependencies]`) and the
+   consuming manifest. Identify normal, build, development and target-specific
+   dependencies. Compare the resolved package, source and feature graph with
+   `Cargo.lock`; a declared range is not an installed version.
+2. `rune`, `rune-kit` and `rune-audio` come from **anomalyco/rune** at
+   `080b6271e3f0d3e15b2d7c0a718265217a6a8084`, not the crates.io scripting
+   language. `scripts/package-anima-macos.sh` and `scripts/package-anima-ios.sh`
+   check that exact source via offline locked Cargo metadata. A pin change is a
+   cross-target decision, not a local override. Do not bypass an offline mismatch.
+3. Check **effective features**, not just imports. Root `rune` disables defaults
+   and selects native file dialogs, text editing, accessibility, media and Wayland
+   features explicitly. `rune-kit` selects markdown and menu. `reqwest` also
+   disables defaults and selects `rustls-tls`; `image` lists codecs without
+   disabling defaults. `cpal = "=0.16.0"` is exact. Check feature unification,
+   duplicate native libraries, TLS behavior and target toolchains before a bump.
+4. For authorized changes, let Cargo resolve a focused manifest edit. Review all
+   changed sources and transitive packages; never hand-edit a lockfile or patch a
+   cache. Check headers, attribution, redistributability and native notices. Do
+   not fetch Cubism Core or imply optional engines ship in preview packages.
 
-Invariants:
+## Ask a Rune peer before guessing
 
-- Never hand-edit `Cargo.lock` or `apps/flutter/pubspec.lock`; change the
-  manifest, then let cargo/pub regenerate the lockfile.
-- A manifest/lockfile mismatch is the symptom (stale resolution, failed
-  update), not something to patch around: re-resolve deliberately and review
-  the lock diff.
-- Workspace crates inherit ranges from `[workspace.dependencies]`; a
-  crate-local re-pin that diverges is a suspect, not a convenience.
-- `pubspec.yaml` forbids embedded-core bridges: transport is
-  `web_socket_channel` only, and rendering is the path dep
-  `flutter_anima_render`. Bundled notices are copies: edit the repository-root
-  `THIRD_PARTY_NOTICES.md` / `LICENSES/` and re-copy into
-  `apps/flutter/assets/notices/` per that directory's `README.md`; never edit
-  the copies.
+Use the [consultation protocol](../../../AGENTS.md#consult-the-framework-and-interaction-leads).
+Send the component, interaction, feature set, observed mismatch and relevant
+state owner directly to the framework lead. Check the answer against the
+[pinned tree](https://github.com/anomalyco/rune/tree/080b6271e3f0d3e15b2d7c0a718265217a6a8084),
+not the latest gallery. The paths below are relative to that tree.
 
-## Before bumping any pin
+| Question | Where to look | What matters in Anima |
+| --- | --- | --- |
+| Why is a result missing or stale? | [AppHandle](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-host/src/app/handle.rs#L257-L272) | `AppHandle::update` runs the handoff on the UI thread. Do heavy work before it, recheck request identity inside it and never rely on a closed host to finish a durable write. |
+| Why does a narrow control row clip? | [Viewport](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-el/src/runtime/cx/window.rs#L220-L281) and the [UI guide](../airi-ui-design-conventions/SKILL.md) | Apply safe insets once. Use `flex_wrap()` for child controls, `wrap()` for text. Inspect stderr as well as pixels. |
+| Who owns Enter, Escape and focus? | [Key handling](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-runtime/src/runtime/input/keys.rs#L127-L151) | Let composition finish before shortcuts. Keep one keyed editor and one submit policy. Assert focus on the actual input, not its surrounding field. |
+| Which chat rows can change? | [Virtual rows](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-el/src/el/virtual_rows/builders.rs#L47-L103) | Key by message identity, not index. Paging older history changes the prefix; it is not append-only. Offscreen rows may be unmounted. |
+| Does the platform guarantee cleanup? | [Quit requests](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-host/src/app/quit_request.rs#L145-L191), `ANDROID.md`, `IOS.md` | User-requested close can be deferred. OS termination need not wait. Keep drafts durable before exit; closing a shared window does not imply a final shutdown. |
+| Is the avatar actually presented? | [Presentation timing](https://github.com/anomalyco/rune/blob/080b6271e3f0d3e15b2d7c0a718265217a6a8084/crates/rune-present/src/timing/presented.rs#L67-L133) | A captured frame is not scanout. Match the correct window and frame sequence to a real presentation timestamp. See the [PNG runbook](../../../docs/agents/hillclimb-runbook.md). |
 
-1. Find the owning manifest entry (`Cargo.toml` or `pubspec.yaml`) and the
-   resolved version in the matching lockfile; note exact vs ranged.
-2. Inspect consumers: search the workspace crates / `apps/flutter/lib` for
-   the package's symbols and features in use. Check for comments in
-   `Cargo.toml` recording shared-major constraints (e.g. the `cpal` note
-   shared by `rodio`/`anima-stt`/`anima-speech`, the dual rustls providers).
-3. Watch feature creep: the root manifest lists features additively and does
-   not set `default-features = false` for `reqwest` or `image`, so defaults
-   stay on; adding a feature, or a crate enabling one downstream, changes the
-   build, not just the version. Check the features actually resolved for
-   touched consumers (`cargo tree -f "{p} {f}"`) before assuming a restricted set.
-4. Bump one pin, regenerate only its lockfile, and read the lock diff for
-   transitive surprises before moving on.
+## Coordinator evidence
 
-## Scoped checks (readers run these; pick the smallest that covers the diff)
+Inspect the production graph separately from `ui-test`. For example, from root:
 
-- Rust pin: from repo root, `cargo check -p anima-channel --locked` —
-  compiles the wire-protocol crate against the committed lockfile.
-- Flutter pin: from `apps/flutter`, `flutter analyze` — resolves pubspec
-  against `pubspec.lock` and type-checks the client.
-- Wire-affecting pins (`serde`, `serde_json`, `tokio`, `web_socket_channel`):
-  the three `AGENTS.md` golden-fixture checks, once — Rust from repo root,
-  Flutter from `apps/flutter`:
-
-```bash
-cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
-cargo test -p anima-channel --locked --test golden_fixtures
-flutter test test/golden_fixtures_test.dart   # cwd: apps/flutter
+```sh
+cargo tree --locked -p anima-app --no-default-features -e normal,build
+cargo tree --locked -p anima-runtime -e features
+cargo test --locked -p anima-app --features ui-test --test data
 ```
 
-Expected: fixture check clean, `golden_fixtures` passes on both sides.
+The last target exercises the Rune file-handle boundary; select an affected
+consumer instead for unrelated pins. A target-specific graph or build covers
+only that platform. Compare the actual [preview workflow](../../../.github/workflows/build-anima-native.yml)
+before claiming package support. Existing Flutter manifests describe the old
+renderer only; its libraries are not Rust replacement dependencies.
 
-Note: pins-only edits need no fake tests; any accompanying code/script/dependency behavior change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
-
-## Prose and peer boundaries
-
-- Docs/user prose wording → [Prose](references/prose.md) (the only retained
-  reference): ~20 words procedural, one command per step, never rewrite
-  code, paths, key names, or error strings.
-- Validation scope and release safety → `airi-codebase-verification`.
-- Locale files and translation sync → `airi-i18n-localization`.
-- Flutter theme/layout → `airi-ui-design-conventions`.
+For wording and durable links use [the prose guide](references/prose.md).

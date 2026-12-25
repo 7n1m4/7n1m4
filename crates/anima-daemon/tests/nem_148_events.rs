@@ -8,9 +8,10 @@
 #[path = "../src/events.rs"]
 mod events;
 
-use anima_channel::{CueKind, EmotionTagData, EventBus, EventLane, EventPayload, EventTopic};
 use anima_channel::wire::SttSessionFrameKind;
-use events::{DaemonCueKind, EventPublisher};
+use anima_channel::{EmotionTagData, EventBus, EventLane, EventPayload, EventTopic};
+use anima_types::CueKind;
+use events::EventPublisher;
 
 fn make_publisher() -> (EventPublisher, EventLane) {
     let bus = EventBus::with_defaults();
@@ -44,7 +45,10 @@ fn nem_148_malformed_markers_never_emit_cues() {
     ] {
         pub_.token_delta("s", "m", marker, 0, true, None, None);
     }
-    assert!(cues(&lane).is_empty(), "malformed markers must not emit cues");
+    assert!(
+        cues(&lane).is_empty(),
+        "malformed markers must not emit cues"
+    );
 
     // A final unterminated tail also yields nothing.
     let (pub_, lane) = make_publisher();
@@ -75,7 +79,15 @@ fn nem_148_call_field_never_becomes_a_cue() {
 
     // Short form: `call` is an unknown key, skipped; emotion still executes.
     let (pub_, lane) = make_publisher();
-    pub_.token_delta("s", "m", "<|ACT:call=exec,emotion=calm|>", 0, true, None, None);
+    pub_.token_delta(
+        "s",
+        "m",
+        "<|ACT:call=exec,emotion=calm|>",
+        0,
+        true,
+        None,
+        None,
+    );
     let got = cues(&lane);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].tag, "calm");
@@ -169,7 +181,7 @@ fn nem_148_event_serialization_sweep() {
         Some("s1".into()),
         "actor",
         "happy",
-        DaemonCueKind::Emotion,
+        CueKind::Emotion,
         0.8,
         Some(500),
         None,
@@ -183,8 +195,16 @@ fn nem_148_event_serialization_sweep() {
     let drained = lane.drain();
     assert_eq!(drained.len(), 7);
     let forbidden = [
-        "authToken", "auth_token", "dbusToken", "apiKey", "api_key", "secret",
-        "prompt", "config", "token", "path",
+        "authToken",
+        "auth_token",
+        "dbusToken",
+        "apiKey",
+        "api_key",
+        "secret",
+        "prompt",
+        "config",
+        "token",
+        "path",
     ];
     for (seq, event) in drained.iter().enumerate() {
         let seq = seq as u64;

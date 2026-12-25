@@ -25,6 +25,8 @@ pub struct MtoonParams {
     pub emissive: [f32; 3],
     /// Emissive map URL.
     pub emissive_texture: Option<String>,
+    /// Rim tint, independent of self-illumination.
+    pub rim_color: [f32; 3],
     /// Rim lighting mix (0 = off).
     pub rim_mix: f32,
     /// Alpha cutoff (0 = opaque).
@@ -41,6 +43,7 @@ impl Default for MtoonParams {
             main_texture: None,
             emissive: [0.0, 0.0, 0.0],
             emissive_texture: None,
+            rim_color: [1.0; 3],
             rim_mix: 0.0,
             alpha_cutoff: 0.0,
         }
@@ -56,6 +59,36 @@ pub fn extract_mtoon(doc: &VrmDocument) -> Vec<MtoonParams> {
         .collect()
 }
 
+/// MToon 0.x texture properties override the corresponding glTF maps independently.
+/// Keep texture indices (not image indices) until the engine resolves each source.
+pub(super) fn texture_indices(
+    doc: &VrmDocument,
+    idx: usize,
+    material: &gltf::Material<'_>,
+) -> (Option<usize>, Option<usize>) {
+    let properties = doc
+        .extensions
+        .vrm0
+        .as_ref()
+        .and_then(|v| v.material_properties.get(idx));
+    let texture = |name: &str, alias: &str| {
+        let props = &properties?.texture_properties;
+        props
+            .get(name)
+            .or_else(|| props.get(alias))
+            .map(|&index| index as usize)
+    };
+    let base = texture("_MainTex", "mainTex").or_else(|| {
+        material
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .map(|t| t.texture().index())
+    });
+    let emission = texture("_EmissionMap", "emissionMap")
+        .or_else(|| material.emissive_texture().map(|t| t.texture().index()));
+    (base, emission)
+}
+
 /// Extract params for material `idx`.
 fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
     let mut p = MtoonParams::default();
@@ -63,16 +96,15 @@ fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
     if let Some(mat) = doc.gltf.materials().nth(idx) {
         let bc = mat.pbr_metallic_roughness().base_color_factor();
         p.base_color = [bc[0], bc[1], bc[2], bc[3]];
-        if let Some(tex_info) = mat.pbr_metallic_roughness().base_color_texture() {
-            p.main_texture = Some(format!("tex:{}", tex_info.texture().index()));
-        }
-        let emis = mat.emissive_factor();
-        p.emissive = [emis[0], emis[1], emis[2]];
+        let (base, emission) = texture_indices(doc, idx, &mat);
+        p.main_texture = base.map(|index| format!("tex:{index}"));
+        p.emissive_texture = emission.map(|index| format!("tex:{index}"));
+        p.emissive = mat.emissive_factor();
     }
     // VRM 0.x materialProperties.
     if let Some(v0) = &doc.extensions.vrm0 {
         if let Some(mp) = v0.material_properties.get(idx) {
-            let vec_get = |k: &str| mp.vector_properties.get(k).cloned();
+            let vec_get = |k: &str| mp.vector_properties.get(k);
             if let Some(c) = vec_get("color") {
                 if c.len() >= 4 {
                     p.base_color = [c[0], c[1], c[2], c[3]];
@@ -83,9 +115,14 @@ fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
                     p.shade_color = [c[0], c[1], c[2], 1.0];
                 }
             }
-            if let Some(c) = vec_get("rimColor") {
+            if let Some(c) = vec_get("_EmissionColor").or_else(|| vec_get("emissionColor")) {
                 if c.len() >= 3 {
                     p.emissive = [c[0], c[1], c[2]];
+                }
+            }
+            if let Some(c) = vec_get("_RimColor").or_else(|| vec_get("rimColor")) {
+                if c.len() >= 3 {
+                    p.rim_color = [c[0], c[1], c[2]];
                 }
             }
             if let Some(&f) = mp.float_properties.get("rimLightingMix") {
@@ -93,9 +130,6 @@ fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
             }
             if let Some(&f) = mp.float_properties.get("cutoff") {
                 p.alpha_cutoff = f;
-            }
-            if let Some(t) = mp.texture_properties.get("mainTex") {
-                p.main_texture = Some(format!("tex:{t}"));
             }
             if let Some(t) = mp.texture_properties.get("shadeMultiplyTex") {
                 p.shade_multiply_texture = Some(format!("tex:{t}"));
@@ -130,8 +164,8 @@ fn extract_one(doc: &VrmDocument, idx: usize) -> MtoonParams {
 #[cfg(test)]
 mod tdd_w139_tests {
     use super::*;
-    use crate::vrm::VrmDocument;
     use crate::vrm::doc::{MaterialProperty, Vrm0, VrmExtensions, VrmMtoon1};
+    use crate::vrm::VrmDocument;
     use std::collections::HashMap;
 
     fn doc(materials: serde_json::Value, extensions: VrmExtensions) -> VrmDocument {
@@ -210,24 +244,66 @@ mod tdd_w139_tests {
                 ("shadeColor".into(), vec![0.55, 0.66, 0.77]),
                 ("rimColor".into(), vec![0.88, 0.99, 0.12]),
             ]),
-            float_properties: HashMap::from([("rimLightingMix".into(), 0.25), ("cutoff".into(), 0.35)]),
-            texture_properties: HashMap::from([("mainTex".into(), 5), ("shadeMultiplyTex".into(), 6)]),
+            float_properties: HashMap::from([
+                ("rimLightingMix".into(), 0.25),
+                ("cutoff".into(), 0.35),
+            ]),
+            texture_properties: HashMap::from([
+                ("mainTex".into(), 5),
+                ("shadeMultiplyTex".into(), 6),
+            ]),
             ..Default::default()
         };
         let ext = VrmExtensions {
-            vrm0: Some(Vrm0 { material_properties: vec![mp], ..Default::default() }),
+            vrm0: Some(Vrm0 {
+                material_properties: vec![mp],
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let d = doc(plain_material(), ext);
         let p = &extract_mtoon(&d)[0];
         assert_eq!(p.base_color, [0.11, 0.22, 0.33, 0.44]);
         assert_eq!(p.shade_color, [0.55, 0.66, 0.77, 1.0]);
-        assert_eq!(p.emissive, [0.88, 0.99, 0.12]); // rimColor replaces emissive
+        assert_eq!(p.rim_color, [0.88, 0.99, 0.12]);
+        assert_eq!(p.emissive, [0.5, 0.6, 0.7]);
         assert_eq!(p.rim_mix, 0.25);
         assert_eq!(p.alpha_cutoff, 0.35);
         assert_eq!(p.main_texture.as_deref(), Some("tex:5"));
         assert_eq!(p.shade_multiply_texture.as_deref(), Some("tex:6"));
         assert_eq!(p.toon_shades, vec![0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn vrm0_emission_overrides_gltf_per_property_including_zero() {
+        let mut materials = plain_material();
+        materials[0]["emissiveTexture"] = serde_json::json!({"index": 1});
+        for (color, map, factor, texture) in [
+            (Some([0.0; 3]), None, [0.0; 3], "tex:1"),
+            (None, Some(0), [0.5, 0.6, 0.7], "tex:0"),
+        ] {
+            let mut property = MaterialProperty::default();
+            if let Some(rgb) = color {
+                property
+                    .vector_properties
+                    .insert("_EmissionColor".into(), rgb.to_vec());
+            }
+            if let Some(index) = map {
+                property
+                    .texture_properties
+                    .insert("_EmissionMap".into(), index);
+            }
+            let extensions = VrmExtensions {
+                vrm0: Some(Vrm0 {
+                    material_properties: vec![property],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let params = extract_mtoon(&doc(materials.clone(), extensions));
+            assert_eq!(params[0].emissive, factor);
+            assert_eq!(params[0].emissive_texture.as_deref(), Some(texture));
+        }
     }
 
     #[test]

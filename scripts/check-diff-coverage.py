@@ -487,6 +487,8 @@ def evaluate_floor(
             bf += fc.branches_found
 
         reasons: list[str] = []
+        if spec.get("baseline_pending"):
+            reasons.append(f"Surface '{name}' is pending a measured coverage baseline")
         if lf == 0:
             reasons.append(
                 f"Surface '{name}' matched 0 executable lines "
@@ -501,13 +503,12 @@ def evaluate_floor(
                         f"regressed below floor {float(line_floor):.2f}%"
                     )
 
-        if branch_floor is not None:
+        if branch_floor is not None or spec.get("require_branches"):
             if bf == 0:
                 reasons.append(
-                    f"Surface '{name}' has 0 branch records (BRDA) but requires "
-                    f"branch floor {float(branch_floor):.2f}% (did you pass --branch-coverage?)"
+                    f"Surface '{name}' has 0 branch records (BRDA) but requires branch coverage"
                 )
-            else:
+            elif branch_floor is not None:
                 branch_pct = 100.0 * bh / bf
                 if branch_pct + FLOAT_EPSILON < float(branch_floor):
                     reasons.append(

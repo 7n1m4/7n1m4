@@ -11,13 +11,15 @@
 //     nothing here vendors, downloads, or links a Core that build.rs did not
 //     find in the SDK tree.
 //
-//   * Runtime (the default): no Core is linked. `CubismCoreApi::resolve()`
-//     dlopens a user-placed libLive2DCubismCore.so named explicitly by
+//   * Runtime (the default on Linux): no Core is linked. Build.rs selects
+//     AIRI_CUBISM_RUNTIME_LINUX from the Cargo target, not the build host.
+//     `CubismCoreApi::resolve()` dlopens a user-placed Core named explicitly by
 //     AIRI_CUBISM_CORE_LIB, or located under AIRI_CUBISM_NATIVE_DIR at the
 //     well-known SDK paths below. It never guesses arbitrary system paths,
 //     never downloads anything, and never fabricates a frame: when no Core
 //     resolves, `loaded()` stays false and the backend fails loudly with
-//     AIRI_LIVE2D_NO_CORE.
+//     AIRI_LIVE2D_NO_CORE. Without a supported loader or linked SDK the same
+//     API stays unavailable; no Linux-only header or lookup is compiled.
 //
 // The official header is reduced to the subset this backend drives. Types
 // mirror Live2DCubismCore.h exactly (csmVector2 is { float X; float Y; }).
@@ -31,12 +33,15 @@
 #include <string>
 #include <utility>
 
+#ifndef AIRI_CUBISM_RUNTIME_LINUX
+#define AIRI_CUBISM_RUNTIME_LINUX 0
+#endif
+
 #if defined(AIRI_HAS_CUBISM_SDK)
 #include <Live2DCubismCore.h>
-#else
+#elif AIRI_CUBISM_RUNTIME_LINUX
 #include <dlfcn.h>
 #include <libgen.h>
-#include <link.h>
 #include <limits.h>
 #include <unistd.h>
 #endif
@@ -156,7 +161,7 @@ struct CubismCoreApi {
     // True when every required entry point resolved.
     bool loaded() const { return csmGetVersion != nullptr; }
 
-#if !defined(AIRI_HAS_CUBISM_SDK)
+#if !defined(AIRI_HAS_CUBISM_SDK) && AIRI_CUBISM_RUNTIME_LINUX
     // Resolve the Core now: an already-loaded table is reused only while the
     // env-named path still matches what was loaded; otherwise the handle is
     // closed and the (possibly new) path is dlopen'ed. Unsetting the env vars
@@ -198,10 +203,13 @@ struct CubismCoreApi {
         clearPointers();
         loaded_path_.clear();
     }
-#else
+#elif defined(AIRI_HAS_CUBISM_SDK)
     // Compile-time linkage: the SDK was linked by build.rs, so the table
     // aliases the real entry points and is always loaded.
     bool resolve() { return loaded(); }
+    void unload() {}
+#else
+    bool resolve() { return false; }
     void unload() {}
 #endif
 
@@ -209,7 +217,7 @@ struct CubismCoreApi {
     CubismCoreApi(const CubismCoreApi &) = delete;
     CubismCoreApi &operator=(const CubismCoreApi &) = delete;
 
-#if !defined(AIRI_HAS_CUBISM_SDK)
+#if !defined(AIRI_HAS_CUBISM_SDK) && AIRI_CUBISM_RUNTIME_LINUX
     CubismCoreApi(CubismCoreApi &&other) noexcept { steal(other); }
     CubismCoreApi &operator=(CubismCoreApi &&other) noexcept {
         if (this != &other) {
@@ -226,7 +234,7 @@ struct CubismCoreApi {
 #endif
 
 private:
-#if !defined(AIRI_HAS_CUBISM_SDK)
+#if !defined(AIRI_HAS_CUBISM_SDK) && AIRI_CUBISM_RUNTIME_LINUX
     void steal(CubismCoreApi &other) {
         copyPointers(other);
         handle_ = other.handle_;
@@ -358,6 +366,7 @@ private:
             clearPointers();
             return false;
         }
+        handle_ = handle;
         return loaded();
     }
 
@@ -374,8 +383,10 @@ private:
         const char *dir = std::getenv("AIRI_CUBISM_NATIVE_DIR");
         if (dir != nullptr && dir[0] != '\0') {
             static const char *const suffixes[] = {
+#if defined(AIRI_CUBISM_LINUX_X86_64)
                 "/Core/lib/linux/x86_64/libLive2DCubismCore.so",
                 "/Core/dll/linux/x86_64/libLive2DCubismCore.so",
+#endif
                 "/libLive2DCubismCore.so",
             };
             for (const char *suffix : suffixes) {

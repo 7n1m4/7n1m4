@@ -8,7 +8,7 @@
 //! exactly like the TS `JSON.stringify(config)` comparison. Only the digest
 //! and presence metadata are persisted or returned; no raw config value ever
 //! reaches the blob, a log, or an API reply (same rule as
-//! `anima_channel::wire::ProviderInfo`).
+//! `anima_types::ProviderInfo`).
 //!
 //! NOTICE: validation state lives in the raw `settings/provider-validation`
 //! blob, exactly like the daemon's `settings/chat` session choice. It is not a
@@ -25,7 +25,7 @@ use std::fmt::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anima_channel::provider::ProviderValidationHash;
+use anima_types::ProviderValidationHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -35,9 +35,9 @@ use crate::core::CoreService;
 /// Raw settings blob holding `instanceId -> ProviderValidationState`.
 pub const SETTINGS_KEY: &str = "settings/provider-validation";
 
-/// Algorithm + version marker stored with every digest. Matches the committed
-/// wire DTO shape (`{ algorithm, value }`); a future algorithm change writes a
-/// new marker and every cached decision revalidates once, never a false hit.
+/// Algorithm + version marker stored with every digest. Matches the shared
+/// hash marker shape (`{ algorithm, value }`); a future algorithm change writes
+/// a new marker and every cached decision revalidates once, never a false hit.
 pub const HASH_ALGORITHM: &str = "sha256-v1";
 
 /// Serializes in-process read-modify-writes to avoid spurious CAS failures between callers; stale snapshots are rejected by `set_if_unchanged`.
@@ -724,7 +724,7 @@ mod tests {
         record_validation(&core, "openai:*", &config, true, true, false).unwrap();
 
         let raw = blob(&core);
-        let marker: anima_channel::provider::ProviderValidationHash =
+        let marker: anima_types::ProviderValidationHash =
             serde_json::from_value(raw["openai:*"]["hash"].clone()).unwrap();
         assert_eq!(marker.algorithm, HASH_ALGORITHM);
         assert_eq!(marker.value.len(), 64, "SHA-256 must be 64 hex chars");
@@ -1232,7 +1232,10 @@ mod tdd_w050_tests {
 
         record_validation(&core, "new:one", &config, false, false, true).unwrap();
         let raw = raw_blob(&core);
-        assert_eq!(raw["bad:one"], missing_fields, "raw malformed entry preserved");
+        assert_eq!(
+            raw["bad:one"], missing_fields,
+            "raw malformed entry preserved"
+        );
         assert_eq!(raw["bad:two"], wrong_types, "raw malformed entry preserved");
         let loaded = load_states(&core).unwrap();
         assert_eq!(loaded.len(), 2);
@@ -1285,7 +1288,9 @@ mod tdd_w050_tests {
         tampered["openai:*"]["hash"]["algorithm"] = serde_json::json!("sha256-v0");
         seed(&core, &tampered);
 
-        let saved = state(&core, "openai:*").unwrap().expect("entry still loads");
+        let saved = state(&core, "openai:*")
+            .unwrap()
+            .expect("entry still loads");
         assert_eq!(saved.hash.algorithm, "sha256-v0");
         assert_eq!(saved.hash.value, config_hash(&config).value);
         assert_eq!(
@@ -1300,11 +1305,26 @@ mod tdd_w050_tests {
     #[test]
     fn hash_distinguishes_types_array_order_and_shape_confusions() {
         for (left, right) in [
-            (serde_json::json!({ "v": true }), serde_json::json!({ "v": 1 })),
-            (serde_json::json!({ "v": true }), serde_json::json!({ "v": "true" })),
-            (serde_json::json!({ "v": false }), serde_json::json!({ "v": null })),
-            (serde_json::json!({ "v": false }), serde_json::json!({ "v": 0 })),
-            (serde_json::json!({ "v": "" }), serde_json::json!({ "v": null })),
+            (
+                serde_json::json!({ "v": true }),
+                serde_json::json!({ "v": 1 }),
+            ),
+            (
+                serde_json::json!({ "v": true }),
+                serde_json::json!({ "v": "true" }),
+            ),
+            (
+                serde_json::json!({ "v": false }),
+                serde_json::json!({ "v": null }),
+            ),
+            (
+                serde_json::json!({ "v": false }),
+                serde_json::json!({ "v": 0 }),
+            ),
+            (
+                serde_json::json!({ "v": "" }),
+                serde_json::json!({ "v": null }),
+            ),
             (serde_json::json!(1), serde_json::json!(1.0)),
             (
                 serde_json::json!({ "t": ["a", "b"] }),
@@ -1345,11 +1365,17 @@ mod tdd_w050_tests {
 
         let returned =
             record_validation(&core, "openai:*", &new_config, false, false, false).unwrap();
-        assert!(!returned.is_configured, "caller sees its attempted decision");
+        assert!(
+            !returned.is_configured,
+            "caller sees its attempted decision"
+        );
         assert_eq!(returned.hash, config_hash(&new_config));
 
         let persisted = state(&core, "openai:*").unwrap().expect("planted entry");
-        assert_eq!(persisted, planted, "older write must be dropped, not merged");
+        assert_eq!(
+            persisted, planted,
+            "older write must be dropped, not merged"
+        );
         assert_eq!(persisted.hash, config_hash(&old_config));
 
         record_validation(&core, "ollama:local", &new_config, false, false, true).unwrap();
@@ -1382,7 +1408,11 @@ mod tdd_w050_tests {
             record_validation(&core, "openai:*", &config, true, true, false).unwrap_err(),
             "invalid provider validation settings"
         );
-        assert_eq!(raw_blob(&core), serde_json::json!([]), "blob left untouched");
+        assert_eq!(
+            raw_blob(&core),
+            serde_json::json!([]),
+            "blob left untouched"
+        );
     }
 
     /// The fingerprint is a pure function of the JSON value: parsing from

@@ -1,84 +1,82 @@
 ---
 name: airi-llm-dispatch-gateway
 description: >-
-  Trace/debug daemon LLM dispatch: distinguish llm.complete one-shot from
-  chat.send streaming turns, provider-selection precedence, tool loops,
-  structured JSON, timeouts, credential rejection. Prompt assembly uses
-  airi-prompt-builder-engine; provider rows use airi-provider-core-registry.
+  Trace and change in-process Rune chat dispatch: exact provider selection,
+  bounded streaming turns, structured completion, cancellation, and explicit
+  tool permission. Legacy gateway and wire behavior is comparison material only.
 ---
 
-# AIRI LLM Dispatch Gateway
+# In-process LLM dispatch
 
-Daemon `crates/anima-core/src/chat.rs` (`ChatService`) owns dispatch and
-credential storage; Flutter may hold typed credentials transiently in a
-settings form but never persists or sends them on chat/completion calls.
-Wire types: `crates/anima-channel/src/wire.rs`. Gateway handlers:
-`"chat.send"` / `"llm.complete"` arms in `crates/anima-daemon/src/gateway.rs`.
+The native application has one typed runtime, not a daemon/client protocol. Start
+at `crates/anima-runtime/src/chat.rs`:
 
-## Chat turn — `chat.send` (streaming, persisted, tool-capable)
+- `RuntimeHandle::send` validates a `ChatSendRequest`, rejects
+  `tools_enabled`, persists ordinary user turns and a pending assistant row, and returns a
+  stable session/message identity before generation.
+- `accept` captures the card/persona and calls
+  `crate::providers::selection(&services.core)`. A named `provider:instance`
+  selection is exact; a missing or disabled row is stale and does not fall back
+  to a sibling. An empty active model uses the selected row's configured model.
+- `generate` calls `ChatService::send_accepted_message_with_attachments` with
+  the selected `ProviderConfig`, model, cancellation flag, attachments and
+  persona. `Turn::produced` publishes ordered invalidations and
+  `Turn::finish` seals one terminal outcome after durable metadata is written.
+  Stop is generation-fenced; it cannot finish a newer turn.
+- `RuntimeHandle::turn` and `subscribe_turn` expose the authoritative snapshot;
+  a view must refresh the snapshot after lag or resume instead of replaying
+  deltas.
 
-- Gateway validates attachments/content, rejects daemon-owned `system`/`a2ui`
-  keys (`chat.send: ... is daemon-owned`), creates session + per-turn cancel
-  flag via `register_cancel`, then **before spawning** reads provider rows
-  (`core.provider_rows()`) and `chat-provider` settings. It spawns the turn
-  on bounded `chat_runtime()` (`CHAT_TURNS` semaphore) and only then returns
-  the `ChatSendReply` ack — so early deltas can arrive before the ack.
-- Selection is daemon-owned: client provider fields on `chat.send` are
-  ignored. Inside the spawn, `resolve_provider_selection(env, rows,
-  selection.active_provider, selection.active_model)` resolves the pair
-  (empty selection → env / first-enabled); then
-  `svc.send_message_with_attachments(...)` → `send_message_inner` → `run_stream`.
-  A pump task relays only this session's `ChatEvent::Delta` as `token.delta`
-  (zero-based indices); `MessageDone` becomes the terminal `complete` delta.
-- Inside `send_message_inner`, card `generation.provider`/`model` overrides
-  the resolved pair; config is never forwarded across providers.
-- `run_stream_inner`: `resolve_client` → `stream_completion` loop. Tools only
-  when `tools_enabled`; specs from `collect_tool_specs()` (`tool_bridge.rs`)
-  or `tools_override`; capped at `MAX_TOOL_ROUNDS` (8).
-- No resolution: user turn persisted (attachments kept), terminal `error`
-  delta with ack's message id. On `Err`: pump stopped, terminal `error` marker.
-- Cancel: `stream_completion` polls `STOP_POLL_INTERVAL`; cancelled round
-  returns `Ok(None)`, in-flight partial text discarded. Completed-round
-  content is kept, then non-empty content is persisted via `persist_assistant`
-  *and emits `MessageDone`* even for stopped turns (source wins over the
-  `chat.rs` module doc claiming otherwise); empty content persists nothing.
+`crates/anima-core/src/chat.rs` remains the shared inference implementation
+while the migration is in progress. Its `send_accepted_message_with_attachments`
+path owns provider client construction, streaming, structured tool rounds and
+hosted search. `crates/anima-llm/src/registry.rs` and `crates/anima-llm/src/lib.rs`
+are the adapter registry and `ChatProvider`/`build_client` boundary. Do not put
+selection policy, credentials or a second client registry in the Rune view.
 
-## One-shot completion — `llm.complete` (bounded, stateless, no tools)
+## One-shot and structured completion
 
-- Entry: `ChatService::complete`; gateway validates ≤64 messages, ≤256 KiB,
-  roles system/user/assistant, schema object ≤16 KiB, `responseFormat`
-  text|json. No session/persona/grounding/tools/images/persistence.
-- Selection precedence: explicit `providerId`/`model` hints > `chat-provider`
-  settings (missing provider; model only if still empty) >
-  `resolve_provider(env, rows)` first-enabled. Matched row supplies config;
-  `model` defaults to `resolved_config.model`. Empty → `no provider configured`.
-- Client credentials (`apiKey`/`baseUrl` twins) rejected:
-  `llm.complete: client-supplied credentials are not accepted`.
-- Daemon bounds: `max_tokens` 1024 clamped 1..=8192, `temperature` 0..2
-  (non-finite dropped), timeout 30 s clamped ≤120 s (zero → 1 ms), reply ≤256 KiB.
-- Structured mode (`json` or `schema`): appends one-object instruction,
-  parses via `parse_json_object`; failure errors without leaking raw text.
-  Timeout: `llm.complete: completion timed out after {timeout:?}`.
-- First feature caller: Producer v1 suggestions
-  (`apps/flutter/lib/features/chat/producer_suggestions.dart`) — plain-mode
-  system+user messages, structured `options[{title,message}]` schema,
-  `responseFormat: 'json'`, 30 s timeout, and no `providerId`/`model` hints
-  (daemon `chat-provider` settings resolve the pair). Chat UI owns trigger
-  state; see [chatbox composer](../airi-desktop-chatbox/references/composer.md).
+`crates/anima-core/src/chat.rs::ChatService::complete` is bounded and stateless:
+it does not create a session, persist messages, accept client credentials, or
+run model tools. `crates/anima-runtime/src/composer.rs::producer_request` builds
+the producer's plain system/user messages and JSON schema with no provider or
+model hint; `RuntimeHandle::suggest_replies` resolves the saved selection,
+reads only the last six user/assistant rows, and returns safe parsed
+`Suggestion`s. Keep provider identity and API keys inside the runtime.
 
-## Provider clients
+When changing dispatch, preserve these invariants:
 
-`crates/anima-llm/src/lib.rs`/`registry.rs`; wires `client_openai.rs`,
-`client_anthropic.rs`, `client_gemini.rs`; SSE `sse.rs`. `llama-cpp-local`
-intercepted in `resolve_provider` before registry (see
-`airi-local-inference-engines`; rows: `airi-provider-core-registry`).
+- active stored selection wins over ambient or row-order guesses; a stale
+  exact selection returns a value-free missing-provider outcome;
+- provider errors, credentials, endpoint text and model-owned diagnostics never
+  reach `TurnSnapshot`, Rune accessibility text, logs or persisted metadata;
+- stop targets the session and matching assistant id. A produced prefix can
+  remain durable; an empty cancelled or failed row is removed. A trigger-only
+  turn is not an ordinary new user message;
+- `complete` clamps temperature to 0–2 and tokens to 1–8192 (default 1024),
+  bounds the timeout to 1 ms–120 s (default 30 s), and requires a JSON object
+  for structured output. Never expose unparsed provider text on failure;
+- model tool use needs a separate explicit local permission surface. A request
+  flag or card field is not authority.
 
-## Verification
+The former `crates/anima-daemon/src/gateway.rs` actions and
+`crates/anima-channel/src/wire.rs` envelopes are historical comparison only.
+Do not add a local RPC, WebSocket, D-Bus verb, transport fallback or a second
+selection implementation. See [`../../../AGENTS.md`](../../../AGENTS.md) and
+[`airi-provider-core-registry`](../airi-provider-core-registry/SKILL.md) for
+registry boundaries.
 
-**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-llm --test mock_provider` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+## Focused checks
 
-From repo root: `cargo test -p anima-llm --test mock_provider` — spin-up mock
-server asserting streamed deltas, finish reasons, `[DONE]`, model parsing.
-From `apps/flutter`: `flutter test test/e2e_llm_complete_test.dart` — real
-`DaemonClient` `llm.complete` roundtrip over `ScriptedTransport`, expecting
-text + resolved provider/model echoes.
+Coordinator-owned examples (run from the repository root, after a behavior
+change has a red test):
+
+```text
+cargo test --locked -p anima-runtime --test providers
+cargo test --locked -p anima-runtime --test composer
+cargo test --locked -p anima-app --features ui-test --test providers
+```
+
+For provider registration or wire-adapter behavior, inspect the tests in
+`crates/anima-llm/tests/` as comparison coverage; they do not authorize moving
+transport code into the Rune app.

@@ -12,9 +12,10 @@
 //! deltas followed by a distinct empty-delta terminal frame.
 
 use anima_channel::wire::{
-    ChatSendReply, ChatSendRequest, EventPayload, EventTopic, GatewayClientFrame,
-    GatewayServerFrame, TokenDeltaData,
+    ChatSendRequest, EventPayload, EventTopic, GatewayClientFrame, GatewayServerFrame,
+    TokenDeltaData,
 };
+use anima_types::ChatSendReply;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

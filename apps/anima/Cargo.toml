@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "anima-app"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Anima native companion"
+
+[lib]
+name = "anima_app"
+
+[[bin]]
+name = "anima"
+path = "src/main.rs"
+
+[features]
+default = []
+ui-test = ["rune/devtools", "dep:tempfile"]
+whisper-local = ["anima-runtime/whisper-local"]
+kokoro = ["anima-runtime/kokoro"]
+local-llm = ["anima-runtime/local-llm"]
+live2d = ["anima-render/live2d"]
+
+[dependencies]
+anima-runtime = { path = "../../crates/anima-runtime" }
+anima-core = { path = "../../crates/anima-core", default-features = false }
+anima-types = { path = "../../crates/anima-types" }
+anima-store = { path = "../../crates/anima-store" }
+anima-llm = { path = "../../crates/anima-llm" }
+anima-render = { path = "../../crates/anima-render" }
+rune = { workspace = true, features = ["embedded-sans"] }
+rune-kit = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+image = { workspace = true }
+zeroize = { workspace = true }
+regex = "1"
+dirs = { workspace = true }
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler"] }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+futures-util = { workspace = true }
+tempfile = { workspace = true }
+rusqlite = { workspace = true }

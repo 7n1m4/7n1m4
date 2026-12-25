@@ -19,11 +19,13 @@
 pub mod aliyun;
 pub mod deepgram;
 pub mod openai;
+#[cfg(feature = "whisper-local")]
 pub mod whisper_local;
 
 pub use aliyun::{parse_aliyun_ws_url, AliyunNlsClient, AliyunNlsConfig};
 pub use deepgram::{DeepgramStreamingClient, DEEPGRAM_DEFAULT_MODEL};
 pub use openai::{OpenAiTranscribeClient, OPENAI_DEFAULT_MODEL};
+#[cfg(feature = "whisper-local")]
 pub use whisper_local::{
     ensure_model as ensure_whisper_model, WhisperLocalClient, WhisperModelError,
 };
@@ -655,11 +657,9 @@ mod tdd_w036_tests {
             SttError::Protocol("bad frame".to_string()).to_string(),
             "protocol: bad frame"
         );
-        assert_eq!(
-            SttError::Finished.to_string(),
-            "stream is already finished"
-        );
-        let io_err: SttError = std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad pts").into();
+        assert_eq!(SttError::Finished.to_string(), "stream is already finished");
+        let io_err: SttError =
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad pts").into();
         assert_eq!(io_err.to_string(), "io: bad pts");
     }
 
@@ -700,7 +700,10 @@ mod tdd_w036_tests {
     #[test]
     fn pump_output_ignored_is_inert() {
         let ignored = PumpOutput::IGNORED;
-        assert_eq!((ignored.event, ignored.started, ignored.completed), (None, false, false));
+        assert_eq!(
+            (ignored.event, ignored.started, ignored.completed),
+            (None, false, false)
+        );
     }
 
     #[tokio::test]
@@ -724,10 +727,7 @@ mod tdd_w036_tests {
         stream.finish().await.unwrap();
         assert!(matches!(audio_rx.recv().await, Some(StreamCommand::Close)));
 
-        assert!(matches!(
-            stream.finish().await,
-            Err(SttError::Finished)
-        ));
+        assert!(matches!(stream.finish().await, Err(SttError::Finished)));
         assert!(matches!(
             stream.send_pcm(&[9]).await,
             Err(SttError::Finished)
@@ -755,13 +755,10 @@ mod tdd_w036_tests {
                 text: "live".to_string(),
             })
             .unwrap();
-        let ev = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            stream.events.recv(),
-        )
-        .await
-        .expect("event within timeout")
-        .unwrap();
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), stream.events.recv())
+            .await
+            .expect("event within timeout")
+            .unwrap();
         assert_eq!(
             ev,
             SttEvent::Interim {
@@ -772,7 +769,9 @@ mod tdd_w036_tests {
 
     #[tokio::test]
     async fn send_pcm_after_audio_receiver_dropped_reports_finished() {
-        let StreamChannels { stream, audio_rx, .. } = stream_channels(false);
+        let StreamChannels {
+            stream, audio_rx, ..
+        } = stream_channels(false);
         drop(audio_rx);
         assert!(matches!(
             stream.send_pcm(&[1, 2]).await,
@@ -791,7 +790,10 @@ mod tdd_w036_tests {
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("start".into()));
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Text("start".into())
+            );
             ws.send(Message::Text("started".into())).await.unwrap();
             // Queued PCM must arrive only now, after the acknowledgement.
             match ws.next().await.unwrap().unwrap() {
@@ -800,7 +802,10 @@ mod tdd_w036_tests {
                 }
                 _ => panic!("expected Binary PCM"),
             }
-            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("stop".into()));
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Text("stop".into())
+            );
             ws.send(Message::Text("hello".into())).await.unwrap();
         });
 
@@ -854,11 +859,16 @@ mod tdd_w036_tests {
             // Binary server frames are ignored by the reader pump.
             ws.send(Message::Binary(vec![9, 9])).await.unwrap();
             ws.send(Message::Text("oops".into())).await.unwrap();
-            ws.send(Message::Text("unknown-noise".into())).await.unwrap();
+            ws.send(Message::Text("unknown-noise".into()))
+                .await
+                .unwrap();
             ws.send(Message::Text("final".into())).await.unwrap();
             ws.send(Message::Text("complete".into())).await.unwrap();
             // Reader breaks on completed; writer still honours finish().
-            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("bye".into()));
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Text("bye".into())
+            );
         });
 
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))

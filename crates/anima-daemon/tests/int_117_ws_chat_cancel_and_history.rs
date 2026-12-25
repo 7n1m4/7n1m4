@@ -5,8 +5,8 @@
 //! Every test drives the real compiled `anima-daemon` binary through the
 //! shared `TestDaemon` harness (isolated tempdir, private session D-Bus,
 //! loopback port) plus a loopback `MockOpenAiServer` that scripts the SSE
-//! stream, so all assertions are deterministic: fixed chunk sets, fixed
-//! delays, bounded waits, no host state, no internet.
+//! stream, so all assertions are deterministic: fixed chunk sets, gated
+//! continuation, bounded waits, no host state, no internet.
 
 mod common;
 
@@ -64,7 +64,10 @@ async fn chat_history_empty_session_and_validation_errors() {
     let created = client
         .rpc_expect_ok("sessions.create", json!({ "title": "Empty history" }))
         .await;
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_string();
+    let session_id = created["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
     assert!(!session_id.is_empty());
 
     let history = client
@@ -80,7 +83,11 @@ async fn chat_history_empty_session_and_validation_errors() {
         .rpc_expect_err("chat.history", json!({}), "rpc_handler_error")
         .await;
     client
-        .rpc_expect_err("chat.history", json!({ "session_id": "" }), "rpc_handler_error")
+        .rpc_expect_err(
+            "chat.history",
+            json!({ "session_id": "" }),
+            "rpc_handler_error",
+        )
         .await;
 
     // An unknown session id is not an error: it returns an empty transcript.
@@ -165,13 +172,16 @@ async fn chat_turn_persists_transcript_and_terminal_delta() {
     assert!(messages[0]["createdAt"].as_i64().unwrap_or(0) > 0);
     assert!(messages[1]["createdAt"].as_i64().unwrap_or(0) > 0);
     assert_eq!(history["truncated"], false);
-    assert!(history["cursor"].is_object(), "history must page from rowId");
+    assert!(
+        history["cursor"].is_object(),
+        "history must page from rowId"
+    );
 
     client.close().await;
 }
 
-/// 3. Mid-stream `chat.cancel`: one session-level terminal marker, no
-///    assistant row persisted for the cancelled turn, user turn intact.
+/// 3. Mid-stream `chat.cancel`: one session-level terminal marker, the
+///    exact visible assistant prefix sealed as cancelled, user turn intact.
 #[tokio::test]
 async fn chat_cancel_mid_stream_stops_stream_and_persistence() {
     let daemon = TestDaemon::start();
@@ -180,10 +190,8 @@ async fn chat_cancel_mid_stream_stops_stream_and_persistence() {
     configure_mock_provider(&mut client, &mock).await;
     client.subscribe(&["token.delta"]).await;
 
-    mock.set_chat_chunks((0..15).map(|i| format!("chunk-{i} ")).collect());
-    // A long inter-chunk delay keeps the generation mid-stream while the
-    // cancel RPC is sent and the terminal event is awaited.
-    mock.set_chat_chunk_delay(Duration::from_millis(120));
+    mock.set_chat_chunks(vec!["chunk-0 ".into(), "must not arrive".into()]);
+    let resume = mock.pause_after_first_chat_chunk();
 
     let ack = client
         .rpc_expect_ok(
@@ -193,18 +201,21 @@ async fn chat_cancel_mid_stream_stops_stream_and_persistence() {
         .await;
     let session_id = ack["sessionId"].as_str().expect("sessionId").to_string();
 
+    let message_id = ack["messageId"].as_str().expect("messageId");
+    assert!(!message_id.is_empty());
     // Wait for the first partial so the generation is actively streaming.
     let first_chunk = client
         .next_event_matching(
             "token.delta",
             |v| {
-                v["data"]["session_id"] == session_id
-                    && v["data"]["final"].as_bool() == Some(false)
+                v["data"]["session_id"] == session_id && v["data"]["final"].as_bool() == Some(false)
             },
             Duration::from_secs(5),
         )
         .await;
     assert_eq!(first_chunk["data"]["index"], 0);
+    assert_eq!(first_chunk["data"]["message_id"], message_id);
+    assert_eq!(first_chunk["data"]["delta"], "chunk-0 ");
 
     let cancel_reply = client
         .rpc_expect_ok("chat.cancel", json!({ "sessionId": session_id }))
@@ -216,10 +227,7 @@ async fn chat_cancel_mid_stream_stops_stream_and_persistence() {
     let cancelled = client
         .next_event_matching(
             "token.delta",
-            |v| {
-                v["data"]["session_id"] == session_id
-                    && v["data"]["final"].as_bool() == Some(true)
-            },
+            |v| v["data"]["session_id"] == session_id && v["data"]["final"].as_bool() == Some(true),
             Duration::from_secs(5),
         )
         .await;
@@ -227,30 +235,51 @@ async fn chat_cancel_mid_stream_stops_stream_and_persistence() {
     assert_eq!(cancelled["data"]["message_id"], "");
     assert_eq!(cancelled["data"]["delta"], "");
 
-    // No terminal event of any other kind may follow for this session.
-    let stragglers = client.drain_buffered_events();
-    let late_terminals: Vec<&Value> = stragglers
-        .iter()
-        .filter(|v| {
-            v["topic"] == "token.delta"
-                && v["data"]["session_id"] == session_id
-                && v["data"]["final"].as_bool() == Some(true)
+    // The gateway announces Stop before core seals the prefix. Keep the
+    // provider stalled until the acknowledged answer is durable, not merely
+    // until the socket reports a session-level cancellation.
+    let history =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let history = client
+                    .rpc_expect_ok("chat.history", json!({ "session_id": session_id }))
+                    .await;
+                if history["messages"].as_array().unwrap().iter().any(|row| {
+                    row["id"] == message_id && row["metadata"]["turnOutcome"] == "cancelled"
+                }) {
+                    break history;
+                }
+            }
         })
-        .collect();
-    assert!(
-        late_terminals.is_empty(),
-        "no terminal token.delta may follow the cancelled marker: {late_terminals:?}"
-    );
-
-    // Transcript: the user turn persisted, the cancelled turn persisted no
-    // assistant row at all.
-    let history = client
-        .rpc_expect_ok("chat.history", json!({ "session_id": session_id }))
-        .await;
+        .await
+        .expect("cancelled answer must be sealed while the provider is stalled");
+    resume.send(()).expect("release the stalled provider");
     let messages = history["messages"].as_array().expect("messages array");
-    assert_eq!(messages.len(), 1, "cancelled turn: {history}");
+    assert_eq!(messages.len(), 2, "cancelled turn: {history}");
     assert_eq!(messages[0]["role"], "user");
     assert_eq!(messages[0]["content"], "Count slowly please.");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["id"], message_id);
+    assert_eq!(messages[1]["content"], "chunk-0 ");
+    assert_eq!(messages[1]["metadata"]["turnOutcome"], "cancelled");
+
+    // Read through a subsequent independent terminal on the same subscription.
+    // Events for the cancelled session stay buffered while we await this one.
+    mock.set_chat_chunks(vec!["next reply".into()]);
+    let next = client
+        .rpc_expect_ok("chat.send", json!({ "sessionId": "", "content": "Next?" }))
+        .await;
+    let next_session = next["sessionId"].as_str().expect("next sessionId");
+    assert_ne!(next_session, session_id);
+    let (_, terminal) = drain_turn(&mut client, next_session).await;
+    assert_eq!(terminal["data"]["reason"], "complete");
+    assert_eq!(terminal["data"]["message_id"], next["messageId"]);
+    for event in client.drain_buffered_events() {
+        assert!(
+            event["topic"] != "token.delta" || event["data"]["session_id"] != session_id,
+            "unexpected token or second terminal after cancellation: {event}"
+        );
+    }
 
     client.close().await;
 }
@@ -275,10 +304,7 @@ async fn chat_cancel_idle_and_unknown_sessions_are_honest() {
         .rpc_expect_ok("sessions.create", json!({ "title": "Idle cancel" }))
         .await;
     let idle_cancel = client
-        .rpc_expect_ok(
-            "chat.cancel",
-            json!({ "sessionId": created["sessionId"] }),
-        )
+        .rpc_expect_ok("chat.cancel", json!({ "sessionId": created["sessionId"] }))
         .await;
     assert_eq!(idle_cancel["cancelled"], false);
 
@@ -376,7 +402,9 @@ async fn chat_history_pages_backwards_with_composite_cursor() {
     assert_eq!(page2_msgs[0]["content"], full_msgs[0]["content"]);
     assert_eq!(page2_msgs[1]["content"], full_msgs[1]["content"]);
     // The pages must not overlap: every row of page 2 is strictly older.
-    assert!(page2_msgs[1]["createdAt"].as_i64().unwrap() < page1_msgs[0]["createdAt"].as_i64().unwrap());
+    assert!(
+        page2_msgs[1]["createdAt"].as_i64().unwrap() < page1_msgs[0]["createdAt"].as_i64().unwrap()
+    );
 
     client.close().await;
 }
@@ -403,10 +431,7 @@ async fn chat_send_without_provider_persists_user_turn_and_errors() {
     let terminal = client
         .next_event_matching(
             "token.delta",
-            |v| {
-                v["data"]["session_id"] == session_id
-                    && v["data"]["final"].as_bool() == Some(true)
-            },
+            |v| v["data"]["session_id"] == session_id && v["data"]["final"].as_bool() == Some(true),
             Duration::from_secs(10),
         )
         .await;
@@ -468,7 +493,10 @@ async fn chat_send_rejects_owned_keys_and_cancel_respects_actions_gate() {
     let created = client
         .rpc_expect_ok("sessions.create", json!({ "title": "Gate check" }))
         .await;
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_string();
+    let session_id = created["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
 
     // Flip the actions gate live: gated chat verbs answer with the typed
     // actions-disabled code; the ungated read-only verb keeps working.

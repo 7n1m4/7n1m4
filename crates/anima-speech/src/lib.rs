@@ -7,7 +7,8 @@
 //! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients.
 //!
 //! - `SpeechSynthesizer`: the provider trait. Implementations are plain HTTP clients
-//!   (plus one noop) and one in-process ONNX engine, [`KokoroSynthesizer`]; the
+//!   (plus one noop) and, with the default `kokoro` feature, an in-process ONNX
+//!   engine, `KokoroSynthesizer`; the
 //!   in-process/WASM adapters the Vue app has (Moss, Pocket TTS, Ming) are not here.
 //! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
 //!   is the full registry catalog (26 ids) with per-provider port status.
@@ -32,6 +33,9 @@
 //! - **Partial:** `aws-polly-tts` (SigV4 signed locally with HMAC-SHA256, covered by
 //!   unit tests only — never verified against live AWS) and `kokoro-local`
 //!   (in-process ONNX; model + voices fetched on first run, never committed).
+//!   Disabling default features excludes ONNX Runtime and the Kokoro module/exports;
+//!   the catalog keeps `kokoro-local`, and selecting it returns an explicit
+//!   `SpeechError::UnsupportedProvider` explaining the required `kokoro` feature.
 //! - **Unsupported:** `moss-nano-local`, `pocket-tts-local`, `ming3-local` (in-process
 //!   adapters, no wire contract) and `virtual-audio-studio` (Vue-only FX composition).
 //!   They stay in the catalog so a UI can enumerate and explain them;
@@ -84,6 +88,7 @@
 mod client_common;
 mod client_elevenlabs;
 mod client_gemini_tts;
+#[cfg(feature = "kokoro")]
 mod client_kokoro;
 mod client_mimo;
 mod client_minimax;
@@ -102,9 +107,11 @@ pub(crate) mod test_http;
 mod types;
 mod wav;
 
+#[cfg(feature = "kokoro")]
 pub use client_kokoro::{KokoroConfig, KokoroSynthesizer};
 pub use config::{
-    build_tts_client, find_tts_provider, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, TtsProviderConfig, TtsProviderDef, TtsProviderKind,
+    TTS_PROVIDER_DEFS,
 };
 pub use error::SpeechError;
 pub use synth::SpeechSynthesizer;
@@ -114,12 +121,15 @@ mod tdd_w001_tests {
     use std::collections::HashSet;
 
     use super::{
-        build_tts_client, find_tts_provider, AudioFormat, KokoroConfig, KokoroSynthesizer,
-        SynthesizeOptions, TTS_PROVIDER_DEFS, TtsProviderConfig, TtsProviderKind,
+        build_tts_client, find_tts_provider, AudioFormat, SynthesizeOptions, TtsProviderConfig,
+        TtsProviderKind, TTS_PROVIDER_DEFS,
     };
+    #[cfg(feature = "kokoro")]
+    use super::{KokoroConfig, KokoroSynthesizer};
     use crate::client_unspeech::UnspeechBackend;
     use crate::config::{build_tts_client_with_voice, TtsStatus};
     use crate::error::SpeechError;
+    #[cfg(feature = "kokoro")]
     use crate::synth::SpeechSynthesizer;
     use crate::test_http::{MockHttpServer, MockResponse};
     use crate::types::AudioStream;
@@ -232,7 +242,10 @@ mod tdd_w001_tests {
             (TtsProviderKind::Noop, "\"noop\""),
         ];
         for (kind, expected) in cases {
-            assert_eq!(serde_json::to_string(&kind).expect("serialize kind"), expected);
+            assert_eq!(
+                serde_json::to_string(&kind).expect("serialize kind"),
+                expected
+            );
             assert_eq!(
                 serde_json::from_str::<TtsProviderKind>(expected).expect("deserialize kind"),
                 kind
@@ -370,7 +383,11 @@ mod tdd_w001_tests {
         assert_eq!(client.degraded_reason(), None);
 
         let stream = client
-            .synthesize("anything at all", "ignored-voice", &SynthesizeOptions::default())
+            .synthesize(
+                "anything at all",
+                "ignored-voice",
+                &SynthesizeOptions::default(),
+            )
             .await
             .expect("noop synthesize");
         let wav = collect_bytes(stream).await;
@@ -422,7 +439,10 @@ mod tdd_w001_tests {
     fn build_rejects_unknown_id_missing_key_and_missing_base_url() {
         match build_tts_client(cfg_for("no-such-provider")) {
             Err(SpeechError::InvalidConfig(msg)) => {
-                assert!(msg.contains("unknown speech provider id: no-such-provider"), "{msg}");
+                assert!(
+                    msg.contains("unknown speech provider id: no-such-provider"),
+                    "{msg}"
+                );
             }
             Err(other) => panic!("expected InvalidConfig for unknown id, got {other:?}"),
             Ok(_) => panic!("expected InvalidConfig for unknown id, got Ok"),
@@ -453,7 +473,9 @@ mod tdd_w001_tests {
         }
         cfg.api_key = Some("sk-test".to_owned());
         assert_eq!(
-            build_tts_client(cfg).expect("elevenlabs builds with key").id(),
+            build_tts_client(cfg)
+                .expect("elevenlabs builds with key")
+                .id(),
             "elevenlabs"
         );
 
@@ -506,7 +528,9 @@ mod tdd_w001_tests {
             serde_json::json!("test-secret"),
         );
         assert_eq!(
-            build_tts_client(cfg).expect("polly builds with secret").id(),
+            build_tts_client(cfg)
+                .expect("polly builds with secret")
+                .id(),
             "aws-polly-tts"
         );
     }
@@ -521,9 +545,7 @@ mod tdd_w001_tests {
             }
             let mut cfg = cfg_for(def.id);
             cfg.api_key = Some("test-credential".to_owned());
-            if def.default_base_url.is_empty()
-                && def.kind == TtsProviderKind::OpenAiCompatible
-            {
+            if def.default_base_url.is_empty() && def.kind == TtsProviderKind::OpenAiCompatible {
                 cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
             }
             cfg.extra.insert(
@@ -543,13 +565,14 @@ mod tdd_w001_tests {
                     Ok(_) => panic!("{}: expected UnsupportedProvider, got Ok", def.id),
                 }
             } else {
-                let client = result
-                    .unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
+                let client =
+                    result.unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
                 assert_eq!(client.id(), def.id);
             }
         }
     }
 
+    #[cfg(feature = "kokoro")]
     #[test]
     fn kokoro_with_config_missing_model_degraded_state_and_debug() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -662,8 +685,7 @@ mod tdd_w001_tests {
         };
 
         // No config voice: the call-voice seed wins over the catalog default.
-        let client =
-            build_tts_client_with_voice(base_cfg(None), "nova").expect("build with seed");
+        let client = build_tts_client_with_voice(base_cfg(None), "nova").expect("build with seed");
         let stream = client
             .synthesize("hi", "", &SynthesizeOptions::default())
             .await
@@ -679,7 +701,10 @@ mod tdd_w001_tests {
             response_format: Some(AudioFormat::Opus),
             ..Default::default()
         };
-        let stream = client.synthesize("hi", "", &opts).await.expect("synthesize two");
+        let stream = client
+            .synthesize("hi", "", &opts)
+            .await
+            .expect("synthesize two");
         assert_eq!(collect_bytes(stream).await, b"two");
 
         // Blank config voice falls back to the (trimmed) seed.

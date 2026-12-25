@@ -7,7 +7,7 @@ edition = "2021"
 license = "MIT"
 
 [features]
-# Default OFF: anima-daemon (the sole anima-core consumer) links anima-stt
+# Default OFF: the legacy daemon and Whisper-enabled runtime link anima-stt
 # (whisper-rs-sys), which vendors its own ggml; enabling local-llm here
 # unifies llama-cpp-sys-2's vendored ggml into that binary under a
 # workspace build and fails to link with duplicate ggml symbols.
@@ -23,7 +23,7 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-base64 = "0.22"
+base64 = { workspace = true }
 png = { workspace = true }
 futures-util = { workspace = true }
 async-trait = { workspace = true }
@@ -32,15 +32,20 @@ tracing = { workspace = true }
 anima-store = { path = "../anima-store" }
 time = { workspace = true, features = ["formatting"] }
 anima-llm = { path = "../anima-llm" }
-anima-channel = { path = "../anima-channel" }
+anima-types = { path = "../anima-types" }
 anima-mcp = { path = "../anima-mcp" }
 anima-local-llm = { path = "../anima-local-llm", optional = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
 dirs = { workspace = true }
+tempfile = { workspace = true }
+
+# Both desktop hosts use the shared provider clients. Keep OS-installed roots
+# alongside WebPKI for private endpoints without changing mobile trust stores.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 mockito = { workspace = true }
 tokio = { workspace = true, features = [
   "macros",

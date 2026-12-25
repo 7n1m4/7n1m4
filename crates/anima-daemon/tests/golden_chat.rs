@@ -70,9 +70,9 @@ fn golden_chat_persona_fixture_joins_in_fixed_order() {
         payload.insert("systemPrompt".into(), serde_json::json!("SYS"));
         payload.insert(forbidden.into(), serde_json::json!("daemon-owned"));
         assert!(
-            serde_json::from_value::<anima_channel::wire::PersonaPrompt>(
-                serde_json::Value::Object(payload)
-            )
+            serde_json::from_value::<anima_types::PersonaPrompt>(serde_json::Value::Object(
+                payload
+            ))
             .is_err(),
             "persona must reject `{forbidden}` at the wire boundary"
         );

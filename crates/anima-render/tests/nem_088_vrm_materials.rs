@@ -170,7 +170,8 @@ fn out_of_range_color_factors_preserved() {
     let p = &extract_mtoon(&d)[0];
     assert_eq!(p.base_color, [-0.5, 1.5, 2.0, 3.0]);
     assert_eq!(p.shade_color, [-1.0, 0.0, 10.0, 1.0]);
-    assert_eq!(p.emissive, [100.0, -50.0, 0.5]);
+    assert_eq!(p.rim_color, [100.0, -50.0, 0.5]);
+    assert_eq!(p.emissive, [0.5, 0.6, 0.7]);
 }
 
 /// VRM1 out-of-range color factors are likewise preserved exactly.
@@ -245,4 +246,3 @@ fn vrm0_rim_lighting_mix_overrides_default() {
     let d = doc(plain_material(), ext);
     assert_eq!(extract_mtoon(&d)[0].rim_mix, 0.625);
 }
-

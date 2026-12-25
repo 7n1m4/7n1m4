@@ -15,9 +15,10 @@
 //! through kokoro's internal `map_err` path.
 
 use anima_speech::{
-    build_tts_client, find_tts_provider, KokoroConfig, KokoroSynthesizer,
-    TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
 };
+#[cfg(feature = "kokoro")]
+use anima_speech::{KokoroConfig, KokoroSynthesizer};
 
 /// Build a config targeting an unsupported catalog row (no key, no network).
 fn unsupported_cfg(id: &str) -> TtsProviderConfig {
@@ -94,7 +95,10 @@ fn error_missing_api_key_is_invalid_config_carrying_id_without_secret_leak() {
         display.contains("API key required"),
         "blank key must still fail: {display}"
     );
-    assert!(!display.contains("   "), "blank key payload must not be echoed: {display}");
+    assert!(
+        !display.contains("   "),
+        "blank key payload must not be echoed: {display}"
+    );
     assert!(!display.is_empty());
 }
 
@@ -137,10 +141,7 @@ fn error_unsupported_catalog_rows_carry_id_and_note_non_empty() {
             "expected 'unsupported provider' for {id}, got: {display}"
         );
         assert!(display.contains(id), "expected id {id} in {display}");
-        assert!(
-            debug.starts_with("UnsupportedProvider("),
-            "{debug}"
-        );
+        assert!(debug.starts_with("UnsupportedProvider("), "{debug}");
         assert!(
             display.contains(row.note),
             "expected note {note:?} in {display}",
@@ -154,6 +155,7 @@ fn error_unsupported_catalog_rows_carry_id_and_note_non_empty() {
     }
 }
 
+#[cfg(feature = "kokoro")]
 #[test]
 fn error_kokoro_missing_model_surfaces_provider_category_non_empty() {
     // `KokoroSynthesizer::with_config` maps io errors into `SpeechError::Io` internally
@@ -185,6 +187,7 @@ fn error_kokoro_missing_model_surfaces_provider_category_non_empty() {
     );
 }
 
+#[cfg(feature = "kokoro")]
 #[test]
 fn error_io_variant_from_failed_create_dir_all_surfaces_io_category() {
     // Force `create_dir_all` to fail: `model_path.parent()` is a regular file, so
@@ -243,7 +246,10 @@ fn error_payload_is_verbatim_in_display_escaped_in_debug_and_leaks_no_secrets() 
     );
     assert!(!display.contains("secret"), "{display}");
     assert!(!debug.contains("secret"), "{debug}");
-    assert!(display.contains("base_url"), "missing base_url must be reported, got: {display}");
+    assert!(
+        display.contains("base_url"),
+        "missing base_url must be reported, got: {display}"
+    );
     assert!(!display.is_empty());
     assert!(debug.starts_with("InvalidConfig("), "{debug}");
     assert!(
@@ -270,8 +276,14 @@ fn error_payload_is_verbatim_in_display_escaped_in_debug_and_leaks_no_secrets() 
     );
     assert!(display.contains("héllo"), "{display}");
     assert!(display.contains("💬"), "{display}");
-    assert!(debug.contains("\\n"), "Debug must escape the newline, got: {debug}");
-    assert!(debug.contains("\\\""), "Debug must escape quotes, got: {debug}");
+    assert!(
+        debug.contains("\\n"),
+        "Debug must escape the newline, got: {debug}"
+    );
+    assert!(
+        debug.contains("\\\""),
+        "Debug must escape quotes, got: {debug}"
+    );
     assert_ne!(display, debug, "Display and Debug must differ");
     assert!(!display.is_empty());
 

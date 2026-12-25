@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Re-exported for callers that write rows inside a shared transaction.
@@ -35,7 +35,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v14: ordered message and memory scans without sorting payloads.
 /// v15: rebuild `providers` with composite `primary key (id, instance_id)` so
 /// named instances coexist cleanly alongside the default `""` instance.
-const SCHEMA_VERSION: i32 = 15;
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// Thread-safe SQLite database handle.
 #[derive(Clone)]
@@ -50,13 +50,28 @@ impl Database {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        let conn = Connection::open(path)
-            .with_context(|| format!("failed to open database {}", path.display()))?;
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .with_context(|| format!("failed to open database {}", path.display()))?;
         // Concurrent openers (multi-process tests, second instance) race on the
         // WAL lock: `busy_timeout` makes SQLite retry instead of failing with
         // `database is locked`.
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .context("failed to set SQLite busy timeout")?;
+        let current: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("failed to read SQLite schema version")?;
+        if !(0..=SCHEMA_VERSION).contains(&current) {
+            bail!(
+                "unsupported SQLite schema version {current}; expected 0 through {SCHEMA_VERSION}"
+            );
+        }
         conn.pragma_update(None, "journal_mode", "WAL")
             .context("failed to enable WAL mode")?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -65,15 +80,12 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        db.migrate()?;
+        db.migrate(current)?;
         Ok(db)
     }
 
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&self, current: i32) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        let current: i32 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap_or(0);
         if current >= SCHEMA_VERSION {
             return Ok(());
         }
@@ -867,7 +879,11 @@ impl ProviderRepo {
 
     /// List providers, newest first.
     pub fn list(&self) -> Result<Vec<StoredProvider>> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        self.db.with_connection(Self::list_on)
+    }
+
+    /// List providers newest first within the caller's snapshot.
+    pub fn list_on(conn: &Connection) -> Result<Vec<StoredProvider>> {
         let mut stmt = conn.prepare(
             "select id, kind, config, enabled, updated_at, instance_id, label, is_primary from providers order by updated_at desc",
         )?;
@@ -1208,7 +1224,11 @@ impl SessionRepo {
 
     /// List sessions, newest first.
     pub fn list(&self) -> Result<Vec<StoredSession>> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        self.db.with_connection(Self::list_on)
+    }
+
+    /// List sessions newest first within the caller's snapshot.
+    pub fn list_on(conn: &Connection) -> Result<Vec<StoredSession>> {
         let mut stmt = conn.prepare(
             "select id, title, created_at, updated_at, metadata from sessions order by updated_at desc",
         )?;
@@ -1525,12 +1545,13 @@ impl MessageRepo {
         Ok(out)
     }
 
-    ///
-    /// Used by the data-vault export and the session-media scrub, which both
-    /// need a full scan. Potentially large on long histories — callers should
-    /// be prepared for that.
+    /// List all messages oldest first across sessions.
     pub fn list_all(&self) -> Result<Vec<StoredMessage>> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        self.db.with_connection(Self::list_all_on)
+    }
+
+    /// Scan all messages oldest first within the caller's snapshot.
+    pub fn list_all_on(conn: &Connection) -> Result<Vec<StoredMessage>> {
         let mut stmt = conn.prepare(
             "select id, session_id, role, content, created_at, metadata
              from messages order by created_at asc, rowid asc",
@@ -1578,7 +1599,7 @@ impl MessageRepo {
         let metadata = serde_json::to_string(&msg.metadata)?;
         let mut conn = self.db.conn.lock().expect("database mutex poisoned");
         let tx = conn.transaction()?;
-        tx.execute(
+        let inserted = tx.execute(
             "insert into messages (id, session_id, role, content, created_at, metadata)
              values (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -1590,10 +1611,12 @@ impl MessageRepo {
                 metadata
             ],
         )?;
-        tx.execute(
+        anyhow::ensure!(inserted == 1, "message was not recorded");
+        let touched = tx.execute(
             "update sessions set updated_at = max(created_at, updated_at, ?1) where id = ?2",
             params![msg.created_at, msg.session_id],
         )?;
+        anyhow::ensure!(touched == 1, "session revision was not recorded");
         tx.commit()?;
         Ok(())
     }
@@ -2743,6 +2766,34 @@ mod tests {
         assert!(sessions.delete("s1").unwrap());
         assert!(sessions.get("s1").unwrap().is_none());
         assert!(messages.list("s1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn message_insert_rejects_ignored_writes_without_advancing_the_session() {
+        for target in ["insert on messages", "update on sessions"] {
+            let db = test_db();
+            let sessions = SessionRepo::new(db.clone());
+            let messages = MessageRepo::new(db.clone());
+            let session = sessions.create("s1", "Test").unwrap();
+            db.with_connection(|conn| {
+                conn.execute_batch(&format!(
+                    "create trigger ignore_write before {target} begin select raise(ignore); end;"
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+            let result = messages.insert(&StoredMessage {
+                id: "m1".into(),
+                session_id: session.id.clone(),
+                role: "assistant".into(),
+                content: "answer".into(),
+                created_at: session.updated_at + 1_000,
+                metadata: serde_json::json!({"turnOutcome": "pending"}),
+            });
+            assert!(result.is_err(), "ignored {target} must fail");
+            assert!(messages.get("m1").unwrap().is_none());
+            assert_eq!(sessions.get("s1").unwrap(), Some(session));
+        }
     }
 
     // ROOT CAUSE:
@@ -4271,8 +4322,12 @@ impl ScrubRunRepo {
 
     /// Record a completed scrub run.
     pub fn insert(&self, run: &StoredScrubRun) -> Result<()> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        conn.execute(
+        self.db.with_connection(|conn| Self::insert_on(conn, run))
+    }
+
+    /// Record a completed scrub run in the same transaction as its message edits.
+    pub fn insert_on(conn: &Connection, run: &StoredScrubRun) -> Result<()> {
+        let inserted = conn.execute(
             "insert into scrub_runs (id, started_at, sessions_scanned, images_extracted, bytes_extracted, backup_path)
              values (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -4284,6 +4339,7 @@ impl ScrubRunRepo {
                 run.backup_path,
             ],
         )?;
+        anyhow::ensure!(inserted == 1, "scrub run not recorded");
         Ok(())
     }
 }
@@ -4691,7 +4747,10 @@ mod tdd_w087_tests {
 
         // Missing keys: both read shapes are None, delete reports false.
         assert!(repo.get::<String>("absent").unwrap().is_none());
-        assert!(repo.get_with_updated_at::<String>("absent").unwrap().is_none());
+        assert!(repo
+            .get_with_updated_at::<String>("absent")
+            .unwrap()
+            .is_none());
         assert!(!repo.delete("absent").unwrap());
 
         // CAS against an absent key takes the insert path and stamps the
@@ -4745,14 +4804,20 @@ mod tdd_w087_tests {
         assert!(repo.get("mood").unwrap().is_none());
 
         repo.set("mood", r#"{"affection": 3}"#).unwrap();
-        assert_eq!(repo.get("mood").unwrap().as_deref(), Some(r#"{"affection": 3}"#));
+        assert_eq!(
+            repo.get("mood").unwrap().as_deref(),
+            Some(r#"{"affection": 3}"#)
+        );
 
         // Same key overwrites in place; other keys stay independent, and
         // an empty (but present) value is distinct from a missing key.
         repo.set("mood", r#"{"affection": 4}"#).unwrap();
         repo.set("route", "chapter-2").unwrap();
         repo.set("empty", "").unwrap();
-        assert_eq!(repo.get("mood").unwrap().as_deref(), Some(r#"{"affection": 4}"#));
+        assert_eq!(
+            repo.get("mood").unwrap().as_deref(),
+            Some(r#"{"affection": 4}"#)
+        );
         assert_eq!(repo.get("route").unwrap().as_deref(), Some("chapter-2"));
         assert_eq!(repo.get("empty").unwrap(), Some(String::new()));
         assert!(repo.get("never-set").unwrap().is_none());
@@ -4789,13 +4854,19 @@ mod tdd_w087_tests {
         let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, vec!["prov-b", "prov-a"]);
 
-        let got_a = repo.get_instance("prov-a", "inst-a").unwrap().expect("instance");
+        let got_a = repo
+            .get_instance("prov-a", "inst-a")
+            .unwrap()
+            .expect("instance");
         assert_eq!(got_a.kind, ProviderKind::Anthropic);
         assert_eq!(got_a.label, "A");
         assert_eq!(got_a.config["model"], "claude-test");
         assert!(got_a.enabled);
         assert!(!got_a.is_primary);
-        let got_b = repo.get_instance("prov-b", "inst-b").unwrap().expect("instance");
+        let got_b = repo
+            .get_instance("prov-b", "inst-b")
+            .unwrap()
+            .expect("instance");
         assert_eq!(got_b.kind, ProviderKind::LocalServer);
         assert!(!got_b.enabled);
 
@@ -4805,11 +4876,12 @@ mod tdd_w087_tests {
         assert!(repo.get("missing").unwrap().is_none());
 
         repo.set_primary("prov-a", "inst-a").unwrap();
-        assert!(repo
-            .get_instance("prov-a", "inst-a")
-            .unwrap()
-            .expect("instance")
-            .is_primary);
+        assert!(
+            repo.get_instance("prov-a", "inst-a")
+                .unwrap()
+                .expect("instance")
+                .is_primary
+        );
         assert!(!repo.get("prov-b").unwrap().expect("provider").is_primary);
 
         // Upserting the same provider id under a second named instance keeps
@@ -4842,7 +4914,13 @@ mod tdd_w087_tests {
         let primary_a = repo.get("prov-a").unwrap().expect("provider");
         assert!(primary_a.is_primary);
         assert_eq!(primary_a.instance_id, "inst-a2");
-        assert!(!repo.get_instance("prov-a", "inst-a").unwrap().unwrap().is_primary);
+        assert!(
+            !repo
+                .get_instance("prov-a", "inst-a")
+                .unwrap()
+                .unwrap()
+                .is_primary
+        );
         repo.set_primary("prov-a", "no-such-instance").unwrap();
         assert!(!repo.get("prov-a").unwrap().expect("provider").is_primary);
 
@@ -4864,9 +4942,12 @@ mod tdd_w087_tests {
                 created_at,
             }
         };
-        repo.insert_chip(&chip("chip-u1", "hero", Some("u1"), 300)).unwrap();
-        repo.insert_chip(&chip("chip-global", "hero", None, 200)).unwrap();
-        repo.insert_chip(&chip("chip-u2", "hero", Some("u2"), 400)).unwrap();
+        repo.insert_chip(&chip("chip-u1", "hero", Some("u1"), 300))
+            .unwrap();
+        repo.insert_chip(&chip("chip-global", "hero", None, 200))
+            .unwrap();
+        repo.insert_chip(&chip("chip-u2", "hero", Some("u2"), 400))
+            .unwrap();
         repo.insert_chip(&chip("chip-other", "villain", Some("u1"), 500))
             .unwrap();
 
@@ -4886,7 +4967,10 @@ mod tdd_w087_tests {
         ];
         assert_eq!(ids(repo.list_by_character("hero").unwrap()), all_hero);
         assert_eq!(ids(repo.list("hero").unwrap()), all_hero);
-        assert_eq!(ids(repo.list_by_character("villain").unwrap()), vec!["chip-other".to_string()]);
+        assert_eq!(
+            ids(repo.list_by_character("villain").unwrap()),
+            vec!["chip-other".to_string()]
+        );
         assert!(repo.list_by_character("nobody").unwrap().is_empty());
 
         // The simple insert() path stores a NULL-scoped (global) chip that
@@ -4905,7 +4989,10 @@ mod tdd_w087_tests {
         };
         repo.insert_chip(&moved).unwrap();
         let u1_ids = ids(repo.list_by_character_scoped("hero", Some("u1")).unwrap());
-        assert!(!u1_ids.iter().any(|id| id == "chip-u1"), "retagged chip leaves u1");
+        assert!(
+            !u1_ids.iter().any(|id| id == "chip-u1"),
+            "retagged chip leaves u1"
+        );
         let u2_ids = ids(repo.list_by_character_scoped("hero", Some("u2")).unwrap());
         // chip-plain (NULL scope) has created_at = now via insert(), so it may be newest.
         assert!(
@@ -4951,9 +5038,8 @@ mod tdd_w087_tests {
             )
             .unwrap();
 
-        let ids = |rows: Vec<StoredJournalEntry>| {
-            rows.into_iter().map(|e| e.id).collect::<Vec<_>>()
-        };
+        let ids =
+            |rows: Vec<StoredJournalEntry>| rows.into_iter().map(|e| e.id).collect::<Vec<_>>();
 
         // Unfiltered scope sees all rows, newest (last appended) first.
         assert_eq!(
@@ -4972,7 +5058,9 @@ mod tdd_w087_tests {
             vec![hero_u2.clone(), hero_u1.clone()]
         );
         assert_eq!(
-            ids(repo.search_scoped(&scope(Some("hero"), Some("u1")), 10).unwrap()),
+            ids(repo
+                .search_scoped(&scope(Some("hero"), Some("u1")), 10)
+                .unwrap()),
             vec![hero_u1.clone()]
         );
         assert_eq!(

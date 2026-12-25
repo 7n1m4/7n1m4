@@ -8,6 +8,7 @@
 //! that malformed / unknown frames are rejected at the boundary.
 
 use anima_channel::wire::*;
+use anima_types::{ChatSendReply, CueKind};
 use serde_json::json;
 use std::str::FromStr;
 
@@ -21,10 +22,7 @@ fn auth_client_frame_roundtrip() {
         auth_token: "tok-123".to_string(),
     };
     let value = serde_json::to_value(&frame).unwrap();
-    assert_eq!(
-        value,
-        json!({ "type": "auth", "authToken": "tok-123" })
-    );
+    assert_eq!(value, json!({ "type": "auth", "authToken": "tok-123" }));
     let decoded: GatewayClientFrame = serde_json::from_value(value).unwrap();
     assert_eq!(decoded, frame);
     let decoded_str: GatewayClientFrame =
@@ -55,11 +53,14 @@ fn rpc_client_request_frame_payload_id_and_omission() {
     );
     let decoded: GatewayClientFrame = serde_json::from_value(value).unwrap();
     assert_eq!(decoded, frame);
-    let decoded_str: GatewayClientFrame = decode_client_frame(
-        r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":7}"#,
-    );
+    let decoded_str: GatewayClientFrame =
+        decode_client_frame(r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":7}"#);
     match decoded_str {
-        GatewayClientFrame::Rpc { action, payload, id } => {
+        GatewayClientFrame::Rpc {
+            action,
+            payload,
+            id,
+        } => {
             assert_eq!(action, "runtime.ping");
             assert_eq!(payload, Some(json!({})));
             assert_eq!(id, Some(json!(7)));
@@ -267,48 +268,38 @@ fn client_and_server_frames_reject_malformed_input() {
     // Unknown client `type` is rejected at the boundary.
     assert!(serde_json::from_str::<GatewayClientFrame>(r#"{"type":"bogus"}"#).is_err());
     // Missing required `action` on rpc client frame.
-    assert!(
-        serde_json::from_str::<GatewayClientFrame>(r#"{"type":"rpc"}"#).is_err()
-    );
+    assert!(serde_json::from_str::<GatewayClientFrame>(r#"{"type":"rpc"}"#).is_err());
     // `payload` must be an object (or absent); a scalar payload is malformed.
-    assert!(
-        serde_json::from_str::<GatewayClientFrame>(
-            r#"{"type":"rpc","action":"runtime.ping","payload":"not-an-object"}"
+    assert!(serde_json::from_str::<GatewayClientFrame>(
+        r#"{"type":"rpc","action":"runtime.ping","payload":"not-an-object"}"
         )
         .is_err()
     );
     // Auth frame missing required token.
     assert!(
-        serde_json::from_str::<GatewayClientFrame>(r#"{"type":"auth"}"#).is_err()
-    );
+        serde_json::from_str::<GatewayClientFrame>(r#"{"type":"auth"}"#
+    )
+    .is_err());
     // Completely invalid JSON.
-    assert!(
-        serde_json::from_str::<GatewayClientFrame>("{not json").is_err()
-    );
+    assert!(serde_json::from_str::<GatewayClientFrame>("{not json").is_err());
     // `error` frame requires the nested error object.
-    assert!(
-        serde_json::from_str::<GatewayServerFrame>(r#"{"type":"error"}"#).is_err()
-    );
+    assert!(serde_json::from_str::<GatewayServerFrame>(r#"{"type":"error"}"#).is_err());
     // Unknown server `type` is rejected.
-    assert!(
-        serde_json::from_str::<GatewayServerFrame>(r#"{"type":"bogus"}"#).is_err()
-    );
+    assert!(serde_json::from_str::<GatewayServerFrame>(r#"{"type":"bogus"}"#).is_err());
 }
 
 #[test]
 fn rpc_id_echoes_verbatim_through_request_and_reply() {
     // Numeric id.
-    let req: GatewayClientFrame = decode_client_frame(
-        r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":42}"#,
-    );
+    let req: GatewayClientFrame =
+        decode_client_frame(r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":42}"#);
     match req {
         GatewayClientFrame::Rpc { id, .. } => assert_eq!(id, Some(json!(42))),
         other => panic!("expected rpc, got {other:?}"),
     }
     // String id.
-    let req: GatewayClientFrame = decode_client_frame(
-        r#"{"type":"rpc","action":"chat.send","payload":{},"id":"turn-1"}"#,
-    );
+    let req: GatewayClientFrame =
+        decode_client_frame(r#"{"type":"rpc","action":"chat.send","payload":{},"id":"turn-1"}"#);
     match req {
         GatewayClientFrame::Rpc { id, .. } => assert_eq!(id, Some(json!("turn-1"))),
         other => panic!("expected rpc, got {other:?}"),
@@ -329,7 +320,8 @@ fn rpc_id_echoes_verbatim_through_request_and_reply() {
         error: None,
         id: Some(json!("turn-1")),
     };
-    let decoded: GatewayServerFrame = serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+    let decoded: GatewayServerFrame =
+        serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
     match decoded {
         GatewayServerFrame::Rpc { id, .. } => assert_eq!(id, Some(json!("turn-1"))),
         other => panic!("expected rpc, got {other:?}"),
@@ -452,10 +444,8 @@ fn event_payload_rejects_unknown_topic_and_bad_cue_kind() {
         .is_err()
     );
     // Missing required topic field on event frame is rejected.
-    assert!(
-        serde_json::from_str::<GatewayServerFrame>(
-            r#"{"type":"event","data":{"actor_id":"a","level":0.5,"seq":1,"ts_ms":2}}"#
-        )
-        .is_err()
-    );
+    assert!(serde_json::from_str::<GatewayServerFrame>(
+        r#"{"type":"event","data":{"actor_id":"a","level":0.5,"seq":1,"ts_ms":2}}"#
+    )
+    .is_err());
 }

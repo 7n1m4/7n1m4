@@ -95,62 +95,6 @@ const STMM_UPSERT_MAX_CONTENT_BYTES: usize = 64 * 1024;
 const STMM_UPSERT_MAX_ID_BYTES: usize = 256;
 /// Hard cap on the number of source session ids a single block may carry.
 const STMM_UPSERT_MAX_SOURCE_SESSION_IDS: usize = 32;
-/// Bounded `chat.send` attachments. At most 3 × 128 KiB decoded (384 KiB
-/// total), whose base64 wire form is ~512 KiB — comfortably under the 1 MiB
-/// [`anima_channel::ws::MAX_WS_PAYLOAD_BYTES`] frame cap with room for the
-/// prompt text and JSON framing.
-const CHAT_ATTACHMENT_MAX_COUNT: usize = 4;
-const CHAT_ATTACHMENT_MAX_BYTES: usize = 128 * 1024;
-const CHAT_ATTACHMENT_MAX_TOTAL_BYTES: usize = 3 * CHAT_ATTACHMENT_MAX_BYTES;
-const CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES: usize = 256;
-const CHAT_ATTACHMENT_MAX_URL_BYTES: usize = 2048;
-/// Image MIME types accepted by the ingest-only attachment slice.
-const CHAT_ATTACHMENT_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
-
-/// Validate client-supplied attachments before a turn starts. Returned errors
-/// are short fixed strings, safe to echo through the RPC error channel.
-fn validate_chat_attachments(
-    attachments: &[anima_channel::wire::AttachmentDescriptor],
-) -> Result<(), &'static str> {
-    if attachments.len() > CHAT_ATTACHMENT_MAX_COUNT {
-        return Err("too many attachments");
-    }
-    let mut total = 0usize;
-    for attachment in attachments {
-        // RFC MIME types are case-insensitive; normalise before allowlisting.
-        let mime_type = attachment.mime_type.to_ascii_lowercase();
-        if !CHAT_ATTACHMENT_MIME_TYPES.contains(&mime_type.as_str()) {
-            return Err("unsupported attachment MIME type");
-        }
-        if attachment
-            .file_name
-            .as_ref()
-            .is_some_and(|name| name.len() > CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES)
-        {
-            return Err("attachment file name too long");
-        }
-        if attachment
-            .url
-            .as_ref()
-            .is_some_and(|url| url.len() > CHAT_ATTACHMENT_MAX_URL_BYTES)
-        {
-            return Err("attachment URL too long");
-        }
-        let bytes =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &attachment.data)
-                .map_err(|_| "invalid attachment data")?;
-        if bytes.len() > CHAT_ATTACHMENT_MAX_BYTES {
-            return Err("attachment too large");
-        }
-        total = total
-            .checked_add(bytes.len())
-            .ok_or("attachments too large")?;
-        if total > CHAT_ATTACHMENT_MAX_TOTAL_BYTES {
-            return Err("attachments too large");
-        }
-    }
-    Ok(())
-}
 
 /// Strip inline base64 payloads from message metadata before it goes out on
 /// the wire. `chat.history` returns whole turns; two capped attachments make
@@ -1809,9 +1753,10 @@ impl Gateway {
                                 return Err(format!("chat.send: `{forbidden}` is daemon-owned"));
                             }
                         }
-                        let req: anima_channel::wire::ChatSendRequest =
+                        let wire_req: anima_channel::wire::ChatSendRequest =
                             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                        validate_chat_attachments(&req.attachments).map_err(str::to_string)?;
+                        let req: anima_types::ChatSendRequest =
+                            wire_req.try_into().map_err(str::to_string)?;
                         if req.content.trim().is_empty()
                             && !req.trigger_only
                             && req.attachments.is_empty()
@@ -1827,7 +1772,7 @@ impl Gateway {
                         let gen_ui = req.gen_ui;
                         // Per-request opt-in for the bounded tool-call loop;
                         // absent/false keeps the default text-only turn.
-                        let tools_enabled = req.tools_enabled.unwrap_or(false);
+                        let tools_enabled = req.tools_enabled;
                         let trigger_only = req.trigger_only;
                         // Client-supplied persona sections are joined here, at
                         // the daemon boundary. A2UI and grounding remain
@@ -1835,10 +1780,10 @@ impl Gateway {
                         let persona = req
                             .persona
                             .as_ref()
-                            .map(anima_channel::wire::PersonaPrompt::join)
+                            .map(anima_types::PersonaPrompt::join)
                             .unwrap_or_default();
-                        let profile = core
-                            .saved_settings::<anima_core::settings::UserProfileSettings>()?;
+                        let profile =
+                            core.saved_settings::<anima_core::settings::UserProfileSettings>()?;
                         let persona = anima_core::prompt::PromptBuilder::new(persona)
                             .user_profile(profile.as_ref())
                             .build();
@@ -1895,7 +1840,8 @@ impl Gateway {
                                     if selection.active_provider.trim().is_empty()
                                         && !selection.active_model.trim().is_empty()
                                     {
-                                        resolution.model = selection.active_model.trim().to_string();
+                                        resolution.model =
+                                            selection.active_model.trim().to_string();
                                     }
                                     resolution
                                 });
@@ -2085,7 +2031,7 @@ impl Gateway {
                                 let _ = sid;
                             }
                         });
-                        let reply = anima_channel::wire::ChatSendReply {
+                        let reply = anima_types::ChatSendReply {
                             session_id: session_id.clone(),
                             message_id: assistant_message_id_for_reply,
                             accepted: true,
@@ -2322,9 +2268,7 @@ impl Gateway {
                         )?;
                         let sessions = anima_store::SessionRepo::new(db.clone())
                             .list()
-                            .map_err(|e| {
-                                crate::core::sanitize_provider_error(&e.to_string())
-                            })?;
+                            .map_err(|e| crate::core::sanitize_provider_error(&e.to_string()))?;
                         let sessions: Vec<anima_store::StoredSession> = sessions
                             .into_iter()
                             .filter(|s| {
@@ -2930,10 +2874,7 @@ impl Gateway {
                         .saved_settings::<anima_core::settings::DatingSimSettings>()?
                         .unwrap_or_default();
                     let outcome = anima_core::dating_sim::evaluate_with_settings(
-                        &input,
-                        intimacy,
-                        tension,
-                        &settings,
+                        &input, intimacy, tension, &settings,
                     )
                     .map_err(|e| e.to_string())?;
                     Ok(serde_json::json!({
@@ -2965,7 +2906,7 @@ impl Gateway {
                                 );
                             }
                         }
-                        let req: anima_channel::wire::DatingSimGenerateNarrativeRequest =
+                        let req: anima_types::DatingSimGenerateNarrativeRequest =
                             serde_json::from_value(value.clone()).map_err(|_| {
                                 "dating_sim.generate_narrative: invalid request".to_string()
                             })?;
@@ -3197,12 +3138,7 @@ impl Gateway {
                     let retrieval =
                         anima_core::memory::retrieval::MemoryRetrieval::new(db, embedder);
                     let hits = chat_runtime()
-                        .block_on(retrieval.search_scoped(
-                            &query,
-                            kind.as_deref(),
-                            limit,
-                            &scope,
-                        ))
+                        .block_on(retrieval.search_scoped(&query, kind.as_deref(), limit, &scope))
                         .map_err(|e| {
                             crate::core::sanitize_provider_error(&format!(
                                 "retrieval.search: {e:#}"
@@ -5264,7 +5200,7 @@ impl Gateway {
                                 );
                             }
                         }
-                        let mut req: anima_channel::wire::LlmCompleteRequest =
+                        let mut req: anima_types::LlmCompleteRequest =
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         if req.messages.is_empty() {
@@ -5367,10 +5303,9 @@ impl Gateway {
             // Bounded one-shot `vision.describe`: one image over a
             // daemon-resolved cloud provider (hints only — client secrets
             // rejected outright, live_session/`llm.complete` precedent).
-            // Bounds are validated before exec: MIME allowlist mirrors the
-            // attachment slice ([`CHAT_ATTACHMENT_MIME_TYPES`]), decoded
-            // image ≤384 KiB total, prompt ≤2 KiB. The local
-            // `llama-cpp-local` engine is rejected in core (no vision input).
+            // Bounds are decoded and validated once by anima-channel's TryFrom
+            // adapter before provider resolution; the local `llama-cpp-local`
+            // engine is still rejected in core because it has no vision input.
             let core = core.clone();
             m.insert(
                 "vision.describe".to_string(),
@@ -5386,30 +5321,12 @@ impl Gateway {
                                 );
                             }
                         }
-                        let mut req: anima_channel::wire::VisionDescribeRequest =
+                        let wire_req: anima_channel::wire::VisionDescribeRequest =
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
-                        let mime_type = req.mime_type.trim().to_ascii_lowercase();
-                        if !CHAT_ATTACHMENT_MIME_TYPES.contains(&mime_type.as_str()) {
-                            return Err(
-                                "vision.describe: unsupported image MIME type".to_string()
-                            );
-                        }
-                        req.mime_type = mime_type;
-                        if req.image_b64.trim().is_empty() {
-                            return Err("vision.describe: missing image".to_string());
-                        }
-                        let decoded = base64::Engine::decode(
-                            &base64::engine::general_purpose::STANDARD,
-                            req.image_b64.trim(),
-                        )
-                        .map_err(|_| "vision.describe: invalid image data".to_string())?;
-                        if decoded.is_empty() || decoded.len() > CHAT_ATTACHMENT_MAX_TOTAL_BYTES {
-                            return Err(
-                                "vision.describe: image too large (max 384 KiB decoded)"
-                                    .to_string(),
-                            );
-                        }
+                        let mut req: anima_types::VisionDescribeRequest =
+                            wire_req.try_into().map_err(str::to_string)?;
+                        req.mime_type = req.mime_type.trim().to_ascii_lowercase();
                         let settings = core
                             .saved_settings::<anima_core::settings::VisionSettings>()?
                             .unwrap_or_default();
@@ -5854,13 +5771,9 @@ fn build_mcp_client(value: &serde_json::Value, transport: &str) -> Result<McpCli
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(Path::new);
-            let client = anima_mcp::McpStdioClient::spawn_with_cwd(
-                command,
-                &args_refs,
-                env.as_deref(),
-                cwd,
-            )
-            .map_err(|e| e.to_string())?;
+            let client =
+                anima_mcp::McpStdioClient::spawn_with_cwd(command, &args_refs, env.as_deref(), cwd)
+                    .map_err(|e| e.to_string())?;
             Ok(McpClient::Stdio(client))
         }
     }
@@ -6016,9 +5929,8 @@ fn resolve_enabled_provider_for_rpc(
 
     let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
     let repo = anima_store::ProviderRepo::new(db);
-    let row = crate::core::lookup_instance(&repo, &base_id, instance_id.as_deref()).map_err(
-        |e| crate::core::sanitize_provider_error(&format!("{verb}: {e}")),
-    )?;
+    let row = crate::core::lookup_instance(&repo, &base_id, instance_id.as_deref())
+        .map_err(|e| crate::core::sanitize_provider_error(&format!("{verb}: {e}")))?;
 
     match row {
         Some(row) => {
@@ -6067,10 +5979,7 @@ impl anima_core::memory::embedding::Embedder for LexicalOnlyEmbedder {
     ) -> Pin<
         Box<
             dyn Future<
-                    Output = Result<
-                        Vec<Vec<f32>>,
-                        anima_core::memory::embedding::EmbeddingError,
-                    >,
+                    Output = Result<Vec<Vec<f32>>, anima_core::memory::embedding::EmbeddingError>,
                 > + Send
                 + 'async_trait,
         >,
@@ -6090,12 +5999,10 @@ fn retrieval_embedder_for_rpc(
     if let Ok(Some(resolved)) =
         resolve_enabled_provider_for_rpc(core, "retrieval.search", None, None)
     {
-        if let Ok(client) =
-            anima_core::memory::embedding::EmbeddingClient::from_provider_config(
-                &resolved.config,
-                "",
-            )
-        {
+        if let Ok(client) = anima_core::memory::embedding::EmbeddingClient::from_provider_config(
+            &resolved.config,
+            "",
+        ) {
             return Arc::new(client);
         }
     }
@@ -6846,7 +6753,10 @@ mod tests {
             config_path: dir.join(CONFIG_FILE),
             cert_dir,
             port_override: Some(0),
-            core: CoreService::open(None),
+            // Never the real data directory: these tests run concurrently and
+            // must not contend on the user's `airi.sqlite` (a locked store
+            // would make an unrelated test see "store unavailable").
+            core: CoreService::open(Some(dir.join("core"))),
             publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
             acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
             inner: Mutex::new(Inner {
@@ -7305,7 +7215,8 @@ mod tests {
     #[test]
     fn cancelled_generation_does_not_leak_deltas() {
         let _turn_guard = lock_chat_turns();
-        use anima_channel::wire::{ChatCancelReply, ChatSendReply};
+        use anima_channel::wire::ChatCancelReply;
+        use anima_types::ChatSendReply;
         use std::sync::{mpsc, Arc};
         use std::time::Duration;
 
@@ -7454,9 +7365,9 @@ mod tests {
         let _turn_guard = lock_chat_turns();
 
         use anima_channel::wire::{
-            ChatSendReply, ChatSendRequest, EventPayload, EventTopic, GatewayClientFrame,
-            TokenDeltaData,
+            ChatSendRequest, EventPayload, EventTopic, GatewayClientFrame, TokenDeltaData,
         };
+        use anima_types::ChatSendReply;
 
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../anima-channel/fixtures/golden/trace.chat.send.token_delta.json");
@@ -8228,111 +8139,230 @@ mod tests {
         );
     }
 
-    #[test]
-    fn chat_attachment_validation_accepts_legacy_and_bounded_input() {
-        use anima_channel::wire::AttachmentDescriptor;
+    fn decode_chat_request(
+        value: serde_json::Value,
+    ) -> Result<anima_types::ChatSendRequest, String> {
+        let wire: anima_channel::wire::ChatSendRequest =
+            serde_json::from_value(value).map_err(|error| error.to_string())?;
+        wire.try_into().map_err(str::to_string)
+    }
 
-        // Pre-attachment clients send no field at all; serde defaults it.
-        assert!(validate_chat_attachments(&[]).is_ok());
-        let valid = AttachmentDescriptor {
-            mime_type: "image/png".into(),
-            data: base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                vec![7u8; CHAT_ATTACHMENT_MAX_BYTES],
-            ),
-            file_name: Some("shot.png".into()),
-            url: None,
-        };
-        assert!(validate_chat_attachments(std::slice::from_ref(&valid)).is_ok());
-        let at_total_limit: Vec<_> = (0..CHAT_ATTACHMENT_MAX_TOTAL_BYTES
-            / CHAT_ATTACHMENT_MAX_BYTES)
-            .map(|_| valid.clone())
-            .collect();
-        assert!(validate_chat_attachments(&at_total_limit).is_ok());
+    fn decode_vision_request(
+        value: serde_json::Value,
+    ) -> Result<anima_types::VisionDescribeRequest, String> {
+        let wire: anima_channel::wire::VisionDescribeRequest =
+            serde_json::from_value(value).map_err(|error| error.to_string())?;
+        wire.try_into().map_err(str::to_string)
     }
 
     #[test]
-    fn chat_attachment_validation_rejects_count_mime_and_byte_limits() {
-        use anima_channel::wire::AttachmentDescriptor;
+    fn chat_attachment_decode_accepts_legacy_and_bounded_input() {
+        // Older clients omit attachments; serde defaults this wire field to empty.
+        let legacy = decode_chat_request(serde_json::json!({
+            "sessionId": "legacy",
+            "content": "hi"
+        }))
+        .unwrap();
+        assert!(legacy.attachments.is_empty());
 
-        let descriptor = |mime: &str, bytes: usize| AttachmentDescriptor {
-            mime_type: mime.into(),
-            data: base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                vec![0u8; bytes],
-            ),
-            file_name: None,
-            url: None,
-        };
-        let too_many: Vec<_> = (0..CHAT_ATTACHMENT_MAX_COUNT + 1)
-            .map(|_| descriptor("image/png", 1))
+        let bytes = vec![7u8; anima_types::CHAT_ATTACHMENT_MAX_BYTES];
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        let bounded = decode_chat_request(serde_json::json!({
+            "sessionId": "bounded",
+            "content": "look",
+            "attachments": [{"mimeType": "image/png", "data": data.clone(), "fileName": "shot.png"}]
+        }))
+        .unwrap();
+        assert_eq!(bounded.attachments[0].data.as_ref(), bytes.as_slice());
+
+        let at_total_limit: Vec<_> = (0..anima_types::CHAT_ATTACHMENT_MAX_TOTAL_BYTES
+            / anima_types::CHAT_ATTACHMENT_MAX_BYTES)
+            .map(|_| {
+                serde_json::json!({
+                    "mimeType": "image/png",
+                    "data": data.clone(),
+                    "fileName": "shot.png"
+                })
+            })
             .collect();
+        let request = decode_chat_request(serde_json::json!({
+            "sessionId": "total-limit",
+            "content": "look",
+            "attachments": at_total_limit
+        }))
+        .unwrap();
         assert_eq!(
-            validate_chat_attachments(&too_many),
-            Err("too many attachments")
-        );
-        assert_eq!(
-            validate_chat_attachments(&[descriptor("application/pdf", 1)]),
-            Err("unsupported attachment MIME type")
-        );
-        assert_eq!(
-            validate_chat_attachments(&[descriptor("image/png", CHAT_ATTACHMENT_MAX_BYTES + 1)]),
-            Err("attachment too large")
-        );
-        // Under the count and per-item caps, but over the summed budget.
-        let over_total: Vec<_> = (0..CHAT_ATTACHMENT_MAX_COUNT)
-            .map(|_| descriptor("image/webp", CHAT_ATTACHMENT_MAX_BYTES))
-            .collect();
-        assert_eq!(
-            validate_chat_attachments(&over_total),
-            Err("attachments too large")
-        );
-        assert_eq!(
-            validate_chat_attachments(&[AttachmentDescriptor {
-                mime_type: "image/png".into(),
-                data: "!!!not-base64".into(),
-                file_name: None,
-                url: None,
-            }]),
-            Err("invalid attachment data")
+            request
+                .attachments
+                .iter()
+                .map(|attachment| attachment.data.len())
+                .sum::<usize>(),
+            anima_types::CHAT_ATTACHMENT_MAX_TOTAL_BYTES
         );
     }
 
     #[test]
-    fn chat_attachment_validation_normalizes_mime_and_bounds_text_fields() {
-        use anima_channel::wire::AttachmentDescriptor;
-
-        let descriptor = || AttachmentDescriptor {
-            mime_type: "image/png".into(),
-            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![1u8; 1]),
-            file_name: None,
-            url: None,
-        };
-
-        // RFC MIME types are case-insensitive.
-        let mut uppercase = descriptor();
-        uppercase.mime_type = "IMAGE/PNG".into();
-        assert_eq!(validate_chat_attachments(&[uppercase]), Ok(()));
-
-        let mut long_name = descriptor();
-        long_name.file_name = Some("x".repeat(CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES + 1));
+    fn chat_attachment_decode_rejects_count_mime_and_byte_limits() {
+        let too_many: Vec<_> = (0..anima_types::CHAT_ATTACHMENT_MAX_COUNT + 1)
+            .map(|_| serde_json::json!({"mimeType": "image/png", "data": "AA=="}))
+            .collect();
         assert_eq!(
-            validate_chat_attachments(&[long_name]),
-            Err("attachment file name too long")
+            decode_chat_request(serde_json::json!({
+                "sessionId": "too-many",
+                "content": "look",
+                "attachments": too_many
+            }))
+            .unwrap_err(),
+            "too many attachments"
+        );
+        assert_eq!(
+            decode_chat_request(serde_json::json!({
+                "sessionId": "bad-mime",
+                "content": "look",
+                "attachments": [{"mimeType": "application/pdf", "data": "AA=="}]
+            }))
+            .unwrap_err(),
+            "unsupported attachment MIME type"
         );
 
-        let mut long_url = descriptor();
-        long_url.url = Some("x".repeat(CHAT_ATTACHMENT_MAX_URL_BYTES + 1));
+        let oversized = vec![0u8; anima_types::CHAT_ATTACHMENT_MAX_BYTES + 1];
+        let oversized_data =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, oversized);
         assert_eq!(
-            validate_chat_attachments(&[long_url]),
-            Err("attachment URL too long")
+            decode_chat_request(serde_json::json!({
+                "sessionId": "too-large",
+                "content": "look",
+                "attachments": [{"mimeType": "image/png", "data": oversized_data}]
+            }))
+            .unwrap_err(),
+            "attachment too large"
         );
 
-        // At the limits (not over) stays valid.
-        let mut at_limits = descriptor();
-        at_limits.file_name = Some("x".repeat(CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES));
-        at_limits.url = Some("x".repeat(CHAT_ATTACHMENT_MAX_URL_BYTES));
-        assert_eq!(validate_chat_attachments(&[at_limits]), Ok(()));
+        let full_data = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            vec![0u8; anima_types::CHAT_ATTACHMENT_MAX_BYTES],
+        );
+        let over_total: Vec<_> = (0..anima_types::CHAT_ATTACHMENT_MAX_COUNT)
+            .map(|_| serde_json::json!({"mimeType": "image/webp", "data": full_data.clone()}))
+            .collect();
+        assert_eq!(
+            decode_chat_request(serde_json::json!({
+                "sessionId": "over-total",
+                "content": "look",
+                "attachments": over_total
+            }))
+            .unwrap_err(),
+            "attachments too large"
+        );
+        assert_eq!(
+            decode_chat_request(serde_json::json!({
+                "sessionId": "bad-base64",
+                "content": "look",
+                "attachments": [{"mimeType": "image/png", "data": "!!!not-base64"}]
+            }))
+            .unwrap_err(),
+            "invalid attachment data"
+        );
+    }
+
+    #[test]
+    fn chat_attachment_decode_preserves_mime_case_and_checks_text_byte_limits() {
+        let exact_name = "x".repeat(anima_types::CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES);
+        let exact_url = "x".repeat(anima_types::CHAT_ATTACHMENT_MAX_URL_BYTES);
+        let accepted = decode_chat_request(serde_json::json!({
+            "sessionId": "field-limits",
+            "content": "look",
+            "attachments": [{
+                "mimeType": "IMAGE/PNG",
+                "data": "AQ==",
+                "fileName": exact_name,
+                "url": exact_url
+            }]
+        }))
+        .unwrap();
+        assert_eq!(accepted.attachments[0].mime_type, "IMAGE/PNG");
+        assert_eq!(
+            accepted.attachments[0].file_name.as_deref(),
+            Some(exact_name.as_str())
+        );
+        assert_eq!(
+            accepted.attachments[0].url.as_deref(),
+            Some(exact_url.as_str())
+        );
+
+        assert_eq!(
+            decode_chat_request(serde_json::json!({
+                "sessionId": "long-name",
+                "content": "look",
+                "attachments": [{
+                    "mimeType": "image/png",
+                    "data": "AQ==",
+                    "fileName": "x".repeat(anima_types::CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES + 1)
+                }]
+            }))
+            .unwrap_err(),
+            "attachment file name too long"
+        );
+        assert_eq!(
+            decode_chat_request(serde_json::json!({
+                "sessionId": "long-url",
+                "content": "look",
+                "attachments": [{
+                    "mimeType": "image/png",
+                    "data": "AQ==",
+                    "url": "x".repeat(anima_types::CHAT_ATTACHMENT_MAX_URL_BYTES + 1)
+                }]
+            }))
+            .unwrap_err(),
+            "attachment URL too long"
+        );
+    }
+
+    #[test]
+    fn vision_media_decode_accepts_exact_byte_and_prompt_limits() {
+        let image = vec![3u8; anima_types::CHAT_ATTACHMENT_MAX_TOTAL_BYTES];
+        let image_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, image);
+        let prompt = "p".repeat(2 * 1024);
+        let request = decode_vision_request(serde_json::json!({
+            "imageB64": image_b64,
+            "mimeType": "IMAGE/PNG",
+            "providerId": "Provider-ID-Case",
+            "model": "Model-Case",
+            "prompt": prompt
+        }))
+        .unwrap();
+        assert_eq!(
+            request.image.len(),
+            anima_types::CHAT_ATTACHMENT_MAX_TOTAL_BYTES
+        );
+        assert_eq!(request.mime_type, "IMAGE/PNG");
+        assert_eq!(request.provider_id.as_deref(), Some("Provider-ID-Case"));
+        assert_eq!(request.model.as_deref(), Some("Model-Case"));
+        assert_eq!(request.prompt.as_deref(), Some(prompt.as_str()));
+    }
+
+    #[test]
+    fn vision_media_decode_rejects_one_over_byte_and_prompt_limits() {
+        let image = vec![3u8; anima_types::CHAT_ATTACHMENT_MAX_TOTAL_BYTES + 1];
+        let image_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, image);
+        assert_eq!(
+            decode_vision_request(serde_json::json!({
+                "imageB64": image_b64,
+                "mimeType": "image/png"
+            }))
+            .unwrap_err(),
+            "vision.describe: image too large (max 384 KiB decoded)"
+        );
+
+        assert_eq!(
+            decode_vision_request(serde_json::json!({
+                "imageB64": "AQ==",
+                "mimeType": "image/png",
+                "prompt": "p".repeat(2 * 1024 + 1)
+            }))
+            .unwrap_err(),
+            "vision.describe: prompt too large (max 2 KiB)"
+        );
     }
 
     #[test]
@@ -8365,6 +8395,17 @@ mod tests {
         .expect("bounded request must ack");
         assert_eq!(bounded["accepted"], true);
 
+        let bad_base64 = h(
+            "chat.send",
+            &serde_json::json!({
+                "sessionId": "bad-base64",
+                "content": "hi",
+                "attachments": [{"mimeType": "image/png", "data": "!!!not-base64"}],
+            }),
+        )
+        .expect_err("malformed base64 must be rejected before ack");
+        assert_eq!(bad_base64, "invalid attachment data");
+
         let bad_mime = h(
             "chat.send",
             &serde_json::json!({
@@ -8376,7 +8417,7 @@ mod tests {
         .expect_err("disallowed MIME must be rejected");
         assert_eq!(bad_mime, "unsupported attachment MIME type");
 
-        let many: Vec<_> = (0..CHAT_ATTACHMENT_MAX_COUNT + 1)
+        let many: Vec<_> = (0..anima_types::CHAT_ATTACHMENT_MAX_COUNT + 1)
             .map(|_| serde_json::json!({"mimeType": "image/png", "data": "aGVsbG8="}))
             .collect();
         let too_many = h(
@@ -10837,9 +10878,9 @@ mod tests {
             &base64::engine::general_purpose::STANDARD,
             vec![7u8; 600 * 1024],
         );
-        let attachments = vec![anima_channel::wire::AttachmentDescriptor {
+        let attachments = vec![anima_types::AttachmentDescriptor {
             mime_type: "image/png".into(),
-            data: big_data.clone(),
+            data: std::sync::Arc::from(vec![7u8; 600 * 1024]),
             file_name: Some("big.png".into()),
             url: Some("file:///big.png".into()),
         }];
@@ -13537,7 +13578,10 @@ mod tests {
         let actual = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
         let expected = dir.path().canonicalize().unwrap();
         stdio.close();
-        assert_eq!(actual, expected, "gateway build_mcp_client must forward cwd");
+        assert_eq!(
+            actual, expected,
+            "gateway build_mcp_client must forward cwd"
+        );
 
         // 2. HTTP forwards `headers`.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -13560,7 +13604,9 @@ mod tests {
                     );
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
-                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                 }
             }
         });
@@ -13705,11 +13751,9 @@ mod tests {
         .unwrap();
 
         // Read masked config back from mcp.config.get.
-        let masked_cfg = handlers.get("mcp.config.get").unwrap()(
-            "mcp.config.get",
-            &serde_json::json!({}),
-        )
-        .unwrap();
+        let masked_cfg =
+            handlers.get("mcp.config.get").unwrap()("mcp.config.get", &serde_json::json!({}))
+                .unwrap();
         assert_eq!(masked_cfg["my-http"]["token"], crate::core::MCP_SECRET_MASK);
         assert_eq!(
             masked_cfg["my-http"]["headers"]["X-Api-Key"],
@@ -13927,7 +13971,11 @@ mod tests {
         assert!(!err.contains("sk-disabled-secret-value"), "{err}");
 
         // 4, 5, 6. stmm.rebuild, stmm.rebuild_today, stmm.ensure_yesterday
-        for verb in ["stmm.rebuild", "stmm.rebuild_today", "stmm.ensure_yesterday"] {
+        for verb in [
+            "stmm.rebuild",
+            "stmm.rebuild_today",
+            "stmm.ensure_yesterday",
+        ] {
             for payload in [
                 serde_json::json!({}),
                 serde_json::json!({ "provider_id": "openai" }),
@@ -13949,7 +13997,8 @@ mod tests {
         enable_actions(&gateway);
         let handlers = handlers(&gateway);
 
-        let narrative = r#"{"subtitle":"Stargazing under clear skies.","topics":["Look north","Pour tea"]}"#;
+        let narrative =
+            r#"{"subtitle":"Stargazing under clear skies.","topics":["Look north","Pour tea"]}"#;
         let TinyOpenAiMock {
             base_url,
             captured,
@@ -14046,7 +14095,10 @@ mod tests {
             .unwrap()
             .as_millis() as i64;
         let yesterday_ms = now_ms - 24 * 60 * 60 * 1000;
-        for (sid, ts) in [("sess-comp-today", now_ms), ("sess-comp-yday", yesterday_ms)] {
+        for (sid, ts) in [
+            ("sess-comp-today", now_ms),
+            ("sess-comp-yday", yesterday_ms),
+        ] {
             let jsonl = format!(
                 "{}\n{}\n",
                 serde_json::json!({
@@ -14135,11 +14187,9 @@ mod tests {
         enable_actions(&gateway);
         let handlers = handlers(&gateway);
 
-        let status = handlers.get("retrieval.status").unwrap()(
-            "retrieval.status",
-            &serde_json::json!({}),
-        )
-        .unwrap();
+        let status =
+            handlers.get("retrieval.status").unwrap()("retrieval.status", &serde_json::json!({}))
+                .unwrap();
         assert_eq!(status["available"], serde_json::json!(true));
 
         let append = handlers.get("journal.append").unwrap();
@@ -14190,7 +14240,9 @@ mod tests {
             "Miso the cat napped near the warm radiator"
         );
         assert_eq!(entries[0]["kind"], "journal");
-        assert!(entries[0]["source_id"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(entries[0]["source_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
         assert!(entries[0]["score"].as_f64().is_some_and(|s| s > 0.0));
 
         // 2. Scoped retrieval isolates characterId/universeId and drops zero-score rows.
@@ -14321,10 +14373,12 @@ mod tdd_w044_tests {
         let at_budget = serde_json::Value::String("x".repeat(budget - 2));
         assert_eq!(session_export_reply(at_budget.clone()), Ok(at_budget));
         let over = serde_json::Value::String("x".repeat(budget - 1));
-        let err =
-            session_export_reply(over).expect_err("over-budget export must be rejected");
+        let err = session_export_reply(over).expect_err("over-budget export must be rejected");
         assert!(err.contains("transport limit"), "{err}");
-        assert!(err.contains(&SESSION_EXPORT_MAX_DATA_BYTES.to_string()), "{err}");
+        assert!(
+            err.contains(&SESSION_EXPORT_MAX_DATA_BYTES.to_string()),
+            "{err}"
+        );
         let small = serde_json::json!({"jsonl": "{}\n"});
         assert_eq!(session_export_reply(small.clone()), Ok(small));
     }
@@ -14380,7 +14434,10 @@ mod tdd_w044_tests {
         // padded loopback names still classify as loopback, empty does not.
         assert!(hostname_sans("0.0.0.0").is_empty());
         assert!(hostname_sans("::").is_empty());
-        assert_eq!(hostname_sans("host.example"), vec!["host.example".to_string()]);
+        assert_eq!(
+            hostname_sans("host.example"),
+            vec!["host.example".to_string()]
+        );
         assert!(is_loopback_hostname("localhost."));
         assert!(is_loopback_hostname("  127.0.0.1  "));
         assert!(!is_loopback_hostname(""));
@@ -14455,7 +14512,10 @@ mod tdd_w044_tests {
         // Snake key wins when both spellings are present.
         let both = serde_json::json!({"session_id": "snake", "sessionId": "camel"});
         assert_eq!(acp_session_id(&both), "snake");
-        assert_eq!(acp_session_id(&serde_json::json!({"sessionId": "camel"})), "camel");
+        assert_eq!(
+            acp_session_id(&serde_json::json!({"sessionId": "camel"})),
+            "camel"
+        );
         assert_eq!(acp_session_id(&serde_json::json!({})), "");
         assert_eq!(acp_session_id(&serde_json::json!({"session_id": 42})), "");
         assert_eq!(
@@ -14476,7 +14536,10 @@ mod tdd_w044_tests {
         assert_eq!(spec.command, "codex-acp");
         assert_eq!(spec.args, vec!["--flag".to_string(), "value".to_string()]);
         assert_eq!(spec.permission_policy, anima_acp::PermissionPolicy::Prompt);
-        assert_eq!(spec.env, Some(vec![("TOKEN".to_string(), "secret".to_string())]));
+        assert_eq!(
+            spec.env,
+            Some(vec![("TOKEN".to_string(), "secret".to_string())])
+        );
         assert_eq!(spec.request_timeout, Duration::from_secs(9));
         assert_eq!(spec.prompt_timeout, anima_acp::DEFAULT_PROMPT_TIMEOUT);
         // Policy mapping: auto-read narrows, anything else (incl. missing) is auto-all.
@@ -14486,7 +14549,11 @@ mod tdd_w044_tests {
             ("bogus", anima_acp::PermissionPolicy::AutoAll),
         ] {
             let v = serde_json::json!({"command": "x", "permission_policy": raw});
-            assert_eq!(acp_agent_spec(&v, &deadline).permission_policy, expected, "{raw}");
+            assert_eq!(
+                acp_agent_spec(&v, &deadline).permission_policy,
+                expected,
+                "{raw}"
+            );
         }
         let bare = serde_json::json!({});
         let spec = acp_agent_spec(&bare, &deadline);
@@ -14503,7 +14570,10 @@ mod tdd_w044_tests {
         pairs.sort();
         assert_eq!(
             pairs,
-            vec![("B".to_string(), "2".to_string()), ("C".to_string(), "3".to_string())]
+            vec![
+                ("B".to_string(), "2".to_string()),
+                ("C".to_string(), "3".to_string())
+            ]
         );
         // Array form: only 2-tuples and object entries contribute.
         let pairs = parse_env(&serde_json::json!({
@@ -14512,7 +14582,10 @@ mod tdd_w044_tests {
         .expect("array env");
         assert_eq!(
             pairs,
-            vec![("K".to_string(), "V".to_string()), ("X".to_string(), "Y".to_string())]
+            vec![
+                ("K".to_string(), "V".to_string()),
+                ("X".to_string(), "Y".to_string())
+            ]
         );
         // Empty / all-invalid / absent env is None, never Some(empty).
         assert_eq!(parse_env(&serde_json::json!({"env": {}})), None);
@@ -14543,11 +14616,13 @@ mod tdd_w044_tests {
         assert_eq!(stmm_clamp_i64(Some(&serde_json::json!("7"))), 0);
         assert_eq!(stmm_clamp_i64(Some(&serde_json::json!(true))), 0);
         // Both spellings accepted; snake wins over camel.
-        let scope = stmm_scope(&serde_json::json!({"characterId": "c1", "universe_id": "u1"})).unwrap();
+        let scope =
+            stmm_scope(&serde_json::json!({"characterId": "c1", "universe_id": "u1"})).unwrap();
         assert_eq!(scope.character_id.as_deref(), Some("c1"));
         assert_eq!(scope.universe_id.as_deref(), Some("u1"));
         // Blank snake key trims to absent and does NOT fall back to camel.
-        let scope = stmm_scope(&serde_json::json!({"character_id": "  ", "characterId": "c1"})).unwrap();
+        let scope =
+            stmm_scope(&serde_json::json!({"character_id": "  ", "characterId": "c1"})).unwrap();
         assert_eq!(scope.character_id, None);
         // Cap counts chars, not bytes: 128 multibyte chars fit, 129 do not.
         let ok128 = "é".repeat(128);
@@ -14563,7 +14638,9 @@ mod tdd_w044_tests {
 
     #[test]
     fn stmm_upsert_block_validates_and_clamps() {
-        let ids: Vec<serde_json::Value> = (0..40).map(|n| serde_json::json!(format!("s{n}"))).collect();
+        let ids: Vec<serde_json::Value> = (0..40)
+            .map(|n| serde_json::json!(format!("s{n}")))
+            .collect();
         let block = stmm_upsert_block(&serde_json::json!({
             "id": "  day1  ",
             "day": "2026-01-02",
@@ -14577,7 +14654,10 @@ mod tdd_w044_tests {
         assert_eq!(block.id, "day1");
         assert_eq!(block.token_estimate, i64::MAX);
         assert_eq!(block.created_at, -3);
-        assert_eq!(block.source_session_ids.len(), STMM_UPSERT_MAX_SOURCE_SESSION_IDS);
+        assert_eq!(
+            block.source_session_ids.len(),
+            STMM_UPSERT_MAX_SOURCE_SESSION_IDS
+        );
         assert_eq!(block.source_session_ids[0], "s0");
         assert_eq!(block.character_id.as_deref(), Some("c1"));
         assert_eq!(block.universe_id, None);
@@ -14588,18 +14668,28 @@ mod tdd_w044_tests {
         }))
         .unwrap();
         assert_eq!(block.token_estimate, 0);
-        assert_eq!(block.source_session_ids, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            block.source_session_ids,
+            vec!["a".to_string(), "b".to_string()]
+        );
         let base = |patch: serde_json::Value| {
             let mut v = serde_json::json!({"id": "d", "day": "2026-01-02", "content": "x"});
             for (key, value) in patch.as_object().unwrap() {
-                v.as_object_mut().unwrap().insert(key.clone(), value.clone());
+                v.as_object_mut()
+                    .unwrap()
+                    .insert(key.clone(), value.clone());
             }
             stmm_upsert_block(&v)
         };
-        assert_eq!(base(serde_json::json!({"id": "  "})).unwrap_err(), "missing id");
-        assert!(base(serde_json::json!({"id": "i".repeat(STMM_UPSERT_MAX_ID_BYTES + 1)}))
-            .unwrap_err()
-            .contains("id exceeds cap"));
+        assert_eq!(
+            base(serde_json::json!({"id": "  "})).unwrap_err(),
+            "missing id"
+        );
+        assert!(
+            base(serde_json::json!({"id": "i".repeat(STMM_UPSERT_MAX_ID_BYTES + 1)}))
+                .unwrap_err()
+                .contains("id exceeds cap")
+        );
         for bad_day in ["2026-1-02", "2026/01/02", "202a-01-02", "2026-01-0a"] {
             assert_eq!(
                 base(serde_json::json!({"day": bad_day})).unwrap_err(),
@@ -14607,10 +14697,15 @@ mod tdd_w044_tests {
                 "{bad_day}"
             );
         }
-        assert_eq!(base(serde_json::json!({"content": "   "})).unwrap_err(), "missing content");
-        assert!(base(serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)}))
-            .unwrap_err()
-            .contains("content exceeds cap"));
+        assert_eq!(
+            base(serde_json::json!({"content": "   "})).unwrap_err(),
+            "missing content"
+        );
+        assert!(base(
+            serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)})
+        )
+        .unwrap_err()
+        .contains("content exceeds cap"));
         assert_eq!(
             base(serde_json::json!({"character_id": "c".repeat(129)})).unwrap_err(),
             "invalid character_id"
@@ -14624,7 +14719,10 @@ mod tdd_w044_tests {
         assert_eq!(cursor_offset(&serde_json::json!({"cursor": -1})), 0);
         assert_eq!(cursor_offset(&serde_json::json!({"cursor": "3"})), 0);
         // Partial keyset object is not a keyset cursor: falls back to offset 0.
-        assert_eq!(cursor_offset(&serde_json::json!({"cursor": {"updatedAt": 9}})), 0);
+        assert_eq!(
+            cursor_offset(&serde_json::json!({"cursor": {"updatedAt": 9}})),
+            0
+        );
         match list_cursor(&serde_json::json!({"cursor": {"updatedAt": 9, "rowId": 4}})) {
             ListCursor::Keyset(updated_at, rowid) => assert_eq!((updated_at, rowid), (9, 4)),
             ListCursor::Offset(_) => panic!("expected keyset cursor"),
@@ -14660,7 +14758,10 @@ mod tdd_w044_tests {
             }),
         );
         assert_eq!(hearing["speechProviderSettings"], serde_json::json!({}));
-        assert_eq!(hearing["transcriptionProviderSettings"], serde_json::json!({"engine": "whisper"}));
+        assert_eq!(
+            hearing["transcriptionProviderSettings"],
+            serde_json::json!({"engine": "whisper"})
+        );
         assert_eq!(hearing["activeAdvanced"], serde_json::json!("keep"));
         assert_eq!(hearing["other"], serde_json::Value::Null);
         let vision = normalize_settings_shape("vision", serde_json::json!({}));
@@ -14673,5 +14774,4 @@ mod tdd_w044_tests {
         let scalar = serde_json::json!("text");
         assert_eq!(normalize_settings_shape("hearing", scalar.clone()), scalar);
     }
-
 }

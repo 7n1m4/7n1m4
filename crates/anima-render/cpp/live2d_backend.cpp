@@ -12,7 +12,7 @@
 //   * resolve the Core (compile-time linked, or dlopen'ed from an explicitly
 //     user-placed libLive2DCubismCore.so — see live2d_cubism_abi.h);
 //   * revive the .moc3 and instantiate the model in 64/16-byte aligned
-//     buffers (posix_memalign), read the canvas info;
+//     buffers (C++17 aligned allocation), read the canvas info;
 //   * per frame: push evaluated parameters into the Core, update it, extract
 //     the drawables, hand them to the Rust rasterizer, and serialize the
 //     frozen vertex/index/draw frame;
@@ -34,10 +34,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,9 +70,9 @@ void setBundleError(airi_render_backend *backend, const char *context,
 /// output texture and the sink read-back state.
 struct Live2dModel {
     AnimaLive2dBundle *bundle = nullptr;
-    void *moc_buffer = nullptr; // posix_memalign(64), freed with std::free
-    Model *model = nullptr;     // placement storage in model_buffer
-    void *model_buffer = nullptr; // posix_memalign(16); model points inside
+    void *moc_buffer = nullptr;   // 64-byte aligned placement storage
+    Model *model = nullptr;      // placement storage in model_buffer
+    void *model_buffer = nullptr; // 16-byte aligned; model points inside
     uint32_t texture_id = AIRI_RENDER_NO_TEXTURE;
     uint32_t page_width = 0;
     uint32_t page_height = 0;
@@ -92,8 +92,10 @@ struct Live2dModel {
 
     ~Live2dModel() {
         if (bundle != nullptr) anima_live2d_bundle_destroy(bundle);
-        std::free(moc_buffer);
-        std::free(model_buffer);
+        ::operator delete(moc_buffer,
+                          std::align_val_t{airi_live2d_cubism::kAlignofMoc});
+        ::operator delete(model_buffer,
+                          std::align_val_t{airi_live2d_cubism::kAlignofModel});
     }
 };
 
@@ -388,9 +390,9 @@ extern "C" int32_t airi_live2d_load_with_options(airi_render_backend *backend,
         backend->lastError = "airi_live2d_load: bundle returned no moc";
         return 1;
     }
-    void *moc_storage = nullptr;
-    if (::posix_memalign(&moc_storage, airi_live2d_cubism::kAlignofMoc, moc_len) != 0 ||
-        moc_storage == nullptr) {
+    void *moc_storage = ::operator new(
+        moc_len, std::align_val_t{airi_live2d_cubism::kAlignofMoc}, std::nothrow);
+    if (moc_storage == nullptr) {
         backend->lastError = "airi_live2d_load: moc allocation failed";
         return 1;
     }
@@ -407,10 +409,9 @@ extern "C" int32_t airi_live2d_load_with_options(airi_render_backend *backend,
         backend->lastError = "airi_live2d_load: model size query failed";
         return 1;
     }
-    void *model_storage = nullptr;
-    if (::posix_memalign(&model_storage, airi_live2d_cubism::kAlignofModel,
-                         model_size) != 0 ||
-        model_storage == nullptr) {
+    void *model_storage = ::operator new(
+        model_size, std::align_val_t{airi_live2d_cubism::kAlignofModel}, std::nothrow);
+    if (model_storage == nullptr) {
         backend->lastError = "airi_live2d_load: model allocation failed";
         return 1;
     }
@@ -542,6 +543,16 @@ extern "C" void airi_live2d_frame_counts(airi_render_backend *backend,
     if (out_vertices) *out_vertices = vertices;
     if (out_indices) *out_indices = indices;
     if (out_draws) *out_draws = refs.size();
+}
+
+int32_t airi_live2d_output(airi_render_backend *backend, airi_render_handle handle,
+                           float delta_seconds, airi_render_page *out_page) {
+    Live2dModel *model = findLive2d(backend, handle.id);
+    if (model == nullptr || model->bundle == nullptr) {
+        return live2dFail(backend, AIRI_LIVE2D_NO_CORE);
+    }
+    if (tickLive2d(backend, *model, delta_seconds) != 0) return 1;
+    return airi_live2d_pages(backend, handle, out_page, 1, nullptr);
 }
 
 extern "C" int32_t airi_live2d_render(airi_render_backend *backend,

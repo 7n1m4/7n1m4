@@ -19,6 +19,15 @@
       "measured_at_commit": "f001e30a0",
       "measured_line_pct": 96.85,
       "measured_branch_pct": 91.33
+    },
+    "anima_rust_prod": {
+      "include_globs": [
+        "apps/anima/src/**/*.rs",
+        "crates/anima-runtime/src/**/*.rs",
+        "crates/anima-types/src/**/*.rs"
+      ],
+      "baseline_pending": true,
+      "require_branches": true
     }
   }
 }

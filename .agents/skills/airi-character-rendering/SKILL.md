@@ -1,60 +1,130 @@
 ---
 name: airi-character-rendering
 description: >-
-  Load/render/debug VRM, Spine, MMD, Live2D stage playback: Linux-only native renderer availability, frozen texture contract, asset resolution, expression/lip-sync cues, runtime-unavailable failures. Live2D is wired behind a user-fetched Cubism Core (loud "Cubism Core not present" when absent); mapping editor uses airi-model-customizer; the former Live2D DSL VM was retired in w7387 (see airi-live2d-dsl-interpreter historical pointer).
+  Build and debug Rune stage display and native media: typed model selection, direct anima-render workers, texture lifecycle, cues, portraits, scenes, stale loads, and licensing or unavailable states. Use the legacy Flutter and renderer trees only to compare retained behavior; do not assume a plugin is implemented in Rune.
 ---
 
-# Character Rendering: Rust Native Backend + Flutter Sole UI
+# Character rendering in Rune
 
-## Platform and format support (source wins)
+`apps/anima` owns the Rune view and `crates/anima-runtime` owns profile
+services. Native model work is direct in-process Rust through `anima-render`.
+There is no WebSocket, daemon relay, Flutter method channel, or
+`packages/flutter_anima_render` dependency in this path.
 
-| Kind (`ModelKind` in `apps/flutter/lib/ui/model_stage.dart`) | Linux native host | Other platforms | Status |
-|---|---|---|---|
-| VRM (`ModelKind.vrm`) | `org.moeru.airi/anima/model/vrm` | none | Frame output proven; see tests below |
-| Spine (`ModelKind.spine`) | `org.moeru.airi/anima/model/spine` | none | CPU-rasterized premultiplied RGBA8 page (`crates/anima-render/src/spine_native/raster.rs`); options from `settings/spine` (`renderScale`, `mixDuration`, `animationSpeed`, `idleAnimationEnabled`, `maxFps`) |
-| MMD (`ModelKind.mmd`, PMX/VMD) | `org.moeru.airi/anima/model/mmd` | none | `mmdRenderScale` output surface; companion `.vmd` discovery (`discover_companion_vmd`: exact stem → `idle.vmd` → first sorted `*.vmd`) bound as looping idle; `mmdIdleAnimationEnabled` toggle (dynamic via `setOptions`) |
-| Live2D (`ModelKind.live2d`) | `org.moeru.airi/anima/model/live2d` | none | C++ Cubism Core backend (`crates/anima-render/cpp/live2d_backend.{h,cpp}`, `live2d_cubism_abi.h`) + Rust engine (`crates/anima-render/src/live2d_native/`), behind user-fetched Core via `AIRI_CUBISM_NATIVE_DIR` (build link, `--features live2d` enforces presence) / `AIRI_CUBISM_CORE_LIB` (runtime `dlopen`) — user-fetched, never committed/bundled/mirrored/downloaded; absent Core fails `load` loudly with `AIRI_LIVE2D_NO_CORE` ("Cubism Core not present"), `isAvailable` false, no fabricated frame. `ModelRuntimeBlocker.cubismLicense` retained in `model_runtime.dart` only for existing callers/tests (`kModelRuntimes` gives `live2d` `blocker: null`) |
+## Owners and lifecycle
 
-- `packages/flutter_anima_render/pubspec.yaml` declares only the `linux` platform (`FlutterAnimaRenderPlugin`). The Linux plugin separates its pure-C++ controller seam (`packages/flutter_anima_render/linux/plugin_controller.{h,cc}` — `anima::PluginController`, `IRenderBackend`, channel/kind parsing, `maxFps` pacing, handle/texture registry, and method dispatch with zero GTK/GLib dependencies) from the GTK/embedder shell (`packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc`), which adapts `airi_render_*` and `FlTextureRegistrar` and registers the four channels against `AIRI_RENDER_KIND_{VRM,SPINE,MMD,LIVE2D}` in `crates/anima-render` (`BackendKind` in `crates/anima-render/src/contract/mod.rs`).
-- `supportedModelKinds(TargetPlatform.linux)` returns `{vrm, spine, mmd, live2d}`; every other platform returns `{}`. Unsupported kinds are hidden from choices, not offered then failed. Tests/hosts may pass `registeredKinds:` override.
+- [`apps/anima/src/stage/mod.rs`](../../../apps/anima/src/stage/mod.rs) resolves
+  the selected card descriptor, model catalog row, local cache path, placement,
+  render options and background. `refresh` increments a generation before
+  starting work; the completion callback drops results for an older generation.
+- [`apps/anima/src/stage/worker.rs`](../../../apps/anima/src/stage/worker.rs)
+  owns the lazy render thread, native handle, texture callback context and
+  latest-frame mailbox. `Player::load` replaces the pending load, `clear`
+  invalidates pending output, and `Drop` marks the worker quit without blocking
+  the Rune thread on native teardown.
+- [`crates/anima-render`](../../../crates/anima-render) is the native backend
+  library. The worker calls `RenderBackend::try_create`, `load_with_options_in_cache`,
+  `set_options`, `set_emotion`, `set_lip_sync`, `set_ambient_phase`,
+  `render_rgba_into` and `dispose` directly.
+- [`crates/anima-runtime/src/scenes.rs`](../../../crates/anima-runtime/src/scenes.rs)
+  owns persisted scene entries and card/global selection. It does not own
+  renderer handles or view pixels.
 
-## Owns vs neighbors
+## Supported display paths
 
-- This skill: native playback — resolve asset, load once, drive lip-sync/emotion/ambient, dispose — via `apps/flutter/lib/features/stage/model_stage_runtime.dart` (`ModelStageRuntime.load/lipSync/emotion/ambient/clear`), `apps/flutter/lib/features/stage/model_backend.dart` (`ModelBackend`, `ModelBackendRegistry`, `UnavailableModelBackend`), and `packages/flutter_anima_render/lib/flutter_anima_render.dart` (`FlutterAnimaRender`, `NativeRenderTexture`, `kAnimaRenderChannelPrefix`).
-- `airi-model-customizer`: expression/motion mapping editor and saved metadata. `airi-live2d-dsl-interpreter`: historical pointer only — the Live2D DSL VM in `crates/anima-core/src/live2d_dsl/` was retired in w7387 (do not claim its files exist); Live2D rendering is the wired Linux channel above behind a user-fetched Cubism Core. `airi-stage-ui-surfaces`: stage shell/layout. `airi-binary-safety`: asset byte boundaries. `airi-acting-cue-act-tokens`: ACT marker parsing upstream of `emotion.tag` cues.
+`ModelKind` in `stage/mod.rs` maps VRM, Live2D, Spine and MMD to
+`BackendKind`. Tachie/portrait files use Rune `Pixels` directly and do not
+create a native backend. A descriptor may be inline in the card's
+`extensions.airi` document or refer to a catalog id in `StageModelSettings`.
+The active state is preferred over the legacy `modules` mirror. Unknown catalog
+ids, invalid source kinds, bad URLs and missing files produce user-safe errors.
 
-## Saved metadata vs active playback (do not conflate)
+Remote model URLs are offline-only in this app: `resolve_asset` looks up the
+existing URL-keyed file beneath the profile cache, canonicalizes it, and
+rejects a symlink escape or missing cache entry. It does not download. Local
+`file://` values are percent-decoded and must resolve to a local path.
 
-1. Saved metadata: card descriptor (`DisplayModel`/`ModelAssetRef` from `cards.get`, schema in `airi-card-schema`) names kind + `file`/`url` asset or model id. It renders nothing by itself.
-2. Resolution: `apps/flutter/lib/features/stage/model_asset_resolver.dart` (`ModelAssetResolver`, `ResolvedModelAsset`) turns it into a local path; remote bytes go to a content-named app-cache dir (`modelCacheDirectory`, atomic rename), never `Directory.systemTemp`. Failure = loud `ModelAssetException` with stable code.
-3. Active playback: `ModelStage` (`apps/flutter/lib/ui/model_stage.dart`) routes kind → presence → render. `NativeModelSurface` (`apps/flutter/lib/features/stage/native_model_surface.dart`) drives `ModelStageRuntime` and paints only when the native handle is ready. Handle lifecycle is owned by the production `MethodChannelModelBackend` (`apps/flutter/lib/features/stage/method_channel_backend.dart`): `load(asset, options:)` mints a `NativeModelHandle(id, textureId:)` (`model_backend.dart`), sink calls pass `handle.id` over `org.moeru.airi/anima/model/<kind>`, and `dispose(handle)` releases it. No model = placeholder; unresolvable/unsupported = loud error, never a fabricated fallback model.
-4. Render options + placement: `apps/flutter/lib/features/stage/model_render_options.dart` parses `settings/spine|mmd|live2d` + `settings/positioning` fail-soft (`parseSpineOptions`/`parseMmdOptions`/`parseLive2dOptions`, `settingsSectionForKind`, `parseVrmPlacement`), with clamps mirroring the daemon structs. `NativeModelSurface._configFor` builds a `ModelRenderConfig`; initial options go through `ModelStageRuntime.load(model, options:)`, later `settings.changed` refreshes go through `ModelStageRuntime.setOptions(options)` → `ModelBackend.setOptions(handle, options)` (`method_channel_backend.dart` sends `optionsJson` + `maxFps`; a missing sink is not a failure because load-time options already applied). All 7 `Live2dSettings` fields ride `live2d*` keys (`live2dMaxFps` also maps to the channel `maxFps` argument). Placement is Flutter-side only: `_Ready` wraps the `Texture` in `Transform.translate` + `Transform.scale` from `settings/positioning` (`positioning.models[modelKey]`), with R3 precedence — positioning wins, then Spine's own `scalePos`, then identity. Per-model `maxFps` paces the Linux frame pump (`pump_frames` in `flutter_anima_render_plugin.cc`: 0 = default 30 Hz, 1..120 = explicit cap; `clamp(0,120)` on the channel).
-5. Cues: actor filtering is split. `parseExpressionCue` in `apps/flutter/lib/features/stage/model_expression.dart` drops `emotion.tag` frames whose `actor_id` != expected `actorId`, rejects nonfinite `intensity`, and clamps finite intensity to `[0, 1]` (plus malformed tag/kind/seq/ts). `ModelStageRuntime.lipSync(frame, actorId:)` in `model_stage_runtime.dart` drops RMS frames for other actors; its `emotion(cue)` path does **not** re-check `cue.actorId` — it relies on the parser having filtered. Both runtime paths drop non-monotonic seq (`_lastFrameSeq`/`_lastCueSeq`); stale loads drop via `_generation`. Dart sends only `setLipSync`/`setEmotion`/`setAmbientPhase` weights plus clamped options maps; vertices/draws never cross the channel.
+For an explicit mobile import, distinguish a transient document handle from a
+saved path. [`models.rs`](../../../crates/anima-runtime/src/models.rs) stores a
+bounded, self-contained asset under the profile's `support/models/` and resolves
+its `model-asset:` reference on reopen. A file picker grant for one manifest does
+not grant access to arbitrary sibling files. Keep the original file separate
+from disposable ZIP extraction. Pass the owning profile's cache root through
+both Spine and MMD loading, not the default desktop data directory.
+See the [storage contract](../../../docs/data-catalog.md).
 
-## Symptoms → actions
+The render worker validates options as a JSON object before native loading.
+Invalid options, unavailable backends, missing files, bad textures and render
+failures become explicit stage errors. Live2D must remain unavailable with the
+message that a user-fetched Cubism Core is required when the Core is absent.
+Never bundle, mirror, fetch or infer a Cubism license or model asset.
 
-- `runtime-unavailable` / kind missing from picker: check `supportedModelKinds(Theme.of(context).platform)` — expected on macOS/Windows/Android/iOS. For Live2D on Linux, a present-but-unavailable kind with `isAvailable` false means no user-fetched Cubism Core resolved: check `AIRI_CUBISM_NATIVE_DIR` (build) / `AIRI_CUBISM_CORE_LIB` (runtime) and expect the loud "Cubism Core not present" failure. Do not add a fallback renderer.
-- Blank/broken texture or bad handle/pacing dispatch: inspect the pure-C++ seam `packages/flutter_anima_render/linux/plugin_controller.{h,cc}` (`PluginController::Dispatch`, `NoteRenderedIfDue`, `Shutdown`) for handle/pacing/wire-error logic, `packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc` `KindEntry`/`PlatformTexture` for GTK/texture adaptation, and the verified Rust backend dirs `crates/anima-render/src/vrm_native/` (`mod.rs`, `raster.rs`), `crates/anima-render/src/spine_native/` (`mod.rs`, `raster.rs` CPU rasterizer; composes `crate::spine::SpineSession`), `crates/anima-render/src/mmd_native/` (`mod.rs`, `raster.rs`), `crates/anima-render/src/live2d_native/` (`mod.rs`, `model3.rs`, `motion.rs`, `raster.rs`); Dart side is opaque-id only (plus clamped options maps).
-- Emotion/lip-sync frozen: verify upstream seq monotonicity in `ModelStageRuntime`; a replayed cue is intentionally ignored, not a backend bug.
-- Asset re-downloads every launch: remote cache dir changed or temp dir used; production must use path_provider app cache via `modelCacheDirectory`.
+## Frame and cue invariants
 
-## Invariants
+- The UI sees only the latest complete RGBA frame. Replaced frames recycle
+  their buffers; no unbounded frame queue is allowed.
+- `generation` and `visibility` fence late frames and stale loads. A model
+  selected after a slow load must stay active; the late model is disposed and
+  never announces readiness. Clear during load must leave no visible frame.
+- `Player::pause` increments visibility, discards queued output and resets
+  cadence. Resume starts with a bounded initial delta; it does not fast-forward
+  animation while hidden.
+- `Stage::accept_cue` rejects paused/hidden cues, empty actors and non-finite
+  intensity, filters actor ids, resolves capability labels to raw keys, and
+  clamps intensity. `Motion` and `Vfx` remain status/aura channels; only
+  `Emotion` reaches the native emotion sink.
+- `stage::spoken_level` is the single PCM playback-level input. It clamps finite
+  levels, sends zero while paused/hidden, and routes the value to
+  `Player::lip_sync`. Do not drive lip sync from elapsed time or a fake meter.
+- `TextureBook` callback lifetime extends through backend destruction. A
+  released texture is never used for a subsequent frame; dispose must release
+  every registered texture exactly once.
 
-- One loaded model at a time per surface; `load` replaces and disposes the previous handle; `dispose` is idempotent (`NativeRenderTexture.isDisposed`).
-- Backend decides expression blending; unmanaged blink/lip-sync morphs must survive an emotion switch — never zero all morphs.
-- User models are supplied at runtime via the card descriptor; the license notes in `kModelRuntimes` state no model is bundled and Cubism Core is never committed, bundled, mirrored, or auto-downloaded. (A test fixture VRM exists — see Verification — it is not runtime content.)
-- Native archive: build in repo root with `cargo build --locked -p anima-render --lib` (add `--release` for release) before linking the Linux plugin. For a compile-time-linked Live2D Core, set `AIRI_CUBISM_NATIVE_DIR` to the user-fetched Cubism SDK for Native root first (required when `--features live2d` is enabled; the runtime `dlopen` default needs only `AIRI_CUBISM_CORE_LIB`/`AIRI_CUBISM_NATIVE_DIR` at process start).
+## Portrait path
 
-## Verification (scoped)
+Tachie manifests are parsed and resolved in `load_portrait`. It supports a base
+sprite, expression and mouth maps, blink sprite, ordered outfit layers, finite
+scale and offsets. Images are bounded before decode. Relative manifest sprites
+resolve beside the manifest; remote sprites still require the existing local
+cache. Missing or malformed assets fail the selected model and never turn into
+placeholder character pixels. Selected outfit ids come from the card document,
+while the model catalog metadata is only used for cue capability lookup.
 
-- **Red→Green TDD first:** For rendering bug fixes or behavior changes, write/run the smallest failing test below first (`red_cmd`), apply the minimal fix, confirm green (`green_cmd`), and run the Dart diff-coverage/floor ratchet + low-write flags documented in [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) for Dart edits.
-- Linux plugin controller (pure C++, standalone — no GTK/GPU required): cwd repo root, `g++ -std=c++17 -Wall -Wextra -Werror -Ipackages/flutter_anima_render/linux packages/flutter_anima_render/linux/plugin_controller.cc packages/flutter_anima_render/linux/test/plugin_controller_test.cc -o /tmp/plugin_controller_test && /tmp/plugin_controller_test && rm -f /tmp/plugin_controller_test` — exercises `anima::PluginController` (`plugin_controller.{h,cc}`) with an in-memory `IRenderBackend` fake (channel parsing, `maxFps`/dt pacing, handle lifecycle, wire errors, shutdown). Expect pass.
-- C++ backend C ABI TDD suite (`crates/anima-render/tests/tdd_cpp_*.rs`): cwd repo root, `cargo test --locked -p anima-render --tests` (or targeted `--test tdd_cpp_w164_render_contract_h` … `tdd_cpp_w175_live2d_cubism_abi_h`) — verifies `render_contract.{h,cpp}`, `render_contract_internal.h`, `vrm_backend.{h,cpp}`, `mmd_backend.{h,cpp}`, `spine_shell.{h,cpp}`, `live2d_backend.{h,cpp}`, and `live2d_cubism_abi.h` across the frozen C ABI. Expect pass.
-- VRM client gate (Flutter, mock platform channel — no GPU claimed): cwd `apps/flutter`, `flutter test test/vrm_desktop_integration_test.dart` — prerequisite: fixture `apps/flutter/test/fixtures/AvatarSample_A.vrm` present (path built from `Directory.current.parent.parent` in the test); drives `StageScreen → ModelStage → NativeModelSurface → ModelStageRuntime → MethodChannelModelBackend` over `org.moeru.airi/anima/model/vrm` and asserts the no-renderer platform fails loudly. Expect pass.
-- VRM Rust gate (frozen C ABI, texture-registry double): cwd repo root, `cargo test --locked -p anima-render --test vrm_desktop_integration` — prerequisite: same fixture via `CARGO_MANIFEST_DIR/../../apps/flutter/test/fixtures/AvatarSample_A.vrm`; proves real RGBA8 pages/posed mesh/MToon/spring bones and sink round-trips, not platform paint.
-- Support matrix/routing: cwd `apps/flutter`, `flutter test test/model_runtime_test.dart test/vrm_platform_backend_test.dart test/model_stage_router_test.dart test/stage_native_surface_test.dart` — expect pass.
-- Live2D (clean-room mock Core, no proprietary binary, no GPU claimed): cwd repo root, `cargo test --locked -p anima-render --test live2d_native_test` — compiles a mock Core (26 `csm*` symbols) at test time and drives Core → C++ backend → Rust parser/evaluator/rasterizer → frozen ABI (load/render/lip-sync/emotion/options/dispose, incl. zip twin). Expect pass.
-- Spine (headless): cwd repo root, `cargo test --locked -p anima-render --test spine_native_test` — expect pass.
-- MMD (headless): cwd repo root, `cargo test --locked -p anima-render mmd_native` — runs the `#[cfg(test)]` suites under `src/mmd_native/mod.rs` (`mmd_native_test`, `mmd_vmd_playback` companion-`.vmd` discovery/loop, `mmd_lipsync_conformance`). Expect pass.
-- Render options (Flutter): cwd `apps/flutter`, `flutter test test/model_render_options_test.dart` — parsers/clamps, R3 placement precedence, `load(options:)`/`setOptions` channel args, and `Transform` placement widgets. Expect pass.
-- GPU/`Texture` paint cannot be proven headless; the human check is `flutter run -d linux` with a real VRM/Spine/MMD/Live2D asset (Live2D additionally needs the user-fetched Cubism Core). State that limit instead of claiming visual verification or a device smoke from tests.
+## Troubleshooting
+
+- `stage-no-model` means no card/model was selected. `stage-model-error` means a
+  selected asset or renderer failed. Keep these states distinct.
+- A frame from the wrong character indicates a missing generation or visibility
+  fence in `worker.rs`, not a Rune layout issue.
+- Frozen emotion or mouth movement: inspect `AppEvent::Cue` and `AppEvent::Voice`
+  handling in [`apps/anima/src/shell.rs`](../../../apps/anima/src/shell.rs), then
+  `Stage::accept_cue`, `spoken_level`, and the worker's `Cues` mailbox.
+- A blank native surface: inspect texture registration, `TextureBook::contains`,
+  and `Player::poll`; do not add a plugin fallback or fabricate pixels.
+- A model that renders briefly after navigation: verify `Stage::pause` and the
+  shell's stage visibility gate. Hidden or non-stage views must stop cadence and
+  clear transient cues while retaining the selection.
+
+The old Flutter model runtime and plugin paths under
+[`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage),
+[`crates/anima-render`](../../../crates/anima-render),
+[`crates/anima-mmd`](../../../crates/anima-mmd), and
+[`packages/flutter_anima_render`](../../../packages/flutter_anima_render) are
+comparison evidence only. The native Rust backend remains the implementation;
+the plugin is not a Rune dependency. Read [`../../../AGENTS.md`](../../../AGENTS.md)
+and [`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing
+licensing or ownership.
+
+## Focused checks for the coordinator
+
+- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-runtime --test rendering-legacy`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-d`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-e`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-f`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-g`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-h`
+- `cargo test --locked -p anima-runtime --test rendering-legacy-i`
+
+Use only the target that covers the changed behavior. Human visual validation
+of actual GPU presentation remains manual on the operator's Wayland compositor.

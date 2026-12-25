@@ -1,77 +1,98 @@
 ---
 name: airi-scenes-backgrounds
 description: >-
-  Build/debug Flutter stage backgrounds and scenes: tint/image backdrop resolution, client-local scene library, builtin seeding, per-card active selection, removal clearing. Stage layout uses airi-stage-ui-surfaces; card persistence uses airi-data-persistence.
+  Build and debug Rune stage scenes and backgrounds: profile-local SceneLibrary persistence, built-in asset seeding, global and per-card selection, safe image/tint decoding, and direct Rune stage composition. Legacy Flutter scenes are read-only behavior evidence.
 ---
-# AIRI Scenes & Backgrounds
-Flutter owns rendering and the scene library. The Rust daemon has no background
-verb and carries no background bytes; it owns only card documents. The library
-itself never writes to the daemon (write-back path below).
 
-## Owner files
-- `apps/flutter/lib/features/stage/stage_background.dart` — `StageBackground`,
-  `StageBackgroundKind {none, tint, image}`, `tintFromHex`, `StageBackgroundResolver`.
-- `apps/flutter/lib/features/stage/stage_scene_manager.dart` — `StageSceneStore`,
-  `StageSceneEntry`, `StageSceneException`, `stageBuiltinScenes`.
-- `apps/flutter/lib/features/stage/stage_scenes_screen.dart` — `StageScenesScreen`;
-  all mutations go through the injected `StageSceneStore`.
-- `apps/flutter/lib/navigation/navigation_shell.dart` — only caller: seeds store
-  on card select, writes selections back to card documents.
-- Painting: `apps/flutter/lib/features/stage/stage_overlays.dart` (`StageBackgroundLayer`).
-- Bundled art: `apps/flutter/assets/backgrounds/*.jpg` (JPEG; no AVIF codec here).
+# Rune scenes and backgrounds
 
-## Invariants
-1. **Client-local, atomic.** `StageSceneStore` persists `scenes.json` in its
-   injected `storageDirectory` (temp file, then rename). Construction touches
-   no filesystem; the owning screen calls `load()`.
-2. **Fail loud.** `StageBackgroundResolver` gives absolute path + fingerprint
-   for a local file; remote URL, missing file, or bad tint throws
-   `StageBackgroundException`. Only `tintFromHex` is lenient (invalid → `none`).
-3. **Per-card fallback.** `activeBackgroundFor(cardId)`: card's own selection,
-   else library-wide, else `none`. `activeForCard` skips the fallback (per-card
-   Clear active ignores the global scene).
-4. **Non-destructive seeding.** `load()` seeds both `builtin:` scenes when
-   absent, repairs stale bundled copies, never overwrites a user entry sharing
-   a builtin id. `seedActiveForCard` ignores unknown ids; `'none'` clears.
-5. **Removal clears dependents** globally and per-card. Unknown activation
-   throws `StageSceneException('unknown-scene')`; malformed entries fail
-   `load()` with `invalid-entry`, never silently dropped.
-6. **Ids:** user `bg-…`; builtins `builtin:cozy-tea-corner`, `builtin:cute-streaming-room`.
+Scene state is local to one profile. The runtime owns the durable scene library
+and card document write-back; the Rune stage owns only the current view snapshot
+and decoded pixels. There is no background gateway verb, remote image download,
+or competing Flutter scene store.
 
-## Card write-back (owner, not store)
-`StageSceneStore` never touches a card document; `navigation_shell.dart` does:
-- **Seed:** `_restoreBackdropForSelectedCard()` → `client.cardsGet` →
-  `readCardActiveField(card, 'activeBackgroundId')` (checks
-  `extensions.airi.{active_state,modules}`, then `data.extensions` mirror) →
-  `store.seedActiveForCard`. Best-effort: failed/null read leaves selection alone.
-- **Write:** `StageScenesScreen.onSelectionChanged` → `_activateBackdrop(cardId,
-  id ?? 'none')` → fresh `cardsGet` → `withCardActiveField(...)` (writes both
-  `modules` and `active_state`, root + nested mirrors, other fields verbatim)
-  → `client.cardsUpdate`; errors via `_runWrite`/`userSafeConnectionError`.
-  Clearing writes `'none'`; the field is never deleted.
+## Owners and flow
 
-## Screen behavior
-- Inject `StageImagePicker` in tests; never open a platform dialog in a test.
-- `_canPickImage` gates Add image (macOS/Android/iOS default, or host-set
-  `imagePickerAvailable`); tint scenes remain without the plugin.
-- Picker cancel (`null`/empty) adds nothing, not an error. `onChanged` fires
-  after every mutation; `onSelectionChanged` only on effective change.
-- Typed exception text renders inline; other errors show a generic message.
+- [`crates/anima-runtime/src/scenes.rs`](../../../crates/anima-runtime/src/scenes.rs)
+  implements `SceneLibrary`, `SceneEntry`, atomic `scenes.json` writes, two
+  bundled JPEGs, global `activeId`, and per-card `activeByCard` selections.
+  `RuntimeHandle::scenes`, `select_scene`, `add_scene`, `remove_scene` and
+  `seed_scene_for_card` are the typed operations.
+- [`crates/anima-runtime/src/cards.rs`](../../../crates/anima-runtime/src/cards.rs)
+  owns card document mutations. `set_card_background` writes
+  `activeBackgroundId` into both `extensions.airi.active_state` and
+  `extensions.airi.modules` mirrors while preserving the rest of the document.
+- [`apps/anima/src/stage/mod.rs`](../../../apps/anima/src/stage/mod.rs) reads the
+  card selection during `Stage::refresh`, seeds the runtime's per-card view,
+  resolves the effective scene, decodes an image off the interactive path and
+  paints image or ARGB tint behind the model. `scene_controls` calls typed
+  runtime methods and refreshes after commit.
+
+## Persistence invariants
+
+- `SceneLibrary::open` rejects malformed entries, duplicate ids, non-absolute or
+  remote image paths, symlinked support files and invalid kinds. It fails closed
+  without replacing a broken `scenes.json` or seeding assets after a parse
+  error.
+- Writes use a private temporary file and atomic replacement. In-memory state is
+  replaced only after persistence succeeds. A failed write cannot appear as a
+  successful selection or removal.
+- Built-ins are seeded into `support/builtins` only when absent. A stale file
+  that still belongs to a built-in is repaired; a user entry reusing a built-in
+  id is preserved. User scenes are never overwritten by seeding.
+- `active_for(card)` uses the card override first, then the global selection.
+  `active_for_card` intentionally omits the global fallback. `none` clears a
+  card override or global selection according to the typed operation.
+- Removing a scene clears every global and card reference to that id. Unknown
+  removal is a no-op; unknown selection is an error.
+- Tints accept six or eight hexadecimal digits and normalize six-digit input to
+  opaque ARGB. Image scenes store a canonical absolute path and require a real
+  regular file at add time; decode failure remains a visible stage error later.
+
+## Stage behavior
+
+A missing card selection shows the stage's no-model state. A selected but
+unreadable image shows `stage-background-error` with Retry and Choose
+background. The stage never silently substitutes a tint, bundled image, or
+placeholder image for an active broken file. Model and background failures are
+separate so a usable character can be diagnosed independently.
+
+Background and model mutations share `Stage::saving` to prevent overlapping
+writes. The stage refreshes only after the typed operation succeeds. The
+library snapshot is re-read on `AppEvent::ScenesChanged`; no UI-owned JSON
+cache should be added.
+
+## Historical comparison
+
+The former Flutter implementation under
+[`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage)
+and the old navigation card write-back are read-only comparison sources. Keep
+its useful behavior: bundled scenes, per-card override precedence, explicit
+clear, non-destructive user images and atomic persistence. Do not restore its
+client-only store or invent a daemon/IPC background verb. All new work should
+use the direct runtime methods above.
+
+Read [`../../../AGENTS.md`](../../../AGENTS.md) and
+[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing profile
+paths, persisted keys, image licensing or card document mirrors.
 
 ## Troubleshooting
-- Listed but stage shows none: unknown stored id resolves silently to `none`.
-- Image breaks after source moves: entries store absolute `imagePath`; re-add
-  the file, do not hand-edit `scenes.json`.
-- Selection reverts on card switch: check the seed read and `_backdropRestored`.
 
-## Verification evidence
+- A listed scene that paints nothing: inspect `SceneEntry.image_path`, decode
+  error state and the stage's effective `active_for(card)` selection.
+- Selection changes after switching cards: verify `seed_scene_for_card` reads
+  both card mirrors and that card write-back used `set_card_background`.
+- A built-in changes unexpectedly: inspect `SceneLibrary::open`'s `builtin`
+  flag/path repair condition before changing seeding.
+- A failed save appears selected: inspect `persist` and the runtime write
+  operation; do not mutate `SceneLibrary` before atomic commit.
 
-**Red→Green TDD:** any scene/background bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/stage_scene_management_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w242_stage_background_tdd_test.dart`, `apps/flutter/test/tdd/w244_stage_scene_manager_tdd_test.dart`, `apps/flutter/test/tdd/w245_stage_scenes_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+## Focused checks for the coordinator
 
-- `apps/flutter/test/stage_scene_management_test.dart`: real store+screen vs
-  temp dir — seeding/repair, tint+image CRUD, loud errors, reload persistence,
-  per-card independence, removal clearing.
-- `apps/flutter/test/stage_background_test.dart`: `tintFromHex`, resolver, layer. From `apps/flutter/`: `flutter test test/stage_scene_management_test.dart test/stage_background_test.dart`.
+- `cargo test --locked -p anima-runtime --test scenes`
+- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-runtime --test app-stage-legacy`
 
-## Related
-- Stage shell/overlays: `airi-stage-ui-surfaces`; card persistence: `airi-data-persistence`.
+The scenes target covers reload, malformed input, builtin repair, symlink
+rejection, atomic failure and card/global fallback. The app target covers the
+Rune scene editor and backdrop states.

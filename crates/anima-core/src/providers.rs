@@ -23,6 +23,7 @@ pub const ENV_MODEL: &str = "AIRI_SLINT_MODEL";
 /// hand-maintaining a copy. Patterns only — never stored key names or values.
 pub const SECRET_CONFIG_KEY_SUBSTRINGS: &[&str] = &[
     "apikey",
+    "awsaccesskeyid",
     "authheader",
     "authorization",
     "secret",
@@ -977,8 +978,14 @@ mod tdd_w070_tests {
     fn strip_recurses_and_drops_secrets() {
         let v = serde_json::json!({"keep": 1, "apiKey": "s", "nested": {"token": "t", "ok": true}, "arr": [{"password": "p"}, 3]});
         let out = strip_secret_config_keys(&v);
-        assert_eq!(out, serde_json::json!({"keep": 1, "nested": {"ok": true}, "arr": [{}, 3]}));
-        assert_eq!(strip_secret_config_keys(&serde_json::json!("x")), serde_json::json!("x"));
+        assert_eq!(
+            out,
+            serde_json::json!({"keep": 1, "nested": {"ok": true}, "arr": [{}, 3]})
+        );
+        assert_eq!(
+            strip_secret_config_keys(&serde_json::json!("x")),
+            serde_json::json!("x")
+        );
     }
 
     #[test]
@@ -1024,8 +1031,14 @@ mod tdd_w070_tests {
 
     #[test]
     fn leading_flag_arg_splits_only_dash() {
-        assert_eq!(leading_flag_arg("--auth secret"), Some(("--auth", "secret")));
-        assert_eq!(leading_flag_arg("--auth  spaced"), Some(("--auth", "spaced")));
+        assert_eq!(
+            leading_flag_arg("--auth secret"),
+            Some(("--auth", "secret"))
+        );
+        assert_eq!(
+            leading_flag_arg("--auth  spaced"),
+            Some(("--auth", "spaced"))
+        );
         assert_eq!(leading_flag_arg("path --x"), None);
         assert_eq!(leading_flag_arg("- x"), None);
         assert_eq!(leading_flag_arg("--flag"), None);
@@ -1033,22 +1046,37 @@ mod tdd_w070_tests {
 
     #[test]
     fn mask_secret_arg_masks_values_not_env_refs() {
-        assert_eq!(mask_secret_arg("--token=abc"), format!("--token={MCP_SECRET_MASK}"));
-        assert_eq!(mask_secret_arg("--token=${MY_TOKEN}"), "--token=${MY_TOKEN}");
-        assert_eq!(mask_secret_arg("--api-key secretval"), format!("--api-key {MCP_SECRET_MASK}"));
+        assert_eq!(
+            mask_secret_arg("--token=abc"),
+            format!("--token={MCP_SECRET_MASK}")
+        );
+        assert_eq!(
+            mask_secret_arg("--token=${MY_TOKEN}"),
+            "--token=${MY_TOKEN}"
+        );
+        assert_eq!(
+            mask_secret_arg("--api-key secretval"),
+            format!("--api-key {MCP_SECRET_MASK}")
+        );
         assert_eq!(mask_secret_arg("--port=8080"), "--port=8080");
         assert_eq!(mask_secret_arg("plain"), "plain");
-        assert_eq!(mask_secret_arg("Authorization: Bearer abc"), format!("Authorization: Bearer {MCP_SECRET_MASK}"));
+        assert_eq!(
+            mask_secret_arg("Authorization: Bearer abc"),
+            format!("Authorization: Bearer {MCP_SECRET_MASK}")
+        );
         assert_eq!(mask_secret_arg("x=bearer"), format!("x={MCP_SECRET_MASK}"));
     }
 
     #[test]
     fn mask_argv_stateful_and_non_string() {
         let items = vec![
-            serde_json::json!("--token"), serde_json::json!("s3cr3t"),
+            serde_json::json!("--token"),
+            serde_json::json!("s3cr3t"),
             serde_json::json!("--auth=${VAR}"),
-            serde_json::json!("--password"), serde_json::json!("${P}"),
-            serde_json::json!(42), serde_json::json!("serve"),
+            serde_json::json!("--password"),
+            serde_json::json!("${P}"),
+            serde_json::json!(42),
+            serde_json::json!("serve"),
         ];
         let out = mask_argv(&items, |v| v.clone());
         assert_eq!(out[0], "--token");
@@ -1065,7 +1093,10 @@ mod tdd_w070_tests {
         assert_eq!(clean_instance_infix("openai", Some("")), "*");
         assert_eq!(clean_instance_infix("openai", Some("*")), "*");
         assert_eq!(clean_instance_infix("openai", Some("openai:work")), "work");
-        assert_eq!(clean_instance_infix("openai", Some("openai:openai:work")), "work");
+        assert_eq!(
+            clean_instance_infix("openai", Some("openai:openai:work")),
+            "work"
+        );
         assert_eq!(clean_instance_infix("openai", Some("openai:")), "*");
         assert_eq!(clean_instance_infix("openai", Some("other")), "other");
     }
@@ -1090,7 +1121,11 @@ mod tdd_w070_tests {
         let rows = vec![row("x", false, "mx"), row("y", true, "my")];
         let r = resolve_provider_selection(|_| None::<String>, &rows, "", "").unwrap();
         assert_eq!(r.id, "y");
-        let env = |k: &str| match k { ENV_PROVIDER => Some("envp".into()), ENV_MODEL => Some("em".into()), _ => None };
+        let env = |k: &str| match k {
+            ENV_PROVIDER => Some("envp".into()),
+            ENV_MODEL => Some("em".into()),
+            _ => None,
+        };
         let r2 = resolve_provider_selection(env, &rows, "", "").unwrap();
         assert_eq!((r2.id.as_str(), r2.model.as_str()), ("envp", "em"));
         assert!(resolve_provider_selection(|_| None::<String>, &[], "", "").is_none());

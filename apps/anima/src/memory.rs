@@ -1,0 +1,1654 @@
+// SPDX-License-Identifier: MIT
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anima_core::memory::JournalKind;
+use anima_runtime::RuntimeHandle;
+use anima_runtime::memory::{
+    JournalSearch, MemoryCancellation, MemoryError, MemoryScope, RetrievalResult,
+};
+use anima_store::{StoredEchoChip, StoredJournalEntry, StoredSummary};
+use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+
+use crate::{Screen, State, theme};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ScopeMode {
+    #[default]
+    Conversation,
+    Character,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    Journal,
+    Summaries,
+    Chips,
+    Recall,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Source {
+    character: String,
+    session: String,
+    mode: ScopeMode,
+}
+
+impl Source {
+    fn current(s: &State) -> Option<Self> {
+        let mode = s.memory.mode;
+        if mode == ScopeMode::Legacy {
+            return Some(Self {
+                character: String::new(),
+                session: String::new(),
+                mode,
+            });
+        }
+        if s.card_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            character: s.card_id.clone(),
+            session: if mode == ScopeMode::Conversation {
+                s.session_id.clone()
+            } else {
+                String::new()
+            },
+            mode,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Cancellation {
+    runtime: MemoryCancellation,
+    active: Arc<AtomicBool>,
+}
+
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self {
+            runtime: MemoryCancellation::default(),
+            active: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl Cancellation {
+    fn cancel(&self) {
+        self.active.store(false, Ordering::Release);
+        self.runtime.cancel();
+    }
+
+    fn check(&self) -> Result<(), MemoryError> {
+        if self.active.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(MemoryError::Cancelled)
+        }
+    }
+}
+
+struct Request {
+    version: u64,
+    source: Source,
+    query: String,
+    previous_scope: Option<MemoryScope>,
+    journal_only: bool,
+    cancellation: Cancellation,
+}
+
+enum Loaded {
+    Scope(Snapshot),
+    Journal {
+        query: String,
+        journal: JournalSearch,
+    },
+}
+
+struct Snapshot {
+    scope: MemoryScope,
+    query: String,
+    journal: JournalSearch,
+    summaries: Vec<StoredSummary>,
+    chips: Vec<StoredEchoChip>,
+    recall: RetrievalResult,
+}
+
+#[derive(Clone, Copy)]
+enum RowKind {
+    Journal,
+    Summary,
+    Chip,
+}
+
+struct Deletion {
+    kind: RowKind,
+    id: String,
+    scope: MemoryScope,
+    source: Source,
+    scope_revision: u64,
+    origin: String,
+}
+
+impl RowKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Journal => "Delete journal entry?",
+            Self::Summary => "Delete summary?",
+            Self::Chip => "Delete echo chip?",
+        }
+    }
+}
+
+/// View-owned drafts and revisioned snapshots; durable memory belongs to the runtime.
+pub struct Memory {
+    mode: ScopeMode,
+    section: Section,
+    source: Option<Source>,
+    version: u64,
+    scope_revision: u64,
+    cancellation: Option<Cancellation>,
+    snapshot: Option<Snapshot>,
+    // Retain the draft owner, not writable rows, across a full revalidation.
+    pending_owner: Option<MemoryScope>,
+    loading: bool,
+    writing: Option<u64>,
+    write_version: u64,
+    error: Option<&'static str>,
+    status: Option<&'static str>,
+    confirmation: Option<Deletion>,
+    query: TextEdit,
+    filter: Option<JournalKind>,
+    journal_content: TextEdit,
+    journal_kind: JournalKind,
+    summary_day: TextEdit,
+    summary_content: TextEdit,
+    chip_content: TextEdit,
+    chip_kind: &'static str,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            mode: ScopeMode::Conversation,
+            section: Section::Journal,
+            source: None,
+            version: 0,
+            scope_revision: 0,
+            cancellation: None,
+            snapshot: None,
+            pending_owner: None,
+            loading: false,
+            writing: None,
+            write_version: 0,
+            error: None,
+            status: None,
+            confirmation: None,
+            query: TextEdit::default(),
+            filter: None,
+            journal_content: TextEdit::default(),
+            journal_kind: JournalKind::Note,
+            summary_day: TextEdit::default(),
+            summary_content: TextEdit::default(),
+            chip_content: TextEdit::default(),
+            chip_kind: "note",
+        }
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if let Some(cancellation) = &self.cancellation {
+            cancellation.cancel();
+        }
+    }
+}
+
+impl Memory {
+    fn clear_scope(&mut self) {
+        if let Some(cancellation) = self.cancellation.take() {
+            cancellation.cancel();
+        }
+        self.version = self.version.wrapping_add(1);
+        self.source = None;
+        self.snapshot = None;
+        self.pending_owner = None;
+        self.loading = false;
+        self.error = None;
+        self.reset_drafts();
+    }
+
+    fn reset_drafts(&mut self) {
+        self.scope_revision = self.scope_revision.wrapping_add(1);
+        self.status = None;
+        self.confirmation = None;
+        self.query = TextEdit::default();
+        self.filter = None;
+        self.journal_content = TextEdit::default();
+        self.journal_kind = JournalKind::Note;
+        self.summary_day = TextEdit::default();
+        self.summary_content = TextEdit::default();
+        self.chip_content = TextEdit::default();
+        self.chip_kind = "note";
+    }
+
+    fn invalidate_snapshot(&mut self) {
+        if let Some(snapshot) = self.snapshot.take() {
+            self.pending_owner = Some(snapshot.scope);
+        }
+        self.confirmation = None;
+    }
+
+    fn begin(&mut self, source: Source) -> Request {
+        self.invalidate_snapshot();
+        self.begin_search(source)
+    }
+
+    fn begin_search(&mut self, source: Source) -> Request {
+        if self.source.as_ref() != Some(&source) {
+            self.clear_scope();
+            self.source = Some(source.clone());
+        }
+        if let Some(cancellation) = self.cancellation.take() {
+            cancellation.cancel();
+        }
+        self.version = self.version.wrapping_add(1);
+        self.loading = true;
+        self.error = None;
+        let cancellation = Cancellation::default();
+        self.cancellation = Some(cancellation.clone());
+        Request {
+            version: self.version,
+            source,
+            query: self.query.text.trim().to_owned(),
+            previous_scope: self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| &snapshot.scope)
+                .or(self.pending_owner.as_ref())
+                .cloned(),
+            // A search superseding a full refresh must also reload summaries and chips.
+            journal_only: self.snapshot.is_some(),
+            cancellation,
+        }
+    }
+
+    fn complete(&mut self, request: &Request, result: Result<Loaded, MemoryError>) -> bool {
+        if request.version != self.version || self.source.as_ref() != Some(&request.source) {
+            return false;
+        }
+        self.loading = false;
+        self.cancellation = None;
+        match result {
+            Ok(Loaded::Scope(snapshot)) => {
+                if request
+                    .previous_scope
+                    .as_ref()
+                    .is_some_and(|owner| owner != &snapshot.scope)
+                {
+                    self.reset_drafts();
+                }
+                self.pending_owner = None;
+                self.snapshot = Some(snapshot);
+                self.error = None;
+            }
+            Ok(Loaded::Journal { query, journal }) => {
+                if let Some(snapshot) = &mut self.snapshot {
+                    snapshot.query = query;
+                    snapshot.journal = journal;
+                }
+                self.error = None;
+            }
+            Err(_) => {
+                self.invalidate_snapshot();
+                self.error = Some("Memory couldn’t be loaded. Refresh this scope to try again.");
+            }
+        }
+        true
+    }
+
+    fn visible_journal<'a>(
+        &'a self,
+        snapshot: Option<&'a Snapshot>,
+    ) -> impl Iterator<Item = &'a StoredJournalEntry> {
+        let query = self.query.text.trim();
+        let pending_query = (!query.is_empty()
+            && snapshot.is_some_and(|snapshot| snapshot.query != query))
+        .then(|| query.to_lowercase());
+        snapshot
+            .into_iter()
+            .flat_map(|snapshot| &snapshot.journal.entries)
+            .filter(move |entry| {
+                self.filter.is_none_or(|kind| kind.as_str() == entry.kind)
+                    && pending_query
+                        .as_ref()
+                        .is_none_or(|query| entry.content.to_lowercase().contains(query))
+            })
+    }
+}
+
+async fn load(handle: &RuntimeHandle, request: &Request) -> Result<Loaded, MemoryError> {
+    request.cancellation.check()?;
+    let source = &request.source;
+    let scope = if source.mode == ScopeMode::Legacy {
+        MemoryScope::default()
+    } else {
+        let session_scope = if source.mode == ScopeMode::Conversation && !source.session.is_empty()
+        {
+            let session = handle
+                .session(&source.session)
+                .await?
+                .ok_or(MemoryError::InvalidScope)?;
+            anima_core::memory::session_scope(&session)
+        } else {
+            Default::default()
+        };
+        if session_scope
+            .character_id
+            .as_ref()
+            .is_some_and(|character| character != &source.character)
+        {
+            return Err(MemoryError::InvalidScope);
+        }
+        MemoryScope::new(
+            Some(&source.character),
+            session_scope.universe_id.as_deref(),
+        )?
+    };
+    // A session can be retagged without changing its ID. Never apply the previous
+    // owner's query to the new universe, even if this began as a journal search.
+    let changed = request
+        .previous_scope
+        .as_ref()
+        .is_some_and(|owner| owner != &scope);
+    let query = if changed { "" } else { request.query.as_str() };
+    let journal = handle
+        .search_journal(
+            scope.clone(),
+            query,
+            Some(50),
+            request.cancellation.runtime.clone(),
+        )
+        .await?;
+    if request.journal_only && !changed {
+        return Ok(Loaded::Journal {
+            query: query.to_owned(),
+            journal,
+        });
+    }
+    let summaries = handle.summaries(scope.clone(), None).await?;
+    let chips = if scope.character_id().is_some() {
+        handle.echo_chips(scope.clone()).await?
+    } else {
+        Vec::new()
+    };
+    let recall = handle
+        .retrieve_memories(
+            scope.clone(),
+            query,
+            None,
+            50,
+            None,
+            request.cancellation.runtime.clone(),
+        )
+        .await?;
+    Ok(Loaded::Scope(Snapshot {
+        scope,
+        query: query.to_owned(),
+        journal,
+        summaries,
+        chips,
+        recall,
+    }))
+}
+
+/// Reload the selected character/session scope when entering Memory.
+pub(crate) fn refresh(s: &mut State) {
+    request(s, false, false);
+}
+
+/// Retire pending searches when the page closes without losing same-scope drafts.
+pub(crate) fn leave(s: &mut State) {
+    if let Some(cancellation) = s.memory.cancellation.take() {
+        cancellation.cancel();
+    }
+    s.memory.version = s.memory.version.wrapping_add(1);
+    s.memory.loading = false;
+    s.memory.confirmation = None;
+}
+
+fn request(s: &mut State, debounce: bool, journal_only: bool) {
+    if !s.ready() {
+        return;
+    }
+    let Some(source) = Source::current(s) else {
+        s.memory.clear_scope();
+        return;
+    };
+    let request = if journal_only {
+        s.memory.begin_search(source)
+    } else {
+        s.memory.begin(source)
+    };
+    s.task(
+        move |handle| async move {
+            if debounce {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            let result = load(&handle, &request).await;
+            (request, result)
+        },
+        |s, (request, result)| {
+            if s.screen != Screen::Memory || Source::current(s).as_ref() != Some(&request.source) {
+                return;
+            }
+            s.memory.complete(&request, result);
+        },
+    );
+}
+
+fn set_scope(s: &mut State, mode: ScopeMode) {
+    if s.memory.mode != mode {
+        s.memory.mode = mode;
+        // Clear immediately, before any asynchronous scope resolution starts.
+        s.memory.clear_scope();
+        refresh(s);
+    }
+}
+
+fn mutation<F>(
+    s: &mut State,
+    failure: &'static str,
+    run: impl FnOnce(RuntimeHandle) -> F + Send + 'static,
+    after: impl FnOnce(&mut Memory, bool) + Send + 'static,
+) where
+    F: Future<Output = Result<bool, MemoryError>> + Send + 'static,
+{
+    if !s.ready() || s.memory.writing.is_some() {
+        return;
+    }
+    let Some(source) = Source::current(s) else {
+        return;
+    };
+    if s.memory.source.as_ref() != Some(&source) || s.memory.snapshot.is_none() {
+        return;
+    }
+    let scope_revision = s.memory.scope_revision;
+    s.memory.write_version = s.memory.write_version.wrapping_add(1);
+    let write = s.memory.write_version;
+    s.memory.writing = Some(write);
+    s.memory.error = None;
+    s.memory.status = None;
+    s.memory.confirmation = None;
+    s.task(run, move |s, result| {
+        if s.memory.writing != Some(write) {
+            return;
+        }
+        s.memory.writing = None;
+        if s.memory.scope_revision != scope_revision || s.memory.source.as_ref() != Some(&source) {
+            return;
+        }
+        let visible = s.screen == Screen::Memory && Source::current(s).as_ref() == Some(&source);
+        match result {
+            Ok(changed) => {
+                // Navigation preserves drafts. Retire the submitted text even if the
+                // write finished off-page, without reopening the page or replaying status.
+                after(&mut s.memory, changed);
+                if visible {
+                    refresh(s);
+                } else {
+                    s.memory.status = None;
+                }
+            }
+            Err(_) if visible => s.memory.error = Some(failure),
+            Err(_) => {}
+        }
+    });
+}
+
+fn append_journal(s: &mut State) {
+    if s.memory.journal_content.text.trim().is_empty() {
+        s.memory.error = Some("Write a journal entry first.");
+        return;
+    }
+    let Some(scope) = s
+        .memory
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.scope.clone())
+    else {
+        return;
+    };
+    let text = s.memory.journal_content.text.clone();
+    let submitted = text.clone();
+    let kind = s.memory.journal_kind;
+    mutation(
+        s,
+        "Couldn’t save this journal entry. Your text is still here. Try again.",
+        move |handle| async move {
+            handle
+                .append_journal(scope, kind, text, None)
+                .await
+                .map(|_| true)
+        },
+        move |memory, _| {
+            if memory.journal_content.text == submitted && memory.journal_kind == kind {
+                memory.journal_content = TextEdit::default();
+            }
+            memory.status = Some("Journal entry added.");
+        },
+    );
+}
+
+fn valid_day(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return false;
+    }
+    let year = value[..4].parse::<u32>().unwrap_or(0);
+    let month = value[5..7].parse::<u32>().unwrap_or(0);
+    let day = value[8..].parse::<u32>().unwrap_or(0);
+    let maximum = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) => 29,
+        2 => 28,
+        _ => 0,
+    };
+    year != 0 && day != 0 && day <= maximum
+}
+
+fn save_summary(s: &mut State) {
+    let day = s.memory.summary_day.text.trim();
+    if !valid_day(day) {
+        s.memory.error = Some("Enter a valid calendar day as YYYY-MM-DD.");
+        return;
+    }
+    let content = s.memory.summary_content.text.trim();
+    if content.is_empty() {
+        s.memory.error = Some("Write a summary first.");
+        return;
+    }
+    let Some(scope) = s
+        .memory
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.scope.clone())
+    else {
+        return;
+    };
+    let submitted = s.memory.summary_content.text.clone();
+    let submitted_day = s.memory.summary_day.text.clone();
+    let summary = StoredSummary {
+        id: uuid::Uuid::new_v4().to_string(),
+        day: day.to_owned(),
+        content: content.to_owned(),
+        source_session_ids: Vec::new(),
+        token_estimate: (content.chars().count() / 4) as i64,
+        created_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0),
+        character_id: scope.character_id().map(str::to_owned),
+        universe_id: scope.universe_id().map(str::to_owned),
+    };
+    mutation(
+        s,
+        "Couldn’t save this summary. Your text is still here. Try again.",
+        move |handle| async move {
+            handle
+                .upsert_summaries(scope, vec![summary])
+                .await
+                .map(|_| true)
+        },
+        move |memory, _| {
+            if memory.summary_content.text == submitted && memory.summary_day.text == submitted_day
+            {
+                memory.summary_content = TextEdit::default();
+            }
+            memory.status = Some("Summary saved.");
+        },
+    );
+}
+
+fn save_chip(s: &mut State) {
+    let Some(scope) = s
+        .memory
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.scope.clone())
+    else {
+        return;
+    };
+    let Some(character) = scope.character_id() else {
+        s.memory.error = Some("Select a character to add an echo chip.");
+        return;
+    };
+    let content = s.memory.chip_content.text.trim();
+    if content.is_empty() {
+        s.memory.error = Some("Write an echo chip first.");
+        return;
+    }
+    let submitted = s.memory.chip_content.text.clone();
+    let kind = s.memory.chip_kind;
+    let chip = StoredEchoChip {
+        id: uuid::Uuid::new_v4().to_string(),
+        character_id: character.to_owned(),
+        universe_id: scope.universe_id().map(str::to_owned),
+        chip_json: serde_json::json!({"content": content, "type": kind}).to_string(),
+        created_at: 0,
+    };
+    mutation(
+        s,
+        "Couldn’t save this echo chip. Your text is still here. Try again.",
+        move |handle| async move { handle.upsert_echo_chip(scope, chip).await.map(|_| true) },
+        move |memory, _| {
+            if memory.chip_content.text == submitted && memory.chip_kind == kind {
+                memory.chip_content = TextEdit::default();
+            }
+            memory.status = Some("Echo chip added.");
+        },
+    );
+}
+
+fn ask_delete(s: &mut State, kind: RowKind, id: String, scope: MemoryScope, origin: String) {
+    if s.memory.writing.is_some() || s.memory.snapshot.is_none() {
+        return;
+    }
+    let Some(source) = Source::current(s) else {
+        return;
+    };
+    if s.memory.source.as_ref() == Some(&source) {
+        s.memory.confirmation = Some(Deletion {
+            kind,
+            id,
+            scope,
+            source,
+            scope_revision: s.memory.scope_revision,
+            origin,
+        });
+    }
+}
+
+fn close_confirmation(s: &mut State, _tx: &mut Tx) {
+    s.memory.confirmation = None;
+}
+
+fn delete_confirmed(s: &mut State) {
+    let Some(target) = s.memory.confirmation.take() else {
+        return;
+    };
+    if target.scope_revision != s.memory.scope_revision
+        || Source::current(s).as_ref() != Some(&target.source)
+    {
+        return;
+    }
+    mutation(
+        s,
+        "Couldn’t delete this memory. Your saved memories haven’t changed. Try again.",
+        move |handle| async move {
+            match target.kind {
+                RowKind::Journal => handle.delete_journal(target.scope, &target.id).await,
+                RowKind::Summary => handle.delete_summary(target.scope, &target.id).await,
+                RowKind::Chip => handle.delete_echo_chip(target.scope, &target.id).await,
+            }
+        },
+        |memory, changed| {
+            memory.status = Some(if changed {
+                "Memory deleted."
+            } else {
+                "This memory was already removed."
+            });
+        },
+    );
+}
+
+fn section_title(t: &theme::Theme, title: &str) -> El {
+    text(title)
+        .role("heading")
+        .level(2)
+        .font(t.kit.ty.body_medium)
+        .color(t.text)
+        .wrap()
+}
+
+fn choice(
+    s: &State,
+    key: &str,
+    label: &str,
+    selected: bool,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
+    theme::button(&s.theme, key, label, press)
+        .focus_selected(selected)
+        .border(
+            if selected { 2.0 } else { 1.0 },
+            if selected {
+                s.theme.accent
+            } else {
+                s.theme.border
+            },
+        )
+}
+
+fn kind_choices(s: &State, filter: bool) -> El {
+    let mut first = row().w_full().gap(8.0);
+    let mut second = row().w_full().gap(8.0);
+    if filter {
+        first = first.child(
+            choice(
+                s,
+                "memory-filter-all",
+                "All",
+                s.memory.filter.is_none(),
+                |s| s.memory.filter = None,
+            )
+            .grow(1.0),
+        );
+    }
+    for (kind, label) in [
+        (JournalKind::Note, "Note"),
+        (JournalKind::Dream, "Dream"),
+        (JournalKind::Milestone, "Milestone"),
+        (JournalKind::Summary, "Summary"),
+    ] {
+        let key = format!(
+            "memory-{}-{}",
+            if filter { "filter" } else { "kind" },
+            kind.as_str()
+        );
+        let selected = if filter {
+            s.memory.filter == Some(kind)
+        } else {
+            s.memory.journal_kind == kind
+        };
+        let control = choice(s, &key, label, selected, move |s| {
+            if filter {
+                s.memory.filter = Some(kind);
+            } else {
+                s.memory.journal_kind = kind;
+            }
+        })
+        .grow(1.0);
+        if matches!(kind, JournalKind::Note | JournalKind::Dream) {
+            first = first.child(control);
+        } else {
+            second = second.child(control);
+        }
+    }
+    col().w_full().gap(8.0).child(first).child(second)
+}
+
+fn owner_label(scope: &MemoryScope) -> String {
+    match (scope.character_id(), scope.universe_id()) {
+        (None, None) => "Legacy shared memory".into(),
+        (None, Some(universe)) => format!("Legacy memory · {universe}"),
+        (Some(_), None) => "All character universes".into(),
+        (Some(_), Some(universe)) => format!("Universe: {universe}"),
+    }
+}
+
+fn memory_row(
+    s: &State,
+    kind: RowKind,
+    id: &str,
+    content: &str,
+    subtitle: &str,
+    scope: MemoryScope,
+) -> El {
+    let t = &s.theme;
+    let stem = match kind {
+        RowKind::Journal => "journal",
+        RowKind::Summary => "summary",
+        RowKind::Chip => "chip",
+    };
+    let row_key = format!("memory-{stem}-row-{id}");
+    let delete_key = format!("memory-{stem}-delete-{id}");
+    let origin = delete_key.clone();
+    let id = id.to_owned();
+    col()
+        .key(row_key)
+        .role("article")
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(text(content).font(t.kit.ty.body).color(t.text).wrap())
+        .child(theme::hint(t, subtitle))
+        .child(theme::hint(t, &owner_label(&scope)))
+        .child(
+            theme::button(t, &delete_key, "Delete", move |s| {
+                ask_delete(s, kind, id.clone(), scope.clone(), origin.clone())
+            })
+            .disabled(s.memory.writing.is_some()),
+        )
+}
+
+fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
+    let t = &s.theme;
+    let locked = snapshot.is_none() || s.memory.writing.is_some();
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(section_title(t, "Journal"))
+        .child(theme::hint(
+            t,
+            "Find a note, dream, milestone or summary in this scope.",
+        ))
+        .child(theme::field_changed(
+            t,
+            "memory-search",
+            "Search journal",
+            &s.memory.query,
+            |s| &mut s.memory.query,
+            |s, _| request(s, true, true),
+        ))
+        .child(theme::button(t, "memory-search-submit", "Search", |s| {
+            request(s, false, true)
+        }))
+        .child(kind_choices(s, true));
+    let mut any = false;
+    for entry in s.memory.visible_journal(snapshot) {
+        any = true;
+        // Runtime-returned owners are validated, not reconstructed from the active selection.
+        if let Ok(scope) =
+            MemoryScope::new(entry.character_id.as_deref(), entry.universe_id.as_deref())
+        {
+            body = body.child(memory_row(
+                s,
+                RowKind::Journal,
+                &entry.id,
+                &entry.content,
+                &entry.kind,
+                scope,
+            ));
+        }
+    }
+    if !any
+        && snapshot.is_some_and(|snapshot| snapshot.query == s.memory.query.text.trim())
+        && !s.memory.loading
+        && s.memory.error.is_none()
+    {
+        body = body
+            .child(theme::hint(t, "No journal entries in this scope.").key("memory-journal-empty"));
+    }
+    if snapshot.is_some_and(|snapshot| snapshot.journal.truncated) {
+        body = body.child(theme::hint(
+            t,
+            "This search reached its scan limit. Try a more specific phrase.",
+        ));
+    }
+    body.child(section_title(t, "New journal entry"))
+        .child(theme::area(t, "memory-journal-content", "New journal entry", &s.memory.journal_content, |s| &mut s.memory.journal_content))
+        .child(kind_choices(s, false))
+        .child(theme::primary(t, "memory-journal-save", "Append journal entry", append_journal).disabled(locked))
+        .child(theme::hint(t, "Journal entries are append-only. Corrections are new entries; deletion always asks first."))
+}
+
+fn summaries_view(s: &State, snapshot: Option<&Snapshot>) -> El {
+    let t = &s.theme;
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(section_title(t, "Daily summaries"));
+    if let Some(snapshot) = snapshot {
+        if snapshot.summaries.is_empty() && s.memory.error.is_none() && !s.memory.loading {
+            body = body
+                .child(theme::hint(t, "No summaries in this scope.").key("memory-summary-empty"));
+        }
+        for summary in &snapshot.summaries {
+            if let Ok(scope) = MemoryScope::new(
+                summary.character_id.as_deref(),
+                summary.universe_id.as_deref(),
+            ) {
+                body = body.child(memory_row(
+                    s,
+                    RowKind::Summary,
+                    &summary.id,
+                    &summary.content,
+                    &summary.day,
+                    scope,
+                ));
+            }
+        }
+    }
+    body.child(section_title(t, "Write a summary"))
+        .child(theme::hint(
+            t,
+            "Save your own daily summary. This doesn’t run a generation job.",
+        ))
+        .child(theme::field(
+            t,
+            "memory-summary-day",
+            "Day (YYYY-MM-DD)",
+            &s.memory.summary_day,
+            |s| &mut s.memory.summary_day,
+        ))
+        .child(theme::area(
+            t,
+            "memory-summary-content",
+            "Summary",
+            &s.memory.summary_content,
+            |s| &mut s.memory.summary_content,
+        ))
+        .child(
+            theme::primary(t, "memory-summary-save", "Save summary", save_summary)
+                .disabled(snapshot.is_none() || s.memory.writing.is_some()),
+        )
+}
+
+fn chips_view(s: &State, snapshot: Option<&Snapshot>) -> El {
+    let t = &s.theme;
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(section_title(t, "Echo chips"));
+    let character = snapshot.and_then(|snapshot| snapshot.scope.character_id());
+    if let Some(snapshot) = snapshot {
+        if character.is_none() {
+            return body.child(theme::hint(
+                t,
+                "Select a character scope to read or add echo chips.",
+            ));
+        }
+        if snapshot.chips.is_empty() && s.memory.error.is_none() && !s.memory.loading {
+            body =
+                body.child(theme::hint(t, "No echo chips in this scope.").key("memory-chip-empty"));
+        }
+        for chip in &snapshot.chips {
+            let document = serde_json::from_str::<serde_json::Value>(&chip.chip_json).ok();
+            let content = document
+                .as_ref()
+                .and_then(|document| document.get("content"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&chip.chip_json);
+            let kind = document
+                .as_ref()
+                .and_then(|document| document.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Echo chip");
+            if let Ok(scope) =
+                MemoryScope::new(Some(&chip.character_id), chip.universe_id.as_deref())
+            {
+                body = body.child(memory_row(s, RowKind::Chip, &chip.id, content, kind, scope));
+            }
+        }
+    }
+    let mut kinds = row().w_full().gap(8.0);
+    for (kind, label) in [
+        ("note", "Note"),
+        ("mood", "Mood"),
+        ("preference", "Preference"),
+    ] {
+        kinds = kinds.child(choice(
+            s,
+            &format!("memory-chip-type-{kind}"),
+            label,
+            s.memory.chip_kind == kind,
+            move |s| s.memory.chip_kind = kind,
+        ));
+    }
+    body.child(section_title(t, "New echo chip"))
+        .child(theme::hint(
+            t,
+            "A small memory you choose to keep. Nothing is generated automatically.",
+        ))
+        .child(theme::field(
+            t,
+            "memory-chip-content",
+            "Echo chip",
+            &s.memory.chip_content,
+            |s| &mut s.memory.chip_content,
+        ))
+        .child(kinds)
+        .child(
+            theme::primary(t, "memory-chip-save", "Add echo chip", save_chip)
+                .disabled(character.is_none() || s.memory.writing.is_some()),
+        )
+}
+
+fn recall_view(s: &State, snapshot: Option<&Snapshot>) -> El {
+    let t = &s.theme;
+    let mut body = col().w_full().gap(16.0).child(section_title(t, "Recall"));
+    match snapshot.map(|snapshot| &snapshot.recall) {
+        None => body,
+        Some(RetrievalResult::Unavailable) => body
+            .child(theme::hint(t, "Semantic recall isn’t available without an embedding backend. Your journal is still searchable.").key("memory-recall-unavailable"))
+            .child(theme::button(t, "memory-open-journal", "Search the journal", |s| s.memory.section = Section::Journal)),
+        Some(RetrievalResult::Available(entries)) => {
+            if entries.is_empty() {
+                body = body.child(theme::hint(t, "No retrieved memories.").key("memory-recall-empty"));
+            }
+            for entry in entries {
+                body = body.child(col().w_full().gap(8.0).padding(16.0).radius(12.0).fill(t.surface)
+                    .child(text(&entry.content).font(t.kit.ty.body).color(t.text).wrap())
+                    .child(theme::hint(t, &entry.kind)));
+            }
+            body
+        }
+    }
+}
+
+fn confirmation(s: &State, target: &Deletion) -> El {
+    let t = &s.theme;
+    el().key("memory-confirm-backdrop").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .padding(16.0).center().fill(rune::Color::BLACK.alpha(0.35))
+        .child(col().key("memory-confirm-delete").role("dialog").label(target.kind.title())
+            .w_full().max_w(480.0).padding(20.0).gap(16.0).radius(16.0).fill(t.surface)
+            .modal_tx(true, close_confirmation).on_escape(close_confirmation).focus_return(target.origin.clone())
+            .child(section_title(t, target.kind.title()))
+            .child(theme::hint(t, "This permanently removes the selected memory. Other memories won’t be changed."))
+            .child(theme::hint(t, &owner_label(&target.scope)))
+            .child(row().gap(8.0)
+                .child(theme::button(t, "memory-delete-cancel", "Cancel", |s| s.memory.confirmation = None))
+                .child(theme::primary(t, "memory-delete-confirm", "Delete", delete_confirmed))))
+}
+
+pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
+    let t = &s.theme;
+    // A selection changed elsewhere must never paint the outgoing snapshot, even
+    // before the shell has delivered that selection's refresh notification.
+    let coherent = Source::current(s).as_ref() == s.memory.source.as_ref();
+    let snapshot = if coherent {
+        s.memory.snapshot.as_ref()
+    } else {
+        None
+    };
+    let header = row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(theme::back(t))
+        .child(theme::title(t, "Memory"));
+    let mut scope_controls = col().w_full().gap(16.0)
+        .child(theme::hint(t, "Memories stay in the selected character and universe. Legacy memory is a separate, explicit scope."));
+    let mut scopes = col().w_full().gap(8.0);
+    for (mode, key, label) in [
+        (ScopeMode::Conversation, "conversation", "Conversation"),
+        (ScopeMode::Character, "character", "Character"),
+        (ScopeMode::Legacy, "legacy", "Legacy"),
+    ] {
+        scopes = scopes.child(
+            choice(
+                s,
+                &format!("memory-scope-{key}"),
+                label,
+                s.memory.mode == mode,
+                move |s| set_scope(s, mode),
+            )
+            .disabled(mode != ScopeMode::Legacy && s.card_id.is_empty()),
+        );
+    }
+    scope_controls = scope_controls.child(scopes);
+    if let Some(snapshot) = snapshot {
+        let character = if s.memory.mode == ScopeMode::Legacy {
+            "Legacy memory"
+        } else {
+            &s.card_name
+        };
+        scope_controls = scope_controls.child(theme::hint(
+            t,
+            &format!("{character} · {}", owner_label(&snapshot.scope)),
+        ));
+    }
+    let mut first_tabs = row().w_full().gap(8.0);
+    let mut second_tabs = row().w_full().gap(8.0);
+    for (section, key, label) in [
+        (Section::Journal, "journal", "Journal"),
+        (Section::Summaries, "summaries", "Summaries"),
+        (Section::Chips, "chips", "Chips"),
+        (Section::Recall, "recall", "Recall"),
+    ] {
+        let control = choice(
+            s,
+            &format!("memory-tab-{key}"),
+            label,
+            s.memory.section == section,
+            move |s| s.memory.section = section,
+        )
+        .grow(1.0);
+        if matches!(section, Section::Journal | Section::Summaries) {
+            first_tabs = first_tabs.child(control);
+        } else {
+            second_tabs = second_tabs.child(control);
+        }
+    }
+    let tabs = col().w_full().gap(8.0).child(first_tabs).child(second_tabs);
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(scope_controls)
+        .child(tabs)
+        .child(theme::button(
+            t,
+            "memory-refresh",
+            "Refresh memory",
+            refresh,
+        ));
+    if s.memory.loading && coherent {
+        body = body.child(
+            theme::hint(t, "Loading memory…")
+                .key("memory-loading")
+                .role("status"),
+        );
+    }
+    if s.memory.writing.is_some() {
+        body = body.child(
+            theme::hint(t, "Saving your change…")
+                .key("memory-saving")
+                .role("status"),
+        );
+    }
+    if coherent {
+        if let Some(error) = s.memory.error {
+            body = body.child(
+                text(error)
+                    .key("memory-error")
+                    .role("alert")
+                    .font(t.kit.ty.body)
+                    .color(t.danger)
+                    .wrap(),
+            );
+        }
+        if let Some(status) = s.memory.status.filter(|_| snapshot.is_some()) {
+            body = body.child(theme::hint(t, status).key("memory-status").role("status"));
+        }
+    }
+    if s.card_id.is_empty() && s.memory.mode != ScopeMode::Legacy {
+        body = body
+            .child(theme::hint(
+                t,
+                "Select a character to explore their memories.",
+            ))
+            .child(theme::primary(
+                t,
+                "memory-choose-character",
+                "Choose a character",
+                |s| s.navigate(Screen::Cards),
+            ));
+    } else if !coherent {
+        body = body.child(theme::hint(
+            t,
+            "The selected character has changed. Refresh to load their memories.",
+        ));
+    } else if snapshot.is_some() {
+        body = body.child(match s.memory.section {
+            Section::Journal => journal_view(s, snapshot),
+            Section::Summaries => summaries_view(s, snapshot),
+            Section::Chips => chips_view(s, snapshot),
+            Section::Recall => recall_view(s, snapshot),
+        });
+    }
+    let mut root = el().key("memory-page").w_full().h_full().fill(t.bg).child(
+        col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .padding(16.0)
+            .gap(16.0)
+            .child(header)
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(body),
+            ),
+    );
+    if let Some(target) = s
+        .memory
+        .confirmation
+        .as_ref()
+        .filter(|target| coherent && Source::current(s).as_ref() == Some(&target.source))
+    {
+        root = root.child(confirmation(s, target));
+    }
+    root
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::*;
+    use anima_runtime::{ProfilePaths, Runtime};
+    use serde_json::json;
+
+    async fn source(handle: &RuntimeHandle, character: &str, universe: &str) -> Source {
+        let session = handle
+            .create_session_with_metadata(
+                character,
+                json!({
+                    "characterId": character, "universeId": universe,
+                }),
+            )
+            .await
+            .unwrap();
+        Source {
+            character: character.into(),
+            session: session.id,
+            mode: ScopeMode::Conversation,
+        }
+    }
+
+    #[test]
+    fn off_page_success_retires_only_the_submitted_draft_without_replaying_status() {
+        fn settle(ui: &mut rune::Runtime<State>) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while ui.state.memory.loading || ui.state.memory.writing.is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "memory operation did not finish"
+                );
+                std::thread::yield_now();
+                ui.frame(1.0 / 60.0);
+            }
+        }
+
+        let size = (960.0, 1500.0);
+        let mut ui = crate::test_app("memory", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui.update(|s, _| set_scope(s, ScopeMode::Legacy));
+        settle(&mut ui);
+        for (submitted, replacement) in [("Moonrise", ""), ("Sunrise", "New thought")] {
+            ui.update(move |s, _| {
+                s.memory.journal_content.text = submitted.into();
+                append_journal(s);
+                assert!(s.memory.writing.is_some());
+                if !replacement.is_empty() {
+                    s.memory.journal_content.text = replacement.into();
+                }
+                s.navigate(Screen::Sessions);
+            });
+            settle(&mut ui);
+            ui.update(|s, _| s.navigate(Screen::Memory));
+            settle(&mut ui);
+            let memory = &ui.state.memory;
+            let rows = &memory.snapshot.as_ref().unwrap().journal.entries;
+            assert!(rows.iter().any(|row| row.content == submitted));
+            assert_eq!(memory.journal_content.text, replacement);
+            assert!(memory.status.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn late_real_snapshots_and_errors_cannot_replace_the_latest_character() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let mut memory = Memory::default();
+        let mut requests = Vec::new();
+        let mut results = Vec::new();
+        for character in ["A", "B", "C"] {
+            let source = source(&handle, character, "observatory").await;
+            let scope = MemoryScope::new(Some(character), Some("observatory")).unwrap();
+            handle
+                .append_journal(
+                    scope.clone(),
+                    JournalKind::Note,
+                    format!("entry {character}"),
+                    None,
+                )
+                .await
+                .unwrap();
+            handle
+                .upsert_echo_chip(
+                    scope.clone(),
+                    StoredEchoChip {
+                        id: format!("chip-{character}"),
+                        character_id: character.into(),
+                        universe_id: Some("observatory".into()),
+                        chip_json: json!({"content": format!("chip {character}"), "type": "mood"})
+                            .to_string(),
+                        created_at: 1,
+                    },
+                )
+                .await
+                .unwrap();
+            let request = memory.begin(source);
+            let snapshot = load(&handle, &request).await.unwrap();
+            requests.push(request);
+            results.push(snapshot);
+        }
+        let latest = results.pop().unwrap();
+        assert!(memory.complete(&requests[2], Ok(latest)));
+        assert!(!memory.complete(&requests[0], Ok(results.remove(0))));
+        assert!(!memory.complete(
+            &requests[1],
+            Err(MemoryError::Runtime(anima_runtime::RuntimeError::Store))
+        ));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.scope.character_id(), Some("C"));
+        assert_eq!(
+            memory
+                .visible_journal(memory.snapshot.as_ref())
+                .map(|entry| entry.content.as_str())
+                .collect::<Vec<_>>(),
+            ["entry C"]
+        );
+        assert_eq!(
+            snapshot
+                .chips
+                .iter()
+                .map(|chip| chip.character_id.as_str())
+                .collect::<Vec<_>>(),
+            ["C"]
+        );
+        assert!(
+            memory.visible_journal(None).next().is_none(),
+            "an outgoing scope cannot paint journal rows"
+        );
+        assert!(memory.error.is_none());
+        assert!(!memory.loading);
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn same_session_retag_replaces_drafts_and_reloads_without_the_previous_query() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let source = source(&handle, "Aria", "observatory").await;
+        let old_scope = MemoryScope::new(Some("Aria"), Some("observatory")).unwrap();
+        let new_scope = MemoryScope::new(Some("Aria"), Some("market")).unwrap();
+        let old_id = handle
+            .append_journal(
+                old_scope.clone(),
+                JournalKind::Dream,
+                "lantern".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        handle
+            .append_journal(
+                new_scope.clone(),
+                JournalKind::Note,
+                "fresh fruit".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut memory = Memory::default();
+        let initial = memory.begin(source.clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        memory.query.text = "lantern".into();
+        memory.filter = Some(JournalKind::Dream);
+        memory.journal_content.text = "private journal draft".into();
+        memory.summary_day.text = "2026-11-26".into();
+        memory.summary_content.text = "private summary".into();
+        memory.chip_content.text = "private chip".into();
+        let old = memory.begin_search(source.clone());
+        let stale = load(&handle, &old).await;
+        let revision = memory.scope_revision;
+        memory.confirmation = Some(Deletion {
+            kind: RowKind::Journal,
+            id: old_id,
+            scope: old_scope,
+            source: source.clone(),
+            scope_revision: revision,
+            origin: "journal-delete".into(),
+        });
+
+        handle
+            .set_session_universe(&source.session, "market")
+            .await
+            .unwrap();
+        let refresh = memory.begin(source.clone());
+        assert!(memory.confirmation.is_none());
+        assert!(
+            memory.snapshot.is_none(),
+            "an immediate save must have no admitted owner"
+        );
+        assert!(!memory.complete(&old, stale));
+        assert!(memory.complete(&refresh, load(&handle, &refresh).await));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.scope, new_scope);
+        assert!(snapshot.query.is_empty() && memory.query.text.is_empty());
+        assert!(
+            memory
+                .visible_journal(Some(snapshot))
+                .any(|row| row.content == "fresh fruit")
+        );
+        assert!(memory.journal_content.text.is_empty() && memory.summary_day.text.is_empty());
+        assert!(memory.summary_content.text.is_empty() && memory.chip_content.text.is_empty());
+        assert_ne!(
+            memory.scope_revision, revision,
+            "a pending write for the previous owner must not apply"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_session_owner_cannot_be_bypassed_by_search_and_same_owner_retry_restores_drafts()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let source = source(&handle, "Aria", "observatory").await;
+        let scope = MemoryScope::new(Some("Aria"), Some("observatory")).unwrap();
+        handle
+            .append_journal(scope, JournalKind::Note, "private note".into(), None)
+            .await
+            .unwrap();
+        let mut memory = Memory::default();
+        let initial = memory.begin(source.clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        memory.journal_content.text = "unsaved thought".into();
+        handle
+            .set_session_character(&source.session, "Bea")
+            .await
+            .unwrap();
+        let rejected = memory.begin(source.clone());
+        assert!(memory.complete(&rejected, load(&handle, &rejected).await));
+        assert!(memory.error.is_some());
+        assert!(
+            memory.snapshot.is_none(),
+            "a failed scope lookup cannot leave writable rows"
+        );
+        let search = memory.begin_search(source.clone());
+        let result = load(&handle, &search).await;
+        assert!(matches!(result, Err(MemoryError::InvalidScope)));
+        assert!(memory.complete(&search, result));
+        assert!(memory.snapshot.is_none());
+
+        handle
+            .set_session_character(&source.session, "Aria")
+            .await
+            .unwrap();
+        let retry = memory.begin(source);
+        assert!(memory.complete(&retry, load(&handle, &retry).await));
+        assert_eq!(memory.journal_content.text, "unsaved thought");
+        assert_eq!(
+            memory.snapshot.as_ref().unwrap().journal.entries[0].content,
+            "private note"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn journal_search_during_post_write_refresh_observes_chip_insert_and_delete_in_both_completion_orders()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let source = source(&handle, "Aria", "observatory").await;
+        let scope = MemoryScope::new(Some("Aria"), Some("observatory")).unwrap();
+        handle
+            .append_journal(
+                scope.clone(),
+                JournalKind::Note,
+                "observatory lantern".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut memory = Memory::default();
+        let initial = memory.begin(source.clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        handle
+            .upsert_echo_chip(
+                scope.clone(),
+                StoredEchoChip {
+                    id: "chip".into(),
+                    character_id: "Aria".into(),
+                    universe_id: Some("observatory".into()),
+                    chip_json: "red lantern".into(),
+                    created_at: 1,
+                },
+            )
+            .await
+            .unwrap();
+        let insert = memory.begin(source.clone());
+        let insert_result = load(&handle, &insert).await;
+        memory.query.text = "lantern".into();
+        let search = memory.begin_search(source.clone());
+        assert!(!memory.complete(&insert, insert_result));
+        assert!(memory.complete(&search, load(&handle, &search).await));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.chips[0].chip_json, "red lantern");
+        assert_eq!(snapshot.journal.entries[0].content, "observatory lantern");
+
+        assert!(handle.delete_echo_chip(scope, "chip").await.unwrap());
+        let delete = memory.begin(source.clone());
+        let delete_result = load(&handle, &delete).await;
+        memory.query.text = "no match".into();
+        let search = memory.begin_search(source);
+        assert!(memory.complete(&search, load(&handle, &search).await));
+        assert!(!memory.complete(&delete, delete_result));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert!(snapshot.chips.is_empty() && snapshot.journal.entries.is_empty());
+        assert_eq!(snapshot.query, "no match");
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn journal_only_search_keeps_the_real_summary_and_chip_snapshot_coherent() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let source = source(&handle, "Aria", "observatory").await;
+        let scope = MemoryScope::new(Some("Aria"), Some("observatory")).unwrap();
+        handle
+            .append_journal(
+                scope.clone(),
+                JournalKind::Note,
+                "a lantern note".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        handle
+            .upsert_summaries(
+                scope.clone(),
+                vec![StoredSummary {
+                    id: "summary".into(),
+                    day: "2026-11-26".into(),
+                    content: "a stored summary".into(),
+                    source_session_ids: vec![],
+                    token_estimate: 4,
+                    created_at: 1,
+                    character_id: Some("Aria".into()),
+                    universe_id: Some("observatory".into()),
+                }],
+            )
+            .await
+            .unwrap();
+        handle
+            .upsert_echo_chip(
+                scope,
+                StoredEchoChip {
+                    id: "chip".into(),
+                    character_id: "Aria".into(),
+                    universe_id: Some("observatory".into()),
+                    chip_json: json!({"content": "lantern glow", "type": "mood"}).to_string(),
+                    created_at: 1,
+                },
+            )
+            .await
+            .unwrap();
+        let mut memory = Memory::default();
+        let initial = memory.begin(source.clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        memory.query.text = "no match".into();
+        let search = memory.begin_search(source);
+        let result = load(&handle, &search).await;
+        assert!(matches!(&result, Ok(Loaded::Journal { .. })));
+        assert!(memory.complete(&search, result));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert!(snapshot.journal.entries.is_empty());
+        assert_eq!(snapshot.query, "no match");
+        assert_eq!(snapshot.summaries[0].content, "a stored summary");
+        assert_eq!(snapshot.chips[0].id, "chip");
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn changing_the_query_rejects_an_old_hit_even_if_its_text_matches_the_new_query() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let source = source(&handle, "Aria", "observatory").await;
+        let scope = MemoryScope::new(Some("Aria"), Some("observatory")).unwrap();
+        let stale_id = handle
+            .append_journal(
+                scope.clone(),
+                JournalKind::Note,
+                "alpha includes beta".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut memory = Memory::default();
+        let initial = memory.begin(source.clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        memory.query.text = "alpha".into();
+        let old = memory.begin_search(source.clone());
+        let old_result = load(&handle, &old).await;
+        handle
+            .delete_journal(scope.clone(), &stale_id)
+            .await
+            .unwrap();
+        handle
+            .append_journal(scope.clone(), JournalKind::Note, "beta note".into(), None)
+            .await
+            .unwrap();
+        handle
+            .append_journal(scope, JournalKind::Milestone, "fresh beta".into(), None)
+            .await
+            .unwrap();
+        memory.query.text = "beta".into();
+        let new = memory.begin_search(source);
+        memory.filter = Some(JournalKind::Milestone);
+        assert!(!memory.complete(&old, old_result));
+        assert!(memory.loading);
+        assert!(memory.complete(&new, load(&handle, &new).await));
+        assert_eq!(
+            memory
+                .visible_journal(memory.snapshot.as_ref())
+                .map(|entry| entry.content.as_str())
+                .collect::<Vec<_>>(),
+            ["fresh beta"]
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}

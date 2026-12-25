@@ -26,14 +26,14 @@
 //!
 //! Current limitations (later phases):
 //!
-//! - The assistant message is persisted once the stream finishes (or is
-//!   stopped); deltas are *not* written incrementally because
-//!   `airi-store`'s `MessageRepo` has no update path yet.
-//! - On stop, the partially accumulated text is persisted when non-empty and
-//!   no `MessageDone` is emitted (no message exists to complete); a
-//!   `StatusChanged { status: Idle }` always follows.
+//! - Assistant text is written once, when the stream ends. Failed prefixes
+//!   remain visible in history but never become answers in the next prompt.
+//! - On stop, the partially accumulated text is persisted when non-empty;
+//!   no assistant row or `MessageDone` exists when stopped before any text.
+//!   Failed and empty answers finish with `ChatStatus::Error`.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,9 +44,11 @@ use anima_llm::{
 };
 use anima_store::{
     CardRepo, Database, MessageRepo, ProviderRepo, SessionRepo, SettingsRepo, StoredMessage,
-    StoredSession, StoredSummary, SummaryRepo,
+    StoredSession, StoredSummary, SummaryRepo, SummaryScope,
 };
 use anyhow::{anyhow, Context, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -142,6 +144,88 @@ pub struct StreamOutcome {
     pub content: String,
     /// Whether the generation was cancelled via [`ChatService::stop`].
     pub stopped: bool,
+}
+
+/// Authoritative accumulated text for one generation, shared with its local host.
+///
+/// Producers append before notifying observers. Readers recover the complete
+/// ordered text even when an invalidation channel lags or has no subscribers.
+#[derive(Default)]
+pub struct TurnBuffer {
+    state: Mutex<TurnBufferState>,
+}
+
+#[derive(Default)]
+struct TurnBufferState {
+    text: String,
+    revision: u64,
+}
+
+impl TurnBuffer {
+    /// Copy the current text and its monotonic producer revision atomically.
+    pub fn snapshot(&self) -> (String, u64) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.text.clone(), state.revision)
+    }
+
+    /// Read the producer revision without copying the accumulated text.
+    pub fn revision(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .revision
+    }
+
+    fn append(&self, delta: &str) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.text.push_str(delta);
+        state.revision += 1;
+        state.revision
+    }
+
+    fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text
+            .len()
+    }
+
+    fn since(&self, start: usize) -> String {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text[start..]
+            .to_string()
+    }
+}
+
+/// Synchronous producer notification, called after the authoritative append.
+///
+/// The arguments are the new delta and the buffer revision. Hosts should use
+/// this for invalidation and ordered cue parsing, not accumulate another copy.
+pub type TurnObserver = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+#[derive(Clone, Default)]
+struct TurnProgress {
+    buffer: Arc<TurnBuffer>,
+    observer: Option<TurnObserver>,
+}
+
+struct AcceptedTurn {
+    user_id: Option<String>,
+    progress: TurnProgress,
+}
+
+struct TurnContext {
+    card: Option<(String, AiriExtension)>,
+    scope: SummaryScope,
 }
 
 /// How often a running stream checks its stop flag while idle.
@@ -309,6 +393,8 @@ pub struct ChatService {
     /// Clones of the service share one staging area, like the historical
     /// module-level staging store.
     intrusions: Arc<Mutex<IntrusionStaging>>,
+    /// Local hosts pin context once at admission instead of changing global selection.
+    context: Option<Arc<TurnContext>>,
 }
 
 /// One MCP server connection opened for a turn.
@@ -777,7 +863,24 @@ impl ChatService {
             retrieval_embedder: None,
             mcp_scratch: Arc::new(Mutex::new(Some(scratch))),
             intrusions: Arc::new(Mutex::new(IntrusionStaging::default())),
+            context: None,
         }
+    }
+
+    /// Pin one accepted turn's character and memory scope without modifying
+    /// the stage's saved active card or another concurrent session's context.
+    ///
+    /// `None` explicitly means no character, not permission to reread the
+    /// global selection after inference has started. Legacy hosts that do not
+    /// call this method retain their existing active-card lookup behavior.
+    pub fn with_turn_context(
+        &self,
+        card: Option<(String, AiriExtension)>,
+        scope: SummaryScope,
+    ) -> Self {
+        let mut service = self.clone();
+        service.context = Some(Arc::new(TurnContext { card, scope }));
+        service
     }
 
     /// Subscribe to chat events.
@@ -1102,7 +1205,7 @@ impl ChatService {
         cancel: Arc<AtomicBool>,
         a2ui: bool,
         tools_enabled: bool,
-        attachments: &[anima_channel::wire::AttachmentDescriptor],
+        attachments: &[anima_types::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
         server_web_search: bool,
@@ -1123,8 +1226,67 @@ impl ChatService {
             trigger_only,
             scene_hint,
             None,
+            None,
         )
         .await
+    }
+
+    /// Generate the reply to a user row already persisted by the local host.
+    ///
+    /// `current_user_id` identifies that row for prompt budgeting and intrusion
+    /// leases; it is absent only for a true trigger-only turn. Attachment
+    /// description and all prompt/tool policies use the same path as ordinary
+    /// sends. The host must keep the session reserved through completion and
+    /// register the supplied cancellation flag before returning acceptance.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_accepted_message_with_attachments(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        text: &str,
+        persona: &str,
+        assistant_message_id: &str,
+        current_user_id: Option<&str>,
+        cancel: Arc<AtomicBool>,
+        a2ui: bool,
+        tools_enabled: bool,
+        attachments: &[anima_types::AttachmentDescriptor],
+        trigger_only: bool,
+        scene_hint: Option<&str>,
+        server_web_search: bool,
+        buffer: Arc<TurnBuffer>,
+        observer: TurnObserver,
+    ) -> Result<StreamOutcome> {
+        let result = self
+            .send_message_inner(
+                Some(session_id),
+                provider_id,
+                config,
+                model,
+                text,
+                persona,
+                Some(assistant_message_id),
+                cancel.clone(),
+                a2ui,
+                tools_enabled,
+                server_web_search,
+                attachments,
+                trigger_only,
+                scene_hint,
+                None,
+                Some(AcceptedTurn {
+                    user_id: current_user_id.map(str::to_owned),
+                    progress: TurnProgress {
+                        buffer,
+                        observer: Some(observer),
+                    },
+                }),
+            )
+            .await;
+        self.unregister_cancel(session_id, &cancel);
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1141,14 +1303,21 @@ impl ChatService {
         a2ui: bool,
         tools_enabled: bool,
         server_web_search: bool,
-        attachments: &[anima_channel::wire::AttachmentDescriptor],
+        attachments: &[anima_types::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
         tools_override: Option<Vec<ToolSpec>>,
+        accepted: Option<AcceptedTurn>,
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text).await?;
         self.register_cancel(&session_id, &cancel);
-        let current_user_id = if !trigger_only {
+        let (accepted_user_id, progress, already_accepted) = match accepted {
+            Some(accepted) => (accepted.user_id, accepted.progress, true),
+            None => (None, TurnProgress::default(), false),
+        };
+        let current_user_id = if already_accepted {
+            accepted_user_id
+        } else if !trigger_only {
             let user_message = StoredMessage {
                 id: new_id(),
                 session_id: session_id.clone(),
@@ -1158,7 +1327,7 @@ impl ChatService {
                 metadata: if attachments.is_empty() {
                     serde_json::json!({})
                 } else {
-                    serde_json::json!({ "attachments": attachments })
+                    crate::attachments::persisted_metadata(attachments)?
                 },
             };
             self.messages.insert(&user_message)?;
@@ -1214,11 +1383,19 @@ impl ChatService {
         let vlm_analysis = if trigger_only {
             None
         } else {
-            self.describe_attachments(provider_id, &config, model, attachments)
-                .await
+            let Some(analysis) = cancellable(
+                &cancel,
+                self.describe_attachments(provider_id, &config, model, attachments),
+            )
+            .await
+            else {
+                self.unregister_cancel(&session_id, &cancel);
+                return Ok(stopped_before_stream(session_id));
+            };
+            analysis
         };
 
-        let history = self.messages.list(&session_id)?;
+        let history = self.prompt_history(&session_id, None)?;
         let messages = cap_prompt_history(&history, current_user_id.as_deref());
         // Stable per-send turn key for the intrusion lease: the
         // inserted user row id (trigger-only turns mint a fresh one).
@@ -1230,8 +1407,9 @@ impl ChatService {
         // after `run_stream_for_turn` takes over, commit/rollback
         // there removes the lease and the guard disarms.
         let mut rollback_guard = IntrusionRollbackGuard::arm(self, &turn_id);
-        let system = self
-            .build_system_prompt_with_persona_for_turn(
+        let Some(system) = cancellable(
+            &cancel,
+            self.build_system_prompt_with_persona_for_turn(
                 &session_id,
                 text,
                 a2ui,
@@ -1240,12 +1418,24 @@ impl ChatService {
                 vlm_analysis.as_deref(),
                 history,
                 &turn_id,
-            )
-            .await?;
+            ),
+        )
+        .await
+        else {
+            self.unregister_cancel(&session_id, &cancel);
+            return Ok(stopped_before_stream(session_id));
+        };
+        let system = system?;
         let mut tools = if tools_enabled {
             match tools_override {
                 Some(tools) => tools,
-                None => self.collect_tool_specs().await,
+                None => {
+                    let Some(tools) = cancellable(&cancel, self.collect_tool_specs()).await else {
+                        self.unregister_cancel(&session_id, &cancel);
+                        return Ok(stopped_before_stream(session_id));
+                    };
+                    tools
+                }
             }
         } else {
             Vec::new()
@@ -1278,6 +1468,7 @@ impl ChatService {
                 },
                 cancel,
                 Some(&turn_id),
+                progress,
             )
             .await;
         rollback_guard.resolve();
@@ -1288,6 +1479,9 @@ impl ChatService {
     /// from either the editor envelope or a spec-wrapped CC v2/v3
     /// document (the [`Self::active_airi_extension`] seam, with the id).
     fn active_card_and_airi(&self) -> Option<(String, AiriExtension)> {
+        if let Some(context) = &self.context {
+            return context.card.clone();
+        }
         let cards = self
             .settings
             .get::<CardsSettings>(CardsSettings::KEY)
@@ -1319,30 +1513,7 @@ impl ChatService {
     /// editor envelope or a spec-wrapped CC v2/v3 document. Cards are stored
     /// verbatim, so both grounding gates parse through the same seam.
     fn active_airi_extension(&self) -> Option<AiriExtension> {
-        let cards = self
-            .settings
-            .get::<CardsSettings>(CardsSettings::KEY)
-            .map_err(|e| {
-                tracing::warn!("grounding gates disabled: cards settings unreadable ({e:#})");
-                e
-            })
-            .ok()??;
-        if cards.active_card_id.is_empty() {
-            return None;
-        }
-        let card = CardRepo::new(self.db.clone())
-            .get(&cards.active_card_id)
-            .map_err(|e| {
-                tracing::warn!(
-                    "grounding gates disabled: active card {} unreadable ({e:#})",
-                    cards.active_card_id
-                );
-                e
-            })
-            .ok()??;
-        parse_card_json(card.document.as_bytes())
-            .ok()
-            .and_then(|card| card.airi_extension().cloned())
+        self.active_card_and_airi().map(|(_, airi)| airi)
     }
 
     /// Card ACL for hosted web search, mirroring TS
@@ -1448,7 +1619,13 @@ impl ChatService {
             }
         };
         let resolution = crate::providers::resolve_provider_selection(
-            |key| std::env::var(key).ok(),
+            |key| {
+                if self.context.is_some() {
+                    None
+                } else {
+                    std::env::var(key).ok()
+                }
+            },
             &rows,
             &selection.active_provider,
             &selection.active_model,
@@ -1563,6 +1740,30 @@ impl ChatService {
         }
     }
 
+    /// Keep the transcript intact for display, but never feed failed or
+    /// unsealed prefixes back into a request or recent-topic grounding. The
+    /// just-finished answer is still pending while its host awaits auto-title.
+    fn prompt_history(
+        &self,
+        session_id: &str,
+        current_answer: Option<&str>,
+    ) -> Result<Vec<StoredMessage>> {
+        let mut history = self.messages.list(session_id)?;
+        history.retain(|message| {
+            message.role != "assistant"
+                || match message
+                    .metadata
+                    .get("turnOutcome")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some("failed") => false,
+                    Some("pending") => current_answer == Some(message.id.as_str()),
+                    _ => true,
+                }
+        });
+        Ok(history)
+    }
+
     /// Assemble the turn's system prompt: the A2UI instruction when requested,
     /// the current datetime, and grounding (stored continuity, the card's
     /// eternal record, opt-in semantic memories, and recent topics).
@@ -1577,7 +1778,7 @@ impl ChatService {
         query: &str,
         a2ui: bool,
     ) -> Result<Option<String>> {
-        let history = self.messages.list(session_id)?;
+        let history = self.prompt_history(session_id, None)?;
         self.build_system_prompt_inner(session_id, query, a2ui, None, history, &[])
             .await
     }
@@ -1599,12 +1800,17 @@ impl ChatService {
         // topics. A missing dimension (unknown/unscoped session) admits
         // only global (NULL) rows for that dimension — never every row.
         let scope = self
-            .sessions
-            .get(session_id)
-            .ok()
-            .flatten()
-            .map(|s| session_scope(&s))
-            .unwrap_or_default();
+            .context
+            .as_ref()
+            .map(|context| context.scope.clone())
+            .unwrap_or_else(|| {
+                self.sessions
+                    .get(session_id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session_scope(&session))
+                    .unwrap_or_default()
+            });
         let summaries = SummaryRepo::new(self.db.clone());
         let mut day_rows: Vec<Vec<StoredSummary>> = Vec::with_capacity(days.len());
         for day in &days {
@@ -2014,8 +2220,8 @@ impl ChatService {
 
     /// Drain one model stream, returning its text, finish reason and tool calls.
     ///
-    /// Returns `Ok(None)` when the turn was cancelled; `Ok(Some(round))` with
-    /// an empty `calls` list means the model answered normally.
+    /// Returns `Ok(None)` when cancelled, retaining all already-produced text
+    /// in the shared buffer. An empty `calls` list means a normal answer.
     #[allow(clippy::type_complexity)]
     async fn stream_completion(
         &self,
@@ -2024,53 +2230,54 @@ impl ChatService {
         client: Arc<dyn ChatProvider>,
         request: ChatRequest,
         cancel: &AtomicBool,
+        progress: &TurnProgress,
     ) -> Result<Option<(ToolRound, Option<String>)>> {
-        let mut stream = client.stream(request).await?;
-        let mut content = String::new();
+        let Some(stream) = cancellable(cancel, client.stream(request)).await else {
+            return Ok(None);
+        };
+        let mut stream = stream?;
+        let round_start = progress.buffer.len();
         let mut finish_reason: Option<String> = None;
         let mut calls: Vec<anima_llm::ToolCall> = Vec::new();
-        let mut ticker = tokio::time::interval(STOP_POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            tokio::select! {
-                maybe = stream.next() => {
-                    match maybe {
-                        Some(Ok(chunk)) => {
-                            if !chunk.delta.is_empty() {
-                                content.push_str(&chunk.delta);
-                                let _ = self.bus.send(ChatEvent::Delta {
-                                    session: session_id.to_string(),
-                                    message: assistant_message_id.to_string(),
-                                    delta: chunk.delta,
-                                });
-                            }
-                            // Providers stream tool calls as fragments; the
-                            // same id repeats until its arguments are complete.
-                            for call in chunk.tool_calls {
-                                match calls.iter_mut().find(|pending| {
-                                    pending.id.is_some() && pending.id == call.id
-                                }) {
-                                    Some(pending) => pending.arguments.push_str(&call.arguments),
-                                    None => calls.push(call),
-                                }
-                            }
-                            if let Some(reason) = chunk.finish_reason {
-                                finish_reason = Some(reason);
-                            }
-                            // `reasoning` deltas (providers with a separate
-                            // thinking channel) are dropped for now; a
-                            // Reasoning SSE event can be added later.
+            let Some(maybe) = cancellable(cancel, stream.next()).await else {
+                return Ok(None);
+            };
+            match maybe {
+                Some(Ok(chunk)) => {
+                    // The chunk has already arrived: append it before honouring a
+                    // cancellation so a stop can never discard text the provider
+                    // delivered (the caller persists whatever the buffer holds).
+                    if !chunk.delta.is_empty() {
+                        let revision = progress.buffer.append(&chunk.delta);
+                        if let Some(observer) = &progress.observer {
+                            observer(&chunk.delta, revision);
                         }
-                        Some(Err(err)) => return Err(anyhow!(err).context("llm stream failed")),
-                        None => break,
+                        let _ = self.bus.send(ChatEvent::Delta {
+                            session: session_id.to_string(),
+                            message: assistant_message_id.to_string(),
+                            delta: chunk.delta,
+                        });
+                    }
+                    for call in chunk.tool_calls {
+                        match calls
+                            .iter_mut()
+                            .find(|pending| pending.id.is_some() && pending.id == call.id)
+                        {
+                            Some(pending) => pending.arguments.push_str(&call.arguments),
+                            None => calls.push(call),
+                        }
+                    }
+                    if let Some(reason) = chunk.finish_reason {
+                        finish_reason = Some(reason);
+                        // A terminal chunk seals the model turn; providers that
+                        // never close their body must not hold the turn open.
+                        break;
                     }
                 }
-                _ = ticker.tick() => {
-                    if cancel.load(Ordering::SeqCst) {
-                        return Ok(None);
-                    }
-                }
+                Some(Err(err)) => return Err(anyhow!(err).context("llm stream failed")),
+                None => break,
             }
         }
         drop(stream);
@@ -2078,13 +2285,21 @@ impl ChatService {
         let asked_for_tools = finish_reason
             .as_deref()
             .is_some_and(|reason| reason.eq_ignore_ascii_case("tool_calls"));
+        // Only tool history needs a per-round copy; the final answer is read
+        // directly from the one authoritative buffer at persistence.
+        let content = if asked_for_tools || !calls.is_empty() {
+            progress.buffer.since(round_start)
+        } else {
+            String::new()
+        };
         if asked_for_tools && calls.is_empty() {
             calls = drain_tool_calls(&content);
         }
         Ok(Some((ToolRound { content, calls }, finish_reason)))
     }
 
-    /// Persist the assistant row and broadcast its completion.
+    /// The host reserves an ID, not a placeholder. Never rewrite a prior row
+    /// if a caller supplies an ID already owned by any conversation.
     fn persist_assistant(
         &self,
         session_id: &str,
@@ -2092,6 +2307,7 @@ impl ChatService {
         provider_id: &str,
         content: &str,
         finish_reason: Option<&str>,
+        turn_outcome: &str,
     ) -> Result<()> {
         let message = StoredMessage {
             id: assistant_message_id.to_string(),
@@ -2102,14 +2318,10 @@ impl ChatService {
             metadata: serde_json::json!({
                 "providerId": provider_id,
                 "finishReason": finish_reason,
+                "turnOutcome": turn_outcome,
             }),
         };
-        self.messages.insert(&message)?;
-        let _ = self.bus.send(ChatEvent::MessageDone {
-            session: session_id.to_string(),
-            message: assistant_message_id.to_string(),
-        });
-        Ok(())
+        self.messages.insert(&message)
     }
 
     async fn run_stream(
@@ -2129,6 +2341,7 @@ impl ChatService {
             request,
             cancel,
             None,
+            TurnProgress::default(),
         )
         .await
     }
@@ -2147,6 +2360,7 @@ impl ChatService {
         request: ChatRequest,
         cancel: Arc<AtomicBool>,
         turn_id: Option<&str>,
+        progress: TurnProgress,
     ) -> Result<StreamOutcome> {
         let assistant_message_id = assistant_message_id.unwrap_or_else(new_id);
         self.set_status(&session_id, ChatStatus::Streaming);
@@ -2160,6 +2374,7 @@ impl ChatService {
                 request,
                 &cancel,
                 turn_id,
+                &progress,
             )
             .await;
 
@@ -2194,15 +2409,20 @@ impl ChatService {
         mut request: ChatRequest,
         cancel: &AtomicBool,
         turn_id: Option<&str>,
+        progress: &TurnProgress,
     ) -> Result<StreamOutcome> {
         // Captured before `resolve_client` consumes `config` and the loop
         // consumes `request` — needed for the post-reply auto-title call.
         let config_for_title = config.clone();
         let model_for_title = request.model.clone();
-        let client = self.resolve_client(provider_id, config).await?;
+        let Some(client) = cancellable(cancel, self.resolve_client(provider_id, config)).await
+        else {
+            return Ok(stopped_before_stream(session_id.to_string()));
+        };
+        let client = client?;
 
-        let mut content = String::new();
         let mut finish_reason: Option<String> = None;
+        let mut failure = None;
         let mut stopped = false;
         // Tool rounds already executed; the cap bounds both the model calls
         // and the `tools/call`s a single turn can make.
@@ -2219,13 +2439,20 @@ impl ChatService {
                     client.clone(),
                     round_request,
                     cancel,
+                    progress,
                 )
-                .await?;
-            let Some((mut round, reason)) = round else {
-                stopped = true;
-                break;
+                .await;
+            let (mut round, reason) = match round {
+                Ok(Some(round)) => round,
+                Ok(None) => {
+                    stopped = true;
+                    break;
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
             };
-            content.push_str(&round.content);
             // A tool request may also contain a streamed text preamble.
             if round.calls.is_empty() {
                 finish_reason = reason.or(Some("stop".to_string()));
@@ -2257,9 +2484,15 @@ impl ChatService {
                         break;
                     }
                     let call = &request.messages[index].tool_calls[i];
-                    let result = self
-                        .run_tool_call(&call.name, &call.arguments, &request.tools)
-                        .await;
+                    let Some(result) = cancellable(
+                        cancel,
+                        self.run_tool_call(&call.name, &call.arguments, &request.tools),
+                    )
+                    .await
+                    else {
+                        stopped = true;
+                        break;
+                    };
                     let mut message = ChatMessage::text(Role::Tool, result);
                     message.tool_call_id = call.id.clone();
                     request.messages.push(message);
@@ -2271,6 +2504,14 @@ impl ChatService {
             self.set_status(session_id, ChatStatus::Streaming);
         }
 
+        stopped |= cancel.load(Ordering::SeqCst);
+        let (content, _) = progress.buffer.snapshot();
+        if stopped {
+            // Stop also wins if an in-flight provider poll returned an error.
+            failure = None;
+        } else if content.trim().is_empty() {
+            return Err(failure.unwrap_or_else(|| anyhow!("provider returned an empty reply")));
+        }
         let persisted_id = if content.is_empty() {
             None
         } else {
@@ -2280,7 +2521,25 @@ impl ChatService {
                 provider_id,
                 &content,
                 finish_reason.as_deref(),
+                if progress.observer.is_some() {
+                    "pending"
+                } else if stopped {
+                    "cancelled"
+                } else if failure.is_some() {
+                    "failed"
+                } else {
+                    "complete"
+                },
             )?;
+            // A failed prefix is durable, not a successful completion. The
+            // caller reports the error and releases any leased intrusions.
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            let _ = self.bus.send(ChatEvent::MessageDone {
+                session: session_id.to_string(),
+                message: assistant_message_id.to_string(),
+            });
             Some(assistant_message_id.to_string())
         };
 
@@ -2304,14 +2563,23 @@ impl ChatService {
         // "New chat" session via a bounded LLM call. Failure keeps the
         // existing title; an unconfigured provider skips silently.
         if persisted_id.is_some() && !stopped {
-            match self
-                .maybe_auto_title(session_id, provider_id, config_for_title, &model_for_title)
-                .await
+            match cancellable(
+                cancel,
+                self.maybe_auto_title(
+                    session_id,
+                    provider_id,
+                    config_for_title,
+                    &model_for_title,
+                    persisted_id.as_deref(),
+                ),
+            )
+            .await
             {
-                Ok(_) => {}
-                Err(err) => {
+                Some(Ok(_)) => {}
+                Some(Err(err)) => {
                     tracing::warn!("auto-title failed; keeping existing title: {err:#}")
                 }
+                None => stopped = true,
             }
         }
 
@@ -2337,6 +2605,7 @@ impl ChatService {
         provider_id: &str,
         config: ProviderConfig,
         model: &str,
+        current_answer: Option<&str>,
     ) -> Result<bool> {
         let session = self
             .sessions
@@ -2346,7 +2615,7 @@ impl ChatService {
             return Ok(false);
         }
 
-        let history = self.messages.list(session_id)?;
+        let history = self.prompt_history(session_id, current_answer)?;
         let assistant_count = history.iter().filter(|m| m.role == "assistant").count();
         if assistant_count != 1 {
             return Ok(false);
@@ -2449,8 +2718,8 @@ impl ChatService {
         provider_id: &str,
         config: ProviderConfig,
         model: &str,
-        request: anima_channel::wire::LlmCompleteRequest,
-    ) -> Result<anima_channel::wire::LlmCompleteReply> {
+        request: anima_types::LlmCompleteRequest,
+    ) -> Result<anima_types::LlmCompleteReply> {
         let format = request
             .response_format
             .as_deref()
@@ -2540,7 +2809,7 @@ impl ChatService {
         } else {
             None
         };
-        Ok(anima_channel::wire::LlmCompleteReply {
+        Ok(anima_types::LlmCompleteReply {
             text,
             json,
             finish_reason: None,
@@ -2558,8 +2827,8 @@ impl ChatService {
         provider_id: &str,
         config: ProviderConfig,
         model: &str,
-        request: anima_channel::wire::DatingSimGenerateNarrativeRequest,
-    ) -> Result<anima_channel::wire::DatingSimGenerateNarrativeReply> {
+        request: anima_types::DatingSimGenerateNarrativeRequest,
+    ) -> Result<anima_types::DatingSimGenerateNarrativeReply> {
         let timeout = Duration::from_millis(30_000);
         let settings = self
             .settings
@@ -2616,7 +2885,7 @@ impl ChatService {
             .context("dating_sim.generate_narrative: response did not contain valid JSON")?;
         let outcome = crate::dating_sim_choices::parse_narrative(&value.to_string())
             .map_err(|_| anyhow!("dating_sim.generate_narrative: response failed validation"))?;
-        Ok(anima_channel::wire::DatingSimGenerateNarrativeReply {
+        Ok(anima_types::DatingSimGenerateNarrativeReply {
             subtitle: outcome.subtitle,
             choices: outcome.choices,
             provider_id: provider_id.to_string(),
@@ -2633,8 +2902,8 @@ impl ChatService {
         provider_id: &str,
         config: ProviderConfig,
         model: &str,
-        request: anima_channel::wire::VisionDescribeRequest,
-    ) -> Result<anima_channel::wire::VisionDescribeReply> {
+        request: anima_types::VisionDescribeRequest,
+    ) -> Result<anima_types::VisionDescribeReply> {
         let timeout =
             Duration::from_millis(request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000));
         let timeout = if timeout.is_zero() {
@@ -2660,8 +2929,8 @@ impl ChatService {
                 Role::User,
                 prompt,
                 vec![anima_llm::ImagePart {
-                    mime_type: request.mime_type.clone(),
-                    data_b64: request.image_b64.clone(),
+                    mime_type: request.mime_type.to_ascii_lowercase(),
+                    data_b64: STANDARD.encode(request.image.as_ref()),
                 }],
             )],
             system: None,
@@ -2683,7 +2952,7 @@ impl ChatService {
             Ok(result) => result?,
             Err(_) => anyhow::bail!("vision.describe: completion timed out after {timeout:?}"),
         };
-        Ok(anima_channel::wire::VisionDescribeReply {
+        Ok(anima_types::VisionDescribeReply {
             caption: cap_text(&raw, 4 * 1024),
             finish_reason: None,
             provider_id: provider_id.to_string(),
@@ -2703,21 +2972,25 @@ impl ChatService {
         provider_id: &str,
         config: &ProviderConfig,
         model: &str,
-        attachments: &[anima_channel::wire::AttachmentDescriptor],
+        attachments: &[anima_types::AttachmentDescriptor],
     ) -> Option<String> {
-        let images: Vec<&anima_channel::wire::AttachmentDescriptor> = attachments
+        let images: Vec<&anima_types::AttachmentDescriptor> = attachments
             .iter()
-            .filter(|a| a.mime_type.to_ascii_lowercase().starts_with("image/"))
+            .filter(|a| {
+                a.mime_type
+                    .get(.."image/".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+            })
             .collect();
         if images.is_empty() {
             return None;
         }
         let mut parts: Vec<String> = Vec::with_capacity(images.len());
         for image in images {
-            let request = anima_channel::wire::VisionDescribeRequest {
+            let request = anima_types::VisionDescribeRequest {
                 provider_id: Some(provider_id.to_string()),
                 model: Some(model.to_string()),
-                image_b64: image.data.clone(),
+                image: Arc::clone(&image.data),
                 mime_type: image.mime_type.clone(),
                 prompt: None,
                 timeout_ms: None,
@@ -2733,9 +3006,9 @@ impl ChatService {
                     tracing::warn!("chat attachment VLM hop: empty description skipped");
                     parts.push("[Visual analysis unavailable due to provider error]".to_string())
                 }
-                Err(err) => {
+                Err(_) => {
                     tracing::warn!(
-                        "chat attachment VLM hop failed, continuing without image context: {err:#}"
+                        "chat attachment VLM hop failed, continuing without image context"
                     );
                     parts.push("[Visual analysis unavailable due to provider error]".to_string())
                 }
@@ -2803,8 +3076,40 @@ impl ChatService {
             false,
             None,
             Some(tools),
+            None,
         )
         .await
+    }
+}
+
+/// Await `future` unless the user stops the turn first.
+///
+/// Check before every poll, even on provider wakeups between timer ticks.
+/// A result returned by an in-flight poll still belongs to this turn.
+async fn cancellable<F: Future>(cancel: &AtomicBool, future: F) -> Option<F::Output> {
+    let mut future = std::pin::pin!(future);
+    let mut guarded = std::future::poll_fn(|cx| {
+        if cancel.load(Ordering::SeqCst) {
+            std::task::Poll::Ready(None)
+        } else {
+            future.as_mut().poll(cx).map(Some)
+        }
+    });
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut guarded => return value,
+            _ = tokio::time::sleep(STOP_POLL_INTERVAL) => {}
+        }
+    }
+}
+
+fn stopped_before_stream(session_id: String) -> StreamOutcome {
+    StreamOutcome {
+        session_id,
+        assistant_message_id: None,
+        content: String::new(),
+        stopped: true,
     }
 }
 
@@ -3276,6 +3581,7 @@ mod tests {
     use anima_store::{JournalRepo, JournalScope};
     use anima_store::{StoredSummary, SummaryRepo};
     use async_trait::async_trait;
+    use std::sync::atomic::AtomicUsize;
     use tempfile::tempdir;
 
     /// Scripted mock provider: emits the given deltas, or pends forever
@@ -3441,21 +3747,21 @@ mod tests {
                 let round = {
                     let mut guard = rounds.lock().unwrap();
                     if guard.is_empty() {
-                        // Script exhausted: end the turn instead of looping.
-                        events.push(Ok(ChatChunk::finish("stop")));
-                        return Ok(Box::pin(futures_util::stream::iter(events)));
+                        // Exhaustion models EOF without a terminal chunk.
+                        return Ok(Box::pin(futures_util::stream::empty()));
                     }
                     guard.remove(0)
                 };
-                if round.fail {
-                    return Err(anima_llm::LlmError::Provider(
-                        "mock provider boom".to_string(),
-                    ));
-                }
                 if !round.text.is_empty() {
                     events.push(Ok(ChatChunk::text(round.text)));
                 }
-                if round.calls.is_empty() {
+                if round.fail {
+                    let error = anima_llm::LlmError::Provider("mock provider boom".to_string());
+                    if events.is_empty() {
+                        return Err(error);
+                    }
+                    events.push(Err(error));
+                } else if round.calls.is_empty() {
                     events.push(Ok(ChatChunk::finish("stop")));
                 } else {
                     events.push(Ok(ChatChunk::tool_calls(round.calls)));
@@ -5044,6 +5350,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_during_ready_chunk_keeps_only_that_prefix_and_never_polls_the_tail() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        let session = service.new_session_with_title("Ready stream").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut rx = service.subscribe();
+        service.register_client(
+            "mock",
+            Arc::new(StopOnFirstChunk {
+                cancel: cancel.clone(),
+                polls: polls.clone(),
+            }),
+        );
+        let result = service
+            .stream_inner_for_test(session.id.clone(), vec![], cancel)
+            .await
+            .unwrap();
+        assert!(result.stopped);
+        assert_eq!(result.content, "kept ");
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        let row = MessageRepo::new(db)
+            .get(&result.assistant_message_id.unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.session_id, session.id);
+        assert_eq!(row.content, "kept ");
+        assert_eq!(row.metadata["turnOutcome"], "cancelled");
+        let deltas: Vec<_> = drain_events(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                ChatEvent::Delta { delta, .. } => Some(delta),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, ["kept "]);
+    }
+
+    #[tokio::test]
+    async fn stopping_from_the_native_observer_blocks_ready_cues() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        let session = service.new_session_with_title("Native stop").unwrap();
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&[
+                "hello <|ACT:emotion=happy|>",
+                "<|ACT:emotion=sad|>later",
+            ])),
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let tags = Arc::new(Mutex::new(Vec::new()));
+        let observed = tags.clone();
+        let parser = Mutex::new(crate::acting::CueParser::default());
+        let buffer = Arc::new(TurnBuffer::default());
+        let result = service
+            .send_accepted_message_with_attachments(
+                &session.id,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "",
+                "",
+                "accepted-id",
+                None,
+                cancel,
+                false,
+                false,
+                &[],
+                true,
+                None,
+                false,
+                buffer.clone(),
+                Arc::new(move |delta, _| {
+                    let cues = parser.lock().unwrap().feed(delta, false);
+                    observed
+                        .lock()
+                        .unwrap()
+                        .extend(cues.into_iter().map(|cue| cue.tag));
+                    stop.store(true, Ordering::SeqCst);
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(result.stopped);
+        assert_eq!(result.content, "hello <|ACT:emotion=happy|>");
+        assert_eq!(buffer.revision(), 1);
+        assert_eq!(tags.lock().unwrap().as_slice(), ["happy"]);
+        let row = MessageRepo::new(db).get("accepted-id").unwrap().unwrap();
+        assert_eq!(row.content, result.content);
+        assert_eq!(row.metadata["turnOutcome"], "pending");
+    }
+
+    // A Stop concurrent with the first successful poll must not discard its
+    // result, nor deliver the next (already-ready) cue to observers.
+    struct StopOnFirstChunk {
+        cancel: Arc<AtomicBool>,
+        polls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ChatProvider for StopOnFirstChunk {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+            Ok(vec![])
+        }
+
+        async fn stream(&self, _: ChatRequest) -> Result<ChatStream, anima_llm::LlmError> {
+            let cancel = self.cancel.clone();
+            let polls = self.polls.clone();
+            let chunks = ["kept ", "<|ACT:emotion=happy|>", "tail"];
+            Ok(Box::pin(futures_util::stream::iter(chunks).map(
+                move |text| {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    cancel.store(true, Ordering::SeqCst);
+                    Ok(ChatChunk::text(text.to_string()))
+                },
+            )))
+        }
+    }
+
+    #[tokio::test]
     async fn stop_cancels_a_pending_stream() {
         let (_dir, db) = test_db();
         let verify_db = db.clone();
@@ -5190,7 +5622,8 @@ mod tests {
         let (_dir, db) = test_db();
         let verify_db = db.clone();
         let service = ChatService::new(db);
-        service.register_client("mock", Arc::new(MockChatClient::pending()));
+        let (provider, requests) = MockChatClient::recording(&["must not run"]);
+        service.register_client("mock", Arc::new(provider));
         let cancel = Arc::new(AtomicBool::new(false));
         let session = service.new_session().unwrap();
         cancel.store(true, Ordering::SeqCst);
@@ -5221,6 +5654,7 @@ mod tests {
         assert_eq!(outcome.content, "");
         assert!(outcome.assistant_message_id.is_none());
         assert_eq!(service.status(&session.id), ChatStatus::Idle);
+        assert!(requests.lock().unwrap().is_empty());
         let messages = MessageRepo::new(verify_db).list(&session.id).unwrap();
         assert_eq!(
             messages.len(),
@@ -5346,14 +5780,17 @@ mod tests {
 
     #[tokio::test]
     async fn attachments_are_persisted_in_user_metadata_only() {
+        use base64::Engine as _;
+
         let (_dir, db) = test_db();
         let verify_db = db.clone();
         let service = ChatService::new(db);
         service.register_client("mock", Arc::new(MockChatClient::scripted(&["ok"])));
-        let attachments = vec![anima_channel::wire::AttachmentDescriptor {
-            mime_type: "image/png".into(),
-            data: "aGVsbG8=".into(),
-            file_name: Some("shot.png".into()),
+        let raw = [0x00, 0x80, 0xff];
+        let attachments = vec![anima_types::AttachmentDescriptor {
+            mime_type: "Image/PNG".into(),
+            data: Arc::from(&raw[..]),
+            file_name: Some("猫.png".into()),
             url: None,
         }];
 
@@ -5385,10 +5822,16 @@ mod tests {
             user.content, "look",
             "attachment data must not leak into text"
         );
-        assert_eq!(user.metadata["attachments"][0]["mimeType"], "image/png");
-        assert_eq!(user.metadata["attachments"][0]["data"], "aGVsbG8=");
-        assert_eq!(user.metadata["attachments"][0]["fileName"], "shot.png");
+        assert_eq!(user.metadata["attachments"][0]["mimeType"], "Image/PNG");
+        assert_eq!(user.metadata["attachments"][0]["data"], "AID/");
+        assert_eq!(user.metadata["attachments"][0]["fileName"], "猫.png");
         assert!(user.metadata["attachments"][0].get("url").is_none());
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(user.metadata["attachments"][0]["data"].as_str().unwrap())
+                .unwrap(),
+            raw.to_vec()
+        );
 
         let assistant = messages.iter().find(|m| m.role == "assistant").unwrap();
         assert!(
@@ -5521,6 +5964,146 @@ mod tests {
             system.matches('x').count() <= 2500,
             "hint chars must cap at 2500: {system:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_prefix_survives_reopen_without_becoming_retry_context() {
+        let (dir, db) = test_db();
+        let session = SessionRepo::new(db.clone())
+            .create("retry", "Retry")
+            .unwrap();
+        let repo = MessageRepo::new(db.clone());
+        for (id, outcome) in [("earlier", "complete"), ("unsealed", "pending")] {
+            repo.insert(&StoredMessage {
+                id: id.into(),
+                session_id: session.id.clone(),
+                role: "assistant".into(),
+                content: id.into(),
+                created_at: 1,
+                metadata: serde_json::json!({"turnOutcome": outcome}),
+            })
+            .unwrap();
+        }
+        let service = ChatService::new(db);
+        let mut rx = service.subscribe();
+        let (provider, _) = MockChatClient::scripting(vec![Round {
+            text: "unfinished reply".into(),
+            ..Round::fail()
+        }]);
+        service.register_client("mock", Arc::new(provider));
+        let error = service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "question",
+                "",
+                Some("failed-id"),
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("mock provider boom"));
+        let events = drain_events(&mut rx);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ChatEvent::Error { .. })));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, ChatEvent::MessageDone { .. })));
+        drop(service);
+        drop(repo);
+
+        let reopened = Database::open(&dir.path().join("chat.sqlite")).unwrap();
+        let repo = MessageRepo::new(reopened.clone());
+        let partial = repo.get("failed-id").unwrap().unwrap();
+        assert_eq!(partial.session_id, session.id);
+        assert_eq!(partial.role, "assistant");
+        assert_eq!(partial.content, "unfinished reply");
+        assert_eq!(partial.metadata["turnOutcome"], "failed");
+        let service = ChatService::new(reopened);
+        let (client, requests) = MockChatClient::recording(&["answer"]);
+        service.register_client("mock", Arc::new(client));
+        service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "",
+                "",
+                Some("answer-id"),
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                true,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        let transcript: Vec<_> = requests[0]
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(transcript, ["earlier", "question"]);
+        assert_eq!(repo.get("failed-id").unwrap().unwrap(), partial);
+        assert_eq!(repo.get("answer-id").unwrap().unwrap().content, "answer");
+    }
+
+    #[tokio::test]
+    async fn assistant_id_collision_cannot_overwrite_or_touch_either_conversation() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        let first = service.new_session_with_title("First").unwrap();
+        let second = service.new_session_with_title("Second").unwrap();
+        let repo = MessageRepo::new(db.clone());
+        let sessions = SessionRepo::new(db);
+        service.register_client("mock", Arc::new(MockChatClient::scripted(&["replacement"])));
+        let original = StoredMessage {
+            id: "taken".into(),
+            session_id: first.id.clone(),
+            role: "user".into(),
+            content: "keep me".into(),
+            created_at: first.created_at,
+            metadata: serde_json::json!({"source":"original"}),
+        };
+        repo.insert(&original).unwrap();
+        for target in [&first, &second] {
+            service
+                .send_message_with_attachments(
+                    Some(&target.id),
+                    "mock",
+                    ProviderConfig::default(),
+                    "mock-model",
+                    "",
+                    "",
+                    Some(&original.id),
+                    Arc::new(AtomicBool::new(false)),
+                    false,
+                    false,
+                    &[],
+                    true,
+                    None,
+                    false,
+                )
+                .await
+                .expect_err("an existing message ID must not be repurposed");
+            assert_eq!(service.status(&target.id), ChatStatus::Error);
+            assert_eq!(repo.get(&original.id).unwrap().unwrap(), original);
+            assert_eq!(sessions.get(&target.id).unwrap().as_ref(), Some(target));
+        }
+        assert!(repo.list(&second.id).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -5744,6 +6327,7 @@ mod tests {
                 "no-such-provider",
                 ProviderConfig::default(),
                 "m",
+                None,
             )
             .await
             .unwrap();
@@ -5778,6 +6362,7 @@ mod tests {
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
+                None,
             )
             .await
             .unwrap();
@@ -5792,15 +6377,13 @@ mod tests {
         );
     }
 
-    fn llm_complete_request(
-        messages: Vec<(&str, &str)>,
-    ) -> anima_channel::wire::LlmCompleteRequest {
-        anima_channel::wire::LlmCompleteRequest {
+    fn llm_complete_request(messages: Vec<(&str, &str)>) -> anima_types::LlmCompleteRequest {
+        anima_types::LlmCompleteRequest {
             provider_id: None,
             model: None,
             messages: messages
                 .into_iter()
-                .map(|(role, content)| anima_channel::wire::LlmCompleteMessage {
+                .map(|(role, content)| anima_types::LlmCompleteMessage {
                     role: role.to_string(),
                     content: content.to_string(),
                 })
@@ -5903,8 +6486,8 @@ mod tests {
         );
     }
 
-    fn narrative_request(context: &str) -> anima_channel::wire::DatingSimGenerateNarrativeRequest {
-        anima_channel::wire::DatingSimGenerateNarrativeRequest {
+    fn narrative_request(context: &str) -> anima_types::DatingSimGenerateNarrativeRequest {
+        anima_types::DatingSimGenerateNarrativeRequest {
             character_id: None,
             universe_id: None,
             context: context.to_string(),
@@ -5988,12 +6571,12 @@ mod tests {
         assert!(msg.contains("failed validation"), "{msg}");
     }
 
-    fn vision_describe_request(prompt: Option<&str>) -> anima_channel::wire::VisionDescribeRequest {
-        anima_channel::wire::VisionDescribeRequest {
+    fn vision_describe_request(prompt: Option<&str>) -> anima_types::VisionDescribeRequest {
+        anima_types::VisionDescribeRequest {
             provider_id: None,
             model: None,
-            image_b64: "aGVsbG8=".to_string(),
-            mime_type: "image/png".to_string(),
+            image: Arc::from(&b"hello"[..]),
+            mime_type: "Image/PNG".to_string(),
             prompt: prompt.map(str::to_string),
             timeout_ms: None,
         }
@@ -6621,20 +7204,18 @@ mod tests {
         service.register_client("mock", Arc::new(client));
 
         let session = service.new_session_with_title("Custom title").unwrap();
-        let outcome = tool_turn(&service, &session.id, tool_specs())
+        let error = tool_turn(&service, &session.id, tool_specs())
             .await
-            .unwrap();
+            .unwrap_err();
 
         assert_eq!(
             requests.lock().unwrap().len(),
             MAX_TOOL_ROUNDS + 1,
             "the cap bounds both the tool calls and the re-issued requests"
         );
-        assert!(
-            outcome.assistant_message_id.is_none(),
-            "a capped turn produced no assistant text to persist"
-        );
-        assert!(!outcome.stopped, "the cap is not a cancellation");
+        assert!(error.to_string().contains("empty"));
+        assert_eq!(service.status(&session.id), ChatStatus::Error);
+        assert!(service.messages.list(&session.id).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -6940,10 +7521,10 @@ mod tests {
             "re-issued requests keep advertising the hosted spec"
         );
     }
-    fn image_attachment() -> anima_channel::wire::AttachmentDescriptor {
-        anima_channel::wire::AttachmentDescriptor {
-            mime_type: "image/png".into(),
-            data: "aGVsbG8=".into(),
+    fn image_attachment() -> anima_types::AttachmentDescriptor {
+        anima_types::AttachmentDescriptor {
+            mime_type: "Image/PNG".into(),
+            data: Arc::from(&[0x00, 0x80, 0xff][..]),
             file_name: Some("shot.png".into()),
             url: None,
         }
@@ -6990,7 +7571,7 @@ mod tests {
         );
         assert_eq!(recorded[0].messages[0].images.len(), 1);
         assert_eq!(recorded[0].messages[0].images[0].mime_type, "image/png");
-        assert_eq!(recorded[0].messages[0].images[0].data_b64, "aGVsbG8=");
+        assert_eq!(recorded[0].messages[0].images[0].data_b64, "AID/");
         let primary = recorded
             .iter()
             .find(|req| req.messages.iter().any(|m| m.content == "look at my pet"))
@@ -7271,10 +7852,26 @@ mod tests {
             serde_json::json!(["paper moon"])
         );
 
-        // Empty reply: persisted_id is None, so the lease rolls back.
-        service.register_client("mock", Arc::new(MockChatClient::scripted(&[])));
-        let outcome = intrusion_send(&service).await.unwrap();
-        assert!(outcome.assistant_message_id.is_none());
+        // A finish without an answer is a retryable failure, not a completion.
+        for provider in [
+            MockChatClient::scripting(vec![]).0,
+            MockChatClient::scripted(&[]),
+            MockChatClient::scripted(&[" \n "]),
+        ] {
+            service.register_client("mock", Arc::new(provider));
+            let mut rx = service.subscribe();
+            let error = intrusion_send(&service).await.unwrap_err();
+            assert!(error.to_string().contains("empty"));
+            let events = drain_events(&mut rx);
+            let session = drain_session(&events);
+            assert_eq!(service.status(&session), ChatStatus::Error);
+            assert!(!events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::MessageDone { .. })));
+            let rows = service.messages.list(&session).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].role, "user");
+        }
         assert_eq!(
             service.pending_journal_intrusion().unwrap().entry_text,
             "retry me"
@@ -7381,22 +7978,17 @@ mod tests {
         let verify_db = db.clone();
         set_active_airi(&db, intrusion_airi(true, true, false));
         let service = ChatService::new(db);
-        // Scripted rounds: a tool round, then the user stops during the
-        // tool round, so the turn ends with the preamble text persisted.
-        let (client, requests) = MockChatClient::scripting(vec![Round {
-            text: "partial preamble".to_string(),
-            calls: vec![anima_llm::ToolCall {
-                id: Some("call-1".to_string()),
-                name: "echo".to_string(),
-                arguments: "{}".to_string(),
-            }],
-            fail: false,
-        }]);
-        service.register_client("mock", Arc::new(client));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let polls = Arc::new(AtomicUsize::new(0));
+        service.register_client(
+            "mock",
+            Arc::new(StopOnFirstChunk {
+                cancel: cancel.clone(),
+                polls: polls.clone(),
+            }),
+        );
         let now = now_ms();
         service.stage_journal_intrusion("partial journal", now - 60_000);
-
-        let cancel = Arc::new(AtomicBool::new(true));
         let outcome = service
             .send_message_with_attachments(
                 None,
@@ -7417,15 +8009,14 @@ mod tests {
             .await
             .unwrap();
         assert!(outcome.stopped);
-        assert_eq!(outcome.content, "partial preamble");
+        assert_eq!(outcome.content, "kept ");
         assert!(outcome.assistant_message_id.is_some());
 
         // Stopped-with-content commits: staged journal consumed, dream cleared.
         assert!(service.pending_journal_intrusion().is_none());
         let doc = stored_document(&verify_db);
         assert!(dream_state_of(&doc).get("pendingDreamChips").is_none());
-        assert_eq!(requests.lock().unwrap().len(), 1);
-        drop(requests);
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -7608,9 +8199,9 @@ mod tests {
         let service = ChatService::new(db);
         let (client, requests) = MockChatClient::recording(&["ok"]);
         service.register_client("mock", Arc::new(client));
-        let attachment = anima_channel::wire::AttachmentDescriptor {
+        let attachment = anima_types::AttachmentDescriptor {
             mime_type: "application/pdf".into(),
-            data: "aGVsbG8=".into(),
+            data: Arc::from(&b"hello"[..]),
             file_name: Some("doc.pdf".into()),
             url: None,
         };
@@ -7666,7 +8257,10 @@ mod tdd_w065_tests {
     #[test]
     fn parse_tool_arguments_empty_and_valid_object() {
         assert_eq!(parse_tool_arguments("").unwrap(), serde_json::json!({}));
-        assert_eq!(parse_tool_arguments("  \n ").unwrap(), serde_json::json!({}));
+        assert_eq!(
+            parse_tool_arguments("  \n ").unwrap(),
+            serde_json::json!({})
+        );
         assert_eq!(
             parse_tool_arguments(r#" {"city":"Kyoto","n":2} "#).unwrap(),
             serde_json::json!({"city":"Kyoto","n":2})
@@ -7725,7 +8319,11 @@ mod tdd_w065_tests {
             is_error: false,
         };
         assert_eq!(tool_result_text(&r3), "[1,2]");
-        let r4 = McpToolResult { content: vec![], structured_content: None, is_error: false };
+        let r4 = McpToolResult {
+            content: vec![],
+            structured_content: None,
+            is_error: false,
+        };
         assert_eq!(tool_result_text(&r4), "");
     }
 
@@ -7739,7 +8337,10 @@ mod tdd_w065_tests {
             input_schema: schema,
         };
         let spec = tool_spec_for("srv", &tool);
-        assert_eq!(spec.name, format!("srv{}lookup", anima_mcp::TOOL_NAME_SEPARATOR));
+        assert_eq!(
+            spec.name,
+            format!("srv{}lookup", anima_mcp::TOOL_NAME_SEPARATOR)
+        );
         assert_eq!(spec.description, "");
         assert_eq!(spec.parameters_schema, r#"{"type":"object"}"#);
 
@@ -7767,7 +8368,10 @@ mod tdd_w065_tests {
         let mut flat = serde_json::json!({"name":"x","extensions":{"airi":{"dreamState":{
             "pendingDreamChips":[],"pendingDreamTimestamp":1}}}});
         clear_pending_dream_fields(&mut flat);
-        assert!(flat["extensions"]["airi"]["dreamState"].as_object().unwrap().is_empty());
+        assert!(flat["extensions"]["airi"]["dreamState"]
+            .as_object()
+            .unwrap()
+            .is_empty());
 
         // Missing paths / non-object are silent no-ops.
         let mut empty = serde_json::json!({"data":{}});
@@ -7786,7 +8390,9 @@ mod tdd_w065_tests {
             url: "  ".into(),
             ..Default::default()
         };
-        let err = open_tool_client("mysrv", &srv, None).err().expect("http blank url");
+        let err = open_tool_client("mysrv", &srv, None)
+            .err()
+            .expect("http blank url");
         assert_eq!(err, "MCP server `mysrv` has no url");
 
         // Default/stdio with blank command -> error before spawn.
@@ -7795,19 +8401,23 @@ mod tdd_w065_tests {
             command: " ".into(),
             ..Default::default()
         };
-        let err = open_tool_client("mysrv", &srv2, None).err().expect("stdio blank cmd");
+        let err = open_tool_client("mysrv", &srv2, None)
+            .err()
+            .expect("stdio blank cmd");
         assert_eq!(err, "MCP server `mysrv` has no command");
     }
 
     #[test]
     fn arguments_to_string_passthrough_and_compact() {
-        assert_eq!(arguments_to_string(&serde_json::Value::String("raw".into())), "raw");
+        assert_eq!(
+            arguments_to_string(&serde_json::Value::String("raw".into())),
+            "raw"
+        );
         assert_eq!(
             arguments_to_string(&serde_json::json!({"a":1})),
             r#"{"a":1}"#
         );
     }
-
 
     #[test]
     fn open_tool_client_forwards_configured_cwd_and_http_headers() {
@@ -7828,7 +8438,10 @@ mod tdd_w065_tests {
         let actual_cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
         let expected_cwd = dir.path().canonicalize().unwrap();
         stdio.close();
-        assert_eq!(actual_cwd, expected_cwd, "stdio MCP client must honor configured cwd");
+        assert_eq!(
+            actual_cwd, expected_cwd,
+            "stdio MCP client must honor configured cwd"
+        );
 
         // 2. HTTP transport forwards configured `headers`.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7851,7 +8464,9 @@ mod tdd_w065_tests {
                     );
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
-                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                 }
             }
         });
@@ -7870,7 +8485,9 @@ mod tdd_w065_tests {
         let captured = hdr_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let _ = server_thread.join();
         assert!(
-            captured.to_ascii_lowercase().contains("x-custom-secret: hdr-val-123"),
+            captured
+                .to_ascii_lowercase()
+                .contains("x-custom-secret: hdr-val-123"),
             "HTTP MCP client must forward configured headers, got:\n{captured}"
         );
     }

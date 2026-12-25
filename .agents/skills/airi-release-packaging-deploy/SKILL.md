@@ -1,54 +1,58 @@
 ---
 name: airi-release-packaging-deploy
 description: >-
-  Inspect Flutter mobile release builds, Linux daemon user-service packaging, and check-only update detection. No publishing, tagging, store submission, install, enable, or self-update replacement. CI gates use airi-codebase-verification.
+  Inspect unsigned anima-app Rune preview builds and native staging for Wayland
+  Linux, Windows MSVC, universal macOS, iOS and Android. Distinguish package
+  contents, signing, profile adoption and release blockers; never deploy by default.
 ---
 
-# Release Packaging (build/inspect only)
+# Inspect native preview delivery
 
-Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer.
-This guide inspects surviving build automation only — no tagging, publishing,
-store/TestFlight upload, service install/enable, or in-place replacement; do not
-add one without task authorization.
+Start with `apps/anima` (binary `anima`, local `anima-runtime`) and
+[build-anima-native.yml](../../../.github/workflows/build-anima-native.yml).
+`.github/workflows/ci.yml` calls this read-only workflow. It builds and stages
+**unsigned preview** artifacts, not a production installer. Follow
+[AGENTS.md](../../../AGENTS.md); no app launch, service changes, installation,
+SDK license acceptance, signing, credential reads, tagging or publishing here.
 
-## Mobile release workflow
+## Follow the built artifact
 
-`.github/workflows/release-flutter-mobile.yml` (`Release: Flutter Mobile`);
-triggers `release: prereleased` + manual `workflow_dispatch`:
+Desktop CI tests the three local packages with `anima-app/ui-test`, then builds
+`anima-app --bin anima` with `--locked --release --no-default-features` for the
+selected target. Tests do not imply optional local engines were packaged.
+`VERSION`, `BRANCH`, `COMMIT` and `BUILT_ON` are supplied stamps;
+`apps/anima/build.rs` watches them and runs the resource compiler only for
+Windows MSVC. Keep missing metadata unstamped. For a coordinator's scoped
+in-process document check: `cargo test --locked -p anima-app --features ui-test --test data`.
+That is not a package or device check.
 
-- `android` (`ubuntu-latest`, Flutter stable): decodes `ANDROID_KEYSTORE_BASE64` to `/tmp/release.keystore`; from `apps/flutter` builds AAB (`flutter build appbundle --release`) and sideload APK (`flutter build apk --release`), each `--dart-define=BRANCH/COMMIT/BUILT_ON`. Cleanup (`if: always()`) removes `/tmp/release.keystore`.
-- `ios` (`macos-latest`, Flutter stable): imports cert P12 into throwaway `build.keychain`; installs provisioning profile separately under `~/Library/MobileDevice/Provisioning Profiles/`; builds `flutter build ipa --release` from `apps/flutter`. Cleanup (`if: always()`) removes `/tmp/cert.p12` and deletes keychain — it does NOT remove the installed profile; flag that residue, never copy it into repo.
-- Artifacts only when `build_only=false`, both `if-no-files-found: error`: `airi-flutter-android` (`apps/flutter/build/app/outputs/bundle/release/*.aab`, `apps/flutter/build/app/outputs/flutter-apk/*.apk`) and `airi-flutter-ios` (`apps/flutter/build/ios/ipa/*.ipa`).
-- Despite `artifacts_only`/`tag` inputs and `contents: write`, no GitHub Release publish job exists — treat inputs as inert. Version: `apps/flutter/pubspec.yaml` (`0.1.0+1`); tag defaults to it per workflow.
-- Before trusting a run: signing steps succeeded, cleanup ran, names/globs match. Never print/commit decoded signing material.
+| Target | Source and inspection points |
+| --- | --- |
+| Linux x64 | `scripts/package-anima-linux.sh` checks an executable ELF, stages `bin/anima`, optional `.so` files and `launch-anima` with a native Wayland guard. Check real runtime library requirements; ELF magic alone proves neither architecture nor launch. |
+| Windows x64 | `scripts/package-anima-windows.ps1` checks PE machine `0x8664`, stages `anima.exe` and optional DLLs on Windows. Check MSVC `rc.exe` or supplied `RC`, manifest, resources and UCRT availability. |
+| macOS | `scripts/package-anima-macos.sh` checks two thin macOS 12-compatible Mach-O inputs, combines arm64 and x86_64, and stages a universal `.app`. Entitlements next to it do not activate App Sandbox. |
+| iOS | `scripts/package-anima-ios.sh` checks platform as well as architecture for iOS 15. CI builds `sim` and `device` separately. Locked Rune `ios-app` uses `--binary --no-sign`; inspect privacy manifest, assets and dependencies in the final unsigned `.ipa`. |
+| Android | `apps/anima/android` Gradle owns cargo-ndk, JNI and libc++. CI requires JDK 17, Gradle 8.14, SDK 36, build-tools 35.0.0 and an installed NDK. Check debug/release APK and release AAB for `libanima_android.so` and `libc++_shared.so` in arm64-v8a, armeabi-v7a and x86_64, without Flutter libraries or signing blocks. |
 
-## CI boundary
+Desktop and Apple staging uses fresh directories under `target/anima-packages/`;
+Android outputs are under `target/android-preview/gradle/app/outputs/`. Ordinary
+pushes and pull requests do not upload native packages. Only direct manual
+dispatch of the native workflow on `main` with `upload_artifacts=true` requests
+retention. Check the pinned Rune and font notices with `scripts/anima_notices.py`,
+executable modes after extraction, native dependencies and bundled backgrounds.
+Desktop scripts still consume `apps/flutter/assets/backgrounds/`; relocate durable
+assets before retiring that tree. Apple wrappers verify the pinned Rune checkout
+offline. Never bundle proprietary SDKs or infer redistribution rights from a build.
 
-`.github/workflows/ci.yml` is verification, explicitly NOT release validation
-(no desktop `flutter build` there). Job gates live in
-[airi-codebase-verification](../airi-codebase-verification/SKILL.md); do not
-duplicate that list here.
+## Stop at the evidence boundary
 
-## Linux daemon user packaging (inspect, don't run)
+Keep `.preview` identities and disposable profiles separate. Old `packaging/systemd/`,
+`packaging/dbus/` and `release-flutter-mobile.yml` are legacy comparison material,
+not parts of the local binary. No daemon, listener or Flutter fallback belongs in
+its dependency graph or artifact. A missing toolchain or device stays blocked.
 
-`packaging/README.md`, `crates/anima-daemon/examples/install-user-services.rs`, `packaging/systemd/airi-daemon.service`, `packaging/dbus/org.moeru.airi.Daemon1.service`:
-
-- Example is Linux-only; source defaults to `dist-daemon/` (`ANIMA_BIN_DIR`), preferring `*-${ANIMA_ARTIFACT}-anima-daemon` (default `linux-x64`) then fallback `anima-daemon`.
-- It atomically replaces `anima-daemon` in `~/.local/bin` (`ANIMA_USER_BIN`); installs source `airi-daemon.service` AS `anima-daemon.service` in systemd user dir (`ANIMA_SYSTEMD_USER_DIR`); installs `org.moeru.airi.Daemon1.service` in dbus-1 services (`ANIMA_DBUS_SERVICES_DIR`); then `systemctl --user daemon-reload` if present. Service files hard-reference `%h/.local/bin/anima-daemon`.
-- Do not run installer or any enable/start command from this guide; verify filenames/overrides only.
-- Invariant: unit `ReadWritePaths=` covers both `%h/.local/share/airi-slint` and `%h/.local/share/anima-daemon` under `ProtectHome=read-only`.
-
-## Check-only update detection
-
-`crates/anima-core/src/update.rs`: unauthenticated `GET LATEST_RELEASE_URL`
-(`api.github.com/repos/anlmalabs/airi/releases/latest`, 8s) via
-`fetch_latest_release`/`evaluate_update`/`check_for_update`; `/latest` excludes
-drafts/prereleases. No download/self-replacement by design.
-
-## Verification (scoped, named)
-
-Packaging/research inspection needs no fake runtime tests; any authorized code/packaging-script/tooling change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
-
-- Repo root: `cargo test --locked -p anima-core update` — expect `parse_release_strips_leading_v`, `evaluate_detects_update_available`, mock-server `fetch_latest_release_against_mock_server` pass; no real GitHub call in tests.
-- Repo root: `cargo test --locked -p anima-daemon --test systemd_unit_test read_write_paths_covers_both_data_dirs` — expect pass when both data dirs appear in `ReadWritePaths=`.
-- Workflow shape: re-read both workflow files; artifact globs must match above.
+[Cutover](../../../ARCHITECTURE.md) requires all five actual target packages,
+retained behavior, signing/identity continuity, upgrade and rollback rehearsals,
+permissions, lifecycle, accessibility, graphics and audio evidence. Linux needs
+manual real-presentation and subscription timings on the user's own Wayland
+compositor. CI staging, simulated hosts and headless tests cannot substitute.

@@ -15,7 +15,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anima_channel::wire::{ChatSendReply, EventPayload, EventTopic, GatewayEvent};
+use anima_channel::wire::{EventPayload, EventTopic, GatewayEvent};
+use anima_types::ChatSendReply;
 use serde_json::json;
 
 use crate::core::CoreService;
@@ -253,7 +254,7 @@ async fn cues_stay_with_tagged_turn() {
         Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     struct QueuedProvider {
-        responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+        responses: std::sync::Mutex<std::collections::VecDeque<Vec<&'static str>>>,
     }
     #[async_trait::async_trait]
     impl anima_llm::ChatProvider for QueuedProvider {
@@ -267,16 +268,16 @@ async fn cues_stay_with_tagged_turn() {
             &self,
             _req: anima_llm::ChatRequest,
         ) -> Result<anima_llm::ChatStream, anima_llm::LlmError> {
-            let text = self
+            let parts = self
                 .responses
                 .lock()
                 .unwrap()
                 .pop_front()
                 .expect("queued response");
-            let chunks = vec![
-                Ok(anima_llm::ChatChunk::text(text)),
-                Ok(anima_llm::ChatChunk::finish("stop")),
-            ];
+            let chunks = parts
+                .into_iter()
+                .map(|part| Ok(anima_llm::ChatChunk::text(part)))
+                .chain(std::iter::once(Ok(anima_llm::ChatChunk::finish("stop"))));
             Ok(Box::pin(futures_util::stream::iter(chunks)))
         }
     }
@@ -288,7 +289,7 @@ async fn cues_stay_with_tagged_turn() {
         "queued-v27".to_string(),
         Arc::new(QueuedProvider {
             responses: std::sync::Mutex::new(
-                [ACT_MARKER.to_string(), "hello".to_string()]
+                [vec!["left <|", "> right <|}", ACT_MARKER], vec!["hello"]]
                     .into_iter()
                     .collect(),
             ),
@@ -332,8 +333,38 @@ async fn cues_stay_with_tagged_turn() {
         ack
     };
 
-    // Tagged turn first: happy cue arrives with it.
-    let _ack1 = run_turn("emit the cue");
+    let assert_complete = |events: &[GatewayEvent], ack: &ChatSendReply, expected: &str| {
+        let mut text = String::new();
+        let mut terminals = 0;
+        for event in events {
+            if let EventPayload::TokenDelta(delta) = &event.data {
+                assert_eq!(delta.message_id, ack.message_id);
+                assert_eq!(delta.session_id, session_id);
+                assert_eq!(terminals, 0, "unexpected delta after terminal");
+                text.push_str(&delta.delta);
+                if delta.final_ {
+                    assert_eq!(delta.reason.as_deref(), Some("complete"));
+                    terminals += 1;
+                }
+            }
+        }
+        assert_eq!(terminals, 1);
+        assert_eq!(text, expected);
+        let history = handlers
+            .get("chat.history")
+            .expect("chat.history registered")(
+            "chat.history",
+            &json!({ "session_id": session_id }),
+        )
+        .expect("read persisted answer");
+        let answer = history["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(answer["id"], ack.message_id);
+        assert_eq!(answer["role"], "assistant");
+        assert_eq!(answer["content"], expected);
+    };
+
+    // Literal operators (including a split one) precede the real cue.
+    let ack1 = run_turn("emit the cue");
     let mut tagged: Vec<GatewayEvent> = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -346,6 +377,7 @@ async fn cues_stay_with_tagged_turn() {
     })
     .await
     .expect("tagged turn must terminate within 5s");
+    assert_complete(&tagged, &ack1, &format!("left <|> right <|}}{ACT_MARKER}"));
     assert_eq!(count_cues(&tagged), 1, "tagged turn carries the happy cue");
     let cue = tagged
         .iter()
@@ -358,7 +390,7 @@ async fn cues_stay_with_tagged_turn() {
     assert_eq!(cue.session_id.as_deref(), Some(session_id));
 
     // Plain follow-up turn: no cue leaks or repeats into it.
-    let _ack2 = run_turn("hello");
+    let ack2 = run_turn("hello");
     let mut plain: Vec<GatewayEvent> = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -371,6 +403,7 @@ async fn cues_stay_with_tagged_turn() {
     })
     .await
     .expect("plain turn must terminate within 5s");
+    assert_complete(&plain, &ack2, "hello");
     assert_eq!(
         count_cues(&plain),
         0,

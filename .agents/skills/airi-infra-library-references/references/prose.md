@@ -1,66 +1,41 @@
-# Docs prose — current conventions
+# Writing about the native app
 
-Prose only. Rules come from `docs/README.md` and `ARCHITECTURE.md`; when a
-doc contradicts the code, the code wins and the doc is fixed in the same
-change (`docs/README.md`). `ARCHITECTURE.md` is normative and says so itself.
+Use [AGENTS.md](../../../../AGENTS.md) for ownership and
+[ARCHITECTURE.md](../../../../ARCHITECTURE.md) for the migration contract. Verify
+present-tense claims against the current action, runtime method and actual result.
+An architecture requirement, a successful build and an observed experience are
+three different claims.
 
-## Where prose lives
+## Prefer user outcomes
 
-- `docs/` holds architecture, decisions, and history — not per-feature
-  technical reference (docs/README.md, "Migrated to code docs"). Feature
-  detail lives beside its code, e.g. `crates/anima-core/src/memory/README.md`.
-- `docs/content/en/docs/manual/` holds short user-facing stubs linking out
-  to the code-colocated source of truth. Model them on
-  `docs/content/en/docs/manual/memory.md`,
-  `docs/content/en/docs/manual/proactivity.md`, and
-  `docs/content/en/docs/manual/vision.md`: frontmatter `title`/`description`,
-  one paragraph naming the owning crate and Flutter feature directory, then
-  links. Do not restate the subsystem model in the stub.
-- `docs/design-flutter-godot-pivot.md` is the **active** Flutter-first
-  contract (its filename is historical; Godot rows inside it are the
-  historical record). The Rust daemon in `crates/anima-daemon` is the single
-  source of truth and Flutter in `apps/flutter` is the sole active renderer.
-  Write present-tense prose only about these two; a deleted surface may be
-  named only as history.
+- Start with the action and consequence. Put the condition before the step. Use
+  one instruction per sentence and one command per step. Keep visible labels exact.
+- Say **“Choose archive to import, review the counts, then choose Import this
+  document.”** Explain that existing rows are kept. Don't imply the ZIP replaces
+  a profile, restores credentials, or carries every media file. Check labels in
+  `apps/anima/src/data.rs` and restore behavior in `crates/anima-core/src/vault.rs`.
+- Name the limitation where it matters. “Staged an unsigned iOS preview” does not
+  mean “installed on iPhone.” “Runs in process” does not mean all providers work
+  offline. A missing optional engine is unavailable, not a working substitute.
+- For an error, explain what changed, what stayed safe and what the user can try.
+  Do not promise rollback unless the failing path actually rolls back. Never
+  include real keys, profile paths, private text, signing material or raw logs.
 
-## Style rules
+## Keep references honest
 
-- About 20 words per procedural sentence, 25 descriptive; one command per
-  step, condition before command.
-- Modals, one meaning each: `can` ability, `will` future, `must` requirement.
-  Expand an acronym on first use.
-- Never rewrite code identifiers, paths, key names, verb names
-  (`chat.send`, `settings.get`), or error strings to "simplify" prose.
-  Backtick every path and symbol.
-- State shipped vs gap in place. Name the ledger
-  (`docs/feature-parity-checklist.md`) for parity status; never claim parity
-  without a passing assertion.
-- Release notes: `You can now…` for additions, `Previously… We fixed this
-  so…` for fixes. Group Users → Developers → Contributors → Upgrade notes;
-  commit SHAs in footnotes, not bullets.
-- Security wording is factual: secrets, tokens, and credentials are masked
-  in read projections (`ARCHITECTURE.md` §4). Never write that one is
-  logged or echoed, and never reproduce a real token in a doc.
-- Anima's own code uses MIT (`ARCHITECTURE.md` §1). Preserve third-party
-  terms and attribution. Link to `LICENSE`, `ARCHITECTURE.md` and `LICENSES/`
-  instead of paraphrasing obligations.
+- Use `apps/anima` for Rune interaction, `crates/anima-runtime` for operations,
+  and core/store for durable semantics. Label Flutter and daemon examples as
+  historical comparisons, not setup requirements. Don't turn a planned cutover
+  into a shipped claim; consult the [parity record](../../../../docs/feature-parity-checklist.md).
+- Backtick exact paths, flags, persisted names, identifiers and quoted diagnostics.
+  Don't normalize casing or rewrite error strings as if they were literal. Prefer
+  relative links resolved from the containing document, not from the repo root.
+- Distinguish a manifest constraint from a locked resolution. Use “requires” for
+  a prerequisite, “can” for a verified capability and “planned” for unbuilt work.
+- For changes affecting redistribution, link to [LICENSE](../../../../LICENSE),
+  [third-party terms](../../../../LICENSES/) and [notices](../../../../THIRD_PARTY_NOTICES.md).
+  Preserve upstream attribution. Never edit a copied license to simplify prose.
 
-## Boundaries
-
-- Whether a capability shipped: `crates/**` source wins over any doc.
-- Translation mechanics (Flutter `.arb`, generated localizations):
-  `airi-i18n-localization`. This file covers wording only.
-- Doc organization and prefixes (`arch-*`, `design-*`, `decision-*`,
-  `proposal-*`, `archive/`): `docs/README.md`.
-
-## Verification (for the reader; not run by this guide's author)
-
-From the repo root, before committing a doc edit that names the memory stub's
-target:
-
-```sh
-test -f crates/anima-core/src/memory/README.md && echo ok
-```
-
-Expected: `ok`. A missing file or a prose claim the source contradicts is a
-failed edit, not a wording choice.
+Review links and examples against their sources. Prose edits do not justify an
+app launch or new tests. Route executable changes through the coordinator using
+[verification](../../airi-codebase-verification/SKILL.md).

@@ -2,6 +2,7 @@
 // C ABI shell over the vendored spine-cpp runtime. See spine_shell.h.
 
 #include "spine_shell.h"
+#include "render_contract_internal.h"
 
 #include <spine/Animation.h>
 #include <spine/AnimationState.h>
@@ -54,6 +55,7 @@ struct airi_spine_session {
     float lipSync = 0.0f;
     float animationSpeed = 1.0f;
     float renderScale = 1.0f;
+    SpineFrame frame;
 };
 
 // Tiny RTTI helper local to the shell for spine-cpp's custom RTTI.
@@ -62,12 +64,6 @@ static bool rttiIsExact(spine::Attachment *attachment, const spine::RTTI &rtti) 
 }
 
 namespace {
-
-struct SessionDraw {
-    std::vector<airi_spine_vertex> vertices;
-    std::vector<uint16_t> indices;
-    std::vector<airi_spine_draw> draws;
-};
 
 struct AttachmentPaint {
     spine::TextureRegion *textureRegion;   // always an AtlasRegion in practice
@@ -96,30 +92,26 @@ bool resolvePaint(spine::Skeleton &skeleton, spine::Slot &slot, spine::Attachmen
     return true;
 }
 
-void appendDraw(std::vector<airi_spine_vertex> &vertices,
-                std::vector<uint16_t> &indices,
-                std::vector<airi_spine_draw> &draws,
+void appendDraw(std::vector<airi_render_draw> &draws,
                 const AttachmentPaint &paint,
                 uint32_t vertexOffset,
                 uint32_t vertexCount,
                 uint32_t indexOffset,
                 uint32_t indexCount) {
-    airi_spine_draw draw{};
+    airi_render_draw draw{};
     // Atlas-created texture regions are AtlasRegion instances; page index is
     // how the renderer pairs draws with extracted texture files.
-    draw.page_index = static_cast<spine::AtlasRegion *>(paint.textureRegion)->page->index;
-    draw.blend_mode = paint.blendMode;
+    draw.page = static_cast<uint32_t>(static_cast<spine::AtlasRegion *>(paint.textureRegion)->page->index);
+    draw.blend = paint.blendMode;
     draw.alpha = paint.alpha;
     draw.vertex_offset = vertexOffset;
     draw.vertex_count = vertexCount;
     draw.index_offset = indexOffset;
     draw.index_count = indexCount;
     draws.push_back(draw);
-    (void) vertices;
-    (void) indices;
 }
 
-void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
+void buildSessionDraws(airi_spine_session *session, SpineFrame *out) {
     out->vertices.clear();
     out->indices.clear();
     out->draws.clear();
@@ -151,7 +143,7 @@ void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
             if (uvs.size() < 8) continue;
 
             for (int v = 0; v < 4; ++v) {
-                airi_spine_vertex outVertex{};
+                airi_render_vertex outVertex{};
                 outVertex.x = worldVerts[v * 2 + 0];
                 outVertex.y = worldVerts[v * 2 + 1];
                 outVertex.u = uvs[v * 2 + 0];
@@ -159,9 +151,9 @@ void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
                 out->vertices.push_back(outVertex);
             }
             const uint16_t tris[6] = {0, 1, 2, 2, 3, 0};
-            for (uint16_t t : tris) out->indices.push_back((uint16_t) (t + baseVertex));
+            for (uint16_t t : tris) out->indices.push_back(t + baseVertex);
 
-            appendDraw(out->vertices, out->indices, out->draws, paint,
+            appendDraw(out->draws, paint,
                        baseVertex, 4, baseIndex, 6);
         } else if (rttiIsExact(attachment, spine::MeshAttachment::rtti)) {
             auto *mesh = static_cast<spine::MeshAttachment *>(attachment);
@@ -175,7 +167,7 @@ void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
             if (vertexCount == 0 || uvs.size() < vertexCount * 2 || triangles.size() == 0) continue;
 
             for (size_t v = 0; v < vertexCount; ++v) {
-                airi_spine_vertex outVertex{};
+                airi_render_vertex outVertex{};
                 outVertex.x = worldVerts[v * 2 + 0];
                 outVertex.y = worldVerts[v * 2 + 1];
                 outVertex.u = uvs[v * 2 + 0];
@@ -183,10 +175,10 @@ void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
                 out->vertices.push_back(outVertex);
             }
             for (size_t t = 0; t < triangles.size(); ++t) {
-                out->indices.push_back((uint16_t) (triangles[t] + baseVertex));
+                out->indices.push_back(triangles[t] + baseVertex);
             }
 
-            appendDraw(out->vertices, out->indices, out->draws, paint,
+            appendDraw(out->draws, paint,
                        baseVertex, (uint32_t) vertexCount, baseIndex, (uint32_t) triangles.size());
         }
         // Clipping attachments are intentionally not honored yet; slots keep
@@ -774,12 +766,18 @@ extern "C" void airi_spine_page_size(airi_spine_session *session, size_t index, 
     if (out_height) *out_height = (uint32_t) pages[index]->height;
 }
 
+const SpineFrame &collectSpineFrame(airi_spine_session *session) {
+    static const SpineFrame empty;
+    if (!session) return empty;
+    buildSessionDraws(session, &session->frame);
+    return session->frame;
+}
+
 extern "C" void airi_spine_draw_counts(airi_spine_session *session,
                                         size_t *out_vertices,
                                         size_t *out_indices,
                                         size_t *out_draws) {
-    SessionDraw draws;
-    buildSessionDraws(session, &draws);
+    const auto &draws = collectSpineFrame(session);
     if (out_vertices) *out_vertices = draws.vertices.size();
     if (out_indices) *out_indices = draws.indices.size();
     if (out_draws) *out_draws = draws.draws.size();
@@ -789,14 +787,23 @@ extern "C" int32_t airi_spine_collect_draws(airi_spine_session *session,
                                              airi_spine_vertex *out_vertices, size_t vertex_cap,
                                              uint16_t *out_indices, size_t index_cap,
                                              airi_spine_draw *out_draws, size_t draw_cap) {
-    SessionDraw draws;
-    buildSessionDraws(session, &draws);
+    const auto &draws = collectSpineFrame(session);
     if (draws.vertices.size() > vertex_cap || draws.indices.size() > index_cap || draws.draws.size() > draw_cap) {
         return 0;
     }
-    if (!draws.vertices.empty()) std::memcpy(out_vertices, draws.vertices.data(), draws.vertices.size() * sizeof(airi_spine_vertex));
-    if (!draws.indices.empty()) std::memcpy(out_indices, draws.indices.data(), draws.indices.size() * sizeof(uint16_t));
-    if (!draws.draws.empty()) std::memcpy(out_draws, draws.draws.data(), draws.draws.size() * sizeof(airi_spine_draw));
+    // Only the original Spine-specific ABI uses 2D vertices and u16 indices.
+    for (size_t i = 0; i < draws.vertices.size(); ++i) {
+        const auto &v = draws.vertices[i];
+        out_vertices[i] = {v.x, v.y, v.u, v.v};
+    }
+    for (size_t i = 0; i < draws.indices.size(); ++i) {
+        out_indices[i] = static_cast<uint16_t>(draws.indices[i]);
+    }
+    for (size_t i = 0; i < draws.draws.size(); ++i) {
+        const auto &d = draws.draws[i];
+        out_draws[i] = {static_cast<int32_t>(d.page), d.blend, d.alpha,
+                        d.vertex_offset, d.vertex_count, d.index_offset, d.index_count};
+    }
     return 1;
 }
 

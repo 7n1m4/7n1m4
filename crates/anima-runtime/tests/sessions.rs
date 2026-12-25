@@ -1,0 +1,996 @@
+// SPDX-License-Identifier: MIT
+//! Profile-local session behavior through the production in-process runtime.
+
+use anima_runtime::sessions::{ForkPoint, PageSize, SessionError, MAX_PAGE_SIZE};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime};
+use anima_store::{Database, MessageRepo, SessionRepo, SettingsRepo, StoredMessage, StoredSession};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+fn fixture(seed: impl FnOnce(&Database)) -> (TempDir, ProfilePaths) {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let database = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    seed(&database);
+    drop(database);
+    (directory, paths)
+}
+
+fn message(id: &str, session: &str, role: &str, content: &str, at: i64) -> StoredMessage {
+    StoredMessage {
+        id: id.into(),
+        session_id: session.into(),
+        role: role.into(),
+        content: content.into(),
+        created_at: at,
+        metadata: json!({"extension": {"source": id}, "tags": ["one", "two"]}),
+    }
+}
+
+fn changed(receiver: &mut tokio::sync::broadcast::Receiver<AppEvent>) -> usize {
+    let mut count = 0;
+    while let Ok(event) = receiver.try_recv() {
+        if matches!(event, AppEvent::SessionsChanged) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn assert_copied(source: &[StoredMessage], copied: &[StoredMessage], session: &str) {
+    assert_eq!(copied.len(), source.len());
+    let source_ids: std::collections::HashSet<_> = source.iter().map(|m| &m.id).collect();
+    let copied_ids: std::collections::HashSet<_> = copied.iter().map(|m| &m.id).collect();
+    assert_eq!(copied_ids.len(), copied.len());
+    assert!(copied_ids.is_disjoint(&source_ids));
+    for (original, copy) in source.iter().zip(copied) {
+        assert_eq!(copy.session_id, session);
+        assert_eq!(copy.role, original.role);
+        assert_eq!(copy.content, original.content);
+        assert_eq!(copy.created_at, original.created_at);
+        assert_eq!(copy.metadata, original.metadata);
+    }
+}
+
+#[tokio::test]
+async fn created_sessions_preserve_scope_identity_and_renames_across_reopen() {
+    let (_directory, paths) = fixture(|_| {});
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert!(handle.sessions().await.unwrap().is_empty());
+    assert!(handle.activate_session(None).await.unwrap().is_none());
+    let mut events = handle.subscribe();
+    let metadata = json!({
+        "characterId": "c1", "universeId": "u1", "nap": true,
+        "extensions": {"future": [3, {"unchanged": true}]}
+    });
+    let created: StoredSession = handle
+        .create_session_with_metadata("  nap time  ", metadata.clone())
+        .await
+        .unwrap();
+    let bare: StoredSession = handle.create_session(" \n ").await.unwrap();
+    assert!(!created.id.is_empty());
+    assert_ne!(created.id, bare.id);
+    assert_eq!(created.title, "nap time");
+    assert_eq!(created.metadata, metadata);
+    assert!(created.created_at > 0);
+    assert!(created.updated_at >= created.created_at);
+    assert_eq!(bare.title, "New chat");
+    assert_eq!(bare.metadata, json!({}));
+    assert_eq!(changed(&mut events), 2);
+
+    let before = handle.sessions().await.unwrap();
+    assert_eq!(before.len(), 2);
+    assert!(before.contains(&created));
+    assert!(before.contains(&bare));
+    assert!(matches!(
+        handle
+            .create_session_with_metadata("invalid", json!("nope"))
+            .await,
+        Err(SessionError::InvalidMetadata)
+    ));
+    assert_eq!(handle.sessions().await.unwrap(), before);
+    assert!(handle.history(&created.id).await.unwrap().is_empty());
+    assert!(handle.history(&bare.id).await.unwrap().is_empty());
+    assert_eq!(changed(&mut events), 0);
+
+    let renamed = handle
+        .rename_session(&created.id, "  Renamed session  ")
+        .await
+        .unwrap();
+    assert_eq!(renamed.id, created.id);
+    assert_eq!(renamed.created_at, created.created_at);
+    assert!(renamed.updated_at >= created.updated_at);
+    assert_eq!(renamed.title, "Renamed session");
+    assert_eq!(renamed.metadata, metadata);
+    assert_eq!(
+        handle.session(&created.id).await.unwrap(),
+        Some(renamed.clone())
+    );
+    assert!(handle.session("missing").await.unwrap().is_none());
+    assert!(matches!(
+        handle.rename_session("missing", "nope").await,
+        Err(SessionError::NotFound)
+    ));
+    assert_eq!(changed(&mut events), 1);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(
+        reopened.handle().session(&created.id).await.unwrap(),
+        Some(renamed)
+    );
+    assert_eq!(
+        reopened.handle().session(&bare.id).await.unwrap(),
+        Some(bare)
+    );
+    let (_other_directory, other_paths) = fixture(|_| {});
+    let other = Runtime::open(other_paths).unwrap();
+    assert!(other.handle().sessions().await.unwrap().is_empty());
+    assert!(other.handle().session(&created.id).await.unwrap().is_none());
+    other.shutdown().await.unwrap();
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn history_pages_cover_long_tied_history_without_gaps_or_reordering() {
+    let mut expected = Vec::new();
+    let (_directory, paths) = fixture(|database| {
+        SessionRepo::new(database.clone())
+            .create("history", "Long history")
+            .unwrap();
+        SessionRepo::new(database.clone())
+            .create("other", "Other history")
+            .unwrap();
+        database.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            for index in 0..2317 {
+                // Larger than ten pages and with ties spanning several pages.
+                // IDs intentionally run opposite to insertion/rowid order.
+                let mut row = message(
+                    &format!("message-{:05}", 2317 - index),
+                    "history",
+                    if index % 2 == 0 { "user" } else { "assistant" },
+                    &format!("turn-{index:04}: 日本語 🌌\n{}", "history ".repeat(96)),
+                    1_700_000_000_000 + index % 5,
+                );
+                row.metadata["index"] = json!(index);
+                connection.execute(
+                    "insert into messages (id, session_id, role, content, created_at, metadata) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                    anima_store::params![row.id, row.session_id, row.role, row.content, row.created_at, serde_json::to_string(&row.metadata)?],
+                )?;
+                expected.push(row);
+                if index % 101 == 0 {
+                    connection.execute(
+                        "insert into messages (id, session_id, role, content, created_at, metadata) values (?1, 'other', 'user', 'never leak', ?2, '{}')",
+                        anima_store::params![format!("foreign-{index}"), 1_700_000_000_000 + index % 5],
+                    )?;
+                }
+            }
+            transaction.commit()?;
+            Ok(())
+        }).unwrap();
+    });
+    expected.sort_by_key(|row| row.created_at);
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let size = PageSize::new(97).unwrap();
+    let first = handle.history_page("history", size, None).await.unwrap();
+    assert_eq!(first.messages, expected[expected.len() - size.get()..]);
+    let mut cursor = first.next;
+    assert!(cursor.is_some());
+    let mut pages = vec![first.messages];
+    for _ in 1..expected.len().div_ceil(size.get()) {
+        let before = cursor
+            .take()
+            .expect("history cannot end before all expected rows");
+        let page = handle
+            .history_page("history", size, Some(before))
+            .await
+            .unwrap();
+        assert!(!page.messages.is_empty());
+        assert!(page.messages.len() <= size.get());
+        cursor = page.next;
+        pages.push(page.messages);
+    }
+    assert!(
+        cursor.is_none(),
+        "history must end without repeating its cursor"
+    );
+    let actual: Vec<StoredMessage> = pages.into_iter().rev().flatten().collect();
+    assert_eq!(actual, expected);
+    assert_eq!(handle.history("history").await.unwrap(), expected);
+    assert!(handle.history("missing").await.unwrap().is_empty());
+    let missing = handle.history_page("missing", size, None).await.unwrap();
+    assert!(missing.messages.is_empty());
+    assert!(missing.next.is_none());
+    assert!(handle.history("").await.is_err());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_pages_partition_timestamps_and_survive_interleaved_writes() {
+    let mut expected = Vec::new();
+    let (_directory, paths) = fixture(|database| {
+        database.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            for index in 0..427 {
+                let session = StoredSession {
+                    id: format!("session-{:04}", 427 - index),
+                    title: format!("Session {index}"),
+                    created_at: 10,
+                    updated_at: 100 + index / 73,
+                    metadata: json!({"characterId": "hero", "index": index}),
+                };
+                connection.execute(
+                    "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
+                    anima_store::params![session.id, session.title, session.created_at, session.updated_at, serde_json::to_string(&session.metadata)?],
+                )?;
+                expected.push(session);
+            }
+            transaction.commit()?;
+            Ok(())
+        }).unwrap();
+    });
+    expected.reverse();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert!(PageSize::new(0).is_none());
+    assert!(PageSize::new(MAX_PAGE_SIZE + 1).is_none());
+    let bounded = handle
+        .sessions_page(PageSize::new(MAX_PAGE_SIZE).unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(bounded.sessions, expected[..MAX_PAGE_SIZE]);
+    assert!(bounded.next.is_some());
+
+    let size = PageSize::new(50).unwrap();
+    let first = handle.sessions_page(size, None).await.unwrap();
+    assert_eq!(first.sessions, expected[..50]);
+    let first_id = first.sessions[0].id.clone();
+    let mut cursor = first.next;
+    let mut actual = first.sessions;
+    let new = handle
+        .create_session("Arrived between pages")
+        .await
+        .unwrap();
+    handle
+        .rename_session(&first_id, "Updated between pages")
+        .await
+        .unwrap();
+    for _ in 1..expected.len().div_ceil(size.get()) {
+        let after = cursor
+            .take()
+            .expect("session listing cannot end before all expected rows");
+        let page = handle.sessions_page(size, Some(after)).await.unwrap();
+        assert!(!page.sessions.is_empty());
+        assert!(page.sessions.len() <= size.get());
+        cursor = page.next;
+        actual.extend(page.sessions);
+    }
+    assert!(
+        cursor.is_none(),
+        "session listing must end without repeated cursors"
+    );
+    assert_eq!(actual, expected);
+    assert!(!actual.iter().any(|row| row.id == new.id));
+    let refreshed = handle.sessions_page(size, None).await.unwrap();
+    assert!(refreshed.sessions.iter().any(|row| row.id == new.id));
+    assert_eq!(
+        refreshed
+            .sessions
+            .iter()
+            .find(|row| row.id == first_id)
+            .unwrap()
+            .title,
+        "Updated between pages"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cursors_cannot_cross_conversations_profiles_or_runtime_lifetimes() {
+    let seed = |database: &Database| {
+        for id in ["one", "two"] {
+            SessionRepo::new(database.clone()).create(id, id).unwrap();
+            for index in 0..3 {
+                MessageRepo::new(database.clone())
+                    .insert(&message(&format!("{id}-{index}"), id, "user", id, 10))
+                    .unwrap();
+            }
+        }
+    };
+    let (_first_directory, first_paths) = fixture(seed);
+    let (_second_directory, second_paths) = fixture(seed);
+    let first = Runtime::open(first_paths.clone()).unwrap();
+    let second = Runtime::open(second_paths).unwrap();
+    let handle = first.handle();
+    let size = PageSize::new(1).unwrap();
+    let history = handle
+        .history_page("one", size, None)
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    let sessions = handle
+        .sessions_page(size, None)
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    assert!(matches!(
+        handle
+            .history_page("two", size, Some(history.clone()))
+            .await,
+        Err(SessionError::InvalidCursor)
+    ));
+    assert!(matches!(
+        second
+            .handle()
+            .history_page("one", size, Some(history.clone()))
+            .await,
+        Err(SessionError::InvalidCursor)
+    ));
+    assert!(matches!(
+        second
+            .handle()
+            .sessions_page(size, Some(sessions.clone()))
+            .await,
+        Err(SessionError::InvalidCursor)
+    ));
+    assert_eq!(second.handle().history("one").await.unwrap().len(), 3);
+    first.shutdown().await.unwrap();
+    drop(first);
+    let reopened = Runtime::open(first_paths).unwrap();
+    assert!(matches!(
+        reopened
+            .handle()
+            .history_page("one", size, Some(history))
+            .await,
+        Err(SessionError::InvalidCursor)
+    ));
+    assert!(matches!(
+        reopened.handle().sessions_page(size, Some(sessions)).await,
+        Err(SessionError::InvalidCursor)
+    ));
+    reopened.shutdown().await.unwrap();
+    second.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn forks_preserve_exact_message_prefixes_metadata_and_source_identity() {
+    let (_directory, paths) = fixture(|database| {
+        let sessions = SessionRepo::new(database.clone());
+        sessions.create("source", "Snapshot").unwrap();
+        sessions.update("source", None, Some(&json!({"characterId": "hero", "universeId": "u-1", "extension": {"keep": [2, 1]}}))).unwrap();
+        sessions.create("foreign", "Foreign").unwrap();
+        let messages = MessageRepo::new(database.clone());
+        for (id, role, text, at) in [
+            ("z-first", "user", "first 日本語\nline", 10),
+            ("a-second", "assistant", "second", 10),
+            ("m-third", "user", "third", 20),
+            ("b-fourth", "tool", "fourth", 20),
+        ] {
+            messages
+                .insert(&message(id, "source", role, text, at))
+                .unwrap();
+        }
+        messages
+            .insert(&message(
+                "foreign-message",
+                "foreign",
+                "user",
+                "not a source anchor",
+                10,
+            ))
+            .unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let source = handle.session("source").await.unwrap().unwrap();
+    let original = handle.history("source").await.unwrap();
+    let prefix = handle
+        .fork_session("source", ForkPoint::Prefix(2))
+        .await
+        .unwrap();
+    let whole = handle.fork_session("source", ForkPoint::All).await.unwrap();
+    let empty = handle
+        .fork_session("source", ForkPoint::Prefix(0))
+        .await
+        .unwrap();
+    let inclusive = handle
+        .fork_session("source", ForkPoint::ThroughMessage("z-first".into()))
+        .await
+        .unwrap();
+    for fork in [&prefix, &whole, &empty, &inclusive] {
+        assert_ne!(fork.id, source.id);
+        assert_eq!(fork.title, source.title);
+        assert_eq!(fork.metadata, source.metadata);
+    }
+    assert_copied(
+        &original[..2],
+        &handle.history(&prefix.id).await.unwrap(),
+        &prefix.id,
+    );
+    let whole_history = handle.history(&whole.id).await.unwrap();
+    assert_copied(&original, &whole_history, &whole.id);
+    assert!(handle.history(&empty.id).await.unwrap().is_empty());
+    assert_copied(
+        &original[..1],
+        &handle.history(&inclusive.id).await.unwrap(),
+        &inclusive.id,
+    );
+    assert_eq!(
+        handle.activate_session(Some(&whole.id)).await.unwrap(),
+        Some(whole.clone())
+    );
+    handle
+        .rename_session(&prefix.id, "Independent fork")
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.session("source").await.unwrap(),
+        Some(source.clone())
+    );
+    assert_eq!(handle.history("source").await.unwrap(), original);
+    let before = handle.sessions().await.unwrap();
+    assert!(matches!(
+        handle.fork_session("missing", ForkPoint::All).await,
+        Err(SessionError::NotFound)
+    ));
+    assert!(matches!(
+        handle
+            .fork_session(
+                "source",
+                ForkPoint::ThroughMessage("foreign-message".into())
+            )
+            .await,
+        Err(SessionError::NotFound)
+    ));
+    assert_eq!(handle.sessions().await.unwrap(), before);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(
+        reopened.handle().session("source").await.unwrap(),
+        Some(source)
+    );
+    assert_eq!(reopened.handle().history("source").await.unwrap(), original);
+    assert_eq!(
+        reopened.handle().history(&whole.id).await.unwrap(),
+        whole_history
+    );
+    assert_eq!(
+        reopened.handle().active_session().await.unwrap(),
+        Some(whole)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_fork_rolls_back_the_new_session_and_every_copied_message() {
+    let (_directory, paths) = fixture(|database| {
+        SessionRepo::new(database.clone())
+            .create("source", "Keep source")
+            .unwrap();
+        for (id, role, at) in [("first", "user", 10), ("second", "assistant", 20)] {
+            MessageRepo::new(database.clone())
+                .insert(&message(id, "source", role, id, at))
+                .unwrap();
+        }
+        database.with_connection(|connection| {
+            connection.execute_batch("create trigger reject_fork_second before insert on messages when new.session_id != 'source' and new.role = 'assistant' begin select raise(abort, 'fixture rejects copied reply'); end;")?;
+            Ok(())
+        }).unwrap();
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let before = handle.sessions().await.unwrap();
+    let history = handle.history("source").await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.fork_session("source", ForkPoint::All).await,
+        Err(SessionError::Runtime(anima_runtime::RuntimeError::Store))
+    ));
+    assert_eq!(handle.sessions().await.unwrap(), before);
+    assert_eq!(handle.history("source").await.unwrap(), history);
+    assert_eq!(changed(&mut events), 0);
+    let retry = handle.create_session("Still usable").await.unwrap();
+    assert_eq!(handle.session(&retry.id).await.unwrap(), Some(retry));
+    assert_eq!(changed(&mut events), 1);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn activation_heals_missing_choices_without_clobbering_settings_or_valid_selection() {
+    let (_directory, paths) = fixture(|database| {
+        for (id, count) in [("busy", 3), ("quiet", 1)] {
+            SessionRepo::new(database.clone()).create(id, id).unwrap();
+            for index in 0..count {
+                MessageRepo::new(database.clone())
+                    .insert(&message(&format!("{id}-{index}"), id, "user", id, index))
+                    .unwrap();
+            }
+        }
+        SettingsRepo::new(database.clone())
+            .set(
+                "settings/chat",
+                &json!({"activeSessionId": "orphan", "sendMode": "ctrl-enter", "customFlag": true}),
+            )
+            .unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert!(handle.active_session().await.unwrap().is_none());
+    assert_eq!(
+        handle.activate_session(None).await.unwrap().unwrap().id,
+        "busy"
+    );
+    assert_eq!(
+        handle
+            .activate_session(Some("quiet"))
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "quiet"
+    );
+    assert!(matches!(
+        handle.activate_session(Some("missing")).await,
+        Err(SessionError::NotFound)
+    ));
+    assert_eq!(
+        handle.activate_session(None).await.unwrap().unwrap().id,
+        "quiet"
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let database = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let saved: Value = SettingsRepo::new(database.clone())
+        .get("settings/chat")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved,
+        json!({"activeSessionId": "quiet", "sendMode": "ctrl-enter", "customFlag": true})
+    );
+    drop(database);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(
+        reopened
+            .handle()
+            .active_session()
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "quiet"
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+fn seed_scopes(database: &Database) {
+    let sessions = SessionRepo::new(database.clone());
+    sessions.create("moving", "Scoped").unwrap();
+    sessions.update("moving", None, Some(&json!({"universeId": "u-old", "characterId": "hero", "pinned": true, "tags": ["a", "b"]}))).unwrap();
+    sessions.create("unscoped", "No previous universe").unwrap();
+    database
+        .with_connection(|connection| {
+            connection.execute(
+                "update sessions set created_at = 1, updated_at = 1 where id = 'moving'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    MessageRepo::new(database.clone())
+        .insert(&message(
+            "original-message",
+            "moving",
+            "user",
+            "Keep body and metadata",
+            1,
+        ))
+        .unwrap();
+    let journal = anima_store::JournalRepo::new(database.clone());
+    let summaries = anima_store::SummaryRepo::new(database.clone());
+    let chips = anima_store::EchoChipRepo::new(database.clone());
+    for (suffix, universe) in [
+        ("old", Some("u-old")),
+        ("other", Some("u-other")),
+        ("global", None),
+    ] {
+        journal
+            .append_scoped(
+                "note",
+                &format!("{suffix} entry"),
+                None,
+                &anima_store::JournalScope {
+                    character_id: Some("hero".into()),
+                    universe_id: universe.map(str::to_owned),
+                },
+            )
+            .unwrap();
+        summaries
+            .insert(&anima_store::StoredSummary {
+                id: format!("sum-{suffix}"),
+                day: "2026-12-01".into(),
+                content: format!("{suffix} summary"),
+                source_session_ids: vec!["moving".into()],
+                token_estimate: 1,
+                created_at: 1,
+                character_id: Some("hero".into()),
+                universe_id: universe.map(str::to_owned),
+            })
+            .unwrap();
+        chips
+            .insert_chip(&anima_store::StoredEchoChip {
+                id: format!("chip-{suffix}"),
+                character_id: "hero".into(),
+                universe_id: universe.map(str::to_owned),
+                chip_json: format!("{{\"source\":\"{suffix}\"}}"),
+                created_at: 1,
+            })
+            .unwrap();
+    }
+}
+
+fn assert_artifact_scopes(database: &Database, old_scope: &str) {
+    let journal = anima_store::JournalRepo::new(database.clone())
+        .list_recent(10)
+        .unwrap();
+    for (text, expected) in [
+        ("old entry", Some(old_scope)),
+        ("other entry", Some("u-other")),
+        ("global entry", None),
+    ] {
+        let entry = journal.iter().find(|entry| entry.content == text).unwrap();
+        assert_eq!(entry.universe_id.as_deref(), expected);
+        assert_eq!(entry.created_at, entry.updated_at);
+    }
+    let summaries = anima_store::SummaryRepo::new(database.clone())
+        .list_by_day("2026-12-01")
+        .unwrap();
+    let chips = anima_store::EchoChipRepo::new(database.clone())
+        .list_by_character("hero")
+        .unwrap();
+    for (suffix, expected) in [
+        ("old", Some(old_scope)),
+        ("other", Some("u-other")),
+        ("global", None),
+    ] {
+        assert_eq!(
+            summaries
+                .iter()
+                .find(|row| row.id == format!("sum-{suffix}"))
+                .unwrap()
+                .universe_id
+                .as_deref(),
+            expected
+        );
+        assert_eq!(
+            chips
+                .iter()
+                .find(|row| row.id == format!("chip-{suffix}"))
+                .unwrap()
+                .universe_id
+                .as_deref(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn scope_changes_preserve_metadata_history_and_unrelated_artifact_scopes() {
+    let (_directory, paths) = fixture(seed_scopes);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let history = handle.history("moving").await.unwrap();
+    let assigned = handle
+        .set_session_character("moving", "  char-9  ")
+        .await
+        .unwrap();
+    assert_eq!(assigned.id, "moving");
+    assert_eq!(
+        assigned.metadata,
+        json!({"universeId": "u-old", "characterId": "char-9", "pinned": true, "tags": ["a", "b"]})
+    );
+    let updated = handle
+        .set_session_universe("moving", "  u-new  ")
+        .await
+        .unwrap();
+    assert_eq!(updated.id, "moving");
+    assert_eq!(updated.created_at, 1);
+    assert!(updated.updated_at > 1);
+    assert_eq!(
+        updated.metadata,
+        json!({"universeId": "u-new", "characterId": "char-9", "pinned": true, "tags": ["a", "b"]})
+    );
+    assert_eq!(handle.history("moving").await.unwrap(), history);
+    handle
+        .set_session_universe("unscoped", "u-fresh")
+        .await
+        .unwrap();
+    handle
+        .set_session_universe("moving", "u-new")
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let database = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    assert_artifact_scopes(&database, "u-new");
+    assert_eq!(
+        MessageRepo::new(database.clone()).list("moving").unwrap(),
+        history
+    );
+    assert_eq!(
+        SessionRepo::new(database).get("moving").unwrap(),
+        Some(updated)
+    );
+}
+
+#[tokio::test]
+async fn invalid_scope_and_corrupt_metadata_are_rejected_without_data_loss() {
+    let (_directory, paths) = fixture(|database| {
+        for (id, metadata) in [("valid", json!({"keep": "me"})), ("array", json!([]))] {
+            let sessions = SessionRepo::new(database.clone());
+            sessions.create(id, id).unwrap();
+            sessions.update(id, None, Some(&metadata)).unwrap();
+        }
+        SessionRepo::new(database.clone())
+            .create("corrupt", "Untouched")
+            .unwrap();
+        database
+            .with_connection(|connection| {
+                connection.execute(
+                    "update sessions set metadata = '{not JSON' where id = 'corrupt'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let before = handle.session("valid").await.unwrap().unwrap();
+    let mut events = handle.subscribe();
+    for invalid in ["", "   ", &"x".repeat(129)] {
+        assert!(matches!(
+            handle.set_session_universe("valid", invalid).await,
+            Err(SessionError::InvalidScope)
+        ));
+        assert!(matches!(
+            handle.set_session_character("valid", invalid).await,
+            Err(SessionError::InvalidScope)
+        ));
+    }
+    assert!(matches!(
+        handle.set_session_character("missing", "char-10").await,
+        Err(SessionError::NotFound)
+    ));
+    assert!(matches!(
+        handle.set_session_universe("missing", "u").await,
+        Err(SessionError::NotFound)
+    ));
+    assert!(matches!(
+        handle.set_session_universe("array", "u").await,
+        Err(SessionError::InvalidMetadata)
+    ));
+    assert!(matches!(
+        handle.set_session_character("array", "c").await,
+        Err(SessionError::InvalidMetadata)
+    ));
+    assert!(handle.set_session_universe("corrupt", "u").await.is_err());
+    assert!(handle
+        .rename_session("corrupt", "Must not erase metadata")
+        .await
+        .is_err());
+    assert_eq!(handle.session("valid").await.unwrap(), Some(before));
+    assert_eq!(
+        handle.session("array").await.unwrap().unwrap().metadata,
+        json!([])
+    );
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let database = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let raw: (String, String) = database
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "select title, metadata from sessions where id = 'corrupt'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(raw, ("Untouched".into(), "{not JSON".into()));
+}
+
+#[tokio::test]
+async fn failed_universe_retag_rolls_back_session_and_all_artifact_changes() {
+    let (_directory, paths) = fixture(|database| {
+        seed_scopes(database);
+        database.with_connection(|connection| {
+            connection.execute_batch("create trigger reject_summary_retag before update of universe_id on summaries when old.id = 'sum-old' begin select raise(abort, 'fixture rejects retag'); end;")?;
+            Ok(())
+        }).unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let before = handle.session("moving").await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.set_session_universe("moving", "u-new").await,
+        Err(SessionError::Runtime(anima_runtime::RuntimeError::Store))
+    ));
+    assert_eq!(handle.session("moving").await.unwrap(), before);
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let database = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    assert_artifact_scopes(&database, "u-old");
+}
+
+#[tokio::test]
+async fn deletion_cascades_only_the_requested_session_and_is_idempotent() {
+    let (_directory, paths) = fixture(|database| {
+        for id in ["drop-session", "keep-session"] {
+            SessionRepo::new(database.clone()).create(id, id).unwrap();
+        }
+        for row in [
+            message("drop-1", "drop-session", "user", "hello", 10),
+            message("drop-2", "drop-session", "assistant", "hi", 10),
+            message("keep-1", "keep-session", "user", "unrelated", 10),
+        ] {
+            MessageRepo::new(database.clone()).insert(&row).unwrap();
+        }
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let kept = handle.session("keep-session").await.unwrap().unwrap();
+    let kept_history = handle.history("keep-session").await.unwrap();
+    let dropped_history = handle.history("drop-session").await.unwrap();
+    assert_eq!(
+        dropped_history
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["hello", "hi"]
+    );
+    let renamed = handle
+        .rename_session("drop-session", "Renamed")
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Renamed");
+    assert_eq!(handle.session("drop-session").await.unwrap(), Some(renamed));
+    handle.activate_session(Some("drop-session")).await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(handle.delete_session("drop-session").await.unwrap());
+    assert!(handle.session("drop-session").await.unwrap().is_none());
+    assert!(handle.history("drop-session").await.unwrap().is_empty());
+    assert!(handle.active_session().await.unwrap().is_none());
+    assert_eq!(handle.sessions().await.unwrap(), vec![kept.clone()]);
+    assert_eq!(handle.history("keep-session").await.unwrap(), kept_history);
+    assert_eq!(changed(&mut events), 1);
+    assert!(!handle.delete_session("drop-session").await.unwrap());
+    assert!(matches!(
+        handle.delete_session("").await,
+        Err(SessionError::InvalidId)
+    ));
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(reopened.handle().sessions().await.unwrap(), vec![kept]);
+    assert!(reopened
+        .handle()
+        .history("drop-session")
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        reopened.handle().history("keep-session").await.unwrap(),
+        kept_history
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_delete_keeps_both_sessions_and_messages_without_success_invalidation() {
+    let (_directory, paths) = fixture(|database| {
+        for id in ["protected", "survivor"] {
+            SessionRepo::new(database.clone()).create(id, id).unwrap();
+            MessageRepo::new(database.clone())
+                .insert(&message(&format!("{id}-message"), id, "user", id, 1))
+                .unwrap();
+        }
+        database.with_connection(|connection| {
+            connection.execute_batch("create trigger reject_session_delete before delete on sessions when old.id = 'protected' begin select raise(abort, 'fixture rejects delete'); end;")?;
+            Ok(())
+        }).unwrap();
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let before = handle.sessions().await.unwrap();
+    let protected = handle.history("protected").await.unwrap();
+    let survivor = handle.history("survivor").await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(handle.delete_session("protected").await.is_err());
+    assert_eq!(handle.sessions().await.unwrap(), before);
+    assert_eq!(handle.history("protected").await.unwrap(), protected);
+    assert_eq!(handle.history("survivor").await.unwrap(), survivor);
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_titles_prefer_user_content_and_bound_unicode_without_changing_scope() {
+    let (_directory, paths) = fixture(|database| {
+        for (id, title) in [
+            ("user", "Old title"),
+            ("assistant", "Old reply title"),
+            ("empty", "Keep custom title"),
+        ] {
+            SessionRepo::new(database.clone())
+                .create(id, title)
+                .unwrap();
+        }
+        SessionRepo::new(database.clone())
+            .update(
+                "user",
+                None,
+                Some(&json!({"universeId": "u1", "characterId": "hero"})),
+            )
+            .unwrap();
+        for row in [
+            message(
+                "early-assistant",
+                "user",
+                "assistant",
+                "do not prefer this",
+                1,
+            ),
+            message(
+                "first-user",
+                "user",
+                "user",
+                &format!("  {}  ", "日本語🌌".repeat(12)),
+                2,
+            ),
+            message(
+                "assistant-only",
+                "assistant",
+                "assistant",
+                "  hello world  ",
+                1,
+            ),
+        ] {
+            MessageRepo::new(database.clone()).insert(&row).unwrap();
+        }
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let history = handle.history("user").await.unwrap();
+    let title = handle.auto_title_session("user").await.unwrap();
+    assert_eq!(title.id, "user");
+    assert_eq!(title.title, "日本語🌌".repeat(10));
+    assert_eq!(
+        title.metadata,
+        json!({"universeId": "u1", "characterId": "hero"})
+    );
+    assert_eq!(handle.history("user").await.unwrap(), history);
+    let assistant = handle.auto_title_session("assistant").await.unwrap();
+    assert_eq!(assistant.id, "assistant");
+    assert_eq!(assistant.title, "hello world");
+    assert_eq!(handle.session("assistant").await.unwrap(), Some(assistant));
+    assert_eq!(
+        handle.auto_title_session("empty").await.unwrap().title,
+        "Keep custom title"
+    );
+    assert!(matches!(
+        handle.auto_title_session("missing").await,
+        Err(SessionError::NotFound)
+    ));
+    runtime.shutdown().await.unwrap();
+}

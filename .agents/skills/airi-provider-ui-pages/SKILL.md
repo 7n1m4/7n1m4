@@ -1,51 +1,83 @@
 ---
 name: airi-provider-ui-pages
 description: >-
-  Build/debug Flutter provider settings UI: provider list and forms, write-only
-  API-key entry, model picker, validation feedback, voice/catalog panels.
-  Backend definitions use airi-provider-core-registry; account persistence uses
-  airi-provider-store-instances.
+  Build and debug the Rune provider page: account list/editor, masked
+  credentials, explicit model discovery, selection, validation feedback, and
+  local-engine controls over typed runtime actions.
 ---
 
-# AIRI Provider UI Pages (Flutter)
+# Rune provider accounts and models
 
-## Ownership
+The native page is `apps/anima/src/providers.rs`; it owns transient drafts,
+selection state, operation fencing and human-oriented feedback. It does not own
+credentials, SQLite, provider clients, model resolution policy or an RPC codec.
+Runtime behavior lives in `crates/anima-runtime/src/providers.rs` and
+`crates/anima-runtime/src/provider_tools.rs`.
 
-- This skill owns Flutter presentation only: rendering daemon replies, collecting form input, surfacing sanitized errors/status, and calling typed `DaemonClient` wrappers.
-- Provider definitions, catalog/registry merging, validation, and lifecycle execution belong to `airi-provider-core-registry`.
-- Instance persistence, credential storage/rotation, and primary/active selection state belong to `airi-provider-store-instances`.
-- Do not add local persistence, credential storage, or daemon policy to widgets. Settings sections are read/written through the daemon.
+## Surface map
 
-## Surfaces
+- `Providers` stores public `ProviderInfo` rows, active chat settings, pending
+  editor state, operation/load generations, and the explicit model picker.
+- `Editor::new` creates a named instance with a UUID; `Editor::from_row` uses
+  the exact saved instance. `take_key` replaces the secure editor, moves the
+  new value into the write-only edit and zeroizes discarded blank/masked input.
+- `refresh` loads `runtime.providers()` and
+  `runtime.settings::<ChatProviderSettings>()`; `begin_load`/`finish_load`
+  reject stale responses and do not overwrite an unsaved selection.
+- `new_account`, `definitions` and `load_definitions` show only supported chat
+  definitions that the current single-key editor can represent. The curated
+  `catalog` is separate display metadata, loaded on demand.
+- `prepare_save` trims id/label/model/URL, rejects malformed identity and blank
+  new labels, takes the write-only key, and prevents double submission.
+  `finish_save` preserves a failed draft but never restores the submitted key.
+  An unchanged public URL must become `ProviderEdit.base_url = None`; sending
+  the redacted URL back would erase private endpoint parameters on a rename.
+- `choose`, `begin_models` and `finish_models` fence model discovery by exact
+  account and generation. An empty result clears old choices; a failure retains
+  the user's saved or typed model and displays a safe error.
+- `select` requires an enabled account and nonblank model, then calls
+  `RuntimeHandle::select_provider`; only a successful typed result changes the
+  saved selection. `delete` requires confirmation and removes one instance.
+- `stage_favorite` fills the picker without saving or contacting the provider.
+  `save_favorite` rejects missing accounts and wildcard models. `change_favorite`
+  uses `RuntimeHandle::update::<ModelFavoritesSettings>` to edit the latest
+  record, preserving its id, options and existing search preference. Confirm
+  removal before adding both `provider::model` and `provider:model` tombstones;
+  re-adding clears both. An unreadable favorites section must not hide accounts.
+- `advanced`, `load_validation`, `validate`, `bypass`, `load_details` and
+  `engine_action` use the last saved row, never unsaved fields. The UI
+  distinguishes stored-key presence, cached/failed/bypassed validation and
+  unsupported/remote/unloaded/prepared local engines.
 
-- `apps/flutter/lib/features/providers/providers_screen.dart` — `ProvidersScreen`: provider list (`_ProviderRow`), add/edit form, picker/active-model browser, favorites, and engine panels (instance, validation, capabilities, voices/designs, lifecycle, catalog). Composite key is `provider:instance` via `_rowKey`.
-- `apps/flutter/lib/features/providers/providers_engine.dart` — `ProvidersEngineClient` extension on `DaemonClient`: `providersGetInstance`, `providersValidate`, `providersVoices`, `providersCapabilities`, `providersVoiceDesignsList/Save/Delete`, `providersLoadModel`, `providersDisposeInstance`, `providersCatalog`, `providersRegistry`; typed replies `ProviderInstance`, `ProviderValidation`, `ProviderVoice`, `ProviderCapabilities`, `VoiceDesign`, `ProviderLifecycle`, `ProviderCatalog`, `ProviderRegistry`, `ProviderRegistryEntry`, `ProviderCredentialField`.
-- `apps/flutter/lib/features/settings/audio_llm_settings_screen.dart` — `AudioLlmSettingsScreen`: audio-device, local-LLM, and consciousness provider/model fields via `settingsGet`/`settingsSet`.
-- `apps/flutter/lib/features/settings/settings_screen.dart` — settings entry that routes to the screens above.
-- Speech-side instance projection: the former `apps/flutter/lib/speech/provider_instance.dart` retired in w7378 D2; speech UI consumes the daemon `providers.*` replies via `providers_engine.dart` above. Keep in step with instance handling in [store instances](../airi-provider-store-instances/SKILL.md).
+## Pitfalls
 
-## Invariants / pitfalls
+A key is never prefilled from a list or account reply. Keep `TextEdit::secure`,
+clear it before dispatch, and never echo a raw provider error, URL, key or model
+payload in an accessibility node. A provider save is network-free: model
+lookup is the explicit `Find models` action. The legacy Flutter post-save
+`providersModels(savedId)` probe is a known behavior difference, not permission
+to restore implicit network access. Keep the saved row and let the user run
+explicit discovery or validation.
 
-- Secrets: `_apiKey` in `providers_screen.dart` is write-only — never prefill from a list/get reply, never render echoed config. `_isSecretShapedKey`/`_redactedConfigKeys` filter list config, `_sanitizeDaemonText` strips `sk-`/`ghp_`/bearer tokens and bounds daemon text to 280 chars before display.
-- Save: `_save()` requires non-empty id and kind before any RPC; sends `apiKey` plus `rotateSecrets: true` only when the field is non-empty, then calls `providersModels(savedId)` — an unresolvable model is an error, not optimistic success — and clears `_apiKey` on success.
-- Toggle: `_setEnabled()` sends only `id`/`kind`/`enabled`; it must never send an empty key or `rotateSecrets`, or it would rotate/blank the stored credential.
-- Mutations go through `_mutate()` (busy-debounce drops a second in-flight save) and refresh via `_load()`; errors use `userSafeConnectionError` with the `providers.*:` context, never raw exception text.
-- Async races: `_load()` uses `_listGeneration` and model loading uses `_modelsGeneration` (`_loadActiveModels`, `_resetModelRequest`); a stale reply after provider change, reload, or unmount must not overwrite newer state. Check `mounted` plus generation before `setState`.
-- Registry/catalog are fetched on demand (picker/expand), not on boot; absent per-category fields stay null/empty — do not fabricate defaults. `_selectedCredentialsHint` shows required credential labels from `ProviderRegistryEntry.credentials` above the existing single-key form.
-- Active selection: `_saveActiveSelection()` writes `settingsSet('chat-provider', {activeProvider, activeModel})` and stamps the active card via `_writeActiveCardConsciousness`; favorites are saved only via the explicit favorites action, never silently on selection save.
-- `AudioLlmSettingsScreen` loads each section with `settingsGet`, keeps drafts in `_drafts`, and disposes every `TextEditingController` in `dispose()`; mirror that discipline in new form sections.
+Do not auto-select a missing/disabled account, refresh a stale model list onto a
+new account, or turn a capability flag into an authorization decision. The
+legacy `apps/flutter/lib/features/providers/providers_screen.dart` and
+`providers_engine.dart` are historical comparison surfaces only; do not add a
+Flutter fallback, daemon client, wire command or duplicate credential store.
 
-## Symptoms → first check
+Follow [`../../../AGENTS.md`](../../../AGENTS.md),
+[`airi-provider-store-instances`](../airi-provider-store-instances/SKILL.md), and
+[`airi-provider-core-registry`](../airi-provider-core-registry/SKILL.md).
 
-- Key visible in a tile/reply → secret filter or a new field bypassing `_ProviderRow`/`_redactedConfigKeys`; assert in `apps/flutter/test/providers_screen_test.dart`.
-- Toggle wipes/rotates a key → `_setEnabled` payload gained `apiKey`/`rotateSecrets`.
-- Stale models after switching provider → `_modelsGeneration` guard dropped in `_loadActiveModels`.
-- Double-write on double-tap Save → `_mutate` busy guard bypassed.
-- Picker empty/wrong kinds → `providersRegistry()` filtering in `providers_screen.dart`; speech/transcription rows must be filtered out of the chat picker.
-- Card consciousness not stamped after selection save → `_writeActiveCardConsciousness` call/await removed from `_saveActiveSelection`.
+## Focused checks
 
-## Verification
+```text
+cargo test --locked -p anima-app --features ui-test --test providers
+cargo test --locked -p anima-runtime --test providers
+cargo test --locked -p anima-runtime --test provider_tools
+```
 
-**Red→Green TDD:** any provider-UI bug fix or behavior change starts with the smallest failing scoped widget test (`flutter test test/providers_screen_test.dart` red → minimal fix → same green; TDD anchor `apps/flutter/test/tdd/w285_providers_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-From `apps/flutter`: `flutter test test/providers_screen_test.dart test/providers_engine_test.dart test/providers_models_ui_test.dart test/provider_selection_test.dart` — expect all tests pass; widget tests assert save/delete RPC payloads, required-field validation before any call, secret-free rendering, and sanitized error display. Add `test/providers_models_golden_execution_test.dart` when changing the Models button flow.
+The app target exercises the real Rune tree with temporary profiles and
+injected providers. It covers masked input, account edit/delete, favorites,
+model discovery and safe validation feedback. Live E2E remains
+manual on the user's Wayland compositor; do not automate that session.

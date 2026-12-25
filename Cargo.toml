@@ -3,6 +3,10 @@
 [workspace]
 resolver = "2"
 members = [
+  "apps/anima",
+  "apps/anima/android/native",
+  "crates/anima-types",
+  "crates/anima-runtime",
   "crates/anima-store",
   "crates/anima-llm",
   "crates/anima-core",
@@ -33,7 +37,9 @@ tokio = { version = "1", features = [
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = [ "env-filter" ] }
 async-stream = "0.3"
+base64 = "0.22"
 bytes = "1"
+uuid = { version = "1", features = [ "v4" ] }
 
 # Database
 rusqlite = { version = "0.31", features = [
@@ -43,15 +49,17 @@ rusqlite = { version = "0.31", features = [
 dirs = "5"
 
 # LLM / HTTP
-# Gateway TLS (mkcert-style local CA, self-contained; D3). The unified
-# workspace build carries both rustls providers (ring via quinn-proto,
-# aws-lc-rs via rustls defaults); binaries/tests install aws-lc-rs explicitly.
+# A workspace build unifies the legacy gateway's AWS-LC with the native
+# runtime's ring. Each process selects its own provider before opening TLS.
 rcgen = "0.14.10"
 time = "0.3"
-rustls = "0.23"
+rustls = { version = "0.23", default-features = false }
 rustls-pemfile = "2.2.0"
 local-ip-address = "0.6.13"
-reqwest = { version = "0.12", features = [
+reqwest = { version = "0.12", default-features = false, features = [
+  "charset",
+  "http2",
+  "system-proxy",
   "json",
   "stream",
   "rustls-tls",
@@ -66,6 +74,16 @@ async-trait = "0.1"
 thiserror = "1"
 mockito = "1"
 
+# Native preview. Keep the runtime, controls and media decoder on one Rune revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = [
+  "full-runtime", "text-full", "text-edit", "text-selection", "accessibility",
+  "a11y-tree", "cpu-boot", "native-file-dialog", "virtual-list", "svg", "png",
+  "jpeg", "gif", "webp", "layer-effects", "uber-shaders", "wgsl-compiler",
+  "wayland-csd-frame", "wayland-csd-title"
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = ["markdown", "menu"] }
+rune-audio = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
+cpal = "=0.16.0"
 # Rendering
 gltf = { version = "1", features = [ "extensions" ] }
 zip = "9.5.1"

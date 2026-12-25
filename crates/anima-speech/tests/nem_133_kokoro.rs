@@ -9,6 +9,8 @@
 //! needed; dummy files stand in where a model path is required. No network,
 //! no clock, no randomness.
 
+#![cfg(feature = "kokoro")]
+
 use anima_speech::{KokoroConfig, KokoroSynthesizer, SynthesizeOptions};
 
 fn kokoro_config(dir: &std::path::Path, voice: &str) -> KokoroConfig {
@@ -55,7 +57,10 @@ fn kokoro_dummy_model_degraded_mode() {
     std::fs::write(&model_path, b"dummy").expect("write dummy model");
     let synth = KokoroSynthesizer::with_config(kokoro_config(dir.path(), "af_heart"))
         .expect("builds with dummy model present");
-    assert!(synth.is_degraded(), "expected degraded mode without espeak-ng");
+    assert!(
+        synth.is_degraded(),
+        "expected degraded mode without espeak-ng"
+    );
     let debug = format!("{synth:?}");
     assert!(debug.contains("kokoro-v1.0.onnx"), "{debug}");
     assert!(debug.contains("af_heart"), "{debug}");

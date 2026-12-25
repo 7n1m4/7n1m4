@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: MIT
+//! One Rune application and one local profile per process.
+
+mod adaptive;
+mod chat;
+pub mod data;
+mod integrations;
+mod library;
+mod memory;
+mod onboarding;
+mod providers;
+mod settings;
+mod shell;
+mod stage;
+mod story;
+pub mod theme;
+mod voice;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anima_runtime::{OpenError, ProfilePaths};
+use rune::{App, AppSpec, CloseResponse, QuitResponse};
+pub use shell::{Screen, State};
+
+#[derive(Clone)]
+enum Location {
+    Preview(PathBuf),
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    Sandbox(Option<ProfilePaths>),
+}
+
+impl Location {
+    fn resolve(self) -> Result<ProfilePaths, OpenError> {
+        match self {
+            Self::Preview(path) => ProfilePaths::preview(&path),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            Self::Sandbox(paths) => paths.ok_or(OpenError::InvalidPath),
+        }
+    }
+}
+
+fn executor() -> Result<tokio::runtime::Runtime, &'static str> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("anima-services")
+        .build()
+        .map_err(|_| "Could not start local background workers.")
+}
+
+fn application(
+    size: (f32, f32),
+    location: Location,
+    workers: tokio::runtime::Runtime,
+    started: Instant,
+    #[cfg(feature = "ui-test")] fixture: Option<Fixture>,
+) -> App<State> {
+    let mut spec = AppSpec::without_init("Anima", size, shell::view);
+    spec.min_size = Some((320., 360.));
+    spec.poll = Some(shell::poll);
+    spec.on_key = Some(shell::key);
+    #[cfg(feature = "ui-test")]
+    {
+        spec.scenes = SCENES;
+    }
+    let app = App::new(spec);
+    let handle = app.handle();
+    let launch = Arc::new(shell::Launch::new(started));
+    let encoded = launch.clone();
+    let presented = launch.clone();
+    let ready = handle.clone();
+    app.init(move || {
+        let state = State::new(location, workers, handle, launch);
+        #[cfg(feature = "ui-test")]
+        if let Some(fixture) = fixture {
+            return fixture.install(state);
+        }
+        state
+    })
+    .on_ready(move |window| {
+        let window = window.clone();
+        ready.update(move |s, _| s.open_window(window));
+    })
+    .on_frame_encoded(move |frame| encoded.encoded(frame.seq()))
+    .on_frame_presented(move |frame| {
+        if let Some(instant) = frame.presented_at() {
+            presented.presented(frame.seq(), instant);
+        }
+    })
+    .on_close_request(|s, _| {
+        if s.close_primary() {
+            CloseResponse::Close
+        } else {
+            CloseResponse::Defer
+        }
+    })
+    .on_quit_request(|s, _| {
+        if s.begin_shutdown() {
+            QuitResponse::Quit
+        } else {
+            QuitResponse::Defer
+        }
+    })
+    .on_visibility(|s, visible, _| s.visible(visible))
+    .on_memory_warning(|s, _| s.trim())
+    .on_back_gesture(|s, event, tx| {
+        matches!(event, rune::BackGestureEvent::Committed) && shell::back(s, tx)
+    })
+}
+
+/// Create the production application with an explicit, isolated storage root.
+/// The UI first paints a loading view, then opens the profile off the UI thread.
+pub fn preview_app(root: PathBuf) -> Result<App<State>, &'static str> {
+    let started = Instant::now();
+    Ok(application(
+        (450., 600.),
+        Location::Preview(root),
+        executor()?,
+        started,
+        #[cfg(feature = "ui-test")]
+        None,
+    ))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn launch() -> Result<App<State>, &'static str> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    #[cfg(feature = "ui-test")]
+    if first
+        .as_deref()
+        .is_some_and(|arg| arg == "--scene" || arg == "--list-scenes")
+    {
+        let argv: Vec<_> = first
+            .into_iter()
+            .chain(args)
+            .map(|s| s.into_string().map_err(|_| "Scene options must be UTF-8."))
+            .collect::<Result<_, _>>()?;
+        if argv.iter().any(|arg| {
+            arg.starts_with("--")
+                && !matches!(
+                    arg.as_str(),
+                    "--list-scenes"
+                        | "--scene"
+                        | "--size"
+                        | "--settle"
+                        | "--snap"
+                        | "--tree"
+                        | "--scale"
+                        | "--theme"
+                        | "--prefer"
+                        | "--text-scale"
+                )
+        }) {
+            return Err("Unsupported offscreen option.");
+        }
+        if argv[0] == "--scene"
+            && !argv
+                .iter()
+                .any(|a| matches!(a.as_str(), "--snap" | "--tree"))
+        {
+            return Err("Preview scenes require an offscreen output.");
+        }
+        let scene = if argv[0] == "--scene" {
+            argv.get(1).ok_or("A scene name is required.")?.as_str()
+        } else {
+            "stage"
+        };
+        let mut app = test_app(scene, (450., 600.));
+        if matches!(
+            scene,
+            "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error" | "model-ready"
+        ) {
+            let scene = scene.to_owned();
+            app = app.settle_ready(std::time::Duration::from_secs(5), move |state| {
+                stage::capture_ready(state, &scene)
+            });
+        }
+        return Ok(app.args(argv));
+    }
+    const USAGE: &str = "Use anima --profile <absolute preview directory>. No installed profile is opened by default.";
+    if first.as_deref() != Some(std::ffi::OsStr::new("--profile")) {
+        return Err(USAGE);
+    }
+    let root = PathBuf::from(args.next().ok_or(USAGE)?);
+    if !root.is_absolute() || args.next().is_some() {
+        return Err(USAGE);
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|s| s.is_empty()) {
+        return Err("Anima requires a native Wayland session.");
+    }
+    Ok(preview_app(root)?.args([]))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn launch() -> Result<App<State>, &'static str> {
+    let started = Instant::now();
+    #[cfg(target_os = "android")]
+    let roots = rune::android::files_dir().zip(rune::android::cache_dir());
+    #[cfg(target_os = "ios")]
+    let roots = dirs::home_dir().map(|home| {
+        (
+            home.join("Library/Application Support"),
+            home.join("Library/Caches"),
+        )
+    });
+    // Keep preview data and support as disjoint siblings. Only disposable
+    // assets belong in the OS-managed cache, never SQLite or unsent drafts.
+    let paths = roots.map(|(files, cache)| ProfilePaths {
+        data: files.join("anima-preview/data"),
+        support: files.join("anima-preview/support"),
+        cache: cache.join("anima-preview"),
+    });
+    Ok(application(
+        (390., 844.),
+        Location::Sandbox(paths),
+        executor()?,
+        started,
+        #[cfg(feature = "ui-test")]
+        None,
+    )
+    .args([]))
+}
+
+/// Run the native shell. No control server, activation bridge or background daemon.
+#[cfg(not(target_os = "android"))]
+pub fn start() -> Result<(), &'static str> {
+    rune::set_app_id("com.example.anima_control.preview");
+    launch()?
+        .try_run()
+        .map_err(|_| "The native window could not be opened.")
+}
+
+/// Entry called from the single Rune Android activity.
+#[cfg(target_os = "android")]
+pub fn start() {
+    match launch() {
+        Ok(app) => app.run(),
+        Err(message) => eprintln!("Anima: {message}"),
+    }
+}
+
+#[cfg(feature = "ui-test")]
+use scene::{Fixture, SCENES};
+#[cfg(feature = "ui-test")]
+pub use scene::{test_app, test_app_with_runtime};
+
+#[cfg(feature = "ui-test")]
+mod scene {
+    use super::*;
+    use anima_core::settings::CardsSettings;
+    use anima_runtime::Runtime;
+
+    pub(super) struct Fixture {
+        scene: String,
+        temp: Option<tempfile::TempDir>,
+        profile: Runtime,
+        snapshot: shell::Snapshot,
+        events: tokio::sync::broadcast::Receiver<anima_runtime::AppEvent>,
+    }
+
+    impl Fixture {
+        pub(super) fn install(self, mut state: State) -> State {
+            state.fixture(
+                self.scene.as_str(),
+                self.temp,
+                self.profile,
+                self.snapshot,
+                self.events,
+            );
+            state
+        }
+    }
+
+    // Profiles are provisioned before constructing the headless driver. No
+    // async executor is ever nested in a Rune frame or another Tokio runtime.
+    fn build(scene: &str, size: (f32, f32), existing: Option<Runtime>) -> App<State> {
+        let scene = scene.to_owned();
+        let (workers, fixture) = std::thread::spawn(move || {
+            let workers = executor().unwrap();
+            let fixture = workers.block_on(async move {
+                let (temp, profile) = if let Some(runtime) = existing {
+                    (None, runtime)
+                } else {
+                    let root = tempfile::tempdir().unwrap();
+                    let paths = ProfilePaths::preview(root.path()).unwrap();
+                    let runtime = Runtime::open(paths).unwrap();
+                    let h = runtime.handle();
+                    if scene != "onboarding" {
+                        h.skip_onboarding().await.unwrap();
+                    }
+                    if matches!(
+                        scene.as_str(),
+                        "stage"
+                            | "phone"
+                            | "contacts"
+                            | "drawer"
+                            | "tablet"
+                            | "story"
+                            | "model-error"
+                            | "model-ready"
+                            | "missing-provider"
+                            | "legacy"
+                            | "floating"
+                    ) {
+                        let first = h
+                            .create_card(
+                                "Aria",
+                                r#"{"name":"Aria","description":"An observatory companion."}"#
+                                    .into(),
+                            )
+                            .await
+                            .unwrap();
+                        // Seed the authoritative card before subscribing. A late settings
+                        // invalidation must resolve the same asset as the initial read.
+                        let model = match scene.as_str() {
+                            "model-error" => Some(root.path().join("missing.vrm")),
+                            "model-ready" => Some(PathBuf::from(concat!(
+                                env!("CARGO_MANIFEST_DIR"),
+                                "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
+                            ))),
+                            _ => None,
+                        };
+                        if let Some(path) = model {
+                            h.set_card_model(&first.id, "vrm", path.to_str().unwrap())
+                                .await
+                                .unwrap();
+                        }
+                        h.create_card(
+                            "Lupin",
+                            r#"{"name":"Lupin","description":"A quiet companion."}"#.into(),
+                        )
+                        .await
+                        .unwrap();
+                        let session = h
+                            .create_session_with_metadata(
+                                "Observatory",
+                                serde_json::json!({"characterId":first.id}),
+                            )
+                            .await
+                            .unwrap();
+                        h.activate_session(Some(&session.id)).await.unwrap();
+                        h.update::<CardsSettings>(move |s| s.active_card_id = first.id)
+                            .await
+                            .unwrap();
+                    }
+                    (Some(root), runtime)
+                };
+                let h = profile.handle();
+                let events = h.subscribe();
+                let snapshot = shell::Snapshot::read(&h).await.unwrap();
+                Fixture {
+                    scene,
+                    temp,
+                    profile,
+                    snapshot,
+                    events,
+                }
+            });
+            (workers, fixture)
+        })
+        .join()
+        .expect("prepare temporary scene");
+        application(
+            size,
+            Location::Preview(PathBuf::new()),
+            workers,
+            Instant::now(),
+            Some(fixture),
+        )
+    }
+
+    /// An isolated headless application using the same rendering and mutation paths as the host.
+    pub fn test_app(scene: &str, size: (f32, f32)) -> App<State> {
+        build(scene, size, None)
+    }
+
+    /// Use a test-owned profile, including any injected providers and persisted choices.
+    pub fn test_app_with_runtime(scene: &str, size: (f32, f32), runtime: Runtime) -> App<State> {
+        build(scene, size, Some(runtime))
+    }
+
+    // Each named scene is already installed, including the real database and
+    // any renderer fixture, before Rune applies its selected CLI state.
+    macro_rules! scenes {
+        ($($name:literal),+ $(,)?) => { &[$(($name, |s: &mut State| s.present_scene($name))),+] };
+    }
+    type FixtureScene = (&'static str, fn(&mut State));
+    pub(super) const SCENES: &[FixtureScene] = scenes!(
+        "stage",
+        "model-ready",
+        "floating",
+        "legacy",
+        "settings",
+        "onboarding",
+        "phone",
+        "contacts",
+        "drawer",
+        "tablet",
+        "missing-provider",
+        "model-error",
+        "providers",
+        "cards",
+        "sessions",
+        "appearance",
+        "about",
+        "memory",
+        "story",
+        "integrations",
+        "data",
+        "voice"
+    );
+}

@@ -14,17 +14,18 @@
 
 #[cfg(test)]
 mod golden_fixtures {
-    use anima_channel::provider::ProviderValidationState;
     use anima_channel::wire::{
         CardCreateReply, CardCreateRequest, CardDeleteReply, CardDeleteRequest, CardGetReply,
         CardImportReply, CardImportRequest, CardListReply, CardMetadataReply,
         CardMetadataSetRequest, CardUpdateReply, CardUpdateRequest, ChatSendRequest,
         CoreStatusReply, DiscordStatusReply, EventSubscriptionReply, GatewayAuthReply,
         GatewayConfigReply, GatewayServerFrame, HeartbeatData, OnboardingCommitStarterReply,
-        OnboardingCommitStarterRequest, PersonaPrompt, ProvidersListReply, ProvidersModelsReply,
-        RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionDeleteReply,
-        SessionDeleteRequest, SessionImportReply, SettingsGetReply, SettingsSetReply,
-        VaultStatusReply,
+        OnboardingCommitStarterRequest, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
+        SessionDeleteReply, SessionDeleteRequest, SessionImportReply, SettingsGetReply,
+        SettingsSetReply, VaultStatusReply,
+    };
+    use anima_types::{
+        PersonaPrompt, ProviderValidationState, ProvidersListReply, ProvidersModelsReply,
     };
     use serde::de::DeserializeOwned;
     use serde::Serialize;

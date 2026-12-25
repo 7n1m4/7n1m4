@@ -12,6 +12,12 @@ on:
   workflow_dispatch:
 
 jobs:
+  native-preview:
+    name: Native preview build, tests and unsigned packages
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-anima-native.yml
+
   fmt-clippy:
     name: Rust Fmt + Clippy
     runs-on: ubuntu-latest
@@ -33,6 +39,12 @@ jobs:
           key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-clippy-
+      - &linux-build-deps
+        name: Provision native preview and retained daemon dependencies on disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang cmake lld pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libssl-dev dbus-daemon libdbus-1-dev
+          pkg-config --exists dbus-1 alsa
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --locked -- -D warnings
 
@@ -57,6 +69,7 @@ jobs:
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-
+      - *linux-build-deps
       - run: cargo test --workspace --locked -- --test-threads=1
 
   # The Flutter desktop hosts (`apps/flutter/{linux,macos,windows}/`) are
@@ -65,10 +78,27 @@ jobs:
   # it is NOT release validation: no `flutter build linux|macos|windows` runs,
   # because the platform-native plugin implementations are not landed yet.
   flutter-desktop-hosts:
-    name: Flutter Desktop Hosts
+    name: Flutter Desktop Hosts and migration baseline
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C debuginfo=0"
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/deps
+            target/debug/.fingerprint
+          key: ${{ runner.os }}-cargo-baseline-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -95,11 +125,40 @@ jobs:
         working-directory: apps/flutter
       - run: flutter analyze
         working-directory: apps/flutter
-      - name: Run coverage ratchet script tests
-        run: python3 -m unittest scripts/test_check_diff_coverage.py
-      - name: Run Flutter tests with coverage
-        working-directory: apps/flutter
-        run: flutter test --coverage --branch-coverage
+      - name: Test coverage and behavior gates
+        run: python3 -m unittest scripts/test_check_diff_coverage.py scripts/test_check_rune_parity.py
+      - *linux-build-deps
+      - name: Prepare isolated cross-stack tests
+        run: |
+          command -v dbus-daemon
+          cargo build --locked -p anima-daemon --bin anima-daemon
+          (cd packages/flutter_anima_render && flutter pub get)
+      - name: Capture both suites once and verify frozen behaviors
+        shell: bash
+        env:
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          umask 077
+          proof=$(mktemp -d "$RUNNER_TEMP/anima.XXXXXXXX")
+          trap 'rm -rf -- "$proof"' EXIT
+          export ANIMA_DAEMON_BIN="$PWD/target/debug/anima-daemon"
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS PIPER_MODEL PIPER_PATH
+          (cd apps/flutter && flutter test --no-pub --machine --coverage --branch-coverage) > "$proof/app.jsonl"
+          (cd packages/flutter_anima_render && flutter test --no-pub --machine) > "$proof/plugin.jsonl"
+          inventory=docs/rune-test-parity.jsonl
+          previous=${PREVIOUS:-HEAD^}
+          compare=()
+          if git cat-file -e "$previous:$inventory" 2>/dev/null; then
+            git show "$previous:$inventory" > "$proof/previous.jsonl"
+            compare=(--compare "$proof/previous.jsonl")
+          elif git log -1 --format=%H HEAD^ -- "$inventory" | grep -q .; then
+            echo 'Preceding inventory is missing.' >&2
+            exit 1
+          fi
+          python3 scripts/check-rune-parity.py "${compare[@]}" --check-baseline "$proof/app.jsonl" "$proof/plugin.jsonl"
+          python3 scripts/check-rune-parity.py --audit
+          python3 scripts/check-rune-parity.py
       - name: Check coverage floor and PR diff coverage
         shell: bash
         env:
@@ -114,7 +173,7 @@ jobs:
           python3 scripts/check-diff-coverage.py \
             --lcov apps/flutter/coverage/lcov.info \
             --add-prefix apps/flutter \
-            --floor .github/coverage-floor.json \
+            --floor .github/coverage-floor.json --surface apps_flutter_prod \
             "${diff_args[@]}"
 
   flutter-anima-render:
@@ -129,9 +188,11 @@ jobs:
         working-directory: packages/flutter_anima_render
       - run: dart analyze
         working-directory: packages/flutter_anima_render
-      # Tests import package:flutter_test, so they must run under the Flutter
-      # test runner, not `dart test`.
-      - run: flutter test
-        working-directory: packages/flutter_anima_render
-      - name: Run C++ plugin controller unit tests
-        run: g++ -std=c++17 -Wall -Wextra -Werror -Ipackages/flutter_anima_render/linux packages/flutter_anima_render/linux/plugin_controller.cc packages/flutter_anima_render/linux/test/plugin_controller_test.cc -o /tmp/plugin_controller_test && /tmp/plugin_controller_test && rm -f /tmp/plugin_controller_test
+      # The desktop job runs the package's Flutter tests with --machine.
+      - name: Run C++ controller, lifecycle and stress tests
+        working-directory: packages/flutter_anima_render/linux
+        run: |
+          for src in test/*_test.cc; do
+            g++ -std=c++17 -Wall -Wextra -Werror -I. plugin_controller.cc "$src" -o "$RUNNER_TEMP/controller-test"
+            "$RUNNER_TEMP/controller-test"
+          done

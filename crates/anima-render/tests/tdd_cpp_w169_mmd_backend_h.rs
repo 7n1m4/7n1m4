@@ -85,11 +85,7 @@ unsafe extern "C" fn release_texture(ctx: *mut c_void, _id: u32) {
 /// reclaimed by [`drop_state`] after the backend is dropped.
 fn make_backend(k: i32) -> (RenderBackend, *mut RegistryState) {
     let state = Box::into_raw(Box::new(RegistryState::new()));
-    let registry = TextureRegistry::new(
-        register_texture,
-        release_texture,
-        state as *mut c_void,
-    );
+    let registry = TextureRegistry::new(register_texture, release_texture, state as *mut c_void);
     (RenderBackend::create(k, registry), state)
 }
 
@@ -388,7 +384,10 @@ fn unknown_wire_kind_still_creates_but_reports_spine_and_unavailable() {
     // airi_render_is_available's switch returns 0 for them.
     let (backend, state) = make_backend(99);
     assert_eq!(backend.kind(), BackendKind::Spine);
-    assert!(!backend.is_available(), "unknown kind has no native renderer");
+    assert!(
+        !backend.is_available(),
+        "unknown kind has no native renderer"
+    );
     drop(backend);
     drop_state(state);
 }
@@ -479,7 +478,11 @@ fn public_loaded_model_pages_and_geometry_match_the_synthetic_pmx() {
     let handle = load_model(&mut backend, dir.path());
 
     assert_ne!(handle.id, 0);
-    assert_ne!(handle.texture_id, u32::MAX, "platform mints the output texture");
+    assert_ne!(
+        handle.texture_id,
+        u32::MAX,
+        "platform mints the output texture"
+    );
     assert_eq!(state_registered(state), 2, "body.png page + shaded output");
 
     let pages = backend.pages(handle).expect("pages");
@@ -489,15 +492,35 @@ fn public_loaded_model_pages_and_geometry_match_the_synthetic_pmx() {
     assert!(!pages[0].premultiplied_alpha);
     assert_eq!(pages[0].pixels.len(), 2 * 2 * 4);
     assert!(
-        pages[0].pixels.chunks(4).all(|px| px == [200_u8, 120, 60, 255]),
+        pages[0]
+            .pixels
+            .chunks(4)
+            .all(|px| px == [200_u8, 120, 60, 255]),
         "base page is the decoded body.png: {:?}",
         pages[0].pixels
     );
     assert_eq!(pages[1].name, "mmd-output");
-    assert_eq!((pages[1].width, pages[1].height), (512, 512), "default scale 1.0 -> 512px");
+    assert_eq!(
+        (pages[1].width, pages[1].height),
+        (512, 512),
+        "default scale 1.0 -> 512px"
+    );
     assert_eq!(pages[1].pixels.len(), 512 * 512 * 4);
     let opaque = pages[1].pixels.chunks(4).filter(|px| px[3] > 0).count();
-    assert!(opaque > 100, "shaded output contains a silhouette, got {opaque}");
+    assert!(
+        opaque > 100,
+        "shaded output contains a silhouette, got {opaque}"
+    );
+
+    let mut rgba = Vec::new();
+    assert_eq!(
+        backend.render_rgba_into(handle, 0.0, &mut rgba).unwrap(),
+        (512, 512)
+    );
+    assert_eq!(
+        rgba, pages[1].pixels,
+        "MMD returns the shaded output, not the atlas"
+    );
 
     let frame = backend.render(handle, 0.0).expect("render");
     assert_eq!(frame.geometry.vertices.len(), 4);
@@ -513,7 +536,11 @@ fn public_loaded_model_pages_and_geometry_match_the_synthetic_pmx() {
     assert!(draw.index_offset + draw.index_count <= 3);
 
     backend.dispose(handle).expect("dispose");
-    assert_eq!(state_released(state), 2, "dispose releases every minted texture");
+    assert_eq!(
+        state_released(state),
+        2,
+        "dispose releases every minted texture"
+    );
     backend.dispose(handle).expect("dispose is idempotent");
     assert_eq!(state_released(state), 2);
     drop(backend);
@@ -528,17 +555,28 @@ fn public_sinks_clamp_round_trip_and_emotion_reads_back_verbatim() {
     let handle = load_model(&mut backend, dir.path());
 
     assert_eq!(backend.get_lip_sync(handle).expect("default lip"), 0.0);
-    assert_eq!(backend.get_ambient_phase(handle).expect("default phase"), 0.0);
+    assert_eq!(
+        backend.get_ambient_phase(handle).expect("default phase"),
+        0.0
+    );
 
     backend.set_lip_sync(handle, 1.7).expect("lip above range");
-    assert!(approx(backend.get_lip_sync(handle).unwrap(), 1.0), "lip clamps to 1");
+    assert!(
+        approx(backend.get_lip_sync(handle).unwrap(), 1.0),
+        "lip clamps to 1"
+    );
     backend.set_lip_sync(handle, -0.4).expect("lip below range");
     assert_eq!(backend.get_lip_sync(handle).unwrap(), 0.0);
     backend.set_lip_sync(handle, 0.35).expect("lip in range");
     assert!(approx(backend.get_lip_sync(handle).unwrap(), 0.35));
 
-    backend.set_ambient_phase(handle, 2.5).expect("phase above range");
-    assert!(approx(backend.get_ambient_phase(handle).unwrap(), 1.0), "phase clamps to 1");
+    backend
+        .set_ambient_phase(handle, 2.5)
+        .expect("phase above range");
+    assert!(
+        approx(backend.get_ambient_phase(handle).unwrap(), 1.0),
+        "phase clamps to 1"
+    );
 
     let stamp = CueStamp {
         seq: 42,
@@ -553,10 +591,19 @@ fn public_sinks_clamp_round_trip_and_emotion_reads_back_verbatim() {
     assert_eq!(back, stamp);
 
     backend
-        .set_emotion(handle, "happy", "emotion", 3.0, CueStamp { seq: 43, ts_ms: 5 })
+        .set_emotion(
+            handle,
+            "happy",
+            "emotion",
+            3.0,
+            CueStamp { seq: 43, ts_ms: 5 },
+        )
         .expect("over-range intensity");
     let (_, _, intensity, back) = backend.get_emotion(handle).unwrap();
-    assert!(approx(intensity, 1.0), "intensity clamps at the wrapper, got {intensity}");
+    assert!(
+        approx(intensity, 1.0),
+        "intensity clamps at the wrapper, got {intensity}"
+    );
     assert_eq!(back, CueStamp { seq: 43, ts_ms: 5 });
 
     backend.dispose(handle).expect("dispose");
@@ -577,7 +624,13 @@ fn public_unknown_emotion_tag_fails_loudly_and_leaves_the_sink_intact() {
         .expect("baseline emotion");
 
     let err = backend
-        .set_emotion(handle, "definitely-not-an-emotion", "emotion", 0.5, CueStamp { seq: 8, ts_ms: 10 })
+        .set_emotion(
+            handle,
+            "definitely-not-an-emotion",
+            "emotion",
+            0.5,
+            CueStamp { seq: 8, ts_ms: 10 },
+        )
         .unwrap_err();
     assert!(
         err.to_string().contains("definitely-not-an-emotion"),
@@ -613,9 +666,13 @@ fn public_set_options_and_render_scale_option_are_accepted() {
     backend
         .set_options(handle, r#"{"mmdIdleAnimationEnabled": false}"#)
         .expect("set_options valid");
-    backend.set_options(handle, "not json {{").expect("set_options invalid JSON is fail-soft");
+    backend
+        .set_options(handle, "not json {{")
+        .expect("set_options invalid JSON is fail-soft");
 
-    let frame = backend.render(handle, 1.0 / 60.0).expect("render after options");
+    let frame = backend
+        .render(handle, 1.0 / 60.0)
+        .expect("render after options");
     assert_eq!(frame.geometry.vertices.len(), 4);
 
     backend.dispose(handle).expect("dispose");
@@ -636,7 +693,11 @@ fn public_double_load_is_isolated_and_dispose_of_one_keeps_the_other() {
     assert_eq!(state_registered(state), 4);
 
     backend.set_lip_sync(first, 0.9).expect("cue first");
-    assert_eq!(backend.get_lip_sync(second).unwrap(), 0.0, "second model untouched");
+    assert_eq!(
+        backend.get_lip_sync(second).unwrap(),
+        0.0,
+        "second model untouched"
+    );
 
     backend.dispose(first).expect("dispose first");
     assert_eq!(state_released(state), 2);
@@ -660,8 +721,14 @@ fn unknown_handle_fails_loudly_through_the_public_api() {
     let cases: Vec<(&str, anyhow::Error)> = vec![
         ("pages", backend.pages(bogus).unwrap_err()),
         ("render", backend.render(bogus, 0.016).unwrap_err()),
-        ("set_lip_sync", backend.set_lip_sync(bogus, 0.5).unwrap_err()),
-        ("set_ambient_phase", backend.set_ambient_phase(bogus, 0.5).unwrap_err()),
+        (
+            "set_lip_sync",
+            backend.set_lip_sync(bogus, 0.5).unwrap_err(),
+        ),
+        (
+            "set_ambient_phase",
+            backend.set_ambient_phase(bogus, 0.5).unwrap_err(),
+        ),
         (
             "set_emotion",
             backend
@@ -670,7 +737,10 @@ fn unknown_handle_fails_loudly_through_the_public_api() {
         ),
         ("set_options", backend.set_options(bogus, "{}").unwrap_err()),
         ("get_lip_sync", backend.get_lip_sync(bogus).unwrap_err()),
-        ("get_ambient_phase", backend.get_ambient_phase(bogus).unwrap_err()),
+        (
+            "get_ambient_phase",
+            backend.get_ambient_phase(bogus).unwrap_err(),
+        ),
         ("get_emotion", backend.get_emotion(bogus).unwrap_err()),
     ];
     for (what, err) in cases {
@@ -681,8 +751,14 @@ fn unknown_handle_fails_loudly_through_the_public_api() {
     }
 
     // Dispose is the exception: unknown handles are an idempotent Ok.
-    backend.dispose(bogus).expect("dispose unknown is idempotent");
-    assert_eq!(state_released(state), 0, "nothing was minted, nothing released");
+    backend
+        .dispose(bogus)
+        .expect("dispose unknown is idempotent");
+    assert_eq!(
+        state_released(state),
+        0,
+        "nothing was minted, nothing released"
+    );
     drop(backend);
     drop_state(state);
 }
@@ -696,9 +772,21 @@ fn disposed_handle_becomes_unknown_through_the_public_api() {
     backend.dispose(handle).expect("dispose");
     assert_eq!(state_released(state), 2);
 
-    assert!(backend.get_lip_sync(handle).unwrap_err().to_string().contains("unknown handle"));
-    assert!(backend.render(handle, 0.0).unwrap_err().to_string().contains("unknown handle"));
-    assert!(backend.pages(handle).unwrap_err().to_string().contains("unknown handle"));
+    assert!(backend
+        .get_lip_sync(handle)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown handle"));
+    assert!(backend
+        .render(handle, 0.0)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown handle"));
+    assert!(backend
+        .pages(handle)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown handle"));
     // And the second dispose is still a no-op Ok.
     backend.dispose(handle).expect("second dispose idempotent");
     assert_eq!(state_released(state), 2);
@@ -712,7 +800,10 @@ fn disposed_handle_becomes_unknown_through_the_public_api() {
 
 #[test]
 fn raw_null_backend_calls_return_code_1() {
-    let handle = raw_handle { id: 1, texture_id: 1 };
+    let handle = raw_handle {
+        id: 1,
+        texture_id: 1,
+    };
     let path = cstr("model.pmx");
     let sentinel = raw_handle {
         id: 0x1122_3344_5566_7788,
@@ -721,23 +812,69 @@ fn raw_null_backend_calls_return_code_1() {
     let mut out = sentinel;
     unsafe {
         // mmdFail(nullptr, ...) == 1 and cannot record a lastError.
-        assert_eq!(airi_mmd_load(std::ptr::null_mut(), path.as_ptr(), &mut out), 1);
         assert_eq!(
-            airi_mmd_load_with_options(std::ptr::null_mut(), path.as_ptr(), std::ptr::null(), &mut out),
+            airi_mmd_load(std::ptr::null_mut(), path.as_ptr(), &mut out),
             1
         );
-        assert_eq!(out, sentinel, "null-backend load leaves the out handle untouched");
-        assert_eq!(airi_mmd_render(std::ptr::null_mut(), handle, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0), 1);
-        assert_eq!(airi_mmd_get_lip_sync(std::ptr::null_mut(), handle, std::ptr::null_mut()), 1);
-        assert_eq!(airi_mmd_get_ambient_phase(std::ptr::null_mut(), handle, std::ptr::null_mut()), 1);
+        assert_eq!(
+            airi_mmd_load_with_options(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                std::ptr::null(),
+                &mut out
+            ),
+            1
+        );
+        assert_eq!(
+            out, sentinel,
+            "null-backend load leaves the out handle untouched"
+        );
+        assert_eq!(
+            airi_mmd_render(
+                std::ptr::null_mut(),
+                handle,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            airi_mmd_get_lip_sync(std::ptr::null_mut(), handle, std::ptr::null_mut()),
+            1
+        );
+        assert_eq!(
+            airi_mmd_get_ambient_phase(std::ptr::null_mut(), handle, std::ptr::null_mut()),
+            1
+        );
         // findMmd tolerates null and fails as "unknown handle" (still 1),
         // without writing any out-param.
         let mut count = usize::MAX;
-        assert_eq!(airi_mmd_pages(std::ptr::null_mut(), handle, std::ptr::null_mut(), 0, &mut count), 1);
+        assert_eq!(
+            airi_mmd_pages(
+                std::ptr::null_mut(),
+                handle,
+                std::ptr::null_mut(),
+                0,
+                &mut count
+            ),
+            1
+        );
         assert_eq!(count, usize::MAX, "unknown-handle pages writes no count");
         let (mut v, mut i, mut d) = (usize::MAX, usize::MAX, usize::MAX);
-        assert_eq!(airi_mmd_frame_counts(std::ptr::null_mut(), handle, &mut v, &mut i, &mut d), 1);
-        assert_eq!((v, i, d), (0, 0, 0), "frame_counts zeroes outs before failing");
+        assert_eq!(
+            airi_mmd_frame_counts(std::ptr::null_mut(), handle, &mut v, &mut i, &mut d),
+            1
+        );
+        assert_eq!(
+            (v, i, d),
+            (0, 0, 0),
+            "frame_counts zeroes outs before failing"
+        );
         airi_mmd_shutdown(std::ptr::null_mut());
     }
 }
@@ -756,7 +893,10 @@ fn raw_load_null_arguments_return_1_and_leave_out_handle_untouched() {
         // Null asset path (mmdFail -> 1, records "null argument").
         assert_eq!(airi_mmd_load(raw, std::ptr::null(), &mut out), 1);
         assert_eq!(out, sentinel);
-        assert_eq!(txt(airi_render_last_error(raw)), "airi_mmd_load: null argument");
+        assert_eq!(
+            txt(airi_render_last_error(raw)),
+            "airi_mmd_load: null argument"
+        );
         // Null out handle.
         assert_eq!(airi_mmd_load(raw, path.as_ptr(), std::ptr::null_mut()), 1);
         assert_eq!(
@@ -807,7 +947,10 @@ fn raw_load_driver_failure_returns_2_and_writes_nothing() {
     assert_eq!(rc, 2, "anima_mmd_load_with_options failure -> 2");
     assert_eq!(out, sentinel, "failed load must not write the out handle");
     let err = txt(unsafe { airi_render_last_error(raw) });
-    assert!(err.contains("airi_mmd_load: "), "wrapper prefixes the driver reason, got: {err}");
+    assert!(
+        err.contains("airi_mmd_load: "),
+        "wrapper prefixes the driver reason, got: {err}"
+    );
     assert_eq!(state.registered(), 0);
     unsafe { airi_render_destroy(raw) };
 }
@@ -818,7 +961,11 @@ fn raw_pages_count_only_overflow_and_null_count_semantics() {
     let raw = raw_backend(kind::MMD, &state);
     let dir = tempfile::tempdir().expect("temp dir");
     write_body_png(dir.path());
-    let path = cstr(&write_model(dir.path(), "model.pmx", &build_pmx(&[("あ", "a")])));
+    let path = cstr(&write_model(
+        dir.path(),
+        "model.pmx",
+        &build_pmx(&[("あ", "a")]),
+    ));
     let mut handle = raw_handle::default();
     assert_eq!(unsafe { airi_mmd_load(raw, path.as_ptr(), &mut handle) }, 0);
     assert_eq!(state.registered(), 2);
@@ -828,7 +975,10 @@ fn raw_pages_count_only_overflow_and_null_count_semantics() {
         // the (zero-sized) request is false, so this is the overflow branch:
         // count is written, then 3. (count=2 > cap=0.)
         let mut count = 0_usize;
-        assert_eq!(airi_mmd_pages(raw, handle, std::ptr::null_mut(), 0, &mut count), 3);
+        assert_eq!(
+            airi_mmd_pages(raw, handle, std::ptr::null_mut(), 0, &mut count),
+            3
+        );
         assert_eq!(count, 2, "overflow still writes the count first");
         // Undersized buffer: same code, caller's slot untouched.
         let mut one = [airi_render_page {
@@ -841,19 +991,47 @@ fn raw_pages_count_only_overflow_and_null_count_semantics() {
             pixels_len: 999,
         }];
         let mut count2 = 0_usize;
-        assert_eq!(airi_mmd_pages(raw, handle, one.as_mut_ptr(), 1, &mut count2), 3);
+        assert_eq!(
+            airi_mmd_pages(raw, handle, one.as_mut_ptr(), 1, &mut count2),
+            3
+        );
         assert_eq!(count2, 2);
-        assert_eq!(one[0].width, 111, "failed fill must not touch the caller slot");
+        assert_eq!(
+            one[0].width, 111,
+            "failed fill must not touch the caller slot"
+        );
         // Null buffer with a fitting cap: count-only success.
         let mut count3 = 0_usize;
-        assert_eq!(airi_mmd_pages(raw, handle, std::ptr::null_mut(), 2, &mut count3), 0);
+        assert_eq!(
+            airi_mmd_pages(raw, handle, std::ptr::null_mut(), 2, &mut count3),
+            0
+        );
         assert_eq!(count3, 2);
         // Null out_count is tolerated when the buffer fits.
         let mut two = vec![
-            airi_render_page { name: std::ptr::null(), width: 0, height: 0, format: 0, premultiplied_alpha: 0, pixels: std::ptr::null(), pixels_len: 0 },
-            airi_render_page { name: std::ptr::null(), width: 0, height: 0, format: 0, premultiplied_alpha: 0, pixels: std::ptr::null(), pixels_len: 0 },
+            airi_render_page {
+                name: std::ptr::null(),
+                width: 0,
+                height: 0,
+                format: 0,
+                premultiplied_alpha: 0,
+                pixels: std::ptr::null(),
+                pixels_len: 0,
+            },
+            airi_render_page {
+                name: std::ptr::null(),
+                width: 0,
+                height: 0,
+                format: 0,
+                premultiplied_alpha: 0,
+                pixels: std::ptr::null(),
+                pixels_len: 0,
+            },
         ];
-        assert_eq!(airi_mmd_pages(raw, handle, two.as_mut_ptr(), 2, std::ptr::null_mut()), 0);
+        assert_eq!(
+            airi_mmd_pages(raw, handle, two.as_mut_ptr(), 2, std::ptr::null_mut()),
+            0
+        );
         assert_eq!(txt(two[1].name), "mmd-output");
     }
     unsafe { airi_render_destroy(raw) };
@@ -865,29 +1043,65 @@ fn raw_frame_counts_and_getters_tolerate_null_out_params_on_live_handle() {
     let raw = raw_backend(kind::MMD, &state);
     let dir = tempfile::tempdir().expect("temp dir");
     write_body_png(dir.path());
-    let path = cstr(&write_model(dir.path(), "model.pmx", &build_pmx(&[("あ", "a")])));
+    let path = cstr(&write_model(
+        dir.path(),
+        "model.pmx",
+        &build_pmx(&[("あ", "a")]),
+    ));
     let mut handle = raw_handle::default();
     assert_eq!(unsafe { airi_mmd_load(raw, path.as_ptr(), &mut handle) }, 0);
 
     unsafe {
         // Partially-null frame_counts: only non-null outs are written.
         let (mut v, mut d) = (usize::MAX, usize::MAX);
-        assert_eq!(airi_mmd_frame_counts(raw, handle, &mut v, std::ptr::null_mut(), &mut d), 0);
-        assert_eq!((v, d), (4, 1), "vertex/draw counts written, null index out skipped");
+        assert_eq!(
+            airi_mmd_frame_counts(raw, handle, &mut v, std::ptr::null_mut(), &mut d),
+            0
+        );
+        assert_eq!(
+            (v, d),
+            (4, 1),
+            "vertex/draw counts written, null index out skipped"
+        );
         // All-null frame_counts still succeeds (driver accepts null outs).
         assert_eq!(
-            airi_mmd_frame_counts(raw, handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()),
+            airi_mmd_frame_counts(
+                raw,
+                handle,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
             0
         );
         // Null out pointers on the getters: the Rust driver rejects a null
         // out_weight/out_phase with its MMD_ERR (1) rather than writing.
         assert_ne!(airi_mmd_get_lip_sync(raw, handle, std::ptr::null_mut()), 0);
-        assert_ne!(airi_mmd_get_ambient_phase(raw, handle, std::ptr::null_mut()), 0);
+        assert_ne!(
+            airi_mmd_get_ambient_phase(raw, handle, std::ptr::null_mut()),
+            0
+        );
         // Render with null buffers but zero caps fails in the driver (3 at
         // the wrapper) and writes nothing.
-        let mut verts = [airi_render_vertex { x: 7.0, y: 7.0, z: 7.0, u: 7.0, v: 7.0 }];
+        let mut verts = [airi_render_vertex {
+            x: 7.0,
+            y: 7.0,
+            z: 7.0,
+            u: 7.0,
+            v: 7.0,
+        }];
         assert_eq!(
-            airi_mmd_render(raw, handle, 0.0, verts.as_mut_ptr(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0),
+            airi_mmd_render(
+                raw,
+                handle,
+                0.0,
+                verts.as_mut_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
             3,
             "driver too-small-buffer failure maps to wrapper code 3"
         );

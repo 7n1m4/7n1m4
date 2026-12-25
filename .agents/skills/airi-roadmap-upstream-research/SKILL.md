@@ -1,93 +1,96 @@
 ---
 name: airi-roadmap-upstream-research
 description: >-
-  Review roadmap/RFCs, verify proposed versus shipped features, compare forks, plan selective upstream ports. Upstream read-only inspection/fetch/comparison permitted per AGENTS.md §5 unless the task forbids it; never push/rebase/merge upstream without explicit current authorization.
+  Assess proposed features and upstream AIRI interaction patterns against the
+  local Rust/Rune app. Trace retained behavior, compare pinned sources read-only,
+  distinguish missing evidence from retirement and scope a selective port.
 ---
 
-# Roadmap & Upstream Research
+# Research a capability, not a stack
 
-Research first, port deliberately. `crates/anima-daemon` owns state/business logic;
-`apps/flutter` is the sole desktop/mobile renderer (`ARCHITECTURE.md` §1–2,
-`docs/README.md`). Judge candidates against that shape and current source.
+Start with `apps/anima` → `crates/anima-runtime` → existing core/store behavior.
+[ARCHITECTURE.md](../../../ARCHITECTURE.md) defines the local single-process goal;
+[AGENTS.md](../../../AGENTS.md) governs research, ownership and changes. Research
+does not itself authorize implementation, a dependency bump or a shared ledger edit.
 
-## Upstream policy (AGENTS.md §5, preserved exactly)
+## Build a local evidence chain
 
-- Upstream (`dasilva333/airi`) **MAY be inspected, fetched, and compared against**
-  for mergeability/alignment — read-only: `git fetch upstream`,
-  `git show upstream/<branch>:<path>`, `gh` API reads,
-  `git diff upstream/main...HEAD` — **unless the task forbids it**.
-- Never push to, rebase onto, or merge from `upstream` without explicit **current**
-  user authorization; those are write/history operations, not reference reads.
-- Enumerate remotes with `git remote -v` (repo root); cite real remotes/refs only.
-- Keep all gateway trust gates. **Do not start `airi-3cp` (opt-in remote sync)
-  unless the user explicitly says otherwise** (AGENTS.md §0).
+1. State the user action and expected outcome, including cancellation, permission
+   denial, failure and persistence. Check `docs/feature-parity-checklist.md` and
+   `docs/rune-test-parity.jsonl` for recorded scope. A proposal, an audited row or
+   a passing helper test is not a shipped capability.
+2. Trace the surviving Flutter screen and backend behavior as a **reference**.
+   Separate the interaction from transport mechanics. For example,
+   `apps/flutter/lib/features/data/data_screen.dart` reviews a ZIP before applying
+   it. Retain that decision and its privacy limits, not the base64 envelope.
+3. Find the actual Rune control, typed operation, state owner and observable
+   result. Example: `apps/anima/src/data.rs` → `prepare_import` →
+   `RuntimeHandle::inspect_vault` in `crates/anima-runtime/src/transfer.rs` →
+   explicit confirmation → `apply_vault` → `commit_archive` in
+   `crates/anima-core/src/vault.rs`. Check which domains are really applied.
+   `not_applied` is not a completed restore.
+4. Report the missing link by target: unimplemented, implemented but unverified,
+   blocked by a prerequisite, or transport/toolkit-only retirement with a reason.
+   Distinguish a design decision from a bug. Include source anchors, the smallest
+   candidate change, tradeoffs and the assertion that would refute the claim.
 
-## Local sources — read first
+## Compare a pinned reference
 
-- `ARCHITECTURE.md` — normative: one state owner, Flutter-only renderer, licensing
-  (MIT for Anima code, original terms for upstream code),
-  gateway trust gates, wire invariants. Code wins over a conflicting doc.
-- `docs/README.md` — architecture map and `docs/` organization.
-- `docs/feature-parity-checklist.md` — sole live parity ledger (Flutter column).
-  Blank Flutter cell = not implemented; `partial`/`gap`/`stub` ≠ shipped.
-- `docs/content/en/docs/chronicles/roadmap.md` — pending-items catalog; some
-  entries are already `[COMPLETED]`. Verify in source before calling unbuilt.
-- `docs/proposal-*.md` / `docs/design-*.md` / `docs/decision-*.md` — design intent,
-  not shipped code; verify against source before planning.
+- [moeru-ai/airi at the approved Vue revision](https://github.com/moeru-ai/airi/tree/e4874f8f8ac9860989603f1d9c50fb84931270bb)
+  is a reference for human interaction and composition, not a renderer to embed.
+  [anomalyco/Rune](https://github.com/anomalyco/rune/tree/080b6271e3f0d3e15b2d7c0a718265217a6a8084)
+  supplies the native toolkit; reconcile the root `Cargo.toml` before assuming
+  current upstream APIs apply. Name the compared revision and actual path.
+- Use authorized read-only sources. Do not assume an `upstream` remote, change
+  remotes, push, merge or rebase as part of research. Respect a local-only task.
+- Transfer the useful behavior, not an IPC protocol, second state owner, WebView,
+  remote sync or silent download. Preserve explicit consent, redaction, data
+  formats, attribution and third-party distribution constraints. Unavailable
+  licensed models or device capabilities must remain visible as such.
 
-## Procedure
+## Share a browser observation with the right peer
 
-1. **Triage locally.** Read the roadmap/parity row, then confirm presence/absence in
-   `crates/anima-core/src/`, `crates/anima-daemon/src/gateway.rs` (`renderer_handlers`),
-   `crates/anima-channel/src/wire.rs`, `apps/flutter/lib/`. A parity row with no live
-   caller is a gap — name the missing link, do not report it shipped.
-2. **Trace a concrete chain before claiming parity; keep each proof scoped.**
-   Example — settings: parity row → typed sections in
-   `crates/anima-core/src/settings.rs` → `settings.get`/`settings.set` handlers in
-   `crates/anima-daemon/src/gateway.rs` →
-   `settingsGet`/`settingsSet` defined in
-   `apps/flutter/lib/daemon_client/daemon_client.dart` → production caller
-   `_SettingsSection` rows in `apps/flutter/lib/features/settings/settings_screen.dart`
-   (`settingsGet(section.key)`, `settingsSet(section.key, updated)`).
-   Scoped proofs (neither alone is end-to-end parity):
-   - Flutter behavior only: `apps/flutter/test/settings_catalog_test.dart` +
-     `apps/flutter/test/settings_search_test.dart` (cwd `apps/flutter`,
-     `flutter test test/settings_catalog_test.dart test/settings_search_test.dart`).
-   - Daemon behavior only: `settings_roundtrip_via_rpc` in
-     `crates/anima-daemon/src/gateway.rs` (also `general_settings_roundtrip_via_rpc`).
-3. **Classify fit** against the daemon+Flutter shape (single state owner in Rust,
-   Flutter sole renderer, gateway trust gates kept). State conflicts and tradeoffs
-   plainly as findings for the user to decide; port narrowly, no bundled refactor.
-4. **Licensing on any port.** Preserve upstream licenses, headers and attribution
-   (`LICENSE`, `LICENSES/`). Use `SPDX-License-Identifier: MIT` for new Anima
-   code. Never relicense upstream code or strip notices.
-5. **Wire changes** (only if implementation follows): regenerate fixtures with
-   `cargo run -p anima-channel --example export-golden-fixtures --locked` (repo root),
-   commit fixtures with the wire change, never hand-edit them.
+Use the [consultation protocol](../../../AGENTS.md#consult-the-framework-and-interaction-leads).
+The AIRI interaction lead owns the shared comparison. For an authorized review,
+use an isolated browser against the [official web app](https://airi.moeru.ai/),
+not a user tab or an automated driver for native Anima. Keep the source clone
+separate from this repository. Record three distinct identities: the approved
+comparison revision, the observed clone commit and the deployment if known.
+Do not assign the clone's revision to an unversioned public page.
 
-## Pitfalls
+For each actionable difference, share the entry point, visible control, result,
+Back or cancellation behavior, viewport, screenshot and matching source path.
+Label routes seen only in source. Stop before supplying credentials, authorizing
+devices or modifying a real account. Use a public skip or cancel action where
+available, not injected state. Send the evidence directly to the owning lead;
+ask the Rune peer which pinned primitive can preserve the interaction. Keep
+answers on the existing card. A design comparison is not a parity witness.
 
-- Treating a roadmap entry or proposal as unbuilt/shipped without checking source.
-- Claiming parity from a doc row alone — parity needs the traced chain + test above.
-- Research silently becoming implementation or a broad refactor.
-- Citing paths that do not exist in the current tree; resolve every path from source.
+### Useful interaction comparisons
 
-## Verification (for the reader implementing a landed capability)
+The guest [web app](https://airi.moeru.ai/) identified itself as Web 0.17.1,
+`main` at `277ec3fc2f`, matching the prefix of the [observed source tip](https://github.com/moeru-ai/airi/tree/277ec3fc2fe3f494eac7cc03c4e0ec82b55c629d).
+It is not the approved comparison pin. Recheck these behaviors after an update.
 
-Research/packaging-style inspection needs no fake runtime tests; any authorized code/tooling change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
+- **History and Back:** at 1440 CSS px, **Chats** replaced the conversation
+  in place; Escape focused the conversation group. At 390 CSS px it opened a
+  drawer; Escape returned to **Chats**. Keep the active session, unsent draft
+  and reader position independent of this panel. Avoid opening the keyboard
+  merely because the drawer closed.
+- **Onboarding and recovery:** the guest could continue after a model failure
+  and dismiss the provider chooser with Escape. Selection did not prove a
+  visible character. In Rune keep explicit **Setup Later**, a recoverable
+  model error and navigation even when no model can render.
+- **Voice:** narrow Hearing pointed to **Add → Voice call** instead of showing
+  the desktop continuous-listening controls. Do not infer microphone consent,
+  provider readiness or Gemini Live equivalence from visible controls.
+- **Source-only differences:** the pinned [chat interruption logic](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-layouts/src/composables/use-chat-interruption.ts#L44-L80)
+  can interrupt and send a replacement; [model selection](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-pages/src/pages/settings/modules/consciousness.vue#L44-L58)
+  can trigger discovery. Keep native Stop separate from sending a draft and
+  **Find models** separate from editing or saving an account. Neither change
+  is an incidental layout port.
 
-- New daemon capability must add/update its row in
-  `docs/feature-parity-checklist.md` in the same change.
-- Repo root: `cargo test --workspace --locked` passes for touched crates.
-  Cwd `apps/flutter`: `flutter analyze` + `flutter test` pass on changed files.
-- Wire changes additionally need all three exact checks (AGENTS.md §8):
-  `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`
-  (repo root), `cargo test -p anima-channel --locked --test golden_fixtures`
-  (repo root), `flutter test test/golden_fixtures_test.dart` (cwd `apps/flutter`) —
-  drift check clean, both codecs pass.
-
-## Neighbors
-
-- Docs upkeep: [airi-docs-site-maintenance](../airi-docs-site-maintenance/SKILL.md)
-- Check selection: [airi-codebase-verification](../airi-codebase-verification/SKILL.md)
-- Release decisions: [airi-release-packaging-deploy](../airi-release-packaging-deploy/SKILL.md)
+For the transfer example, coordinator checks are `cargo test --locked -p anima-app --features ui-test --test data`
+and `cargo test --locked -p anima-runtime --test transfer`. Neither proves native
+dialog behavior across platforms. See [verification](../airi-codebase-verification/SKILL.md)
+for feature versus final gates. Live E2E is manual only; do not add a harness.

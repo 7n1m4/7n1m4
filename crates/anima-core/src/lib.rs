@@ -38,6 +38,8 @@
 //!   best-effort in `chat` after the assistant's first reply completes.
 //! - [`single_instance`]: named-lock-file single-instance guard.
 
+pub mod acting;
+mod attachments;
 pub mod cards;
 pub mod chat;
 pub mod compaction;
@@ -163,19 +165,19 @@ impl AppCore {
         self.append_user_turn(session_id, content, serde_json::json!({}))
     }
 
-    /// Like [`Self::append_user_turn_with_session`], but records the validated
+    /// Like [`Self::append_user_turn_with_session`], but records the decoded
     /// attachment descriptors in the user turn's metadata so an acknowledged
     /// attachment is never silently dropped when no provider is configured.
     pub fn append_user_turn_with_attachments(
         &self,
         session_id: &str,
         content: &str,
-        attachments: &[anima_channel::wire::AttachmentDescriptor],
+        attachments: &[anima_types::AttachmentDescriptor],
     ) -> Result<StoredMessage> {
         self.append_user_turn(
             session_id,
             content,
-            serde_json::json!({ "attachments": attachments }),
+            crate::attachments::persisted_metadata(attachments)?,
         )
     }
 
@@ -293,26 +295,45 @@ mod tests {
     }
 
     #[test]
-    fn append_user_turn_with_attachments_stores_descriptors_in_metadata() {
-        use anima_channel::wire::AttachmentDescriptor;
+    fn append_user_turn_with_attachments_stores_legacy_metadata_and_raw_bytes() {
+        use base64::Engine as _;
 
         let dir = tempdir().unwrap();
         let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
         let core = AppCore::new(db.clone());
-        let attachments = vec![AttachmentDescriptor {
-            mime_type: "image/png".into(),
-            data: "aGVsbG8=".into(),
-            file_name: Some("shot.png".into()),
-            url: Some("file:///shot.png".into()),
+        let raw = [0x00, 0x80, 0xff];
+        let attachments = vec![anima_types::AttachmentDescriptor {
+            mime_type: "Image/PNG".into(),
+            data: Arc::from(&raw[..]),
+            file_name: Some("猫.png".into()),
+            url: Some("file:///tmp/猫.png".into()),
         }];
-        let msg = core
-            .append_user_turn_with_attachments("s1", "look", &attachments)
+        core.append_user_turn_with_attachments("s1", "look", &attachments)
+            .unwrap();
+        let msg = anima_store::MessageRepo::new(db.clone())
+            .list("s1")
+            .unwrap()
+            .into_iter()
+            .next()
             .unwrap();
         assert_eq!(msg.role, "user");
-        assert_eq!(msg.metadata["attachments"][0]["mimeType"], "image/png");
-        assert_eq!(msg.metadata["attachments"][0]["data"], "aGVsbG8=");
-        assert_eq!(msg.metadata["attachments"][0]["fileName"], "shot.png");
-        assert_eq!(msg.metadata["attachments"][0]["url"], "file:///shot.png");
+        assert_eq!(
+            msg.metadata,
+            serde_json::json!({
+                "attachments": [{
+                    "mimeType": "Image/PNG",
+                    "data": "AID/",
+                    "fileName": "猫.png",
+                    "url": "file:///tmp/猫.png",
+                }]
+            })
+        );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(msg.metadata["attachments"][0]["data"].as_str().unwrap())
+                .unwrap(),
+            raw.to_vec()
+        );
         // Only the user turn is written, and its session is created atomically.
         assert_eq!(
             anima_store::MessageRepo::new(db.clone())
@@ -412,10 +433,7 @@ mod tdd_w064_tests {
                 owned_by: None,
             }])
         }
-        async fn stream(
-            &self,
-            req: ChatRequest,
-        ) -> Result<ChatStream, anima_llm::LlmError> {
+        async fn stream(&self, req: ChatRequest) -> Result<ChatStream, anima_llm::LlmError> {
             self.seen.lock().unwrap().push(req);
             if self.fail {
                 return Err(anima_llm::LlmError::Provider("echo boom".to_string()));
@@ -555,7 +573,9 @@ mod tdd_w064_tests {
         assert_eq!(first.metadata, serde_json::json!({}));
         assert_eq!(first.role, "user");
         assert!(second.created_at >= first.created_at);
-        let msgs = anima_store::MessageRepo::new(db.clone()).list("s1").unwrap();
+        let msgs = anima_store::MessageRepo::new(db.clone())
+            .list("s1")
+            .unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].content, "one");
         assert_eq!(msgs[1].content, "two");
@@ -564,36 +584,55 @@ mod tdd_w064_tests {
 
     #[test]
     fn append_with_attachments_preserves_count_order_and_empty_case() {
-        use anima_channel::wire::AttachmentDescriptor;
+        use base64::Engine as _;
+
         let (_d, core, db) = test_core();
         let empty = core
             .append_user_turn_with_attachments("sx", "plain", &[])
             .unwrap();
         assert_eq!(empty.metadata["attachments"], serde_json::json!([]));
-        let mk = |name: &str| AttachmentDescriptor {
+        let mk = |name: &str| anima_types::AttachmentDescriptor {
             mime_type: "image/png".into(),
-            data: format!("data-{name}"),
+            data: format!("data-{name}").into_bytes().into(),
             file_name: Some(name.to_string()),
             url: None,
         };
-        let atts = vec![mk("a.png"), mk("b.png")];
+        let atts = vec![
+            mk("a.png"),
+            anima_types::AttachmentDescriptor {
+                mime_type: "image/png".into(),
+                data: b"data-b.png".to_vec().into(),
+                file_name: None,
+                url: None,
+            },
+        ];
         core.append_user_turn_with_attachments("sx", "pics", &atts)
             .unwrap();
         let msgs = anima_store::MessageRepo::new(db).list("sx").unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].metadata["attachments"].as_array().unwrap().len(), 2);
-        assert_eq!(msgs[1].metadata["attachments"][0]["data"], "data-a.png");
-        assert_eq!(msgs[1].metadata["attachments"][1]["data"], "data-b.png");
-        assert_eq!(msgs[1].metadata["attachments"][1]["fileName"], "b.png");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(msgs[1].metadata["attachments"][0]["data"].as_str().unwrap())
+                .unwrap(),
+            b"data-a.png".to_vec()
+        );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(msgs[1].metadata["attachments"][1]["data"].as_str().unwrap())
+                .unwrap(),
+            b"data-b.png".to_vec()
+        );
+        assert_eq!(msgs[1].metadata["attachments"][0]["fileName"], "a.png");
+        assert!(msgs[1].metadata["attachments"][1].get("fileName").is_none());
+        assert!(msgs[1].metadata["attachments"][0].get("url").is_none());
+        assert!(msgs[1].metadata["attachments"][1].get("url").is_none());
     }
 
     #[tokio::test]
     async fn stream_chat_missing_provider_errors_naming_it() {
         let (_d, core, _db) = test_core();
-        let req = ChatRequest::new(
-            "m",
-            vec![ChatMessage::text(Role::User, "hi")],
-        );
+        let req = ChatRequest::new("m", vec![ChatMessage::text(Role::User, "hi")]);
         let err = match core.stream_chat("nope", req).await {
             Ok(_) => panic!("expected missing-provider error"),
             Err(e) => e,
@@ -608,10 +647,7 @@ mod tdd_w064_tests {
     async fn stream_chat_routes_request_to_registered_provider_and_streams_reply() {
         let (_d, core, _db) = test_core();
         let seen = register_echo(&core, "hello back", false);
-        let req = ChatRequest::new(
-            "echo-model",
-            vec![ChatMessage::text(Role::User, "ping")],
-        );
+        let req = ChatRequest::new("echo-model", vec![ChatMessage::text(Role::User, "ping")]);
         let mut stream = core.stream_chat("echo", req).await.unwrap();
         let mut text = String::new();
         let mut finish = None;
@@ -669,6 +705,9 @@ mod tdd_w064_tests {
         assert!(cards.iter().all(|i| !i.is_empty()));
         assert!(ids.is_disjoint(&cards));
         // No whitespace/format-breaking chars in minted ids.
-        assert!(ids.iter().chain(&cards).all(|i| !i.contains(char::is_whitespace)));
+        assert!(ids
+            .iter()
+            .chain(&cards)
+            .all(|i| !i.contains(char::is_whitespace)));
     }
 }

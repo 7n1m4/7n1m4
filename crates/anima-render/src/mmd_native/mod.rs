@@ -35,7 +35,6 @@
 
 pub mod raster;
 
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::Read;
@@ -46,7 +45,9 @@ use anima_mmd::{
 };
 
 use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
-use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry, TextureRollback};
+use crate::contract::ffi::{
+    airi_render_handle, airi_render_page, RenderBackend, TextureRegistry, TextureRollback,
+};
 use crate::contract::frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
 };
@@ -163,138 +164,62 @@ fn looks_like_zip(path: &Path) -> bool {
         && magic == [0x50, 0x4b, 0x03, 0x04]
 }
 
-/// Extract a zip bundle into the deterministic app cache
-/// (`<data-dir>/airi-slint/model-cache/mmd-<sha256[:16]>`, structure
-/// preserving and sanitized against `..`/absolute escapes) and return the
-/// first `.pmx` (case-insensitive) inside it. Repeated loads of identical
-/// bytes reuse the cached tree so textures resolve relative to the
-/// extracted `.pmx`.
-fn extract_zip_bundle(zip_path: &Path) -> Result<PathBuf, MmdNativeError> {
-    let bytes = std::fs::read(zip_path).map_err(|err| {
-        MmdNativeError::UnsupportedDocument(format!(
-            "failed to read mmd bundle {}: {err}",
-            zip_path.display()
-        ))
-    })?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let hash: String = hasher
-        .finalize()
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let cache_root = crate::bundle::model_cache_root()
-        .map_err(|err| MmdNativeError::UnsupportedDocument(format!("mmd bundle cache: {err}")))?;
-    let dest = cache_root.join(format!("mmd-{hash}"));
-    let pmx_rel = |dir: &Path| -> Option<PathBuf> {
-        let mut found: Vec<PathBuf> = Vec::new();
-        fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-            paths.sort();
-            for path in paths {
-                if path.is_dir() {
-                    walk(&path, found);
-                } else if path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pmx"))
-                {
-                    found.push(path);
-                }
-            }
-        }
-        walk(dir, &mut found);
-        found.into_iter().next()
-    };
-    if let Some(pmx) = pmx_rel(&dest) {
-        return Ok(pmx);
+/// Keep PMX textures and auto-discovered VMD motion beside the bundled model.
+fn resolve_load_pmx_path(
+    asset_path: &str,
+    root: Option<&Path>,
+) -> Result<(PathBuf, Option<PathBuf>), MmdNativeError> {
+    let path = Path::new(asset_path);
+    if !looks_like_zip(path) {
+        return Ok((path.to_path_buf(), None));
     }
-    let _ = std::fs::remove_dir_all(&dest);
-    std::fs::create_dir_all(&dest).map_err(|err| {
+    let bytes = std::fs::read(path).map_err(|err| {
         MmdNativeError::UnsupportedDocument(format!(
-            "failed to create mmd bundle cache {}: {err}",
-            dest.display()
+            "failed to read mmd bundle {asset_path}: {err}"
         ))
     })?;
-    let reader = std::io::Cursor::new(&bytes);
-    let mut archive = zip::ZipArchive::new(reader).map_err(|err| {
-        MmdNativeError::UnsupportedDocument(format!(
-            "not a readable zip archive {}: {err}",
-            zip_path.display()
-        ))
-    })?;
-    for index in 0..archive.len() {
-        let mut member = archive.by_index(index).map_err(|err| {
-            MmdNativeError::UnsupportedDocument(format!("mmd bundle member {index}: {err}"))
+    let bundle = crate::bundle::load_cache_root(root)
+        .and_then(|root| crate::bundle::ModelBundle::open_mmd(&bytes, &root))
+        .map_err(|err| MmdNativeError::UnsupportedDocument(format!("mmd bundle: {err:#}")))?;
+    let pmx = bundle
+        .entries
+        .into_iter()
+        .map(|entry| entry.extracted_path)
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pmx"))
+        })
+        .min()
+        .ok_or_else(|| {
+            MmdNativeError::UnsupportedDocument(format!("mmd bundle {asset_path} contains no .pmx"))
         })?;
-        if member.is_dir() {
-            continue;
-        }
-        // Sanitized relative path: no absolute prefix, no `..` escape.
-        let raw = member
-            .name()
-            .map_err(|err| {
-                MmdNativeError::UnsupportedDocument(format!("mmd bundle member {index}: {err}"))
-            })?
-            .replace('\\', "/");
-        let mut parts: Vec<&str> = Vec::new();
-        let mut escape = false;
-        for part in raw.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    escape = true;
-                    break;
-                }
-                other => parts.push(other),
-            }
-        }
-        if escape || parts.is_empty() {
-            continue;
-        }
-        let target = dest.join(parts.join("/"));
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                MmdNativeError::UnsupportedDocument(format!(
-                    "failed to create {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-        let mut out = std::fs::File::create(&target).map_err(|err| {
-            MmdNativeError::UnsupportedDocument(format!(
-                "failed to extract {}: {err}",
-                target.display()
-            ))
-        })?;
-        std::io::copy(&mut member, &mut out).map_err(|err| {
-            MmdNativeError::UnsupportedDocument(format!(
-                "failed to extract {}: {err}",
-                target.display()
-            ))
-        })?;
-    }
-    pmx_rel(&dest).ok_or_else(|| {
-        MmdNativeError::UnsupportedDocument(format!(
-            "mmd bundle {} contains no .pmx",
-            zip_path.display()
-        ))
-    })
+    Ok((pmx, root.map(|_| bundle.root)))
 }
 
-/// Resolve the `.pmx` to load for `asset_path`: a zip bundle is extracted
-/// (see [`extract_zip_bundle`]) and its first `.pmx` used; anything else is
-/// loaded in place.
-fn resolve_load_pmx_path(asset_path: &str) -> Result<PathBuf, MmdNativeError> {
-    let path = Path::new(asset_path);
-    if looks_like_zip(path) {
-        return extract_zip_bundle(path);
+/// The desktop PMX reader accepts absolute paths. A scoped ZIP may refer to
+/// sibling texture directories, but it grants no access outside its own tree.
+fn bundled_texture_path_allowed(root: &Path, pmx: &Path, texture: &str) -> bool {
+    if texture.starts_with(['/', '\\']) || texture.contains(':') {
+        return false;
     }
-    Ok(path.to_path_buf())
+    let mut path = pmx.to_path_buf();
+    path.pop();
+    for part in texture.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." if path == root => return false,
+            ".." => {
+                path.pop();
+            }
+            name => {
+                path.push(name);
+                if path.is_symlink() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Discover the companion `.vmd` for a `.pmx` in `pmx_path.parent()`, in
@@ -1472,12 +1397,32 @@ impl MmdNativeRenderer {
         asset_path: &str,
         options_json: Option<&str>,
     ) -> Result<(airi_render_handle, RenderFrame), MmdNativeError> {
+        self.load_scoped(asset_path, options_json, None)
+    }
+
+    fn load_scoped(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+        root: Option<&Path>,
+    ) -> Result<(airi_render_handle, RenderFrame), MmdNativeError> {
         let options = parse_mmd_model_options(options_json);
-        let pmx_path = resolve_load_pmx_path(asset_path)?;
+        let (pmx_path, bundle_root) = resolve_load_pmx_path(asset_path, root)?;
         // Parse the PMX once: the rest engine assembles from the parsed
         // document and resolves textures relative to the model (the same
         // resolution `RestPoseEngine::from_path` performs).
         let document = anima_mmd::MmdModel::from_path(&pmx_path)?;
+        if let Some(root) = &bundle_root {
+            if document
+                .textures
+                .iter()
+                .any(|path| !bundled_texture_path_allowed(root, &pmx_path, path))
+            {
+                return Err(MmdNativeError::UnsupportedDocument(
+                    "MMD texture leaves model bundle".into(),
+                ));
+            }
+        }
         let mut rest = RestPoseEngine::build(&document);
         rest.resolve_textures(pmx_path.parent());
         if document.vertices.is_empty() || document.faces.is_empty() {
@@ -1597,6 +1542,7 @@ impl MmdNativeRenderer {
         // (extracted tree for bundles). An unparsable candidate is ignored
         // cleanly — the model still loads at rest.
         let (motion, loop_motion) = match discover_companion_vmd(&pmx_path)
+            .filter(|path| bundle_root.is_none() || !path.is_symlink())
             .and_then(|vmd_path| VmdMotion::from_path(&vmd_path).ok())
         {
             Some(motion) => (Some(motion), true),
@@ -2019,6 +1965,27 @@ pub unsafe extern "C" fn anima_mmd_load_with_options(
     out_id: *mut u64,
     out_texture_id: *mut u32,
 ) -> i32 {
+    anima_mmd_load_in_cache(
+        renderer,
+        asset_path,
+        options_json,
+        std::ptr::null(),
+        out_id,
+        out_texture_id,
+    )
+}
+
+/// Same requirements as `anima_mmd_load_with_options`; `cache_root` is null
+/// or points to the `&Path` borrowed by RenderBackend for this call only.
+#[no_mangle]
+unsafe extern "C" fn anima_mmd_load_in_cache(
+    renderer: *mut MmdCInstance,
+    asset_path: *const c_char,
+    options_json: *const c_char,
+    cache_root: *const c_void,
+    out_id: *mut u64,
+    out_texture_id: *mut u32,
+) -> i32 {
     if renderer.is_null() || asset_path.is_null() || out_id.is_null() {
         return MMD_ERR;
     }
@@ -2028,9 +1995,10 @@ pub unsafe extern "C" fn anima_mmd_load_with_options(
     } else {
         Some(CStr::from_ptr(options_json).to_string_lossy().into_owned())
     };
+    let root = cache_root.cast::<&Path>().as_ref().copied();
     match (*renderer)
         .renderer
-        .load_with_options(&path, options.as_deref())
+        .load_scoped(&path, options.as_deref(), root)
     {
         Ok((handle, _frame)) => {
             *out_id = handle.id;
@@ -2090,9 +2058,9 @@ pub unsafe extern "C" fn anima_mmd_page_count(
         return MMD_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer).renderer.pages(handle) {
-        Ok(pages) => {
-            *out_count = pages.len();
+    match (*renderer).renderer.model(handle) {
+        Ok(model) => {
+            *out_count = model.pages.len() + 1;
             MMD_OK
         }
         Err(err) => {
@@ -2121,14 +2089,18 @@ pub unsafe extern "C" fn anima_mmd_page(
         return MMD_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
-    let pages = match (*renderer).renderer.pages(handle) {
-        Ok(pages) => pages,
+    let model = match (*renderer).renderer.model(handle) {
+        Ok(model) => model,
         Err(err) => {
             store_error(renderer, &err.to_string());
             return MMD_ERR;
         }
     };
-    let Some(page) = pages.get(index) else {
+    let page = if index == model.pages.len() {
+        &model.output
+    } else if let Some(page) = model.pages.get(index) {
+        page
+    } else {
         return MMD_ERR;
     };
     if page.pixels.len() > pixel_cap && pixel_cap != 0 {
@@ -2142,10 +2114,45 @@ pub unsafe extern "C" fn anima_mmd_page(
     if !out_height.is_null() {
         *out_height = page.height;
     }
-    if !out_pixels.is_null() {
+    if pixel_cap != 0 && !out_pixels.is_null() {
         std::ptr::copy_nonoverlapping(page.pixels.as_ptr(), out_pixels, page.pixels.len());
     }
     MMD_OK
+}
+
+/// Advance once, borrowing only the shaded surface until the next mutation.
+///
+/// # Safety
+/// `renderer` must be a live instance and `out_page` writable. The caller
+/// must finish reading the returned pixels before mutating the instance.
+#[no_mangle]
+unsafe extern "C" fn anima_mmd_output(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    delta_seconds: f32,
+    out_page: *mut airi_render_page,
+) -> i32 {
+    if renderer.is_null() || out_page.is_null() {
+        return MMD_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer).renderer.model_mut(handle) {
+        Ok(model) => {
+            model.tick(delta_seconds);
+            let output = &model.output;
+            out_page.write(airi_render_page::output(
+                c"mmd-output",
+                output.width,
+                output.height,
+                &output.pixels,
+            ));
+            MMD_OK
+        }
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            MMD_ERR
+        }
+    }
 }
 
 /// Write the resolved frame into the frozen vertex/index/draw buffers.

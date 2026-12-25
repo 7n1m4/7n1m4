@@ -39,8 +39,8 @@
 //! asks for a backup; `create_backup = false` exists for the explicit
 //! "scrub without backup" path.
 
-use std::collections::BTreeSet;
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -303,8 +303,9 @@ pub(crate) fn zip_read(bytes: &[u8]) -> Result<Vec<ZipEntry>> {
 }
 
 fn find_eocd(bytes: &[u8]) -> Option<usize> {
+    let end = bytes.len().checked_sub(22)?;
     let min = bytes.len().saturating_sub(22 + 65_535);
-    (min..=bytes.len().saturating_sub(22))
+    (min..=end)
         .rev()
         .find(|&i| bytes[i..i + 4] == b"PK\x05\x06"[..])
 }
@@ -437,13 +438,22 @@ fn card_domain_bytes(card_dirs: &[PathBuf]) -> (u64, u64) {
 }
 
 fn count_card_files(dir: &Path, count: &mut u64, bytes: &mut u64) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
             count_card_files(&path, count, bytes);
+            continue;
+        }
+        if !kind.is_file() {
             continue;
         }
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -477,10 +487,50 @@ fn is_vault_secret_setting_key(key: &str) -> bool {
 
 /// Parse a setting's JSON payload and strip any nested secret-shaped config
 /// keys (e.g. `token`, `apiKey`) before exporting or importing.
-fn sanitize_setting_value_json(raw: &str) -> Result<String> {
+fn sanitize_setting_value_json(key: &str, raw: &str) -> Result<String> {
     let parsed: serde_json::Value = serde_json::from_str(raw)?;
-    let cleaned = crate::providers::strip_secret_config_keys(&parsed);
+    sanitize_setting_value(key, &parsed)
+}
+
+fn sanitize_setting_value(key: &str, value: &serde_json::Value) -> Result<String> {
+    let cleaned = crate::providers::strip_secret_config_keys(value);
+    let cleaned = if key.eq_ignore_ascii_case("settings/mcp/server-args") {
+        sanitize_vault_argv(cleaned)
+    } else {
+        cleaned
+    };
     Ok(serde_json::to_string(&cleaned)?)
+}
+
+fn sanitize_vault_argv(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Array(mut items) => {
+            for item in &mut items {
+                if !item.is_string() {
+                    *item = sanitize_vault_argv(std::mem::take(item));
+                }
+            }
+            Value::Array(crate::providers::mask_argv(&items, Clone::clone))
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, sanitize_vault_argv(value)))
+                .collect(),
+        ),
+        Value::String(raw) => {
+            if let Ok(items) = serde_json::from_str::<Vec<Value>>(&raw) {
+                // Preserve the legacy string container when its contents are
+                // unambiguously a JSON argv array; never invent shell quoting.
+                Value::String(sanitize_vault_argv(Value::Array(items)).to_string())
+            } else if raw.is_empty() {
+                Value::String(raw)
+            } else {
+                Value::String(crate::providers::MCP_SECRET_MASK.into())
+            }
+        }
+        other => other,
+    }
 }
 
 #[derive(Deserialize)]
@@ -500,13 +550,10 @@ struct ArchiveSettingRow {
     updated_at: i64,
 }
 
-fn sanitize_archive_setting_value(value: &serde_json::Value) -> Result<String> {
+fn sanitize_archive_setting_value(key: &str, value: &serde_json::Value) -> Result<String> {
     match value {
-        serde_json::Value::String(s) => sanitize_setting_value_json(s),
-        other => {
-            let cleaned = crate::providers::strip_secret_config_keys(other);
-            Ok(serde_json::to_string(&cleaned)?)
-        }
+        serde_json::Value::String(raw) => sanitize_setting_value_json(key, raw),
+        other => sanitize_setting_value(key, other),
     }
 }
 
@@ -514,33 +561,24 @@ fn sanitize_archive_setting_value(value: &serde_json::Value) -> Result<String> {
 ///
 /// Returns an empty vec when the `cards` table does not exist so pre-v7
 /// databases still export the filesystem `card_dirs` alone.
-fn sqlite_card_documents(db: &anima_store::Database) -> Result<Vec<StoredCard>> {
-    db.with_connection(|conn| {
-        let exists: bool = conn.query_row(
-            "select exists(select 1 from sqlite_master where type = 'table' and name = 'cards')",
-            [],
-            |r| r.get::<_, i32>(0).map(|v| v != 0),
-        )?;
-        if !exists {
-            return Ok(Vec::new());
-        }
-        let mut stmt = conn.prepare(
-            "select id, name, document, created_at, updated_at
-             from cards order by updated_at asc, rowid asc",
-        )?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(StoredCard {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    document: r.get(2)?,
-                    created_at: r.get(3)?,
-                    updated_at: r.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok::<Vec<StoredCard>, anyhow::Error>(rows)
-    })
+fn sqlite_card_documents(conn: &rusqlite::Connection) -> Result<Vec<StoredCard>> {
+    if !sqlite_table_exists(conn, "cards")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "select id, name, document, created_at, updated_at
+         from cards order by updated_at asc, rowid asc",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(StoredCard {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            document: r.get(2)?,
+            created_at: r.get(3)?,
+            updated_at: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// `(count, document bytes)` for SQLite `cards` rows; `(0, 0)` when the table
@@ -655,13 +693,24 @@ fn collect_cards_in(
     dir: &Path,
     out: &mut Vec<(PathBuf, serde_json::Value, Vec<u8>)>,
 ) -> Result<()> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(());
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
             collect_cards_in(&path, out)?;
+            continue;
+        }
+        // Card discovery stays within the caller's profile, never following
+        // links into credentials, recovery images, or another profile.
+        if !kind.is_file() {
             continue;
         }
         let ext = path
@@ -691,32 +740,31 @@ fn collect_cards_in(
     Ok(())
 }
 
-/// Build the export archive for `selection`.
-pub fn collect_archive(
-    db: &anima_store::Database,
-    card_dirs: &[PathBuf],
+#[derive(Default)]
+struct ArchiveRows {
+    sessions: Vec<StoredSession>,
+    messages: Vec<anima_store::StoredMessage>,
+    summaries: Vec<StoredSummary>,
+    journals: Vec<StoredJournalEntry>,
+    embeddings: Vec<serde_json::Value>,
+    echo_chips: Vec<StoredEchoChip>,
+    providers: Vec<anima_store::StoredProvider>,
+    sqlite_cards: Vec<StoredCard>,
+    settings: Vec<(String, String, i64)>,
+}
+
+fn archive_rows(
+    conn: &rusqlite::Connection,
     selection: VaultSelection,
-) -> Result<Vec<u8>> {
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut counts = serde_json::Map::new();
-
+    read_messages: impl FnOnce(&rusqlite::Connection) -> Result<Vec<anima_store::StoredMessage>>,
+) -> Result<ArchiveRows> {
+    let mut snapshot = ArchiveRows::default();
     if selection.chats {
-        let sessions = anima_store::SessionRepo::new(db.clone()).list()?;
-        let messages = anima_store::MessageRepo::new(db.clone()).list_all()?;
-        counts.insert("sessions".into(), sessions.len().into());
-        counts.insert("messages".into(), messages.len().into());
-        files.push((
-            "chats/sessions.json".into(),
-            serde_json::to_vec_pretty(&sessions)?,
-        ));
-        files.push((
-            "chats/messages.json".into(),
-            serde_json::to_vec_pretty(&messages)?,
-        ));
+        snapshot.sessions = anima_store::SessionRepo::list_on(conn)?;
+        snapshot.messages = read_messages(conn)?;
     }
-
     if selection.memory {
-        let summaries: Vec<StoredSummary> = db.with_connection(|conn| {
+        {
             let mut stmt = conn.prepare(
                 "select id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id
                  from summaries order by created_at asc",
@@ -736,9 +784,9 @@ pub fn collect_archive(
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<Vec<StoredSummary>, anyhow::Error>(rows)
-        })?;
-        let journals: Vec<StoredJournalEntry> = db.with_connection(|conn| {
+            snapshot.summaries = rows;
+        }
+        {
             let mut stmt = conn.prepare(
                 "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id
                  from journal_entries order by created_at asc",
@@ -758,12 +806,9 @@ pub fn collect_archive(
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<Vec<StoredJournalEntry>, anyhow::Error>(rows)
-        })?;
-        let embeddings: Vec<serde_json::Value> = db.with_connection(|conn| {
-            if !sqlite_table_exists(conn, "memory_embeddings")? {
-                return Ok(Vec::new());
-            }
+            snapshot.journals = rows;
+        }
+        if sqlite_table_exists(conn, "memory_embeddings")? {
             let mut stmt = conn.prepare(
                 "select id, kind, content, vector, created_at from memory_embeddings order by created_at asc",
             )?;
@@ -778,12 +823,9 @@ pub fn collect_archive(
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<Vec<serde_json::Value>, anyhow::Error>(rows)
-        })?;
-        let echo_chips: Vec<StoredEchoChip> = db.with_connection(|conn| {
-            if !sqlite_table_exists(conn, "echo_chips")? {
-                return Ok(Vec::new());
-            }
+            snapshot.embeddings = rows;
+        }
+        if sqlite_table_exists(conn, "echo_chips")? {
             let mut stmt = conn.prepare(
                 "select id, character_id, chip_json, created_at, universe_id
                  from echo_chips order by created_at asc, rowid asc",
@@ -799,8 +841,80 @@ pub fn collect_archive(
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<Vec<StoredEchoChip>, anyhow::Error>(rows)
-        })?;
+            snapshot.echo_chips = rows;
+        }
+    }
+    if selection.providers {
+        snapshot.providers = anima_store::ProviderRepo::list_on(conn)?;
+    }
+    if selection.characters {
+        snapshot.sqlite_cards = sqlite_card_documents(conn)?;
+    }
+    if (selection.chats || selection.memory || selection.characters)
+        && sqlite_table_exists(conn, "settings")?
+    {
+        let mut stmt =
+            conn.prepare("select key, value, updated_at from settings order by key asc")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let row: (String, String, i64) = row?;
+            if !is_vault_secret_setting_key(&row.0) {
+                snapshot.settings.push(row);
+            }
+        }
+    }
+    Ok(snapshot)
+}
+
+/// Build the export archive for `selection`.
+pub fn collect_archive(
+    db: &anima_store::Database,
+    card_dirs: &[PathBuf],
+    selection: VaultSelection,
+) -> Result<Vec<u8>> {
+    collect_archive_with_messages(db, card_dirs, selection, MessageRepo::list_all_on)
+}
+
+fn collect_archive_with_messages(
+    db: &anima_store::Database,
+    card_dirs: &[PathBuf],
+    selection: VaultSelection,
+    read_messages: impl FnOnce(&rusqlite::Connection) -> Result<Vec<anima_store::StoredMessage>>,
+) -> Result<Vec<u8>> {
+    // Use one SQLite snapshot even across independent WAL writers. Release
+    // the connection before filesystem scans, JSON serialization and packing.
+    let ArchiveRows {
+        sessions,
+        messages,
+        summaries,
+        journals,
+        embeddings,
+        echo_chips,
+        providers,
+        sqlite_cards,
+        settings,
+    } = db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let rows = archive_rows(&tx, selection, read_messages)?;
+        tx.commit()?;
+        Ok(rows)
+    })?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut counts = serde_json::Map::new();
+    if selection.chats {
+        counts.insert("sessions".into(), sessions.len().into());
+        counts.insert("messages".into(), messages.len().into());
+        files.push((
+            "chats/sessions.json".into(),
+            serde_json::to_vec_pretty(&sessions)?,
+        ));
+        files.push((
+            "chats/messages.json".into(),
+            serde_json::to_vec_pretty(&messages)?,
+        ));
+        drop((sessions, messages));
+    }
+    if selection.memory {
         counts.insert("summaries".into(), summaries.len().into());
         counts.insert("journal_entries".into(), journals.len().into());
         counts.insert("memory_embeddings".into(), embeddings.len().into());
@@ -821,27 +935,37 @@ pub fn collect_archive(
             "memory/echo_chips.json".into(),
             serde_json::to_vec_pretty(&echo_chips)?,
         ));
+        drop((summaries, journals, embeddings, echo_chips));
     }
 
     if selection.providers {
-        let providers = anima_store::ProviderRepo::new(db.clone()).list()?;
         counts.insert("providers".into(), providers.len().into());
         files.push((
             "providers/providers.json".into(),
             serde_json::to_vec_pretty(&providers)?,
         ));
+        drop(providers);
     }
 
     if selection.characters {
         let docs = card_documents(card_dirs)?;
-        let sqlite_cards = sqlite_card_documents(db)?;
-        counts.insert("characters".into(), (docs.len() + sqlite_cards.len()).into());
-        for (path, _, bytes) in &docs {
+        counts.insert(
+            "characters".into(),
+            (docs.len() + sqlite_cards.len()).into(),
+        );
+        let mut names = Vec::with_capacity(docs.len() + sqlite_cards.len());
+        for (path, meta, bytes) in docs {
             let file_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "card.bin".into());
-            files.push((format!("characters/cards/{file_name}"), bytes.clone()));
+            files.push((format!("characters/cards/{file_name}"), bytes));
+            names.push(
+                meta.get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            );
         }
         if !sqlite_cards.is_empty() {
             files.push((
@@ -849,60 +973,28 @@ pub fn collect_archive(
                 serde_json::to_vec_pretty(&sqlite_cards)?,
             ));
         }
-        let mut names: Vec<_> = docs
-            .iter()
-            .map(|(_, meta, _)| {
-                meta.get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .collect();
-        names.extend(sqlite_cards.iter().map(|c| c.name.clone()));
+        names.extend(sqlite_cards.into_iter().map(|card| card.name));
         files.push((
             "characters/manifest.json".into(),
             serde_json::to_vec_pretty(&names)?,
         ));
     }
 
-    if selection.chats || selection.memory || selection.characters {
-        let non_secret_settings: Vec<ArchiveSettingRow> = db.with_connection(|conn| {
-            if !sqlite_table_exists(conn, "settings")? {
-                return Ok(Vec::new());
-            }
-            let mut stmt = conn.prepare(
-                "select key, value, updated_at from settings order by key asc",
-            )?;
-            let raw_rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut out = Vec::new();
-            for (key, value, updated_at) in raw_rows {
-                if is_vault_secret_setting_key(&key) {
-                    continue;
-                }
-                let cleaned = sanitize_setting_value_json(&value)?;
-                out.push(ArchiveSettingRow {
-                    key,
-                    value: serde_json::Value::String(cleaned),
-                    updated_at,
-                });
-            }
-            Ok::<Vec<ArchiveSettingRow>, anyhow::Error>(out)
-        })?;
-        if !non_secret_settings.is_empty() {
-            counts.insert("settings".into(), non_secret_settings.len().into());
-            files.push((
-                "settings/settings.json".into(),
-                serde_json::to_vec_pretty(&non_secret_settings)?,
-            ));
+    if !settings.is_empty() {
+        let mut non_secret_settings = Vec::with_capacity(settings.len());
+        for (key, value, updated_at) in settings {
+            let cleaned = sanitize_setting_value_json(&key, &value)?;
+            non_secret_settings.push(ArchiveSettingRow {
+                key,
+                value: serde_json::Value::String(cleaned),
+                updated_at,
+            });
         }
+        counts.insert("settings".into(), non_secret_settings.len().into());
+        files.push((
+            "settings/settings.json".into(),
+            serde_json::to_vec_pretty(&non_secret_settings)?,
+        ));
     }
 
     let mut domain_ids: Vec<String> = Vec::new();
@@ -1074,7 +1166,8 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<InspectionReport> {
             .iter_mut()
             .find(|d| d.get("id").and_then(|v| v.as_str()) == Some("characters"))
         {
-            chars["entries"] = (chars["entries"].as_u64().unwrap_or(0) + sqlite_cards.len() as u64).into();
+            chars["entries"] =
+                (chars["entries"].as_u64().unwrap_or(0) + sqlite_cards.len() as u64).into();
             chars["bytes"] = (chars["bytes"].as_u64().unwrap_or(0) + bytes).into();
         } else {
             domains.push(
@@ -1128,10 +1221,25 @@ pub struct CommitReport {
 /// Apply a vault archive to the local store.
 ///
 /// Existing rows win (`INSERT OR IGNORE`); nothing is ever deleted or
-/// overwritten. `chats`, `memory`, and SQLite-backed `characters` (via
+/// overwritten. All domains commit together; any error rolls back the archive.
+/// `chats`, `memory`, and SQLite-backed `characters` (via
 /// `characters/sqlite_cards.json`) are applied; `providers` and raw
 /// filesystem card files are reported in `not_applied`.
 pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<CommitReport> {
+    commit_archive_with_settings(db, bytes, |_key, _value| Ok(()))
+}
+
+/// Apply an archive while validating each newly inserted, sanitized setting.
+/// The callback runs inside the same transaction as every other domain write;
+/// an error rolls back the complete restore.
+pub fn commit_archive_with_settings<F>(
+    db: &anima_store::Database,
+    bytes: &[u8],
+    mut validate_setting: F,
+) -> Result<CommitReport>
+where
+    F: FnMut(&str, &str) -> Result<()>,
+{
     let entries = zip_read(bytes)?;
     let by_name = |needle: &str| entries.iter().find(|e| e.name == needle);
 
@@ -1142,253 +1250,185 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
     if manifest.get("format").and_then(|v| v.as_str()) != Some("airi-vault") {
         bail!("not an airi-vault archive");
     }
+    let domain_names = |name: &str| entries.iter().any(|entry| entry.name.starts_with(name));
 
-    let domain_names = |n: &str| entries.iter().any(|e| e.name.starts_with(n));
+    // One archive is one decision: a bad later domain or SQL constraint must
+    // roll back earlier domains too, not leave a partially restored profile.
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let mut report = CommitReport {
+            sessions_inserted: 0,
+            sessions_skipped: 0,
+            messages_inserted: 0,
+            messages_skipped: 0,
+            summaries_inserted: 0,
+            journal_entries_inserted: 0,
+            applied: Vec::new(),
+            not_applied: Vec::new(),
+        };
 
-    let mut report = CommitReport {
-        sessions_inserted: 0,
-        sessions_skipped: 0,
-        messages_inserted: 0,
-        messages_skipped: 0,
-        summaries_inserted: 0,
-        journal_entries_inserted: 0,
-        applied: Vec::new(),
-        not_applied: Vec::new(),
-    };
-
-    if domain_names("chats/") {
-        let sessions: Vec<StoredSession> = by_name("chats/sessions.json")
-            .map(|e| serde_json::from_slice(&e.data))
-            .transpose()?
-            .unwrap_or_default();
-        let messages: Vec<anima_store::StoredMessage> = by_name("chats/messages.json")
-            .map(|e| serde_json::from_slice(&e.data))
-            .transpose()?
-            .unwrap_or_default();
-
-        db.with_connection(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            for s in &sessions {
+        if domain_names("chats/") {
+            let sessions: Vec<StoredSession> = by_name("chats/sessions.json")
+                .map(|entry| serde_json::from_slice(&entry.data))
+                .transpose()?
+                .unwrap_or_default();
+            let messages: Vec<anima_store::StoredMessage> = by_name("chats/messages.json")
+                .map(|entry| serde_json::from_slice(&entry.data))
+                .transpose()?
+                .unwrap_or_default();
+            for session in &sessions {
                 let inserted = tx.execute(
                     "insert or ignore into sessions (id, title, created_at, updated_at, metadata)
                      values (?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![
-                        s.id,
-                        s.title,
-                        s.created_at,
-                        s.updated_at,
-                        serde_json::to_string(&s.metadata)?,
+                        session.id, session.title, session.created_at, session.updated_at,
+                        serde_json::to_string(&session.metadata)?,
                     ],
                 )?;
-                if inserted > 0 {
-                    report.sessions_inserted += 1;
-                } else {
-                    report.sessions_skipped += 1;
-                }
+                if inserted > 0 { report.sessions_inserted += 1; }
+                else { report.sessions_skipped += 1; }
             }
-            for m in &messages {
+            for message in &messages {
                 let inserted = tx.execute(
                     "insert or ignore into messages (id, session_id, role, content, created_at, metadata)
                      values (?1, ?2, ?3, ?4, ?5, ?6)",
                     rusqlite::params![
-                        m.id,
-                        m.session_id,
-                        m.role,
-                        m.content,
-                        m.created_at,
-                        serde_json::to_string(&m.metadata)?,
+                        message.id, message.session_id, message.role, message.content,
+                        message.created_at, serde_json::to_string(&message.metadata)?,
                     ],
                 )?;
-                if inserted > 0 {
-                    report.messages_inserted += 1;
-                } else {
-                    report.messages_skipped += 1;
-                }
+                if inserted > 0 { report.messages_inserted += 1; }
+                else { report.messages_skipped += 1; }
             }
-            tx.commit()?;
-            Ok::<(), anyhow::Error>(())
-        })?;
-        report.applied.push("chats".into());
-    }
+            report.applied.push("chats".into());
+        }
 
-    if domain_names("memory/") {
-        db.with_connection(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            if let Some(e) = by_name("memory/summaries.json") {
-                let summaries: Vec<StoredSummary> = serde_json::from_slice(&e.data)?;
-                for s in &summaries {
-                    let inserted = tx.execute(
+        if domain_names("memory/") {
+            if let Some(entry) = by_name("memory/summaries.json") {
+                let summaries: Vec<StoredSummary> = serde_json::from_slice(&entry.data)?;
+                for summary in &summaries {
+                    report.summaries_inserted += tx.execute(
                         "insert or ignore into summaries (id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id)
                          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         rusqlite::params![
-                            s.id,
-                            s.day,
-                            s.content,
-                            serde_json::to_string(&s.source_session_ids)?,
-                            s.token_estimate,
-                            s.created_at,
-                            s.character_id,
-                            s.universe_id,
+                            summary.id, summary.day, summary.content,
+                            serde_json::to_string(&summary.source_session_ids)?,
+                            summary.token_estimate, summary.created_at,
+                            summary.character_id, summary.universe_id,
                         ],
-                    )?;
-                    report.summaries_inserted += inserted as u64;
+                    )? as u64;
                 }
             }
-            if let Some(e) = by_name("memory/journal_entries.json") {
-                let journals: Vec<StoredJournalEntry> = serde_json::from_slice(&e.data)?;
-                for j in &journals {
-                    let inserted = tx.execute(
+            if let Some(entry) = by_name("memory/journal_entries.json") {
+                let journals: Vec<StoredJournalEntry> = serde_json::from_slice(&entry.data)?;
+                for journal in &journals {
+                    report.journal_entries_inserted += tx.execute(
                         "insert or ignore into journal_entries (id, kind, content, embedding, created_at, updated_at, character_id, universe_id)
                          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         rusqlite::params![
-                            j.id,
-                            j.kind,
-                            j.content,
-                            j.embedding.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default()),
-                            j.created_at,
-                            j.updated_at,
-                            j.character_id,
-                            j.universe_id,
+                            journal.id, journal.kind, journal.content,
+                            journal.embedding.as_ref().map(serde_json::to_string).transpose()?,
+                            journal.created_at, journal.updated_at,
+                            journal.character_id, journal.universe_id,
                         ],
-                    )?;
-                    report.journal_entries_inserted += inserted as u64;
+                    )? as u64;
                 }
             }
-            if let Some(e) = by_name("memory/memory_embeddings.json") {
-                let embeddings: Vec<ArchiveMemoryEmbeddingRow> = serde_json::from_slice(&e.data)?;
+            if let Some(entry) = by_name("memory/memory_embeddings.json") {
+                let embeddings: Vec<ArchiveMemoryEmbeddingRow> = serde_json::from_slice(&entry.data)?;
                 if sqlite_table_exists(&tx, "memory_embeddings")? {
-                    for emb in &embeddings {
-                        let vector_json = serde_json::to_string(&emb.vector)?;
+                    for embedding in &embeddings {
                         tx.execute(
                             "insert or ignore into memory_embeddings (id, kind, content, vector, created_at)
                              values (?1, ?2, ?3, ?4, ?5)",
                             rusqlite::params![
-                                emb.id,
-                                emb.kind,
-                                emb.content,
-                                vector_json,
-                                emb.created_at,
+                                embedding.id, embedding.kind, embedding.content,
+                                serde_json::to_string(&embedding.vector)?, embedding.created_at,
                             ],
                         )?;
                     }
                 }
             }
-            if let Some(e) = by_name("memory/echo_chips.json") {
-                let chips: Vec<StoredEchoChip> = serde_json::from_slice(&e.data)?;
+            if let Some(entry) = by_name("memory/echo_chips.json") {
+                let chips: Vec<StoredEchoChip> = serde_json::from_slice(&entry.data)?;
                 if sqlite_table_exists(&tx, "echo_chips")? {
                     for chip in &chips {
                         tx.execute(
                             "insert or ignore into echo_chips (id, character_id, chip_json, created_at, universe_id)
                              values (?1, ?2, ?3, ?4, ?5)",
-                            rusqlite::params![
-                                chip.id,
-                                chip.character_id,
-                                chip.chip_json,
-                                chip.created_at,
-                                chip.universe_id,
-                            ],
+                            rusqlite::params![chip.id, chip.character_id, chip.chip_json, chip.created_at, chip.universe_id],
                         )?;
                     }
                 }
             }
-            tx.commit()?;
-            Ok::<(), anyhow::Error>(())
-        })?;
-        report.applied.push("memory".into());
-    }
+            report.applied.push("memory".into());
+        }
 
-    if domain_names("settings/") {
-        let mut to_restore: Vec<(String, String, i64)> = Vec::new();
-        if let Some(e) = by_name("settings/settings.json") {
-            let rows: Vec<ArchiveSettingRow> = serde_json::from_slice(&e.data)?;
-            for row in rows {
-                if is_vault_secret_setting_key(&row.key) {
+        if domain_names("settings/") {
+            let mut to_restore: Vec<(String, String, i64)> = Vec::new();
+            if let Some(entry) = by_name("settings/settings.json") {
+                let rows: Vec<ArchiveSettingRow> = serde_json::from_slice(&entry.data)?;
+                for row in rows {
+                    if !is_vault_secret_setting_key(&row.key) {
+                        let cleaned = sanitize_archive_setting_value(&row.key, &row.value)?;
+                        to_restore.push((row.key, cleaned, row.updated_at));
+                    }
+                }
+            }
+            for entry in &entries {
+                if entry.name == "settings/settings.json"
+                    || !entry.name.starts_with("settings/")
+                    || !entry.name.ends_with(".json")
+                {
                     continue;
                 }
-                let cleaned = sanitize_archive_setting_value(&row.value)?;
-                to_restore.push((row.key, cleaned, row.updated_at));
+                let Some(key) = entry.name.strip_suffix(".json") else { continue };
+                if !is_vault_secret_setting_key(key) {
+                    let value: serde_json::Value = serde_json::from_slice(&entry.data)?;
+                    to_restore.push((key.into(), sanitize_archive_setting_value(key, &value)?, 0));
+                }
             }
-        }
-        for e in &entries {
-            if e.name == "settings/settings.json"
-                || !e.name.starts_with("settings/")
-                || !e.name.ends_with(".json")
-            {
-                continue;
-            }
-            let Some(key) = e.name.strip_suffix(".json") else {
-                continue;
-            };
-            if is_vault_secret_setting_key(key) {
-                continue;
-            }
-            let raw_val: serde_json::Value = serde_json::from_slice(&e.data)?;
-            let cleaned = sanitize_archive_setting_value(&raw_val)?;
-            to_restore.push((key.to_string(), cleaned, 0));
-        }
-
-        db.with_connection(|conn| {
-            if sqlite_table_exists(conn, "settings")? {
-                let tx = conn.unchecked_transaction()?;
+            if sqlite_table_exists(&tx, "settings")? {
                 for (key, value, updated_at) in &to_restore {
-                    tx.execute(
-                        "insert or ignore into settings (key, value, updated_at)
-                         values (?1, ?2, ?3)",
+                    let inserted = tx.execute(
+                        "insert or ignore into settings (key, value, updated_at) values (?1, ?2, ?3)",
                         rusqlite::params![key, value, updated_at],
                     )?;
+                    if inserted != 0 {
+                        validate_setting(key, value)?;
+                    }
                 }
-                tx.commit()?;
             }
-            Ok::<(), anyhow::Error>(())
-        })?;
-        report.applied.push("settings".into());
-    }
+            report.applied.push("settings".into());
+        }
 
-    if domain_names("providers/") {
-        report.not_applied.push("providers".to_string());
-    }
-
-    if domain_names("characters/") {
-        // SQLite-backed cards round-trip through `characters/sqlite_cards.json`
-        // with existing-row-wins semantics; raw filesystem card files are not
-        // materialized to disk and stay reported as not applied.
-        if let Some(e) = by_name("characters/sqlite_cards.json") {
-            let cards: Vec<StoredCard> = serde_json::from_slice(&e.data)?;
-            db.with_connection(|conn| {
-                let exists: bool = conn.query_row(
-                    "select exists(select 1 from sqlite_master where type = 'table' and name = 'cards')",
-                    [],
-                    |r| r.get::<_, i32>(0).map(|v| v != 0),
-                )?;
-                if exists {
-                    let tx = conn.unchecked_transaction()?;
-                    for c in &cards {
+        if domain_names("providers/") {
+            report.not_applied.push("providers".into());
+        }
+        if domain_names("characters/") {
+            if let Some(entry) = by_name("characters/sqlite_cards.json") {
+                let cards: Vec<StoredCard> = serde_json::from_slice(&entry.data)?;
+                if sqlite_table_exists(&tx, "cards")? {
+                    for card in &cards {
                         tx.execute(
                             "insert or ignore into cards (id, name, document, created_at, updated_at)
                              values (?1, ?2, ?3, ?4, ?5)",
-                            rusqlite::params![
-                                c.id,
-                                c.name,
-                                c.document,
-                                c.created_at,
-                                c.updated_at,
-                            ],
+                            rusqlite::params![card.id, card.name, card.document, card.created_at, card.updated_at],
                         )?;
                     }
-                    tx.commit()?;
                 }
-                Ok::<(), anyhow::Error>(())
-            })?;
-            report.applied.push("characters".into());
+                report.applied.push("characters".into());
+            }
+            if entries.iter().any(|entry| entry.name.starts_with("characters/cards/"))
+                || by_name("characters/sqlite_cards.json").is_none()
+            {
+                report.not_applied.push("characters".into());
+            }
         }
-        if entries.iter().any(|e| e.name.starts_with("characters/cards/"))
-            || by_name("characters/sqlite_cards.json").is_none()
-        {
-            report.not_applied.push("characters".to_string());
-        }
-    }
 
-    Ok(report)
+        tx.commit()?;
+        Ok(report)
+    })
 }
 
 /// What one scrub pass did.
@@ -1415,24 +1455,28 @@ fn fnv1a(data: &[u8]) -> u64 {
 }
 
 fn base64_image_spans(content: &str) -> Vec<(usize, usize, String)> {
-    // Returns (start, end, extension) for each `data:image/<ext>;base64,<payload>` span.
+    // Returns (start, end, extension) for each contiguous
+    // `data:image/<ext>;base64,<payload>` span. Malformed candidates are
+    // skipped without consuming text that may contain a later valid image.
     let needle = "data:image/";
     let mut spans = Vec::new();
-    let mut cursor = 0;
-    while let Some(rel) = content[cursor..].find(needle) {
-        let start = cursor + rel;
+    let mut candidates = content.match_indices(needle).peekable();
+    while let Some((start, _)) = candidates.next() {
         let after_prefix = start + needle.len();
-        let Some(semi) = content[after_prefix..].find(';') else {
-            break;
-        };
-        let ext = content[after_prefix..after_prefix + semi].to_ascii_lowercase();
-        let base64_marker = ";base64,";
-        let Some(marker_rel) = content[after_prefix + semi..].find(base64_marker) else {
-            break;
-        };
-        let payload_start = after_prefix + semi + marker_rel + base64_marker.len();
+        let limit = candidates.peek().map_or(content.len(), |(index, _)| *index);
+        // Keep legacy slash-containing extensions for filename sanitization,
+        // but never cross whitespace, a second URL's colon, or parameters.
+        let token_len = content[after_prefix..limit]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(b))
+            .count();
+        let semi = after_prefix + token_len;
+        if token_len == 0 || !content[semi..limit].starts_with(";base64,") {
+            continue;
+        }
+        let payload_start = semi + ";base64,".len();
         let mut payload_end = payload_start;
-        while payload_end < content.len() {
+        while payload_end < limit {
             let b = content.as_bytes()[payload_end];
             if b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' {
                 payload_end += 1;
@@ -1441,10 +1485,12 @@ fn base64_image_spans(content: &str) -> Vec<(usize, usize, String)> {
             }
         }
         if payload_end - payload_start > 64 {
-            // Ignore degenerate tiny matches.
-            spans.push((start, payload_end, ext));
+            spans.push((
+                start,
+                payload_end,
+                content[after_prefix..semi].to_ascii_lowercase(),
+            ));
         }
-        cursor = payload_end;
     }
     spans
 }
@@ -1460,27 +1506,122 @@ pub fn scrub_session_media(
     card_dirs: &[PathBuf],
     create_backup: bool,
 ) -> Result<ScrubReport> {
-    let backup_path = if create_backup {
+    if create_backup {
         let archive = collect_archive(
             db,
             card_dirs,
             VaultSelection {
                 characters: false,
-                ..VaultSelection::all()
+                chats: true,
+                memory: true,
+                providers: false,
             },
         )?;
         let backup_dir = backgrounds_dir.join("scrub-backups");
         std::fs::create_dir_all(&backup_dir)
             .with_context(|| format!("failed to create {}", backup_dir.display()))?;
-        let path = backup_dir.join(format!("pre-scrub-{}.zip", now_millis()));
-        std::fs::write(&path, &archive)
+        let path = backup_dir.join(format!(
+            "pre-scrub-{}-{}.zip",
+            now_millis(),
+            SCRUB_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        stage_file(&backup_dir, &archive)?
+            .persist_noclobber(&path)
             .with_context(|| format!("failed to write {}", path.display()))?;
-        Some(path.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+        #[cfg(unix)]
+        std::fs::File::open(&backup_dir)?.sync_all()?;
+        return scrub_session_media_from_backup(db, backgrounds_dir, &path, &archive);
+    }
 
-    let messages: Vec<anima_store::StoredMessage> = MessageRepo::new(db.clone()).list_all()?;
+    scrub_session_media_after_backup(db, backgrounds_dir, None)
+}
+
+/// Scrub session media after the caller persisted an optional recovery archive.
+///
+/// This does not create a backup: the caller can enforce its own document bound
+/// and atomically persist a secret-free archive before any content is rewritten.
+/// The supplied backup path is recorded with the same scrub run as the counts.
+pub fn scrub_session_media_after_backup(
+    db: &anima_store::Database,
+    backgrounds_dir: &Path,
+    backup_path: Option<&Path>,
+) -> Result<ScrubReport> {
+    if let Some(path) = backup_path {
+        return scrub_session_media_from_backup(db, backgrounds_dir, path, &std::fs::read(path)?);
+    }
+    let messages = MessageRepo::new(db.clone()).list_all()?;
+    scrub_messages(db, backgrounds_dir, None, &messages)
+}
+
+/// Scrub exactly the messages contained in the caller's completed recovery
+/// archive. A later change to any candidate prevents every rewrite.
+pub fn scrub_session_media_from_backup(
+    db: &anima_store::Database,
+    backgrounds_dir: &Path,
+    backup_path: &Path,
+    archive: &[u8],
+) -> Result<ScrubReport> {
+    let messages: Vec<anima_store::StoredMessage> = {
+        let entries = zip_read(archive)?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name == "chats/messages.json")
+            .context("scrub backup contains no chat messages")?;
+        serde_json::from_slice(&entry.data)?
+    };
+    scrub_messages(db, backgrounds_dir, Some(backup_path), &messages)
+        .with_context(|| format!("scrub failed; backup retained at {}", backup_path.display()))
+}
+
+// Close each file after syncing so a long history doesn't keep one descriptor
+// per image. TempPath removes unpublished files on any early return.
+fn stage_file(dir: &Path, bytes: &[u8]) -> Result<tempfile::TempPath> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file.into_temp_path())
+}
+
+fn stage_scrub_asset(
+    staged: &mut BTreeMap<PathBuf, tempfile::TempPath>,
+    dir: &Path,
+    name: &str,
+    decoded: &[u8],
+) -> Result<()> {
+    let target = dir.join(name);
+    let existing: &Path = staged
+        .get(&target)
+        .map_or(target.as_path(), |path| path.as_ref());
+    match std::fs::symlink_metadata(existing) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            staged.insert(target, stage_file(dir, decoded)?);
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+        Ok(meta) if !meta.is_file() || meta.len() != decoded.len() as u64 => {
+            bail!("scrubbed asset {name} conflicts with an existing file");
+        }
+        Ok(_) => {}
+    }
+    // A matching content hash alone cannot establish that reuse is safe.
+    let mut file = std::fs::File::open(existing)?;
+    let mut buf = [0; 8192];
+    for chunk in decoded.chunks(buf.len()) {
+        file.read_exact(&mut buf[..chunk.len()])?;
+        if chunk != &buf[..chunk.len()] {
+            bail!("scrubbed asset {name} differs from the payload");
+        }
+    }
+    Ok(())
+}
+
+fn scrub_messages(
+    db: &anima_store::Database,
+    backgrounds_dir: &Path,
+    backup_path: Option<&Path>,
+    messages: &[anima_store::StoredMessage],
+) -> Result<ScrubReport> {
+    let backup_path = backup_path.map(|path| path.to_string_lossy().into_owned());
     let scrub_dir = backgrounds_dir.join("scrubbed");
     std::fs::create_dir_all(&scrub_dir)
         .with_context(|| format!("failed to create {}", scrub_dir.display()))?;
@@ -1488,15 +1629,17 @@ pub fn scrub_session_media(
     let mut images_found = 0u64;
     let mut bytes_extracted = 0u64;
     let mut sessions = BTreeSet::new();
+    let mut rewrites = Vec::new();
+    let mut staged = BTreeMap::new();
 
-    for msg in &messages {
+    for msg in messages {
         let spans = base64_image_spans(&msg.content);
         if spans.is_empty() {
             continue;
         }
-        let mut new_content = msg.content.clone();
-        // Replace from the end so earlier offsets stay valid.
-        for (start, end, ext) in spans.into_iter().rev() {
+        let mut new_content = String::new();
+        let mut copied = 0;
+        for (start, end, ext) in spans {
             let Some(payload_range) = payload_range_of(&msg.content, start, end) else {
                 continue;
             };
@@ -1517,22 +1660,19 @@ pub fn scrub_session_media(
                 safe_ext
             };
             let file_name = format!("{hash:016x}.{ext}");
-            std::fs::write(scrub_dir.join(&file_name), &decoded)
-                .with_context(|| format!("failed to write scrubbed asset {file_name}"))?;
-            let pointer = format!("![image](airi-asset://{file_name})");
-            new_content.replace_range(start..end, &pointer);
+            stage_scrub_asset(&mut staged, &scrub_dir, &file_name, &decoded)?;
+            new_content.push_str(&msg.content[copied..start]);
+            new_content.push_str("![image](airi-asset://");
+            new_content.push_str(&file_name);
+            new_content.push(')');
+            copied = end;
             images_found += 1;
             bytes_extracted += decoded.len() as u64;
-            sessions.insert(msg.session_id.clone());
+            sessions.insert(msg.session_id.as_str());
         }
-        if new_content != msg.content {
-            db.with_connection(|conn| {
-                conn.execute(
-                    "update messages set content = ?2 where id = ?1",
-                    rusqlite::params![msg.id, new_content],
-                )?;
-                Ok::<(), anyhow::Error>(())
-            })?;
+        if copied != 0 {
+            new_content.push_str(&msg.content[copied..]);
+            rewrites.push((msg, new_content));
         }
     }
 
@@ -1542,17 +1682,45 @@ pub fn scrub_session_media(
         sessions_scanned: sessions.len() as u64,
         backup_path,
     };
-    ScrubRunRepo::new(db.clone()).insert(&StoredScrubRun {
-        id: format!(
-            "scrub-{}-{}",
-            now_millis(),
-            SCRUB_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
-        ),
-        started_at: now_millis(),
-        sessions_scanned: report.sessions_scanned,
-        images_extracted: report.images_found,
-        bytes_extracted: report.bytes_extracted,
-        backup_path: report.backup_path.clone(),
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        for (msg, new_content) in &rewrites {
+            let changed = tx.execute(
+                "update messages set content = ?1
+                 where id = ?2 and session_id = ?3 and content = ?4",
+                rusqlite::params![new_content, msg.id, msg.session_id, msg.content],
+            )?;
+            if changed != 1 {
+                bail!("message changed during media scrub");
+            }
+        }
+        ScrubRunRepo::insert_on(
+            &tx,
+            &StoredScrubRun {
+                id: format!(
+                    "scrub-{}-{}",
+                    now_millis(),
+                    SCRUB_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+                ),
+                started_at: now_millis(),
+                sessions_scanned: report.sessions_scanned,
+                images_extracted: report.images_found,
+                bytes_extracted: report.bytes_extracted,
+                backup_path: report.backup_path.clone(),
+            },
+        )?;
+        // Publish only after every SQL statement succeeds. Never overwrite an
+        // existing asset, or delete a published file on a late commit error:
+        // another message may already reference the same content.
+        if !staged.is_empty() {
+            for (target, temp) in staged {
+                temp.persist_noclobber(target)?;
+            }
+            #[cfg(unix)]
+            std::fs::File::open(&scrub_dir)?.sync_all()?;
+        }
+        tx.commit()?;
+        Ok(())
     })?;
     Ok(report)
 }
@@ -1704,6 +1872,57 @@ mod tests {
     }
 
     #[test]
+    fn archive_restores_one_snapshot_when_a_first_send_commits_mid_export() {
+        let source = tempfile::tempdir().unwrap();
+        let db = fresh_db(&source);
+        seed_chat(&db, false);
+        let writer = fresh_db(&source);
+        let archive = collect_archive_with_messages(&db, &[], VaultSelection::all(), |conn| {
+            // A separate WAL connection can commit after the sessions scan
+            // without waiting for this reader. No timing or scheduler race.
+            writer.with_connection(|other| {
+                let tx = other.unchecked_transaction()?;
+                tx.execute_batch(
+                    "insert into sessions (id, title, created_at, updated_at, metadata)
+                       values ('late', 'first send', 2, 2, '{}');
+                     insert into messages (id, session_id, role, content, created_at, metadata)
+                       values ('late-msg', 'late', 'user', 'new message', 2, '{}');
+                     insert into settings (key, value, updated_at)
+                       values ('settings/theme', '{}', 2);",
+                )?;
+                tx.commit()?;
+                Ok(())
+            })?;
+            MessageRepo::list_all_on(conn)
+        })
+        .unwrap();
+        assert_eq!(
+            MessageRepo::new(writer)
+                .get("late-msg")
+                .unwrap()
+                .unwrap()
+                .content,
+            "new message"
+        );
+        let destination = tempfile::tempdir().unwrap();
+        let restored = fresh_db(&destination);
+        let report = commit_archive(&restored, &archive).unwrap();
+        assert_eq!((report.sessions_inserted, report.messages_inserted), (1, 1));
+        assert_eq!(
+            MessageRepo::new(restored.clone())
+                .get("m1")
+                .unwrap()
+                .unwrap()
+                .content,
+            "plain message"
+        );
+        assert!(anima_store::SettingsRepo::new(restored)
+            .get::<serde_json::Value>("settings/theme")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn commit_inserts_then_skips_existing() {
         let dir_a = tempfile::tempdir().expect("tempdir a");
         let dir_b = tempfile::tempdir().expect("tempdir b");
@@ -1840,6 +2059,178 @@ mod tests {
         assert_eq!(
             std::fs::read(scrub_dir.join(files[1])).expect("second file"),
             second
+        );
+    }
+
+    #[test]
+    fn scrub_keeps_malformed_prefixes_and_prose_before_valid_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        seed_chat(&db, false);
+        let prefix = "Use data:image/png for examples. Keep this paragraph.\nActual: ";
+        let middle = " and data:image/gif;utf8,not base64. 次: data:image/png";
+        let tail = " malformed data:image/png;base64,";
+        let url = image_data_url();
+        let content = format!("{prefix}{url}{middle}{url}{tail}{url} end.");
+        db.with_connection(|conn| {
+            conn.execute(
+                "update messages set content = ?1 where id = 'm1'",
+                [&content],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let report = scrub_session_media(&db, dir.path(), &[], false).unwrap();
+        let pointer = format!(
+            "![image](airi-asset://{:016x}.png)",
+            fnv1a(&image_payload_bytes())
+        );
+        assert_eq!(report.images_found, 3);
+        assert_eq!(
+            MessageRepo::new(db).get("m1").unwrap().unwrap().content,
+            format!("{prefix}{pointer}{middle}{pointer}{tail}{pointer} end.")
+        );
+    }
+
+    #[test]
+    fn failed_scrub_ledger_preserves_history_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        seed_chat(&db, true);
+        let original = MessageRepo::new(db.clone()).get("m1").unwrap().unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "create trigger reject_run before insert on scrub_runs
+                 begin select raise(abort, 'cannot record scrub'); end;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let error = scrub_session_media(&db, dir.path(), &[], false).unwrap_err();
+        assert!(format!("{error:#}").contains("cannot record scrub"));
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("scrubbed"))
+                .unwrap()
+                .count(),
+            0
+        );
+        drop(db);
+        let reopened = fresh_db(&dir);
+        assert!(scrub_runs_recent(&reopened, 1).unwrap().is_empty());
+        let loaded = MessageRepo::new(reopened).get("m1").unwrap().unwrap();
+        assert_eq!(loaded, original);
+    }
+
+    #[test]
+    fn ignored_scrub_ledger_insert_cannot_commit_unrecorded_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        seed_chat(&db, true);
+        let messages = MessageRepo::new(db.clone());
+        let original = messages.get("m1").unwrap().unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "create trigger skip_run before insert on scrub_runs
+                 begin select raise(ignore); end;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(scrub_session_media(&db, dir.path(), &[], false).is_err());
+        assert_eq!(messages.get("m1").unwrap().unwrap(), original);
+        assert!(scrub_runs_recent(&db, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_scrub_backup_rolls_back_every_rewrite_and_preserves_late_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        seed_chat(&db, true);
+        let messages = MessageRepo::new(db.clone());
+        let mut second = messages.get("m1").unwrap().unwrap();
+        second.id = "m2".into();
+        messages.insert(&second).unwrap();
+        let bytes = collect_archive(&db, &[], VaultSelection::parse(&["chats"])).unwrap();
+        let backup = dir.path().join("before.zip");
+        std::fs::write(&backup, &bytes).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "update messages set content = 'late edit' where id = 'm2'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(scrub_session_media_from_backup(&db, dir.path(), &backup, &bytes).is_err());
+        assert_eq!(messages.get("m1").unwrap().unwrap().content, second.content);
+        assert_eq!(messages.get("m2").unwrap().unwrap().content, "late edit");
+        assert!(scrub_runs_recent(&db, 1).unwrap().is_empty());
+        assert_eq!(std::fs::read(backup).unwrap(), bytes);
+    }
+
+    #[test]
+    fn later_asset_conflict_never_overwrites_files_or_rewrites_earlier_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        seed_chat(&db, true);
+        let messages = MessageRepo::new(db.clone());
+        let mut second = messages.get("m1").unwrap().unwrap();
+        let first = second.content.clone();
+        second.id = "m2".into();
+        second.content = image_data_url().replace("image/png", "image/gif");
+        messages.insert(&second).unwrap();
+        let assets = dir.path().join("scrubbed");
+        std::fs::create_dir(&assets).unwrap();
+        let existing = assets.join(format!("{:016x}.gif", fnv1a(&image_payload_bytes())));
+        std::fs::write(&existing, b"existing asset").unwrap();
+        assert!(scrub_session_media(&db, dir.path(), &[], false).is_err());
+        assert_eq!(std::fs::read(existing).unwrap(), b"existing asset");
+        assert_eq!(std::fs::read_dir(assets).unwrap().count(), 1);
+        assert_eq!(messages.get("m1").unwrap().unwrap().content, first);
+        assert_eq!(messages.get("m2").unwrap().unwrap().content, second.content);
+        assert!(scrub_runs_recent(&db, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_validation_sees_only_new_sanitized_values_and_rolls_back_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db(&dir);
+        let repo = anima_store::SettingsRepo::new(db.clone());
+        repo.set("settings/theme", &serde_json::json!({"mode": "dark"}))
+            .unwrap();
+        let archive = zip_stored(&[
+            ("manifest.json", br#"{"format":"airi-vault","version":1}"#),
+            (
+                "chats/sessions.json",
+                br#"[{"id":"new","title":"import","created_at":1,"updated_at":1,"metadata":{}}]"#,
+            ),
+            (
+                "settings/settings.json",
+                br#"[
+                {"key":"settings/theme","value":{"mode":"light"}},
+                {"key":"settings/general","value":{"language":false,"apiKey":"excluded"}}
+            ]"#,
+            ),
+        ])
+        .unwrap();
+        let err = commit_archive_with_settings(&db, &archive, |key, value| {
+            assert_eq!(key, "settings/general");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(value)?,
+                serde_json::json!({"language":false})
+            );
+            bail!("invalid language")
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "invalid language");
+        assert!(SessionRepo::new(db).get("new").unwrap().is_none());
+        assert!(repo
+            .get::<serde_json::Value>("settings/general")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            repo.get::<serde_json::Value>("settings/theme").unwrap(),
+            Some(serde_json::json!({"mode":"dark"}))
         );
     }
 
@@ -2040,8 +2431,18 @@ mod tdd_w080_tests {
 
     #[test]
     fn w080_zip_stored_rejects_empty_absolute_and_traversal_names() {
-        for bad in ["", "/abs.txt", "../escape.txt", "a/../b.txt", "..", "a/../../b"] {
-            assert!(zip_stored(&[(bad, b"x".as_slice())]).is_err(), "name {bad:?}");
+        for bad in [
+            "",
+            "/abs.txt",
+            "../escape.txt",
+            "a/../b.txt",
+            "..",
+            "a/../../b",
+        ] {
+            assert!(
+                zip_stored(&[(bad, b"x".as_slice())]).is_err(),
+                "name {bad:?}"
+            );
         }
     }
 
@@ -2299,8 +2700,14 @@ mod tdd_w080_tests {
         };
         let archive = collect_archive(&db, &[], chats_only).expect("collect chats");
         let text = String::from_utf8_lossy(&archive);
-        assert!(!text.contains("sk-w080-secret-999"), "secret leaked without providers");
-        assert!(!text.contains("summaries.json"), "memory leaked into chats-only");
+        assert!(
+            !text.contains("sk-w080-secret-999"),
+            "secret leaked without providers"
+        );
+        assert!(
+            !text.contains("summaries.json"),
+            "memory leaked into chats-only"
+        );
         let report = inspect_archive(&archive).expect("inspect");
         assert!(!report.includes_secrets);
         assert_eq!(report.session_count, 1);
@@ -2318,7 +2725,11 @@ mod tdd_w080_tests {
         )
         .expect("collect providers");
         assert!(String::from_utf8_lossy(&with_secrets).contains("sk-w080-secret-999"));
-        assert!(inspect_archive(&with_secrets).expect("inspect").includes_secrets);
+        assert!(
+            inspect_archive(&with_secrets)
+                .expect("inspect")
+                .includes_secrets
+        );
         // Committing it applies nothing and reports the domain as not applied.
         let dir2 = tempfile::tempdir().expect("dir2");
         let db2 = w_db(&dir2);
@@ -2408,16 +2819,18 @@ mod tdd_w080_tests {
             .expect("pre-seed");
 
         let first = commit_archive(&dst, &archive).expect("commit");
-        assert_eq!(first.summaries_inserted, 0, "INSERT OR IGNORE must skip existing id");
+        assert_eq!(
+            first.summaries_inserted, 0,
+            "INSERT OR IGNORE must skip existing id"
+        );
         assert_eq!(first.applied, vec!["memory".to_string()]);
         assert_eq!(first.sessions_inserted, 0);
         let content: String = dst
             .with_connection(|conn| {
-                let c: String = conn.query_row(
-                    "select content from summaries where id='sum1'",
-                    [],
-                    |r| r.get(0),
-                )?;
+                let c: String =
+                    conn.query_row("select content from summaries where id='sum1'", [], |r| {
+                        r.get(0)
+                    })?;
                 Ok::<String, anyhow::Error>(c)
             })
             .expect("read summary");
@@ -2451,7 +2864,10 @@ mod tdd_w080_tests {
         assert_eq!(first.journal_entries_inserted, 1);
         assert_eq!(first.not_applied, vec!["characters".to_string()]);
         let second = commit_archive(&dst, &archive).expect("recommit");
-        assert_eq!(second.journal_entries_inserted, 0, "re-import must be idempotent");
+        assert_eq!(
+            second.journal_entries_inserted, 0,
+            "re-import must be idempotent"
+        );
         assert_eq!(w_count(&dst, "select count(*) from journal_entries"), 1);
     }
 
@@ -2469,7 +2885,11 @@ mod tdd_w080_tests {
         std::fs::write(dir.path().join("noext"), b"ignore me too").expect("noext");
         let missing = dir.path().join("does-not-exist");
         let st = stats(&db, &[dir.path().to_path_buf(), missing]).expect("stats");
-        let chars = st.domains.iter().find(|d| d.id == "characters").expect("chars domain");
+        let chars = st
+            .domains
+            .iter()
+            .find(|d| d.id == "characters")
+            .expect("chars domain");
         assert_eq!(chars.count, 2);
         assert!(chars.bytes > 0);
         let (_, counts) = stats_with_counts(&db, &[]).expect("counts");
@@ -2520,7 +2940,9 @@ mod tdd_w080_tests {
         assert!(!bg.join("scrub-backups").exists());
         let msgs = MessageRepo::new(db.clone()).list_all().expect("list");
         assert!(msgs.iter().any(|m| m.content.contains("aGVsbG8=")));
-        assert!(msgs.iter().any(|m| m.content.contains("data:image/png;base64,AAAA")));
+        assert!(msgs
+            .iter()
+            .any(|m| m.content.contains("data:image/png;base64,AAAA")));
         // A no-op pass still records a scrub run.
         assert_eq!(w_count(&db, "select count(*) from scrub_runs"), 1);
     }
@@ -2552,10 +2974,18 @@ mod tdd_w080_tests {
         let msgs = MessageRepo::new(db.clone()).list_all().expect("list");
         for m in &msgs {
             assert!(!m.content.contains(".."), "traversal leaked: {}", m.content);
-            assert!(!m.content.contains("data:image"), "payload left: {}", m.content);
+            assert!(
+                !m.content.contains("data:image"),
+                "payload left: {}",
+                m.content
+            );
         }
         let hostile_msg = msgs.iter().find(|m| m.session_id == "s1").expect("s1 msg");
-        assert!(hostile_msg.content.contains(".xevil)"), "{}", hostile_msg.content);
+        assert!(
+            hostile_msg.content.contains(".xevil)"),
+            "{}",
+            hostile_msg.content
+        );
         let empty_msg = msgs.iter().find(|m| m.session_id == "s2").expect("s2 msg");
         assert!(empty_msg.content.contains(".bin)"), "{}", empty_msg.content);
         // Extracted files live inside scrubbed/, never outside it.
@@ -2582,8 +3012,15 @@ mod tdd_w080_tests {
             .expect("dir")
             .flatten()
             .collect();
-        assert_eq!(files.len(), 1, "same bytes must map to one content-addressed file");
-        assert_eq!(files[0].path().extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            files.len(),
+            1,
+            "same bytes must map to one content-addressed file"
+        );
+        assert_eq!(
+            files[0].path().extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
         assert_eq!(std::fs::read(files[0].path()).expect("bytes"), payload);
     }
 
@@ -2658,8 +3095,14 @@ mod tdd_lane_b2_tests {
             .expect("journal file");
         let vals: Vec<serde_json::Value> = serde_json::from_slice(&je.data).expect("json");
         let row = vals.iter().find(|v| v["id"] == jid).expect("row");
-        assert_eq!(row["character_id"], "char-1", "journal scope lost on export: {row}");
-        assert_eq!(row["universe_id"], "uni-9", "journal scope lost on export: {row}");
+        assert_eq!(
+            row["character_id"], "char-1",
+            "journal scope lost on export: {row}"
+        );
+        assert_eq!(
+            row["universe_id"], "uni-9",
+            "journal scope lost on export: {row}"
+        );
     }
 
     #[test]
@@ -2702,8 +3145,16 @@ mod tdd_lane_b2_tests {
                 Ok::<_, anyhow::Error>(row)
             })
             .expect("read summary scope");
-        assert_eq!(cid, Some("char-7".to_string()), "summary scope leaked to global");
-        assert_eq!(uid, Some("uni-3".to_string()), "summary scope leaked to global");
+        assert_eq!(
+            cid,
+            Some("char-7".to_string()),
+            "summary scope leaked to global"
+        );
+        assert_eq!(
+            uid,
+            Some("uni-3".to_string()),
+            "summary scope leaked to global"
+        );
         let (jcid, juid): (Option<String>, Option<String>) = db
             .with_connection(|conn| {
                 let row: (Option<String>, Option<String>) = conn.query_row(
@@ -2714,8 +3165,16 @@ mod tdd_lane_b2_tests {
                 Ok::<_, anyhow::Error>(row)
             })
             .expect("read journal scope");
-        assert_eq!(jcid, Some("char-7".to_string()), "journal scope leaked to global");
-        assert_eq!(juid, Some("uni-3".to_string()), "journal scope leaked to global");
+        assert_eq!(
+            jcid,
+            Some("char-7".to_string()),
+            "journal scope leaked to global"
+        );
+        assert_eq!(
+            juid,
+            Some("uni-3".to_string()),
+            "journal scope leaked to global"
+        );
     }
 
     #[test]
@@ -2734,8 +3193,7 @@ mod tdd_lane_b2_tests {
             .expect("characters domain");
         assert_eq!(chars.count, 1, "SQLite cards invisible to stats: {stats:?}");
         // Export must carry them with accurate companion names.
-        let archive =
-            collect_archive(&db, &[], VaultSelection::all()).expect("collect");
+        let archive = collect_archive(&db, &[], VaultSelection::all()).expect("collect");
         let report = inspect_archive(&archive).expect("inspect");
         assert!(
             report.companion_names.contains(&"SqliteHero".to_string()),
@@ -2754,7 +3212,11 @@ mod tdd_lane_b2_tests {
         // Idempotent: a second commit into the same db inserts nothing new.
         let again = commit_archive(&db2, &archive).expect("recommit");
         assert_eq!(
-            CardRepo::new(db2.clone()).get("card-1").expect("get").expect("card").name,
+            CardRepo::new(db2.clone())
+                .get("card-1")
+                .expect("get")
+                .expect("card")
+                .name,
             "SqliteHero"
         );
         let _ = again;
@@ -2805,10 +3267,7 @@ mod tdd_tracka_a3b_tests {
             )
             .expect("set theme");
         settings
-            .set(
-                "settings/general",
-                &serde_json::json!({"language": "en"}),
-            )
+            .set("settings/general", &serde_json::json!({"language": "en"}))
             .expect("set general");
         // Secret settings that MUST be excluded from export.
         settings
@@ -2864,10 +3323,7 @@ mod tdd_tracka_a3b_tests {
         let dst = a3b_db(&dst_dir, "dst.sqlite");
         // Pre-seed one existing setting to verify INSERT OR IGNORE (existing wins).
         SettingsRepo::new(dst.clone())
-            .set(
-                "settings/general",
-                &serde_json::json!({"language": "ja"}),
-            )
+            .set("settings/general", &serde_json::json!({"language": "ja"}))
             .expect("pre-seed general");
 
         let report = commit_archive(&dst, &archive).expect("commit archive");
@@ -2968,7 +3424,10 @@ mod tdd_tracka_a3b_tests {
             ("manifest.json", manifest.as_slice()),
             ("settings/settings.json", settings_rows.as_slice()),
             ("settings/captions.json", section_file.as_slice()),
-            ("settings/credentials/extra.json", secret_section_file.as_slice()),
+            (
+                "settings/credentials/extra.json",
+                secret_section_file.as_slice(),
+            ),
         ])
         .expect("zip");
 

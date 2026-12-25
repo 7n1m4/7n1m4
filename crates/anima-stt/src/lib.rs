@@ -2,8 +2,10 @@
 
 //! Speech-to-text clients.
 //!
-//! No toolkit dependencies — pure tokio / reqwest. The model
-//! download path lives on [`stt::whisper_local::model_path`].
+//! No toolkit dependencies — pure tokio / reqwest. The default-on
+//! `whisper-local` feature adds the on-device engine and its `whisper-rs`
+//! native dependency. Disable default features for cloud-only builds. The model
+//! download path lives on `stt::whisper_local::model_path` when enabled.
 //!
 //! Module map:
 //!
@@ -15,8 +17,8 @@
 //!   streaming.
 //! - [`stt::aliyun`]: [`stt::AliyunNlsClient`] — Alibaba Cloud NLS
 //!   `SpeechTranscriber` WS streaming.
-//! - [`stt::whisper_local`]: [`stt::WhisperLocalClient`] — on-device
-//!   whisper.cpp whole-blob transcription.
+//! - `stt::whisper_local`: `stt::WhisperLocalClient` — on-device
+//!   whisper.cpp whole-blob transcription (requires `whisper-local`).
 //!
 //! # Testing
 //!
@@ -39,9 +41,11 @@ pub mod stt;
 /// Mono sample rate (Hz) shared by every STT provider.
 pub const SAMPLE_RATE_HZ: u32 = 16_000;
 
+#[cfg(feature = "whisper-local")]
+pub use stt::WhisperLocalClient;
 pub use stt::{
     AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, OpenAiTranscribeClient, SttClient,
-    SttError, SttEvent, SttRequest, SttStream, WhisperLocalClient,
+    SttError, SttEvent, SttRequest, SttStream,
 };
 
 #[cfg(test)]
@@ -114,17 +118,15 @@ mod tdd_w035_tests {
             SttError::Protocol("missing text".to_string()).to_string(),
             "protocol: missing text"
         );
-        assert_eq!(
-            SttError::Finished.to_string(),
-            "stream is already finished"
-        );
+        assert_eq!(SttError::Finished.to_string(), "stream is already finished");
     }
 
     #[test]
     fn stt_error_from_io_preserves_message_as_source() {
         use std::error::Error as _;
 
-        let err: SttError = std::io::Error::new(std::io::ErrorKind::InvalidData, "disk gone").into();
+        let err: SttError =
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "disk gone").into();
         assert!(matches!(err, SttError::Io(_)));
         assert_eq!(err.to_string(), "io: disk gone");
         let source = err.source().expect("io variant carries a source error");
@@ -155,13 +157,21 @@ mod tdd_w035_tests {
 
     #[test]
     fn root_openai_client_defaults_and_debug_hides_key() {
-        let client =
-            OpenAiTranscribeClient::new("https://example.test/v1///", Some("sk-secret".to_string()));
+        let client = OpenAiTranscribeClient::new(
+            "https://example.test/v1///",
+            Some("sk-secret".to_string()),
+        );
         assert_eq!(client.base_url(), "https://example.test/v1");
         let debug = format!("{client:?}");
-        assert!(debug.contains("whisper-1"), "debug should show default model: {debug}");
+        assert!(
+            debug.contains("whisper-1"),
+            "debug should show default model: {debug}"
+        );
         assert!(debug.contains("api_key_configured: true"), "{debug}");
-        assert!(!debug.contains("sk-secret"), "debug must not leak the key: {debug}");
+        assert!(
+            !debug.contains("sk-secret"),
+            "debug must not leak the key: {debug}"
+        );
 
         let keyless = OpenAiTranscribeClient::new("https://example.test", Some("   ".to_string()));
         let debug = format!("{keyless:?}");
@@ -207,7 +217,10 @@ mod tdd_w035_tests {
         let deepgram = DeepgramStreamingClient::new(Some("dg-top-secret".to_string())).unwrap();
         let debug = format!("{deepgram:?}");
         assert!(debug.contains("api_key_configured: true"), "{debug}");
-        assert!(!debug.contains("dg-top-secret"), "debug leaked key: {debug}");
+        assert!(
+            !debug.contains("dg-top-secret"),
+            "debug leaked key: {debug}"
+        );
 
         let config = AliyunNlsConfig {
             app_key: "app-secret".to_string(),
@@ -219,8 +232,14 @@ mod tdd_w035_tests {
         assert!(debug.contains("cn-shanghai"), "{debug}");
         assert!(debug.contains("app_key_configured: true"), "{debug}");
         assert!(debug.contains("token_configured: true"), "{debug}");
-        assert!(!debug.contains("app-secret"), "debug leaked app key: {debug}");
-        assert!(!debug.contains("token-secret"), "debug leaked token: {debug}");
+        assert!(
+            !debug.contains("app-secret"),
+            "debug leaked app key: {debug}"
+        );
+        assert!(
+            !debug.contains("token-secret"),
+            "debug leaked token: {debug}"
+        );
     }
 
     #[test]
@@ -346,15 +365,21 @@ mod tdd_w035_tests {
         // routable-but-dead loopback port is never contacted.
         let openai: Box<dyn SttClient> =
             Box::new(OpenAiTranscribeClient::new("http://127.0.0.1:1", None));
-        match openai.transcribe_pcm(request(Vec::new(), SAMPLE_RATE_HZ)).await {
+        match openai
+            .transcribe_pcm(request(Vec::new(), SAMPLE_RATE_HZ))
+            .await
+        {
             Err(SttError::Config(message)) => {
                 assert!(message.contains("empty"), "unexpected message: {message}");
             }
             other => panic!("expected empty-PCM Config error, got {other:?}"),
         }
+    }
 
-        // Whisper-local: same precondition through the crate-root trait object,
-        // with a nonexistent explicit model that must never be touched.
+    #[cfg(feature = "whisper-local")]
+    #[tokio::test]
+    async fn root_whisper_trait_dispatch_reports_missing_model() {
+        // Exercise the crate-root trait object with a nonexistent explicit model.
         let whisper: Box<dyn SttClient> = Box::new(
             WhisperLocalClient::new(Some(std::path::PathBuf::from(
                 "/nonexistent/airi-test/ggml.bin",
@@ -376,12 +401,12 @@ mod tdd_w035_tests {
         }
     }
 
+    #[cfg(feature = "whisper-local")]
     #[test]
     fn root_whisper_client_debug_shows_language_and_unloaded_model() {
-        let client = WhisperLocalClient::new(Some(std::path::PathBuf::from(
-            "/models/ggml-base.en.bin",
-        )))
-        .with_language("en");
+        let client =
+            WhisperLocalClient::new(Some(std::path::PathBuf::from("/models/ggml-base.en.bin")))
+                .with_language("en");
         let debug = format!("{client:?}");
         assert!(debug.contains("/models/ggml-base.en.bin"), "{debug}");
         assert!(debug.contains("\"en\""), "{debug}");

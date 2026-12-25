@@ -1,71 +1,72 @@
 ---
 name: airi-data-persistence
 description: >-
-  Design/debug local SQLite persistence, typed repositories, vault archive,
-  settings and session storage in the Rust daemon. Archive/backup flows use
-  airi-vault-backup; binary corruption uses airi-binary-safety.
+  Trace profile-owned SQLite writes from Rune actions through RuntimeHandle to
+  anima-store. Diagnose schema rejection, stale settings, session and memory
+  scope, transactions and rollback safety. For manual ZIPs use airi-vault-backup.
 ---
 
-# AIRI Data Persistence
+# Local durability and profile ownership
 
-Boundary: the Rust daemon owns durable state (`crates/anima-daemon/`); Flutter
-is a client and never opens the database. Storage here is local SQLite only.
+`apps/anima/src/data.rs` owns transient selection and confirmation, not a database.
+Follow `apply_import` into `crates/anima-runtime/src/transfer.rs`: `RuntimeHandle`
+uses `read` or `write` against the profile's existing services, then publishes
+invalidations after successful changes. Core owns import semantics;
+`crates/anima-store/src/lib.rs` owns SQLite and the shared stored rows. Keep
+blocking work off Rune, never hold the connection across `.await`, and never
+start another backend, RPC route or profile writer. Follow [AGENTS.md](../../../AGENTS.md).
 
-## Surface map
+## Diagnose in order
 
-- Store: `crates/anima-store/src/lib.rs` — `Database`, typed repos.
-- Core: `crates/anima-core/src/vault.rs`, `crates/anima-core/src/settings.rs`, `crates/anima-core/src/sessions.rs`.
-- Daemon: `crates/anima-daemon/src/core.rs` (`CoreService`), gateway verbs in `crates/anima-daemon/src/gateway.rs`.
-- Flutter consumption: `apps/flutter/lib/daemon_client/daemon_client.dart`; UI in `apps/flutter/lib/features/data/data_screen.dart`; file-picker seam `apps/flutter/lib/features/data/daemon_vault_ports.dart` (`VaultFilePorts`, `NativeVaultFilePorts`).
-- Peers: [`airi-vault-backup`](../airi-vault-backup/SKILL.md) for archive/backup flows, [`airi-binary-safety`](../airi-binary-safety/SKILL.md) for binary corruption.
+1. **Wrong or busy profile:** the host passes `ProfilePaths { data, support, cache }`
+   to `Runtime::open`; windows share handles. Desktop preview requires an explicit
+   absolute, disposable `--profile` root. The database is `data/airi.sqlite`.
+   Respect exclusive `data/anima.lock` and the legacy Linux ownership guard;
+   never unlink a lock, open a second writable profile, scan production paths or
+   substitute a temporary database on failure. Shutdown drains accepted writes
+   before releasing ownership. Mobile durability must not depend on exit.
+2. **Open fails:** `Database::open` uses `SQLITE_OPEN_NOFOLLOW`, a five-second
+   busy timeout and `PRAGMA user_version`. A negative, future or unreadable
+   version must fail **before** WAL or migrations. Valid opens enable WAL and
+   foreign keys; `migrate` advances old schemas in a transaction. Consult
+   `SCHEMA_VERSION` (15 here, composite provider identity `id, instance_id`).
+   Extend migrations for a real storage change, not just a UI rewrite; do not
+   edit a shipped migration or reseed on corruption.
+3. **Lost or stale edit:** `Database` clones share a mutex-protected connection.
+   Compose related changes in one `with_connection` transaction; don't reacquire
+   it through another repo while locked. `SettingsRepo::get_with_updated_at` and
+   `set_if_unchanged` protect a read-modify-write. Plain `set` rejects older
+   timestamps but equal timestamps can overwrite. A failed write isn't a save.
+   Check [the data catalog](../../../docs/data-catalog.md) before changing keys.
+4. **Missing or leaking memory:** `JournalRepo::search_scoped` uses exact matches
+   for supplied filters. `SummaryRepo::list_recent_scoped` also admits NULL global
+   rows. Both filter before limiting. `retag_universe` operates on the caller's
+   connection; include it in the metadata transaction, preserve journal content
+   and timestamps and leave NULL and unrelated universes alone.
 
-## Store lib (`crates/anima-store/src/lib.rs`)
+## Recovery is not transfer
 
-- `Database::open(path)` creates parent dirs, enables WAL and foreign keys, sets a busy timeout, then `migrate()` against `SCHEMA_VERSION` via `PRAGMA user_version`. Migrations are additive; never edit a shipped version.
-- Repos clone `Database`: `SettingsRepo`, `ProviderRepo`, `SessionRepo`, `MessageRepo`, `CardRepo`, `CardMetadataRepo`, `StickerRepo`, `JournalRepo`, `SummaryRepo`, `MemoryEmbeddingRepo`, `EchoChipRepo`, `DatingSimStateRepo`, `ScrubRunRepo`.
-- `Database::with_connection` is the cross-repo/transaction escape hatch; compose transactions on the caller's connection rather than opening nested ones in repos.
-- `SettingsRepo::set_if_unchanged` is compare-and-swap for raced writes; plain `set` is last-write-wins.
-- Scope semantics differ by repo: `JournalScope` filters by exact match, `SummaryScope` treats NULL scope as global. Do not unify them.
-- `retag_universe` moves scoped artifacts between universes touching only the scoping column; journal `updated_at == created_at` append-only invariant is preserved.
+`crates/anima-runtime/src/profile.rs` validates paths and ownership, checks the
+source schema and snapshots SQLite plus `acp.json`, `composer_drafts.json` and
+`scenes.json` before migration. Check WAL recovery and missing-file records on
+disposable clones against the [adoption requirements](../../../ARCHITECTURE.md).
+Distinguish interrupted first use from a lost database. A recorded absence
+before creation can permit retry. Once the rollback directory contains a
+published image of an existing database, losing both the database and its
+pointer is not permission to create an empty profile. See `first_use` cases in
+[`tests/profile.rs`](../../../crates/anima-runtime/tests/profile.rs).
+A private recovery image can contain credentials; it must
+never be offered as a [manual vault export](../airi-vault-backup/SKILL.md).
+A successful ZIP import does not establish upgrade safety or migration from a
+previously paired device. Flutter and the daemon are comparison sources only.
 
-## Core
+Focused coordinator checks from the root:
 
-- `settings.rs`: `SettingsStore` wraps `SettingsRepo` and emits a broadcast event on save; use its `save_pair`/`save_section` for atomic related keys.
-- `sessions.rs`: `export_bounded` (live; former unbounded JSONL export retired)/`import_jsonl` with `EXPORT_MAX_BYTES` and `ImportOutcome`; JSONL is plain text end-to-end.
-- `vault.rs`: `stats`/`stats_with_counts` → `VaultStats`; `collect_archive` → ZIP via `zip_stored` (rejects absolute/`..` entry names), `inspect_archive` → `InspectionReport`, `commit_archive` → `CommitReport`, selected by `VaultSelection`. Media scrub (`scrub_session_media`) extracts inline images to files and logs a `ScrubRunRepo` row.
-
-## Daemon wiring
-
-- `CoreService::open(profile)` resolves the profile dir or platform data dir `airi-slint/` and opens `airi.sqlite` once; opening failure yields an unavailable service, not a panic. `CoreService::vault_status` projects core vault stats for the gateway.
-- Gateway verbs: `vault.status`, `vault.secret_key_policy`, `vault.archive.collect`, `vault.archive.inspect`, `vault.archive.apply`, `sessions.media.scrub`.
-
-## Flutter consumption (not storage generation)
-
-- `daemon_client.dart` carries typed replies such as `VaultArchive` (base64 `archive` string), `VaultArchiveInspection`, `VaultArchiveApplyResult`.
-- Decoding happens in `data_screen.dart`: vault ZIP is `base64.decode(archive.archive)` there before `VaultFilePorts.saveZip`; session JSONL stays text (`utf8.encode` on save, `utf8.decode` on import). Keep file IO behind `VaultFilePorts` so widget tests inject fakes.
-
-## Failure symptoms → first check
-
-- `database is locked` → concurrent openers; check `Database::open` busy handling, not caller retry loops.
-- Daemon reports store unavailable / zero counts → profile/data dir unwritable or migration failure in `CoreService::open`.
-- Archive rejected → credential/secret domain in `VaultSelection`, or unsafe ZIP entry name in `zip_stored`/`inspect_archive`.
-- Settings silently overwritten → plain `set` used where `set_if_unchanged` or `SettingsStore::save_pair` was needed.
-- Journal rows missing under a scope → exact-match `JournalScope` vs NULL-global `SummaryScope`.
-
-## Verification
-
-**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-store --test journal_scoping --locked` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-Repo root, scoped to this surface:
-
-```bash
-cargo test -p anima-store --test journal_scoping --locked
+```sh
+cargo test --locked -p anima-store --test schema_open --test journal_scoping
+cargo test --locked -p anima-runtime --test profile adoption_backup_recovers_wal_and_support_files_into_an_empty_scratch_profile -- --exact
+cargo test --locked -p anima-runtime --test transfer session_bytes_ids_metadata_and_durability_are_preserved -- --exact
 ```
 
-Expected: `scoped_insert_search_filtered_and_unfiltered`, `legacy_null_rows_returned_by_unfiltered_search`, `legacy_and_scoped_filters_apply_before_limit`, `migration_preserves_rows_with_none_scopes` pass in `crates/anima-store/tests/journal_scoping.rs`.
-
-```bash
-flutter test test/data_screen_test.dart
-```
-
-(cwd `apps/flutter/`) Expected: data screen export/import flows pass against fake `VaultFilePorts`.
+Look for unchanged rejected files, preserved migrated rows, scope isolation and
+exact conversation contents after shutdown and reopen.

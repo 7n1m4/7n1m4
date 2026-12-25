@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: MIT
+
+use std::borrow::Cow;
+
+use anima_runtime::display::{balance_chat_code_fences, message_text, strip_markers};
+use anima_runtime::events::CueParser;
+
+const DISPLAY_UTF16_LIMIT: usize = 256 * 1024;
+const TRUNCATION_MARKER: &str = "\n\n… (truncated)";
+
+#[test]
+fn marker_table_preserves_exact_normalized_legacy_and_unclosed_text() {
+    let cases = [
+        ("empty marker input stays empty", "", ""),
+        ("whitespace-only CRLF text stays exact", " \r\n ", " \r\n "),
+        (
+            "normalized alternative closer preserves Unicode surroundings",
+            "雪<|ACT:{\"emotion\":\"happy\"}|}a<|ACTOR:hero_1|}😀",
+            "雪a😀",
+        ),
+        (
+            "normalized marker between Unicode words",
+            "雪<|ACTOR\ndescends\n|>café",
+            "雪café",
+        ),
+        (
+            "legacy marker span closed by a later normalized marker",
+            "a<|ACT>b<|LLM:x|>c",
+            "ac",
+        ),
+        (
+            "closed marker stops at the first pipe-close",
+            "x<|a<|b|>c|>y",
+            "xc|>y",
+        ),
+        (
+            "adjacent markers preserve surrounding whitespace",
+            "a <|ACT|> <|DELAY 500>\tb",
+            "a  \tb",
+        ),
+        (
+            "mixed ACT, ACTOR, DELAY, and JSON STICKER markers leave literal text",
+            "Hi<|ACTOR:hero_1|><|act {\"emotion\":{\"name\":\"HAPPY\"}}|><|DELAY:0.5|><|STICKER:{\"id\":\"spark\"}|>bye",
+            "Hibye",
+        ),
+        (
+            "legacy body markers and whitespace remain exact",
+            "a<|ACTOR name>b <|DELAY 500> c",
+            "ab  c",
+        ),
+        (
+            "custom legacy LLM marker is removed case-insensitively",
+            "before<|LLM_custom:x-y>after",
+            "beforeafter",
+        ),
+        (
+            "malformed but closed ACTOR marker is removed",
+            "a<|ACTOR:bad/id|>b",
+            "ab",
+        ),
+        (
+            "unterminated ACT marker remains visible",
+            "a<|ACT:emotion=happy",
+            "a<|ACT:emotion=happy",
+        ),
+        (
+            "legacy prefixes strip while incomplete or unrelated families remain",
+            "a<|ACTIVITY>b<|ACTORS>c<|llm_>d<|llm b>e<|THINKING>f",
+            "abc<|llm_>d<|llm b>e<|THINKING>f",
+        ),
+        (
+            "unclosed marker inside code remains literal",
+            "```rust\n`<|not a closed marker`\n```",
+            "```rust\n`<|not a closed marker`\n```",
+        ),
+        (
+            "multiline legacy JSON marker",
+            "a<|ACT: {\n  \"emotion\": \"sad\"\n}>b",
+            "ab",
+        ),
+        (
+            "unknown plain marker and unclosed Unicode marker",
+            "<|NOT_A_MARKER> café <|ACTOR\n雪 descends — naïve façade",
+            "<|NOT_A_MARKER> café <|ACTOR\n雪 descends — naïve façade",
+        ),
+        (
+            "ordinary HTML and comparison text",
+            "Hi <b>there</b>!\nA < B > C",
+            "Hi <b>there</b>!\nA < B > C",
+        ),
+        ("closed ACT marker keeps both surrounding spaces", "a <|ACT|> b", "a  b"),
+        ("malformed JSON with a normalized closer still strips", "<|ACT:{\"broken\": json|>", ""),
+        (
+            "all supported alternative closers preserve the literal Unicode turn",
+            "雪<|ACT:{\"emotion\":\"happy\"}|}a<|ACT \"motion\":\"wave\">b<|ACTOR:hero_1|}c<|DELAY:0.5|}d<|STICKER:{\"id\":\"x\"}|}😀",
+            "雪abcd😀",
+        ),
+    ];
+
+    for (index, (name, input, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            strip_markers(input).as_ref(),
+            expected,
+            "marker case {index} ({name})",
+        );
+    }
+}
+
+#[test]
+fn unchanged_display_policies_borrow_the_input_and_changed_text_is_owned() {
+    let plain = "prose with `inline` code and no markers";
+    assert!(matches!(strip_markers(plain), Cow::Borrowed(text) if text == plain));
+    assert!(matches!(balance_chat_code_fences(plain), Cow::Borrowed(text) if text == plain));
+    assert!(matches!(strip_markers("a<|ACT:sad|>b"), Cow::Owned(text) if text == "ab"));
+    assert!(
+        matches!(balance_chat_code_fences("```rust\ncode"), Cow::Owned(text) if text == "```rust\n```\ncode")
+    );
+}
+
+#[test]
+fn short_literal_operators_do_not_hide_text_before_the_next_display_marker() {
+    let raw = "left <|> right <|} 雪<|ACT:motion=wave|>!<||>end<||}";
+    assert_eq!(message_text(raw), "left <|> right <|} 雪!end");
+}
+
+#[test]
+fn message_text_combines_display_policies_without_rewriting_the_turn() {
+    let raw = String::from(
+        "雪<|ACT:emotion=\"happy\"|> café<|DELAY 500>\n<|ACTOR\n未完了\n~~~rust\nprint(\"A\");",
+    );
+
+    assert_eq!(
+        message_text(&raw),
+        "雪 café\n<|ACTOR\n未完了\n~~~rust\n~~~\nprint(\"A\");",
+    );
+
+    let cues = CueParser::default().feed(&raw, true);
+    assert_eq!(cues.len(), 1);
+    assert_eq!(cues[0].tag, "happy");
+}
+
+#[test]
+fn streamed_turn_prefixes_have_independently_specified_display_text() {
+    let chunks = [
+        ("雪", "雪"),
+        ("<|ACT:emotion=\"ha", "雪<|ACT:emotion=\"ha"),
+        ("ppy\"|}", "雪"),
+        (" before\n``", "雪 before\n``"),
+        ("`rust", "雪 before\n```rust\n```\nrust"),
+        ("\nbody", "雪 before\n```rust\n```\nbody"),
+        ("\n``", "雪 before\n```rust\n```\nbody\n``"),
+        ("`\nafter", "雪 before\n```rust\nbody\n```\nafter"),
+    ];
+    let mut raw = String::new();
+    for (index, (chunk, expected)) in chunks.into_iter().enumerate() {
+        raw.push_str(chunk);
+        assert_eq!(message_text(&raw), expected, "stream prefix {index}");
+    }
+}
+
+#[test]
+fn fence_table_preserves_exact_matching_and_repair_outputs() {
+    // Indices 0..18 retain the reviewed w213 exact-output table identities.
+    let cases = [
+        ("empty input", "", ""),
+        ("plain text", "plain text only", "plain text only"),
+        ("balanced backticks", "```\nx\n```", "```\nx\n```"),
+        ("longer backtick closer", "````\nx\n`````", "````\nx\n`````"),
+        ("longer tilde closer", "~~~\nx\n~~~~", "~~~\nx\n~~~~"),
+        ("unclosed quoted tilde", "> ~~~\n> x", "> ~~~\n> ~~~\n> x"),
+        (
+            "only the second block is unclosed",
+            "text\n```\ncode\n```\nmore\n```\ncode2",
+            "text\n```\ncode\n```\nmore\n```\n```\ncode2",
+        ),
+        ("five-backtick opener", "`````js\nx", "`````js\n`````\nx"),
+        (
+            "three-space tilde prefix",
+            "   ~~~py\nx",
+            "   ~~~py\n   ~~~\nx",
+        ),
+        (
+            "balanced quote with blank line",
+            "> ```\n>\n> ```",
+            "> ```\n>\n> ```",
+        ),
+        (
+            "unquoted opener cannot close on a quoted delimiter",
+            "```\n> ```\nstill open text",
+            "```\n```\n> ```\n> ```\nstill open text",
+        ),
+        (
+            "tilde info accepts backticks",
+            "~~~info`with backticks\nx",
+            "~~~info`with backticks\n~~~\nx",
+        ),
+        (
+            "opener retains trailing space",
+            "``` \ncode",
+            "``` \n```\ncode",
+        ),
+        (
+            "closer retains trailing spaces and newline",
+            "```\ncode\n```   \n",
+            "```\ncode\n```   \n",
+        ),
+        (
+            "leading and trailing blank lines",
+            "\n\n```\n",
+            "\n\n```\n```\n",
+        ),
+        ("mixed CRLF and CR", "a\r\nb\r```", "a\nb\n```\n```"),
+        (
+            "nested quote depths receive their own closer",
+            "> > ```\n> > x\n> ```",
+            "> > ```\n> > ```\n> > x\n> ```\n> ```",
+        ),
+        (
+            "terminal info is demoted to prose",
+            "```python\n",
+            "```python\n```\npython\n",
+        ),
+        (
+            "depth-one opener ignores paired depth-two delimiters",
+            "> ```rust\n>> ```\n> code\n>> ```\n> after",
+            "> ```rust\n> ```\n>> ```\n> code\n>> ```\n> after",
+        ),
+        (
+            "depth-one closer matches after an inner depth-two line",
+            "> ```rust\n>> ```\n> code\n> ```\n> after",
+            "> ```rust\n>> ```\n> code\n> ```\n> after",
+        ),
+        (
+            "shorter delimiter does not close a longer opener",
+            "````rust\n```\ncode\n````\nafter",
+            "````rust\n```\ncode\n````\nafter",
+        ),
+        (
+            "shorter unmatched delimiter is repaired independently",
+            "````rust\n```\ncode\nafter",
+            "````rust\n````\n```\n```\ncode\nafter",
+        ),
+        (
+            "backtick in unsupported info is not a fence",
+            "``` foo`bar\nnot a fence\n````\ntrailing secret prose",
+            "``` foo`bar\nnot a fence\n````\n````\ntrailing secret prose",
+        ),
+        (
+            "fences inside a matched block are not revisited",
+            "```\n```js\ncode\n```\n```\nafter",
+            "```\n```js\ncode\n```\n```\n```\nafter",
+        ),
+        (
+            "three-space indentation is accepted but four-space is not",
+            "   ```\ncode\n    ```\nplain",
+            "   ```\n   ```\ncode\n    ```\nplain",
+        ),
+        (
+            "one-space closer matches an unindented opener",
+            "```dart\n  let x = 1;\n ```\nafter",
+            "```dart\n  let x = 1;\n ```\nafter",
+        ),
+        (
+            "different delimiter kinds cannot close each other",
+            "```\ncode\n~~~\nafter",
+            "```\n```\ncode\n~~~\n~~~\nafter",
+        ),
+        (
+            "info-only opener re-emits a2ui",
+            "```a2ui\n",
+            "```a2ui\n```\na2ui\n",
+        ),
+        (
+            "plain opener keeps its blank rest",
+            "```\n\n",
+            "```\n```\n\n",
+        ),
+        (
+            "Unicode fence info stays exact",
+            "```日本語\ncode",
+            "```日本語\n```\ncode",
+        ),
+        (
+            "info-bearing fence is not a closer",
+            "```\ncode\n```dart\nafter",
+            "```\n```\ncode\n```dart\n```\nafter",
+        ),
+        (
+            "inline backticks stay literal",
+            "some `code` here and `more` there",
+            "some `code` here and `more` there",
+        ),
+    ];
+
+    for (index, (name, input, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            balance_chat_code_fences(input).as_ref(),
+            expected,
+            "fence case {index} ({name})",
+        );
+    }
+}
+
+#[test]
+fn fence_normalizes_crlf_and_cr_while_retaining_the_trailing_newline() {
+    assert_eq!(
+        balance_chat_code_fences("before\r\n```python\rprint(1)\r\nafter\r\n").as_ref(),
+        "before\n```python\n```\nprint(1)\nafter\n",
+    );
+}
+
+#[test]
+fn fence_line_limit_keeps_2000_lines_and_marks_the_2001st_cut_exactly() {
+    let mut input_lines = vec!["```rust".to_owned()];
+    input_lines.extend((1..2000).map(|line| format!("line {line}")));
+    let input = input_lines.join("\n");
+
+    let mut expected_lines = vec!["```rust".to_owned(), "```".to_owned()];
+    expected_lines.extend((1..2000).map(|line| format!("line {line}")));
+    assert_eq!(
+        balance_chat_code_fences(&input).as_ref(),
+        expected_lines.join("\n"),
+        "exactly 2000 content lines are retained",
+    );
+
+    let mut over_limit_lines = input_lines.clone();
+    over_limit_lines.push("tail sentinel".to_owned());
+    let mut expected_prefix = vec!["```rust".to_owned(), "```".to_owned()];
+    expected_prefix.extend((1..2000).map(|line| format!("line {line}")));
+    assert_eq!(
+        balance_chat_code_fences(&over_limit_lines.join("\r\n")).as_ref(),
+        format!("{}{TRUNCATION_MARKER}", expected_prefix.join("\n")),
+        "case 2001 truncates after the first 2000 lines and reports the cut",
+    );
+    assert_eq!(
+        balance_chat_code_fences(&format!("{}\n", over_limit_lines.join("\n"))).as_ref(),
+        format!("{}{TRUNCATION_MARKER}", expected_prefix.join("\n")),
+        "a trailing newline does not excuse a 2001st content line",
+    );
+
+    let newline_terminated = format!("{}\n", input_lines.join("\n"));
+    assert_eq!(
+        balance_chat_code_fences(&newline_terminated).as_ref(),
+        format!("{}\n", expected_lines.join("\n")),
+        "a terminal newline does not turn 2000 content lines into 2001",
+    );
+}
+
+#[test]
+fn fence_length_limit_counts_utf16_units_and_never_splits_a_scalar() {
+    let exact_utf16_limit = "🙂".repeat(DISPLAY_UTF16_LIMIT / 2);
+    assert_eq!(
+        exact_utf16_limit.encode_utf16().count(),
+        DISPLAY_UTF16_LIMIT
+    );
+    assert_eq!(
+        balance_chat_code_fences(&exact_utf16_limit).as_ref(),
+        exact_utf16_limit,
+        "the limit is UTF-16 units, not UTF-8 bytes",
+    );
+
+    let beyond_limit = format!("{}tail", "x".repeat(DISPLAY_UTF16_LIMIT));
+    assert_eq!(
+        balance_chat_code_fences(&beyond_limit).as_ref(),
+        format!("{}{TRUNCATION_MARKER}", "x".repeat(DISPLAY_UTF16_LIMIT)),
+        "the 256 Ki-unit preview is exact",
+    );
+
+    let split_pair = format!("{}😀tail sentinel", "x".repeat(DISPLAY_UTF16_LIMIT - 1));
+    assert_eq!(
+        balance_chat_code_fences(&split_pair).as_ref(),
+        format!("{}{TRUNCATION_MARKER}", "x".repeat(DISPLAY_UTF16_LIMIT - 1)),
+        "a scalar beginning at the final UTF-16 slot is excluded whole",
+    );
+}
+
+#[test]
+fn fenced_length_cap_balances_the_exact_normalized_prefix() {
+    let raw = format!("```dart\r\n{}\r\ntail sentinel", "x".repeat(257 * 1024));
+    assert_eq!(
+        balance_chat_code_fences(&raw).as_ref(),
+        format!(
+            "```dart\n```\n{}{TRUNCATION_MARKER}",
+            "x".repeat(DISPLAY_UTF16_LIMIT - "```dart\n".len()),
+        ),
+    );
+}
+
+#[test]
+fn interleaved_quote_depths_and_delimiters_keep_all_bodies_exact() {
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for index in 0..100 {
+        let prefix = "> ".repeat(index % 5 + 1);
+        let marker = if index % 2 == 0 { "```" } else { "~~~" };
+        let opener = format!("{prefix}{marker}lang{index}");
+        let body = format!("{prefix}body {index}");
+        input.push(opener.clone());
+        input.push(body.clone());
+        expected.push(opener);
+        expected.push(format!("{prefix}{marker}"));
+        expected.push(body);
+    }
+    assert_eq!(
+        balance_chat_code_fences(&input.join("\n")).as_ref(),
+        expected.join("\n"),
+    );
+}
+
+#[test]
+fn fence_closer_cap_inserts_exactly_256_repairs() {
+    let mut input = Vec::with_capacity(515);
+    let mut expected = Vec::with_capacity(771);
+    for index in 0..257 {
+        let opener = format!("```lang{index}");
+        let body = format!("body {index}");
+        input.push(opener.clone());
+        expected.push(opener);
+        if index < 256 {
+            expected.push("```".to_owned());
+        }
+        input.push(body.clone());
+        expected.push(body);
+    }
+    input.push("tail after 257".to_owned());
+    expected.push("tail after 257".to_owned());
+
+    assert_eq!(
+        balance_chat_code_fences(&input.join("\n")).as_ref(),
+        expected.join("\n"),
+        "the 257th unmatched fence keeps its body but gets no synthetic closer",
+    );
+}

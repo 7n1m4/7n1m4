@@ -35,7 +35,7 @@ use crate::vrm::materials;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Base-color texture bytes extracted from the document.
+/// Encoded texture bytes extracted from the document.
 #[derive(Debug, Clone)]
 pub struct MaterialTexture {
     /// Raw image bytes (PNG/JPEG payload as stored in the glTF buffer).
@@ -44,6 +44,14 @@ pub struct MaterialTexture {
     pub mime: String,
     /// File extension for cache files (`png` / `jpg`).
     pub extension: String,
+}
+
+#[derive(Debug, Default)]
+struct MaterialTextures {
+    /// Base and emissive source image indices per material; multiple texture
+    /// or material entries can share a single glTF image.
+    by_material: Vec<(Option<usize>, Option<usize>)>,
+    images: HashMap<usize, MaterialTexture>,
 }
 
 /// Names of presets that are driven by the idle/lip-sync controllers rather
@@ -153,8 +161,9 @@ pub struct Engine {
     /// Canonical humanoid bone → node index.
     bones: HashMap<String, usize>,
     mtoon: Vec<MtoonParams>,
-    /// Base-color texture per material index (parallel to `mtoon`).
-    material_textures: Vec<Option<MaterialTexture>>,
+    material_textures: MaterialTextures,
+    /// Static idle deltas in each upper arm's own bind frame.
+    arm_rest: [Option<(usize, Quat)>; 2],
     emotion_map: HashMap<String, HashMap<String, f32>>,
     lip_raw: Vec<String>,
     blink_raw: Vec<String>,
@@ -180,7 +189,7 @@ impl Engine {
         let geometry = build_document_geometry(&doc, &targets)?;
         let skin = super::skin::extract_skin(&doc);
         let mtoon = materials::extract_mtoon(&doc);
-        let material_textures = extract_material_textures(&doc);
+        let material_textures = extract_material_textures(&doc)?;
 
         // ---- Node tables -------------------------------------------------
         let node_count = doc.gltf.nodes().count();
@@ -417,6 +426,38 @@ impl Engine {
             }
         }
 
+        // The glTF node axes may be mirrored or rotated. Compute the swing
+        // toward world down in the same local frame as each rotation delta.
+        let idle = IdleController::default();
+        let arm_rest = [
+            ("leftupperarm", "leftlowerarm"),
+            ("rightupperarm", "rightlowerarm"),
+        ]
+        .map(|(upper, lower)| {
+            let &shoulder = bones.get(upper)?;
+            let &elbow = bones
+                .get(lower)
+                .or_else(|| children.get(shoulder)?.first())?;
+            let shoulder_world = *world_rest.get(shoulder)?;
+            let local = shoulder_world.inverse_affine();
+            let arm = local
+                .transform_point(world_rest.get(elbow)?.translation())
+                .normalized();
+            let down = local
+                .transform_dir(Vec3::from_array([0.0, -1.0, 0.0]))
+                .normalized();
+            let axis = arm.cross(down);
+            if axis.len() < 1e-6 {
+                return None;
+            }
+            // Tilt a horizontal arm by ~34°, but don't fold an already
+            // relaxed A-pose farther inward or lift a hanging arm.
+            let tilt = idle.arm_relax() * 4.0;
+            let lowered = arm.dot(down).clamp(-1.0, 1.0).asin();
+            let swing = (tilt - lowered).clamp(0.0, tilt);
+            (swing > 0.0).then(|| (shoulder, Quat::from_axis_angle(axis, swing)))
+        });
+
         // ---- Spring chains -------------------------------------------------
         let has_colliders = match (&doc.extensions.vrm0, &doc.extensions.spring_bone1) {
             (Some(v0), _) => v0
@@ -527,10 +568,11 @@ impl Engine {
             bones,
             mtoon,
             material_textures,
+            arm_rest,
             emotion_map: emotion_map.clone(),
             lip_raw,
             blink_raw,
-            idle: IdleController::default(),
+            idle,
             gaze: GazeController::new(),
             lip_sync: LipSync::new(),
             visemes: None,
@@ -617,8 +659,22 @@ impl Engine {
     /// Base-color texture for material `index` (if any).
     pub fn material_texture(&self, index: u32) -> Option<&MaterialTexture> {
         self.material_textures
+            .images
+            .get(&self.material_image_indices(index).0?)
+    }
+
+    pub(crate) fn emissive_texture(&self, index: u32) -> Option<&MaterialTexture> {
+        self.material_textures
+            .images
+            .get(&self.material_image_indices(index).1?)
+    }
+
+    pub(crate) fn material_image_indices(&self, index: u32) -> (Option<usize>, Option<usize>) {
+        self.material_textures
+            .by_material
             .get(index as usize)
-            .and_then(|t| t.as_ref())
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Names of emotions derived from the document (normalized).
@@ -746,11 +802,6 @@ impl Engine {
             y: 0.0,
             z: 0.0,
         };
-        let z_axis = Vec3 {
-            x: 0.0,
-            y: 0.0,
-            z: 1.0,
-        };
 
         // Breath: chest scale (+-2%).
         let breath = self.idle.breath_scale();
@@ -792,16 +843,8 @@ impl Engine {
                     * Quat::from_axis_angle(x_axis, pitch * 0.7);
             }
         }
-        // Arm A-pose relaxation (rest is typically a T-pose). The idle
-        // controller's `arm_relax()` is a subtle pull-in; VRM 0.x models are
-        // usually authored as a straight T-pose, so scale it into a real
-        // A-pose (0.15 → 0.6 rad ≈ 34°).
-        let arm = self.idle.arm_relax() * 4.0;
-        if let Some(&b) = self.bones.get("leftupperarm") {
-            cur_r[b] = cur_r[b] * Quat::from_axis_angle(z_axis, -arm);
-        }
-        if let Some(&b) = self.bones.get("rightupperarm") {
-            cur_r[b] = cur_r[b] * Quat::from_axis_angle(z_axis, arm);
+        for &(node, swing) in self.arm_rest.iter().flatten() {
+            cur_r[node] = cur_r[node] * swing;
         }
 
         if self.motions.has_playback() {
@@ -1206,38 +1249,33 @@ mod engine_tests {
     }
 }
 
-/// Extract the base-color texture for every material (index-aligned with
-/// `extract_mtoon`). VRM 0.x reads `textureProperties._MainTex`; VRM 1.0 /
-/// plain glTF falls back to `pbrMetallicRoughness.baseColorTexture`.
-fn extract_material_textures(doc: &VrmDocument) -> Vec<Option<MaterialTexture>> {
-    let material_count = doc.gltf.materials().count();
-    let mut out = Vec::with_capacity(material_count);
+/// Retain one encoded copy of each referenced embedded image. An unresolved
+/// emission map must not turn into an unmasked full-strength emissive factor.
+fn extract_material_textures(doc: &VrmDocument) -> anyhow::Result<MaterialTextures> {
+    let mut textures = MaterialTextures::default();
     for (index, material) in doc.gltf.materials().enumerate() {
-        let texture_index = vrm0_main_texture(doc, index as u32).or_else(|| {
-            material
-                .pbr_metallic_roughness()
-                .base_color_texture()
-                .map(|t| t.texture().index() as u32)
-        });
-        out.push(texture_index.and_then(|i| texture_bytes(doc, i)));
+        let (base, emission) = materials::texture_indices(doc, index, &material);
+        let mut resolve = |texture: usize| {
+            let image = doc.gltf.textures().nth(texture)?.source();
+            let source = image.index();
+            if let std::collections::hash_map::Entry::Vacant(slot) = textures.images.entry(source) {
+                slot.insert(texture_bytes(doc, image)?);
+            }
+            Some(source)
+        };
+        let base = base.and_then(&mut resolve);
+        let emission = match emission {
+            Some(texture) => Some(resolve(texture).ok_or_else(|| {
+                anyhow::anyhow!("material {index}: missing embedded emission texture {texture}")
+            })?),
+            None => None,
+        };
+        textures.by_material.push((base, emission));
     }
-    out
+    Ok(textures)
 }
 
-/// VRM 0.x: `materialProperties[i].textureProperties["_MainTex"]`.
-fn vrm0_main_texture(doc: &VrmDocument, index: u32) -> Option<u32> {
-    doc.extensions
-        .vrm0
-        .as_ref()
-        .and_then(|v0| v0.material_properties.get(index as usize))
-        .and_then(|mp| mp.texture_properties.get("_MainTex").copied())
-}
-
-/// Read the raw image bytes behind glTF texture `index` (bufferView-backed
-/// images only; external URIs are skipped).
-fn texture_bytes(doc: &VrmDocument, index: u32) -> Option<MaterialTexture> {
-    let tex = doc.gltf.textures().nth(index as usize)?;
-    let image = tex.source();
+fn texture_bytes(doc: &VrmDocument, image: gltf::Image<'_>) -> Option<MaterialTexture> {
     match image.source() {
         gltf::image::Source::View { view, mime_type } => {
             let offset = view.offset();
@@ -1280,7 +1318,8 @@ mod tdd_w133_tests {
             rest_matrix: Vec::new(),
             bones: HashMap::new(),
             mtoon: Vec::new(),
-            material_textures: Vec::new(),
+            material_textures: MaterialTextures::default(),
+            arm_rest: [None; 2],
             lip_raw: vec!["aa".to_string()],
             blink_raw: Vec::new(),
             idle: IdleController::default(),
@@ -1358,12 +1397,17 @@ mod tdd_w133_tests {
             ..MtoonParams::default()
         };
         e.mtoon.push(m);
-        e.material_textures.push(Some(MaterialTexture {
-            bytes: vec![0x89, b'P', b'N', b'G', 1],
-            mime: "image/png".to_string(),
-            extension: "png".to_string(),
-        }));
-        e.material_textures.push(None);
+        e.material_textures.images.insert(
+            2,
+            MaterialTexture {
+                bytes: vec![0x89, b'P', b'N', b'G', 1],
+                mime: "image/png".to_string(),
+                extension: "png".to_string(),
+            },
+        );
+        e.material_textures
+            .by_material
+            .extend([(Some(2), None), (None, None)]);
 
         assert_eq!(e.primitive_count(), 2);
         assert_eq!(e.primitive_material(0), Some(5));

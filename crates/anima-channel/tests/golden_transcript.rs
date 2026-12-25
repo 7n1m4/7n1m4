@@ -7,8 +7,9 @@
 #[cfg(test)]
 mod golden_transcript {
     use anima_channel::wire::{
-        ChatCancelReply, ChatCancelRequest, ChatSendReply, ChatSendRequest, GatewayServerFrame,
+        ChatCancelReply, ChatCancelRequest, ChatSendRequest, GatewayServerFrame,
     };
+    use anima_types::ChatSendReply;
     use serde::de::DeserializeOwned;
     use serde::Serialize;
     use std::path::{Path, PathBuf};

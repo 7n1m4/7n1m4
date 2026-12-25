@@ -1,0 +1,989 @@
+// SPDX-License-Identifier: MIT
+
+use anima_core::settings::{
+    CaptionsSettings, ChatProviderSettings, ChatSendMode, ChatSettings, ChatSuggestMode,
+    ConsciousnessSettings, ControlStripSettings, GeneralSettings, HearingSettings,
+    OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings, UserProfileSettings,
+    VisionSettings,
+};
+use anima_core::CoreEvent;
+use anima_runtime::settings::{
+    ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
+    VoiceDesignsSettings,
+};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime};
+use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+
+const POISON: &str = "MT-PRIVATE-SETTINGS-POISON-9427";
+
+fn profile() -> (TempDir, ProfilePaths) {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    (directory, paths)
+}
+
+async fn open(paths: &ProfilePaths) -> Runtime {
+    let paths = paths.clone();
+    tokio::task::spawn_blocking(move || Runtime::open(paths))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn seed(paths: &ProfilePaths, key: &str, value: &str, timestamp: i64) {
+    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    connection
+        .execute(
+            "insert into settings (key, value, updated_at) values (?1, ?2, ?3)
+             on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at",
+            rusqlite::params![key, value, timestamp],
+        )
+        .unwrap();
+}
+
+fn raw(paths: &ProfilePaths, key: &str) -> Option<String> {
+    rusqlite::Connection::open(paths.data.join("airi.sqlite"))
+        .unwrap()
+        .query_row("select value from settings where key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .unwrap()
+}
+
+fn stored(paths: &ProfilePaths, key: &str) -> Value {
+    serde_json::from_str(&raw(paths, key).expect("persisted section")).unwrap()
+}
+
+async fn next_setting(receiver: &mut tokio::sync::broadcast::Receiver<AppEvent>) -> String {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let AppEvent::Core(CoreEvent::SettingsChanged { key }) =
+                receiver.recv().await.unwrap()
+            {
+                return key;
+            }
+        }
+    })
+    .await
+    .expect("committed setting invalidates observers")
+}
+
+#[tokio::test]
+async fn defaults_are_not_saved_until_an_explicit_update() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+
+    let chat = handle.settings::<ChatSettings>().await.unwrap();
+    assert_eq!(chat.send_mode, ChatSendMode::Enter);
+    assert_eq!(chat.suggest_mode, ChatSuggestMode::DoubleEnter);
+    assert_eq!(chat.stream_idle_timeout_ms, 600_000);
+    let theme = handle.settings::<ThemeSettings>().await.unwrap();
+    assert_eq!(theme.hue, 220.44);
+    assert_eq!(theme.chroma_multiplier, 1.0);
+    assert!(theme.dark);
+    assert!(!theme.hue_dynamic);
+    assert!(handle
+        .saved_settings::<ChatSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    assert!(handle
+        .saved_settings::<ThemeSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    assert!(raw(&paths, ChatSettings::KEY).is_none());
+    assert!(raw(&paths, ThemeSettings::KEY).is_none());
+
+    handle.update::<ThemeSettings>(|_| {}).await.unwrap();
+    assert_eq!(
+        handle.saved_settings::<ThemeSettings>().await.unwrap(),
+        Some(theme.clone())
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = open(&paths).await;
+    assert_eq!(
+        reopened
+            .handle()
+            .saved_settings::<ThemeSettings>()
+            .await
+            .unwrap(),
+        Some(theme)
+    );
+    assert!(reopened
+        .handle()
+        .saved_settings::<ChatSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn partial_saved_values_fill_defaults_without_rewriting_storage() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    seed(&paths, ChatSettings::KEY, r#"{"sendMode":"ctrl-enter"}"#, 0);
+    let original = raw(&paths, ChatSettings::KEY);
+
+    let chat = runtime.handle().settings::<ChatSettings>().await.unwrap();
+    assert_eq!(chat.send_mode, ChatSendMode::CtrlEnter);
+    assert_eq!(chat.suggest_mode, ChatSuggestMode::DoubleEnter);
+    assert_eq!(chat.stream_idle_timeout_ms, 600_000);
+    assert_eq!(
+        runtime
+            .handle()
+            .saved_settings::<ChatSettings>()
+            .await
+            .unwrap(),
+        Some(chat)
+    );
+    assert_eq!(raw(&paths, ChatSettings::KEY), original);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn caption_edits_preserve_untouched_nested_siblings_and_stored_extensions() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    seed(
+        &paths,
+        CaptionsSettings::KEY,
+        &json!({
+            "enabled": false, "fontSize": 150.0, "opacity": 70.0, "docking": "head",
+            "headTetheredCaptionOffset": {"x": 12.0, "y": -32.0, "futureAnchor": "left"},
+            "legacyFlag": 7
+        })
+        .to_string(),
+        0,
+    );
+
+    handle
+        .update::<CaptionsSettings>(|captions| captions.opacity = 55.0)
+        .await
+        .unwrap();
+    let captions = handle.settings::<CaptionsSettings>().await.unwrap();
+    assert!(!captions.enabled);
+    assert_eq!(captions.font_size, 150.0);
+    assert_eq!(captions.opacity, 55.0);
+    assert_eq!(captions.docking, "head");
+    assert_eq!(captions.head_tethered_caption_offset.x, 12.0);
+    assert_eq!(captions.head_tethered_caption_offset.y, -32.0);
+
+    handle
+        .update::<CaptionsSettings>(|captions| {
+            captions.head_tethered_caption_offset.x = 25.0;
+        })
+        .await
+        .unwrap();
+    let persisted = stored(&paths, CaptionsSettings::KEY);
+    assert_eq!(
+        persisted["headTetheredCaptionOffset"],
+        json!({
+            "x": 25.0, "y": -32.0, "futureAnchor": "left"
+        })
+    );
+    assert_eq!(persisted["legacyFlag"], 7);
+    assert_eq!(persisted["opacity"], 55.0);
+
+    handle
+        .update::<CaptionsSettings>(|captions| {
+            captions.enabled = true;
+            captions.font_size = 140.0;
+            captions.opacity = 55.0;
+            captions.docking = "bottom".into();
+        })
+        .await
+        .unwrap();
+    handle
+        .update::<CaptionsSettings>(|captions| captions.opacity = 20.0)
+        .await
+        .unwrap();
+    let captions = handle.settings::<CaptionsSettings>().await.unwrap();
+    assert!(captions.enabled);
+    assert_eq!(captions.font_size, 140.0);
+    assert_eq!(captions.opacity, 20.0);
+    assert_eq!(captions.docking, "bottom");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn strip_button_extensions_follow_id_across_reorder_without_reviving_removed_buttons() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let buttons = json!([
+        {"id":"chat", "label":"Talk", "icon":"chat", "enabled":true, "extra":{"color":"blue"}},
+        {"id":"retired", "label":"Old", "icon":"old", "enabled":false, "extra":"removed"},
+        {"id":"mic", "label":"Speak", "icon":"mic", "enabled":false, "extra":{"color":"red"}}
+    ]);
+    seed(
+        &paths,
+        ControlStripSettings::KEY,
+        &json!({"buttons":buttons}).to_string(),
+        0,
+    );
+    let opened = handle
+        .update::<ControlStripSettings>(|strip| strip.chat_open = true)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&paths, ControlStripSettings::KEY)["buttons"],
+        buttons
+    );
+    assert!(serde_json::to_value(&opened.buttons).unwrap()[0]
+        .get("extra")
+        .is_none());
+
+    handle
+        .update::<ControlStripSettings>(|strip| {
+            strip.buttons.remove(1);
+            strip.buttons.reverse();
+            strip.buttons[0].enabled = true;
+        })
+        .await
+        .unwrap();
+    let persisted = stored(&paths, ControlStripSettings::KEY);
+    let mut mic = buttons[2].clone();
+    mic["enabled"] = json!(true);
+    assert_eq!(persisted["buttons"], json!([mic, buttons[0]]));
+    assert_eq!(persisted["chatOpen"], true);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_window_edits_use_latest_values_and_notify_both_observers() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let alice = runtime.handle();
+    let bob = runtime.handle();
+    let mut alice_events = alice.subscribe();
+    let mut bob_events = bob.subscribe();
+    alice
+        .update::<GeneralSettings>(|general| {
+            general.language = "de".into();
+            general.disable_transitions = false;
+        })
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut alice_events).await, GeneralSettings::KEY);
+    assert_eq!(next_setting(&mut bob_events).await, GeneralSettings::KEY);
+    let initial = bob.settings::<GeneralSettings>().await.unwrap();
+    assert_eq!(initial.language, "de");
+    assert!(!initial.disable_transitions);
+
+    let (language, motion) = tokio::join!(
+        alice.update::<GeneralSettings>(|general| general.language = "pt".into()),
+        bob.update::<GeneralSettings>(|general| general.disable_transitions = true),
+    );
+    language.unwrap();
+    motion.unwrap();
+    for receiver in [&mut alice_events, &mut bob_events] {
+        assert_eq!(next_setting(receiver).await, GeneralSettings::KEY);
+        assert_eq!(next_setting(receiver).await, GeneralSettings::KEY);
+    }
+    for handle in [alice, bob] {
+        let general = handle.settings::<GeneralSettings>().await.unwrap();
+        assert_eq!(general.language, "pt");
+        assert!(general.disable_transitions);
+    }
+    assert_eq!(stored(&paths, GeneralSettings::KEY)["language"], "pt");
+    assert_eq!(
+        stored(&paths, GeneralSettings::KEY)["disableTransitions"],
+        true
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_voice_profile_edit_preserves_saved_identity_and_emits_no_success() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let initial = r#"{"name":"Ada","voiceProfileId":"work.1","futureFlag":true}"#;
+    seed(&paths, UserProfileSettings::KEY, initial, 0);
+    let mut events = handle.subscribe();
+    let result = handle
+        .update::<UserProfileSettings>(|profile| {
+            profile.name = "Changed".into();
+            profile.voice_profile_id = "tenant:voice".into();
+        })
+        .await;
+    assert!(matches!(result, Err(SettingsError::Invalid)));
+    assert_eq!(
+        raw(&paths, UserProfileSettings::KEY).as_deref(),
+        Some(initial)
+    );
+    handle
+        .update::<GeneralSettings>(|general| general.language = "de".into())
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn private_storage_poison_never_enters_public_reads_updates_or_events() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    seed(
+        &paths,
+        ChatSettings::KEY,
+        &json!({
+            "sendMode": "ctrl-enter", "activeSessionId": "kept-session", "legacyFlag": 7,
+            "apiKey": POISON
+        })
+        .to_string(),
+        0,
+    );
+    for (key, value) in [
+        (
+            "settings/mcp",
+            json!({"private": {"token": POISON, "args": [POISON], "env": {"KEY": POISON}}}),
+        ),
+        (
+            "settings/discord",
+            json!({"enabled": true, "token": POISON}),
+        ),
+        (
+            "settings/twitter",
+            json!({"apiKey": POISON, "apiSecret": POISON, "accessToken": POISON}),
+        ),
+    ] {
+        seed(&paths, key, &value.to_string(), 0);
+    }
+    let mut events = handle.subscribe();
+    let initial = handle.settings::<ChatSettings>().await.unwrap();
+    let saved = handle
+        .saved_settings::<ChatSettings>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(initial.send_mode, ChatSendMode::CtrlEnter);
+    assert_eq!(saved.send_mode, ChatSendMode::CtrlEnter);
+    assert!(!serde_json::to_string(&initial).unwrap().contains(POISON));
+    assert!(!serde_json::to_string(&saved).unwrap().contains(POISON));
+    let edited = handle
+        .update::<ChatSettings>(|chat| {
+            assert!(!serde_json::to_string(chat).unwrap().contains(POISON));
+            chat.send_mode = ChatSendMode::Enter;
+            chat.suggest_mode = ChatSuggestMode::CtrlEnter;
+            chat.stream_idle_timeout_ms = 123_456;
+        })
+        .await
+        .unwrap();
+    assert_eq!(edited.send_mode, ChatSendMode::Enter);
+    assert_eq!(edited.suggest_mode, ChatSuggestMode::CtrlEnter);
+    assert!(!serde_json::to_string(&edited).unwrap().contains(POISON));
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&event, AppEvent::Core(CoreEvent::SettingsChanged { key }) if key == ChatSettings::KEY)
+    );
+    assert!(!format!("{event:?}").contains(POISON));
+    let persisted = stored(&paths, ChatSettings::KEY);
+    assert_eq!(persisted["sendMode"], "enter");
+    assert_eq!(persisted["activeSessionId"], "kept-session");
+    assert_eq!(persisted["legacyFlag"], 7);
+    assert_eq!(
+        persisted["apiKey"], POISON,
+        "the negative assertion must not use an empty fixture"
+    );
+    assert_eq!(stored(&paths, "settings/discord")["token"], POISON);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = open(&paths).await;
+    let chat = reopened.handle().settings::<ChatSettings>().await.unwrap();
+    assert_eq!(chat.send_mode, ChatSendMode::Enter);
+    assert_eq!(chat.suggest_mode, ChatSuggestMode::CtrlEnter);
+    assert_eq!(chat.stream_idle_timeout_ms, 123_456);
+    assert!(!serde_json::to_string(&chat).unwrap().contains(POISON));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_storage_is_not_a_default_and_is_never_overwritten() {
+    for broken in [
+        format!("{{broken-{POISON}"),
+        "null".into(),
+        "[]".into(),
+        json!({"streamIdleTimeoutMs": POISON}).to_string(),
+    ] {
+        let (_directory, paths) = profile();
+        let runtime = open(&paths).await;
+        let handle = runtime.handle();
+        seed(&paths, ChatSettings::KEY, &broken, 0);
+        let changed = Arc::new(AtomicBool::new(false));
+        let called = Arc::clone(&changed);
+        for error in [
+            handle.settings::<ChatSettings>().await.unwrap_err(),
+            handle.saved_settings::<ChatSettings>().await.unwrap_err(),
+            handle
+                .update::<ChatSettings>(move |chat| {
+                    called.store(true, Ordering::SeqCst);
+                    chat.send_mode = ChatSendMode::Enter;
+                })
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, SettingsError::Storage));
+            assert!(!format!("{error:?}: {error}").contains(POISON));
+        }
+        assert!(!changed.load(Ordering::SeqCst));
+        assert_eq!(
+            raw(&paths, ChatSettings::KEY).as_deref(),
+            Some(broken.as_str())
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn rejected_save_keeps_the_old_value_and_emits_no_success_notification() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let original = json!({"sendMode": "ctrl-enter", "legacyFlag": 7}).to_string();
+    seed(&paths, ChatSettings::KEY, &original, i64::MAX / 2);
+    let mut events = handle.subscribe();
+    let error = handle
+        .update::<ChatSettings>(|chat| chat.send_mode = ChatSendMode::Enter)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SettingsError::Storage));
+    assert_eq!(
+        raw(&paths, ChatSettings::KEY).as_deref(),
+        Some(original.as_str())
+    );
+    assert_eq!(
+        handle.settings::<ChatSettings>().await.unwrap().send_mode,
+        ChatSendMode::CtrlEnter
+    );
+    handle
+        .update::<ThemeSettings>(|theme| theme.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_and_consciousness_edits_mirror_only_the_shared_selection() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<ConsciousnessSettings>(|selection| {
+            selection.active_provider = "anthropic".into();
+            selection.active_model = "claude-x".into();
+            selection.active_custom_model = " custom-model ".into();
+        })
+        .await
+        .unwrap();
+    let chat = handle.settings::<ChatProviderSettings>().await.unwrap();
+    assert_eq!(chat.active_provider, "anthropic");
+    assert_eq!(chat.active_model, "claude-x");
+    handle
+        .update::<ChatProviderSettings>(|selection| selection.active_provider = "openai".into())
+        .await
+        .unwrap();
+    handle
+        .update::<ChatProviderSettings>(|selection| selection.active_model = "gpt-x".into())
+        .await
+        .unwrap();
+    let consciousness = handle.settings::<ConsciousnessSettings>().await.unwrap();
+    assert_eq!(consciousness.active_provider, "openai");
+    assert_eq!(consciousness.active_model, "gpt-x");
+    assert_eq!(consciousness.active_custom_model, " custom-model ");
+    handle
+        .update::<SpeechSettings>(|speech| speech.active_provider = "piper".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "openai"
+    );
+    assert_eq!(
+        stored(&paths, ConsciousnessSettings::KEY)["activeModel"],
+        "gpt-x"
+    );
+    assert_eq!(
+        stored(&paths, ChatProviderSettings::KEY)["activeModel"],
+        "gpt-x"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_mirror_rolls_back_the_primary_in_both_directions() {
+    for primary_is_chat in [true, false] {
+        let (_directory, paths) = profile();
+        let runtime = open(&paths).await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+        handle
+            .update::<ChatProviderSettings>(|selection| {
+                selection.active_provider = "before".into();
+                selection.active_model = "before-model".into();
+            })
+            .await
+            .unwrap();
+        assert_eq!(next_setting(&mut events).await, ChatProviderSettings::KEY);
+        assert_eq!(next_setting(&mut events).await, ConsciousnessSettings::KEY);
+        let primary = if primary_is_chat {
+            ChatProviderSettings::KEY
+        } else {
+            ConsciousnessSettings::KEY
+        };
+        let mirror = if primary_is_chat {
+            ConsciousnessSettings::KEY
+        } else {
+            ChatProviderSettings::KEY
+        };
+        let old_primary = raw(&paths, primary).unwrap();
+        let old_mirror = raw(&paths, mirror).unwrap();
+        seed(&paths, mirror, &old_mirror, i64::MAX / 2);
+        let result = if primary_is_chat {
+            handle
+                .update::<ChatProviderSettings>(|selection| {
+                    selection.active_provider = "after".into();
+                    selection.active_model = "after-model".into();
+                })
+                .await
+                .map(|_| ())
+        } else {
+            handle
+                .update::<ConsciousnessSettings>(|selection| {
+                    selection.active_provider = "after".into();
+                    selection.active_model = "after-model".into();
+                })
+                .await
+                .map(|_| ())
+        };
+        assert!(matches!(result, Err(SettingsError::Storage)));
+        assert_eq!(raw(&paths, primary).as_deref(), Some(old_primary.as_str()));
+        assert_eq!(raw(&paths, mirror).as_deref(), Some(old_mirror.as_str()));
+        let chat = handle.settings::<ChatProviderSettings>().await.unwrap();
+        let consciousness = handle.settings::<ConsciousnessSettings>().await.unwrap();
+        assert_eq!(chat.active_provider, "before");
+        assert_eq!(chat.active_model, "before-model");
+        assert_eq!(consciousness.active_provider, "before");
+        assert_eq!(consciousness.active_model, "before-model");
+        handle
+            .update::<ThemeSettings>(|theme| theme.dark = false)
+            .await
+            .unwrap();
+        assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn malformed_mirror_prevents_any_primary_write() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<ChatProviderSettings>(|selection| selection.active_provider = "before".into())
+        .await
+        .unwrap();
+    let original = raw(&paths, ChatProviderSettings::KEY);
+    seed(
+        &paths,
+        ConsciousnessSettings::KEY,
+        &json!({"activeModel": [POISON]}).to_string(),
+        0,
+    );
+    let broken = raw(&paths, ConsciousnessSettings::KEY);
+    assert!(handle
+        .update::<ChatProviderSettings>(|selection| selection.active_provider = "after".into())
+        .await
+        .is_err());
+    assert_eq!(raw(&paths, ChatProviderSettings::KEY), original);
+    assert_eq!(raw(&paths, ConsciousnessSettings::KEY), broken);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opaque_public_options_keep_useful_fields_but_never_credential_fields() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    seed(
+        &paths,
+        HearingSettings::KEY,
+        &json!({
+            "activeProvider": "whisper-local", "speechProviderSettings": null,
+            "transcriptionProviderSettings": {"engine": "whisper", "apiKey": POISON}
+        })
+        .to_string(),
+        0,
+    );
+    seed(
+        &paths,
+        VisionSettings::KEY,
+        &json!({
+            "activeAdvanced": {"detail": "high", "nested": {"token": POISON, "quality": 3}}
+        })
+        .to_string(),
+        0,
+    );
+    seed(
+        &paths,
+        SpeechSettings::KEY,
+        &json!({
+            "voiceProfiles": [{"id": "voice-a", "api_key": POISON}]
+        })
+        .to_string(),
+        0,
+    );
+    seed(
+        &paths,
+        OnboardingSettings::KEY,
+        &json!({
+            "onboarding/v3-draft": {
+                "userName": "Ada", "sttTriggerKey": "Ctrl+Space", "apiKey": POISON,
+                "extra": {"password": POISON}
+            }
+        })
+        .to_string(),
+        0,
+    );
+    let hearing = handle.settings::<HearingSettings>().await.unwrap();
+    assert_eq!(hearing.speech_provider_settings, json!({}));
+    assert_eq!(
+        hearing.transcription_provider_settings,
+        json!({"engine": "whisper"})
+    );
+    let vision = handle
+        .saved_settings::<VisionSettings>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        vision.active_advanced,
+        json!({"detail": "high", "nested": {"quality": 3}})
+    );
+    let speech = handle.settings::<SpeechSettings>().await.unwrap();
+    assert_eq!(speech.voice_profiles, vec![json!({"id": "voice-a"})]);
+    let onboarding = handle.settings::<OnboardingSettings>().await.unwrap();
+    assert_eq!(onboarding.draft["sttTriggerKey"], "Ctrl+Space");
+    assert_eq!(onboarding.draft["userName"], "Ada");
+    assert!(!serde_json::to_string(&onboarding).unwrap().contains(POISON));
+    let hearing = handle
+        .update::<HearingSettings>(|hearing| {
+            assert!(!serde_json::to_string(hearing).unwrap().contains(POISON));
+            hearing.vad_threshold = 0.8;
+        })
+        .await
+        .unwrap();
+    assert_eq!(hearing.vad_threshold, 0.8);
+    assert_eq!(
+        hearing.transcription_provider_settings,
+        json!({"engine": "whisper"})
+    );
+    let vision = handle
+        .update::<VisionSettings>(|vision| vision.context_window = 3)
+        .await
+        .unwrap();
+    assert_eq!(vision.context_window, 3);
+    assert_eq!(vision.active_advanced["detail"], "high");
+    let original = raw(&paths, SpeechSettings::KEY);
+    assert!(matches!(
+        handle
+            .update::<SpeechSettings>(|speech| speech.rate = f64::NAN)
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, SpeechSettings::KEY), original);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn favorite_edits_keep_private_options_only_for_the_same_surviving_identity() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    seed(
+        &paths,
+        ModelFavoritesSettings::KEY,
+        &json!({
+            "favorites": [
+                {"id":"stable", "provider":"openai:work", "model":"acme/gpt", "name":"Old",
+                 "options":{"apiKey":POISON, "temperature":0.4, "filters":[{"token":POISON}]}},
+                {"id":"other", "provider":"openai:home", "model":"acme/gpt"},
+                {"provider":"legacy", "model":"chat", "options":{"password":POISON}}
+            ]
+        })
+        .to_string(),
+        0,
+    );
+    let saved = handle
+        .update::<ModelFavoritesSettings>(|settings| {
+            assert!(!serde_json::to_string(settings).unwrap().contains(POISON));
+            settings.favorites.swap(0, 1);
+            settings.favorites[1]["name"] = json!("Renamed");
+            settings.favorites[1]["options"]["temperature"] = json!(0.8);
+            settings.favorites[1]["options"]["apiKey"] = json!("not-an-authorized-replacement");
+            settings.favorites[2]["name"] = json!("Legacy");
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.favorites[1]["name"], "Renamed");
+    assert_eq!(saved.favorites[1]["options"]["temperature"], 0.8);
+    assert!(saved.favorites[1]["options"].get("apiKey").is_none());
+    assert!(!serde_json::to_string(&saved).unwrap().contains(POISON));
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let retained: bool = db
+        .query_row(
+            "select json_extract(value, '$.favorites[1].options.apiKey') is ?1
+            and json_extract(value, '$.favorites[1].options.filters[0].token') is ?1
+            and json_extract(value, '$.favorites[2].options.password') is ?1
+            and json_extract(value, '$.favorites[0].options') is null
+         from settings where key = ?2",
+            rusqlite::params![POISON, ModelFavoritesSettings::KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        retained,
+        "a rename must preserve private fields in storage only"
+    );
+    let reread = handle.settings::<ModelFavoritesSettings>().await.unwrap();
+    assert!(!serde_json::to_string(&reread).unwrap().contains(POISON));
+
+    handle
+        .update::<ModelFavoritesSettings>(|settings| {
+            settings.favorites.remove(1);
+            settings.favorites.remove(1);
+            settings
+                .favorites
+                .push(json!({"id":"new", "provider":"openai:work", "model":"acme/gpt"}));
+            settings
+                .favorites
+                .push(json!({"id":"stable", "provider":"openai:other", "model":"acme/gpt"}));
+        })
+        .await
+        .unwrap();
+    let removed: bool = db
+        .query_row(
+            "select instr(value, ?1) = 0 from settings where key = ?2",
+            rusqlite::params![POISON, ModelFavoritesSettings::KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        removed,
+        "a new account or a new record must not inherit deleted options"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_favorite_identity_rejects_writes_without_losing_private_options() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    for originals in [
+        json!([{"provider":"same", "model":"chat", "options":{"apiKey":POISON}},
+               {"provider":"same", "model":"chat"}]),
+        json!([{"id":"one", "provider":"same", "model":"chat", "options":{"apiKey":POISON}}]),
+        json!([{"options":{"apiKey":POISON}}]),
+        json!([{"id":"one", "provider":"same", "model":"chat",
+                "options":{"filters":[{"token":POISON}, {"mode":"local"}]}}]),
+    ] {
+        let initial = json!({"favorites":originals}).to_string();
+        seed(&paths, ModelFavoritesSettings::KEY, &initial, 0);
+        let result = handle
+            .update::<ModelFavoritesSettings>(|settings| {
+                settings.favorites[0]["name"] = json!("New name");
+                if let Some(filters) = settings.favorites[0]["options"]["filters"].as_array_mut() {
+                    filters.reverse();
+                } else if settings.favorites[0].get("id").is_some() {
+                    settings.favorites.push(settings.favorites[0].clone());
+                }
+            })
+            .await;
+        assert!(matches!(result, Err(SettingsError::Invalid)));
+        let untouched: bool = db
+            .query_row(
+                "select value is ?1 from settings where key = ?2",
+                rusqlite::params![initial, ModelFavoritesSettings::KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(untouched);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn voice_designs_and_favorite_tombstones_survive_independent_edits_and_reopen() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<ModelFavoritesSettings>(|models| {
+            models
+                .favorites
+                .push(json!({"id": "1", "provider": "openai", "model": "gpt-4o"}));
+            models.deleted_keys.push("old::gone".into());
+        })
+        .await
+        .unwrap();
+    handle
+        .update::<VoiceDesignsSettings>(|voices| {
+            voices
+                .designs
+                .insert("ming3".into(), vec![json!({"id": "v1", "name": "Soft"})]);
+        })
+        .await
+        .unwrap();
+    handle
+        .update::<ModelFavoritesSettings>(|models| models.deleted_keys.push("old2::gone".into()))
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = open(&paths).await;
+    let favorites = reopened
+        .handle()
+        .settings::<ModelFavoritesSettings>()
+        .await
+        .unwrap();
+    let voices = reopened
+        .handle()
+        .settings::<VoiceDesignsSettings>()
+        .await
+        .unwrap();
+    assert_eq!(favorites.deleted_keys, ["old::gone", "old2::gone"]);
+    assert_eq!(favorites.favorites[0]["model"], "gpt-4o");
+    assert_eq!(voices.designs["ming3"][0]["id"], "v1");
+    assert_eq!(voices.designs["ming3"][0]["name"], "Soft");
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn nested_onboarding_edits_keep_other_choices_and_reset_removed_fields() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<OnboardingSettings>(|onboarding| {
+            onboarding.draft["userName"] = json!("Ada");
+            onboarding.draft["modules"]["vision"] = json!(false);
+            onboarding.draft["modules"]["speech"] = json!(false);
+        })
+        .await
+        .unwrap();
+    handle
+        .update::<OnboardingSettings>(|onboarding| {
+            onboarding.draft["modules"]["speech"] = json!(true);
+            onboarding.draft.as_object_mut().unwrap().remove("userName");
+        })
+        .await
+        .unwrap();
+    let saved = handle
+        .saved_settings::<OnboardingSettings>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.draft["userName"], "Richy");
+    assert_eq!(saved.draft["modules"]["vision"], false);
+    assert_eq!(saved.draft["modules"]["speech"], true);
+    assert_eq!(
+        stored(&paths, OnboardingSettings::KEY)["onboarding/v3-draft"]["userName"],
+        "Richy"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn approved_chat_window_settings_use_the_profile_database_without_inventing_coordinates() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let fresh = handle.settings::<ChatWindowSettings>().await.unwrap();
+    assert_eq!(fresh.mode, ChatWindowMode::Floating);
+    assert_eq!(fresh.placement, ChatWindowPlacement::Attached);
+    assert!(fresh.pinned);
+    assert!(!fresh.danmaku);
+    assert_eq!(
+        (fresh.floating.width, fresh.floating.height),
+        (520.0, 640.0)
+    );
+    assert_eq!((fresh.floating.x, fresh.floating.y), (None, None));
+    assert!(fresh.floating.attached_offset.is_none());
+    assert!(handle
+        .saved_settings::<ChatWindowSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    seed(
+        &paths,
+        ChatWindowSettings::KEY,
+        &json!({
+            "floating": {"width": 540.0, "height": 650.0, "futurePlacement": "safe"},
+            "futureWindowOption": 9
+        })
+        .to_string(),
+        0,
+    );
+    handle
+        .update::<ChatWindowSettings>(|window| {
+            window.mode = ChatWindowMode::Legacy;
+            window.placement = ChatWindowPlacement::Free;
+            window.floating.width = 620.0;
+            window.danmaku = true;
+        })
+        .await
+        .unwrap();
+    let persisted = stored(&paths, ChatWindowSettings::KEY);
+    assert_eq!(persisted["mode"], "legacy");
+    assert_eq!(persisted["floating"]["width"], 620.0);
+    assert_eq!(persisted["floating"]["height"], 650.0);
+    assert_eq!(persisted["floating"]["futurePlacement"], "safe");
+    assert_eq!(persisted["futureWindowOption"], 9);
+    assert!(persisted["floating"].get("x").is_none());
+    assert!(persisted["floating"].get("y").is_none());
+    assert!(raw(&paths, ControlStripSettings::KEY).is_none());
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = open(&paths).await;
+    let saved = reopened
+        .handle()
+        .saved_settings::<ChatWindowSettings>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.mode, ChatWindowMode::Legacy);
+    assert_eq!(saved.placement, ChatWindowPlacement::Free);
+    assert!(saved.danmaku);
+    assert_eq!(
+        (saved.floating.width, saved.floating.height),
+        (620.0, 650.0)
+    );
+    assert_eq!((saved.floating.x, saved.floating.y), (None, None));
+    reopened.shutdown().await.unwrap();
+}

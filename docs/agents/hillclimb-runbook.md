@@ -1,108 +1,60 @@
-# Hillclimb runbook — shell-and-git edition
+# Coordinator runbook for Rune migration
 
-One trigger — **Use** when a port/parity wave must run with only a shell, git, the repo's package scripts, and any ordinary subagent mechanism.
+Use with the [cycle](hillclimb-cycle.md) and [peer protocol](../../AGENTS.md#11-peer-led-execution). Run from the repository root. Leads and workers supply evidence and proposed targets; only the coordinator executes the checks below, after writers have released their files.
 
-Required: shell, git, `flutter`, `cargo`, and a way to dispatch read-only helpers.
-This runbook is the shell execution checklist. [hillclimb-cycle.md](./hillclimb-cycle.md) remains the wave contract: its Step 3 (Wave-0 schema freeze) and Step 9 (Architecture checkup) are mandatory coordinator steps, and §5 below is the shell subset of Step 3 — not a separate gate. Follow the steps here.
+## Recovery and coordination
 
-Scope holds port/parity slices only. Gateway trust gates and `airi-3cp` stay closed. Work stays on the current branch; pushes, rebases, and upstream writes belong to the user.
+Keep the ownership matrix, frozen evidence and hashes, roster, transcript references, decision records and command outputs under `~/.cache/7n1m4/<wave>/`, outside the checkout. Preserve pre-existing edits. If a lane stalls, send a specific question about the missing deliverable. Inspect the last handoff and partial work before resuming in place or transferring ownership. Do not redispatch a completed lane or count a replacement twice.
 
-Mid-wave edits to `AGENTS.md` or `docs/agents/**` are coordinator-owned only and require the pre-edit Senior Architect consult gate defined in `hillclimb-cycle.md` (`Hard boundaries`).
+For a contested decision, list the options and eligible participants first. Record each peer's choice and supporting source anchor, abstentions, unresolved objections and the outcome. The coordinator publishes the decision, not a separate override. A vote never grants file ownership. Send a matrix revision to the old and new owners before a transfer.
 
-Run the steps in order. Each ends on a checkable completion criterion.
+## Scoped Rust checks
 
-## 1. Audit
-
-Run `git log -n 20 --oneline` and `git status --short`. Classify every candidate slice as landed, duplicate, blocked, or open. Drop landed, duplicate, and blocked slices and record the reason beside them — a commit SHA for landed, a duplicate-of slice for duplicate, a blocker note for blocked. Keep dispatch at 4–5 writers.
-
-Done when — all 20 commits and every dirty path are accounted for, each dropped slice carries a recorded reason, every retained slice is open, and the writer count is 4–5.
-
-## 2. Ownership matrix
-
-Publish one matrix before dispatch: exact file paths per lane, the actual dispatched writer count, and reviewer slots. Assert pairwise path-disjointness across lanes and zero intersection with the `git status` paths. When two lanes need the same file, anchor each lane to distinct symbols inside that file instead of the file path. Record the actual count, not a template range.
-
-Done when — the matrix lists exact paths per lane, the pairwise-disjoint assertion passes, no matrix path is dirty, shared files carry symbol anchors, the actual writer count is recorded, and the matrix is published before the first dispatch.
-
-## 3. Lead handoff
-
-Every lane produces a handoff ending in a trailing JSON object `{status, owned_files, dispatch, gate_check}`; plain text around it is fine. Validate `status`, that `owned_files` is a subset of the lane's matrix row, `dispatch`, and `gate_check` before authorizing writers. An invalid handoff holds its lane.
-
-Done when — every handoff yields parseable trailing JSON, all four fields validate against the matrix, and each lane's writers started only after its handoff passed.
-
-## 4. RED first
-
-Before implementation, capture the failing scoped command and its verbatim output. Pick a check whose failure proves the slice is missing. An assertion that fails for an unrelated reason fails this step.
-
-Done when — the log shows the red command and its verbatim output dated before the first green, a final green run is recorded, and the failure is discriminating for the slice.
-
-## 5. Wave-0 gate
-
-Run two tiers of checks from the checklist below before review starts.
-
-- **Tier 1 — Strict Scoped Gates (blocking):** every applicable command must exit 0 on the touched path set. Skip a command when its input type was not touched; run scoped variants (`cargo test -p <touched_crate>`, `node --test <touched>.test.mjs`) rather than workspace-wide ones. Self-fix at most twice; on a third failure, block the lane and record the blocker in the ledger.
-- **Tier 2 — Repo-Wide Health Audits (informational):** run once per wave at wave end for visibility (`flutter analyze`, `audit-doc-citations.mjs --all-docs`). Compare against the previous wave's recorded count in the active Beads ledger, record this wave's count with `bd --sandbox update <id> --append-notes ...`, and block only if the count increases above that baseline. On the first wave, record the baseline without blocking.
-
-Done when — all applicable Tier 1 commands exited 0 before review began, every skipped Tier 1 command carries a matrix-backed reason in the active Beads ledger note (or the fallback receipt when `bd` is unavailable), any lane failing a Tier 1 command after two self-fixes is blocked in the ledger, each Tier 2 audit has a prior-wave baseline plus this wave's recorded count, and zero Tier 2 audits regressed above baseline.
-
-## 6. Review
-
-Match reviewer count to change risk: one for mechanical, two for behavioral, four for cross-boundary. Treat `Must` as blocking until fixed and re-reviewed; apply `Should` silently. Drive `Must` to zero at integration.
-
-Done when — the reviewer count matches the risk tier, every `Must` has a fix plus a focused re-review, zero `Must` remain at integration, and every `Should` is applied.
-
-## 7. Verification
-
-Run the full test set in parallel or in the background — including `cargo test --workspace --locked -- --test-threads=1` — and run `gate_check` concurrently with review. Keep workspace-wide tests here so §5 stays fast and scoped. Commit requires the gate to exit 0 and the `Must` count to be zero.
-
-Done when — all parallel test runs finished green, the gate exited 0, the `Must` count is zero, and the commit gate is satisfied.
-
-## 8. Commit
-
-Stage explicitly with `git add -- <paths>` taken from the lane's matrix row. Verify with `git diff --cached --name-only`. Leave the index clean after the commit. Use paths only; wildcards are outside this step.
-
-Done when — the staged name list equals the lane's matrix row, the index is clean after the commit, and no wildcard appeared in any `git add`.
-
-## 9. Retro
-
-Use a detached worker when the subagent mechanism supports one; otherwise write a 10-minute manual note with full round evidence. Produce 2–4 prioritized improvements, a ranked worker note, and carry the deltas into the next round's brief.
-
-Done when — the retro note holds the round evidence and 2–4 ranked improvements, the worker ranking is recorded, and the deltas appear in the next brief.
-
-## 10. Chain or Dormant Backoff
-
-Chain unconditionally at the end of every wave; empty generations do not stop the loop. Two states:
-
-- **Active wave:** open slices remain — chain the next pass with trigger `{ type: 'at', at: 'in 10 seconds' }`.
-- **Dormant fast-path:** zero open slices remain — chain with a `PARITY_DORMANT_POLL` backoff of 4 hours. Any new open bead resets the cadence to 10 seconds.
-
-Keep the chain single-flight: call `automation.list`, then create at most one successor with `automation.create` and no `to` field. Never duplicate an active automation. Blocked surfaces are quarantined in the ledger rather than ending the loop.
-
-Done when — exactly one successor automation exists with no `to`, its trigger is 10 seconds while any open slice exists and `PARITY_DORMANT_POLL` (4h) when none exist, any newly opened bead restored 10 seconds, and no active lane is duplicated.
-
-## Shell checklist
-
-Curated gate commands across four toolchains. Run from the repo root; a Flutter `cd` is shown where needed. Skip any Tier 1 command whose input type was not touched.
+Use the workspace's pinned Rune dependencies. On the Linux development host:
 
 ```sh
-# Tier 1: Strict Scoped Gates — every applicable line must exit 0 before review
-cargo fmt -p anima-core -p anima-daemon -p anima-channel --check
-cargo clippy -p <touched_crate> --locked -- -D warnings
-(cd apps/flutter && flutter analyze lib/<touched>.dart)                 # skip if no lib/**.dart touched
-(cd apps/flutter && flutter analyze test/<touched>_test.dart)           # skip if no test/**.dart touched
-(cd apps/flutter && flutter test test/<touched>_test.dart)              # skip if no .dart touched
-cargo test -p <touched_crate> --locked                                  # workspace-wide tests belong in §7
-cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
-(cd apps/flutter && flutter test test/golden_fixtures_test.dart)
-
-# Tier 2: Repo-Wide Health Audits — compare to prior-wave count; record this wave's count; block only on increase
-cargo test --workspace --locked
-(cd apps/flutter && flutter analyze)
+export CARGO_INCREMENTAL=0 AWS_LC_SYS_USE_SYSTEM=0 TMPDIR=/tmp
+export RUSTFLAGS='-C debuginfo=0 -C link-arg=-fuse-ld=lld'
 ```
 
-## State ledger
+Select targets for the change and its callers. For example, for composer behavior:
 
-Beads (`bd --sandbox`, no `bd sync`) is the canonical mission ledger per `AGENTS.md` §10. Use `state/events.ndjson`, `state/SUMMARY.md`, and `.waves/<wave>/*.receipt.json` **only when `bd` is unavailable** in the environment, and never split the same wave's evidence across both ledgers.
+```sh
+cargo test --locked -p anima-runtime --test composer --test chat
+cargo test --locked -p anima-app --features ui-test --test chat --test chat-legacy-f
+```
 
-In the fallback ledger, append evidence to those files. Treat hash-chained events as append-only; append to them rather than editing them by hand. When those files are unavailable, a plain text log under `/tmp` carries the same evidence and is acceptable.
+For formatting, use `rustfmt --edition 2024 --config skip_children=true --check` followed by the owned edition-2024 files. Never format another writer's modules incidentally. Confirm that the expected names actually ran. A passing exit with zero matches, an ignored case or a missing target is not a pass. Keep only the latest result per package, target and fully qualified name. Do not add retries to totals.
 
-Done when — each step's evidence is in exactly one ledger, and hash-chained events were appended or regenerated rather than hand-edited.
+## Inspect a Rune PNG without driving the desktop
+
+Use Rune's own offscreen scene entry point, not a screenshot of the user's desktop. The `ui-test` feature enables fixture profiles in `apps/anima/src/lib.rs`. Start with `--list-scenes` or put `--scene` first; the app rejects a scene without an output.
+
+```sh
+out=$(mktemp -d)
+cargo run --locked -p anima-app --features ui-test --bin anima -- --list-scenes
+RUNE_CPU_FIRST=only cargo run --locked -p anima-app --features ui-test --bin anima -- \
+  --scene settings --size 900x700 --scale 1 --settle \
+  --snap "$out/settings.png" --tree "$out/settings.json"
+```
+
+Inspect the PNG itself for clipping, contrast, overlays and readable controls. Compare the corresponding tree for labels and state. Use a narrow size for compact layouts. A tree is not pixels; a zero-time `--settle` pass does not guarantee asynchronous model, audio or provider readiness. CPU rendering is for eligible scenes only. A fixture cannot prove device presentation, input behavior or startup latency. Live end-to-end testing is by hand on the user's existing Wayland compositor with a disposable profile, never through scripted input or a live automation harness.
+
+For a compact layout, use `--scene phone --size 390x844`; for tablet reflow use `--scene tablet --size 1024x740`. Resizing the desktop scene alone does not select the mobile fixture. To vary the system inputs, add `--theme dark` or `--theme light`, `--text-scale 1.25`, or `--prefer reduce-motion,increase-contrast` after the scene name. Check `dark_system`, `text_scale` and `reduced_motion` in the tree. An explicit app theme can still produce the same pixels for both system themes.
+
+These fields report the requested system preferences. `--text-scale` alone does not enlarge the app’s Kit labels. Compare actual label sizes or pixels before claiming a scaling result. Inspect the tree’s `warnings` and check the outer edges of the actions against the **padded** composer: a button can fit the viewport but still clip inside a pane.
+
+Request CPU rendering with the environment variable above, not a `--cpu` flag. Check stderr for layout warnings, degraded effects and backend changes. Use `RUNE_CPU_FIRST=off` for a separate GPU comparison; neither setting proves hardware acceleration or display presentation. Keep the viewport, scale, fonts, assets and revision fixed when comparing captures.
+
+Choose the capture boundary deliberately:
+
+- **Whole scene**: use `--snap` with `--tree` above. For async fixtures install a bounded `App::settle_ready` predicate. A file can be written on timeout: require `settle.ready` and reject `settle.timedOut` when using a predicate. Without a predicate, the `settle` object may be absent. Check the intended state separately: `model-ready` needs `stage-model-frame` and visible pixels, not a loading or error panel.
+- **One keyed component**: in an isolated Rune fixture, complete layout with `rt.frame(0.0)` and call `rt.capture_subtree_pixels(key)`, then `pixels.to_png()`. Handle both results. This is a transparent CPU rendering of that subtree, not proof of sibling overlap, ancestor clipping or native GPU composition.
+- **A rendered frame**: `Tx::capture_frame` and `Tx::capture_frame_rect` deliver a later rendered frame or a capture error; `FramePixels::to_png()` returns an `Option`. A semantic frame alone cannot complete the callback. For offline GPU readback, `App::headless_stepper` provides `step_and_read_rgba()` and frame timings. None of these proves presentation on a display.
+
+## Evidence and handoff
+
+- For ledger edits, compare `python3 -B scripts/check-rune-parity.py --audit --compare "$baseline"` with the pinned pre-edit JSONL file in `baseline`. This checks the audit, not the replacement tests. Require an exact source-risk match, named test discovery and an observed passing assertion before credit.
+- If a credited witness covers the wrong outcome, preserve its original and audit. Replace it only with an observed match and a reason, or remove `target` and `coverage`, return the case to `pending` and append a reason to `corrections`. Keep that history on later re-credit. Record changed source under `current` with a reason; this is separate from the credit decision. Use both complete Flutter machine logs for `--check-baseline`.
+- For compatibility changes, preserve the relevant [legacy checks](../../AGENTS.md#8-proportional-validation). New native code does not depend on the legacy transport.
+- Store exit codes, failures, genuine blockers and observed outcomes. Record live-device checks separately. Do not commit or publish as part of verification.

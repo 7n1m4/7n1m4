@@ -1,0 +1,714 @@
+// SPDX-License-Identifier: MIT
+
+//! Typed, profile-local settings access without raw credential-bearing sections.
+//!
+//! Defaults are read-only until an explicit update. Updates run on the runtime's
+//! serialized write worker and use the existing core settings store, including
+//! its transactional provider/consciousness pair writes.
+
+use anima_core::settings::{
+    AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
+    ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
+    GeneralSettings, HearingSettings, Live2dSettings, MmdSettings, OnboardingSettings,
+    PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
+    StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
+};
+use anima_core::SettingsStore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+mod sealed {
+    pub trait Sealed {
+        fn project(&mut self) {}
+    }
+}
+
+/// A registered, non-credential-bearing settings section available to views.
+///
+/// This trait is sealed: an application caller cannot declare a new section
+/// pointing at arbitrary private storage. MCP, Discord and Twitter settings
+/// require their dedicated, redacted integration services instead.
+///
+/// ```compile_fail
+/// async fn private_mcp(handle: &anima_runtime::RuntimeHandle) {
+///     let _ = handle.settings::<anima_core::settings::McpSettings>().await;
+/// }
+/// ```
+///
+/// ```compile_fail
+/// async fn private_discord(handle: &anima_runtime::RuntimeHandle) {
+///     let _ = handle.saved_settings::<anima_core::settings::DiscordSettings>().await;
+/// }
+/// ```
+///
+/// ```compile_fail
+/// async fn private_twitter(handle: &anima_runtime::RuntimeHandle) {
+///     let _ = handle.update::<anima_core::settings::TwitterSettings>(|s| s.enabled = true).await;
+/// }
+/// ```
+pub trait PublicSection: SettingsSection + sealed::Sealed + 'static {}
+
+macro_rules! public_sections {
+    ($($section:ident),+; projected: $($projected:ident),+ $(,)?) => {
+        $(
+            impl sealed::Sealed for $section {}
+            impl PublicSection for $section {}
+        )+
+        $(impl PublicSection for $projected {})+
+
+        /// Validate only sanitized, newly inserted vault rows, inside the restore transaction.
+        /// Do not reserialize the typed value: unknown stored extensions must survive intact.
+        pub(crate) fn validate_restored_section(key: &str, json: &str) -> anyhow::Result<()> {
+            fn validate<S: SettingsSection>(json: &str) -> anyhow::Result<()> {
+                let fields = serde_json::from_str(json).map_err(|_| SettingsError::Invalid)?;
+                decode_section::<S>(fields).map_err(|_| SettingsError::Invalid)?;
+                Ok(())
+            }
+            match key {
+                $($section::KEY => validate::<$section>(json),)+
+                $($projected::KEY => validate::<$projected>(json),)+
+                // Sanitized integrations are not part of the public settings API.
+                anima_core::settings::DiscordSettings::KEY => validate::<anima_core::settings::DiscordSettings>(json),
+                anima_core::settings::TwitterSettings::KEY => validate::<anima_core::settings::TwitterSettings>(json),
+                #[cfg(feature = "local-llm")]
+                anima_core::settings::LocalLlmSettings::KEY => validate::<anima_core::settings::LocalLlmSettings>(json),
+                // Other vault keys can hold arbitrary JSON, not just section objects.
+                _ => Ok(()),
+            }
+        }
+    };
+}
+
+public_sections!(
+    GeneralSettings,
+    ChatSettings,
+    ThemeSettings,
+    ControlStripSettings,
+    CardsSettings,
+    StageModelSettings,
+    CaptionsSettings,
+    StageWindowSettings,
+    PositioningSettings,
+    SpineSettings,
+    MmdSettings,
+    Live2dSettings,
+    AudioDeviceSettings,
+    UserProfileSettings,
+    ConsciousnessSettings,
+    ChatProviderSettings,
+    DatingSimSettings,
+    FactorioSettings,
+    ChatWindowSettings;
+    projected: SpeechSettings,
+    HearingSettings,
+    VisionSettings,
+    OnboardingSettings,
+    VoiceDesignsSettings,
+    ModelFavoritesSettings,
+);
+
+// Opaque provider options are not credentials. Nevertheless, legacy blobs can
+// contain credential-shaped extras: remove them before handing an editor its
+// value, not merely when serializing its output.
+impl sealed::Sealed for SpeechSettings {
+    fn project(&mut self) {
+        for profile in &mut self.voice_profiles {
+            scrub_options(profile);
+        }
+    }
+}
+
+impl sealed::Sealed for HearingSettings {
+    fn project(&mut self) {
+        scrub_options(&mut self.speech_provider_settings);
+        scrub_options(&mut self.transcription_provider_settings);
+    }
+}
+
+impl sealed::Sealed for VisionSettings {
+    fn project(&mut self) {
+        scrub_options(&mut self.active_advanced);
+    }
+}
+
+impl sealed::Sealed for OnboardingSettings {
+    fn project(&mut self) {
+        scrub_onboarding(&mut self.draft);
+    }
+}
+
+impl sealed::Sealed for VoiceDesignsSettings {
+    fn project(&mut self) {
+        for designs in self.designs.values_mut() {
+            for design in designs {
+                scrub_options(design);
+            }
+        }
+    }
+}
+
+impl sealed::Sealed for ModelFavoritesSettings {
+    fn project(&mut self) {
+        for favorite in &mut self.favorites {
+            scrub_options(favorite);
+        }
+    }
+}
+
+fn scrub_options(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|key, _| !anima_core::providers::is_secret_config_key(key));
+            for value in fields.values_mut() {
+                scrub_options(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_options(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scrub_onboarding(draft: &mut Value) {
+    if let Value::Object(fields) = draft {
+        // The established wizard field is a keyboard shortcut, not an API key.
+        fields.retain(|key, _| {
+            key == "sttTriggerKey" || !anima_core::providers::is_secret_config_key(key)
+        });
+        for value in fields.values_mut() {
+            scrub_options(value);
+        }
+    }
+}
+
+/// A settings failure with no stored values, paths, SQL, or credential text.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    /// A stored section could not be read or a write did not commit.
+    #[error("Settings could not be read or saved. Retry without discarding your changes.")]
+    Storage,
+    /// An edit does not have the section's supported typed shape.
+    #[error("The settings change contains an invalid value.")]
+    Invalid,
+    /// The profile runtime is closed or its worker is unavailable.
+    #[error(transparent)]
+    Runtime(#[from] crate::RuntimeError),
+}
+
+impl crate::RuntimeHandle {
+    /// Read one safe section, using its defaults only when no row is saved.
+    pub async fn settings<S: PublicSection>(&self) -> Result<S, SettingsError> {
+        self.read(|services| Ok(saved_section::<S>(&services.core.settings())?.unwrap_or_default()))
+            .await
+    }
+
+    /// Read a saved section without mistaking unsaved defaults for user data.
+    pub async fn saved_settings<S: PublicSection>(&self) -> Result<Option<S>, SettingsError> {
+        self.read(|services| saved_section::<S>(&services.core.settings()))
+            .await
+    }
+
+    /// Change the latest saved value, preserving untouched fields and extras.
+    ///
+    /// The closure never receives raw secret fields. It runs on a blocking
+    /// worker under the shared write gate, so two editors cannot overwrite
+    /// each other's changes from stale snapshots. No success event is emitted
+    /// until the underlying settings write (or paired write) commits.
+    pub async fn update<S: PublicSection>(
+        &self,
+        change: impl FnOnce(&mut S) + Send + 'static,
+    ) -> Result<S, SettingsError> {
+        self.write(move |services| {
+            let store = services.core.settings();
+            let mut section = saved_section::<S>(&store)?.unwrap_or_default();
+            let before = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
+            change(&mut section);
+            section.project();
+            let after = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
+            // JSON cannot represent non-finite floats; rejecting the edited
+            // shape here prevents null from being mistaken for a reset patch.
+            S::deserialize(&after).map_err(|_| SettingsError::Invalid)?;
+            let patch = changed_fields(&before, after, S::KEY == OnboardingSettings::KEY)?;
+            let changed = !patch.is_empty();
+            let mirrored = matches!(
+                S::KEY,
+                ChatProviderSettings::KEY | ConsciousnessSettings::KEY
+            )
+            .then(|| {
+                patch
+                    .iter()
+                    .filter(|(key, _)| *key == "activeProvider" || *key == "activeModel")
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect::<Map<String, Value>>()
+            })
+            .filter(|selection| !selection.is_empty());
+            let saved =
+                merged_section::<S>(&store, Value::Object(patch)).map_err(settings_error)?;
+            let mut result = S::deserialize(&saved).map_err(|_| SettingsError::Invalid)?;
+            result.project();
+            match (S::KEY, mirrored) {
+                (ChatProviderSettings::KEY, Some(selection)) => {
+                    let mirror =
+                        merged_section::<ConsciousnessSettings>(&store, Value::Object(selection))
+                            .map_err(settings_error)?;
+                    store.save_pair((S::KEY, &saved), (ConsciousnessSettings::KEY, &mirror))
+                }
+                (ConsciousnessSettings::KEY, Some(selection)) => {
+                    let mirror =
+                        merged_section::<ChatProviderSettings>(&store, Value::Object(selection))
+                            .map_err(settings_error)?;
+                    store.save_pair((S::KEY, &saved), (ChatProviderSettings::KEY, &mirror))
+                }
+                _ => store.save(S::KEY, &saved),
+            }
+            .map_err(|_| SettingsError::Storage)?;
+            if changed {
+                services.voice.invalidate_settings(S::KEY);
+            }
+            Ok(result)
+        })
+        .await
+    }
+}
+
+// Serde can accept sequences for structs. Both storage reads and vault restores
+// must decode an object before applying the same section-specific field rules.
+fn decode_section<S: SettingsSection>(fields: Map<String, Value>) -> serde_json::Result<S> {
+    serde_json::from_value(Value::Object(fields))
+}
+
+pub(crate) fn saved_section<S: PublicSection>(
+    store: &SettingsStore,
+) -> Result<Option<S>, SettingsError> {
+    store
+        .load_opt::<Map<String, Value>>(S::KEY)
+        .map_err(|_| SettingsError::Storage)?
+        .map(|stored| {
+            let mut section = decode_section::<S>(stored).map_err(|_| SettingsError::Storage)?;
+            section.project();
+            Ok(section)
+        })
+        .transpose()
+}
+
+fn settings_error(error: anyhow::Error) -> SettingsError {
+    error
+        .downcast::<SettingsError>()
+        .unwrap_or(SettingsError::Storage)
+}
+
+fn changed_fields(
+    before: &Value,
+    after: Value,
+    recursive: bool,
+) -> Result<Map<String, Value>, SettingsError> {
+    let before = before.as_object().ok_or(SettingsError::Invalid)?;
+    let Value::Object(after) = after else {
+        return Err(SettingsError::Invalid);
+    };
+    let mut patch = Map::new();
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            patch.insert(key.clone(), Value::Null);
+        }
+    }
+    for (key, value) in after {
+        if before.get(&key) == Some(&value) {
+            continue;
+        }
+        let value = if recursive && value.is_object() {
+            match before.get(&key).filter(|before| before.is_object()) {
+                Some(before) => Value::Object(changed_fields(before, value, true)?),
+                None => value,
+            }
+        } else {
+            value
+        };
+        patch.insert(key, value);
+    }
+    Ok(patch)
+}
+
+/// Merge a public typed patch into the stored shape without performing a write.
+///
+/// Incoming undeclared fields do not enter storage. Already stored extensions
+/// survive a typed edit, including extensions nested inside a known struct.
+/// Onboarding keeps its existing recursive merge/null-reset semantics. A
+/// malformed existing row is an error, never a missing/default replacement.
+pub(crate) fn merged_section<S: PublicSection>(
+    store: &SettingsStore,
+    patch: Value,
+) -> anyhow::Result<Value> {
+    let patch = patch.as_object().ok_or(SettingsError::Invalid)?;
+    let stored = store
+        .load_opt::<Value>(S::KEY)
+        .map_err(|_| SettingsError::Storage)?
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let mut current = S::deserialize(&stored).map_err(|_| SettingsError::Storage)?;
+    let editing_favorites =
+        S::KEY == ModelFavoritesSettings::KEY && patch.contains_key("favorites");
+    if editing_favorites {
+        current.project();
+    }
+    let stored = stored.as_object().ok_or(SettingsError::Storage)?;
+    let schema = serde_json::to_value(current).map_err(|_| SettingsError::Storage)?;
+    let schema = schema.as_object().ok_or(SettingsError::Storage)?;
+    let mut merged = stored.clone();
+    if S::KEY == OnboardingSettings::KEY {
+        deep_merge(&mut merged, patch);
+    } else {
+        for (key, value) in patch {
+            if value.is_null() {
+                merged.remove(key);
+            } else {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let parsed: S =
+        serde_json::from_value(Value::Object(merged)).map_err(|_| SettingsError::Invalid)?;
+    let Value::Object(mut saved) =
+        serde_json::to_value(parsed).map_err(|_| SettingsError::Invalid)?
+    else {
+        return Err(SettingsError::Invalid.into());
+    };
+    preserve_extensions(stored, schema, &mut saved, Some(patch));
+    if S::KEY == ControlStripSettings::KEY {
+        preserve_button_extensions(stored, schema, &mut saved, patch.contains_key("buttons"));
+    }
+    if editing_favorites {
+        if let (
+            Some(Value::Array(original)),
+            Some(Value::Array(public)),
+            Some(Value::Array(next)),
+        ) = (
+            stored.get("favorites"),
+            schema.get("favorites"),
+            saved.get_mut("favorites"),
+        ) {
+            preserve_favorite_options(original, public, next)?;
+        }
+    }
+    if S::KEY == OnboardingSettings::KEY {
+        if let Some(draft) = saved.get_mut("onboarding/v3-draft") {
+            scrub_onboarding(draft);
+        }
+    }
+    Ok(Value::Object(saved))
+}
+
+fn deep_merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        if value.is_null() {
+            base.remove(key);
+        } else if let (Some(Value::Object(base)), Value::Object(patch)) = (base.get_mut(key), value)
+        {
+            deep_merge(base, patch);
+        } else {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn preserve_extensions(
+    stored: &Map<String, Value>,
+    schema: &Map<String, Value>,
+    saved: &mut Map<String, Value>,
+    patch: Option<&Map<String, Value>>,
+) {
+    for (key, value) in stored {
+        let incoming = patch.and_then(|patch| patch.get(key));
+        if incoming.is_some_and(Value::is_null) {
+            continue;
+        }
+        match (schema.get(key), saved.get_mut(key), value) {
+            (None, None, _) => {
+                saved.insert(key.clone(), value.clone());
+            }
+            (Some(Value::Object(schema)), Some(Value::Object(saved)), Value::Object(stored)) => {
+                preserve_extensions(stored, schema, saved, incoming.and_then(Value::as_object));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Button order is editable. Match the first stored row for an ID, never its old position,
+/// and copy extensions only onto surviving rows. Other arrays have no such identity contract.
+fn preserve_button_extensions(
+    stored: &Map<String, Value>,
+    schema: &Map<String, Value>,
+    saved: &mut Map<String, Value>,
+    edited: bool,
+) {
+    let (Some(Value::Array(original)), Some(Value::Array(known)), Some(Value::Array(buttons))) = (
+        stored.get("buttons"),
+        schema.get("buttons"),
+        saved.get_mut("buttons"),
+    ) else {
+        return;
+    };
+    if original == known {
+        return;
+    }
+    if !edited {
+        buttons.clone_from(original);
+        return;
+    }
+    let mut by_id = HashMap::with_capacity(original.len());
+    for (row, shape) in original.iter().zip(known) {
+        if let (Some(id), Some(row), Some(shape)) = (
+            row.get("id").and_then(Value::as_str),
+            row.as_object(),
+            shape.as_object(),
+        ) {
+            by_id.entry(id).or_insert((row, shape));
+        }
+    }
+    for button in buttons.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some((row, shape)) = button
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| by_id.remove(id))
+        {
+            preserve_extensions(row, shape, button, None);
+        }
+    }
+}
+
+fn favorite_identity(row: &Value) -> Option<(&str, &str, Option<&str>)> {
+    let provider = row.get("provider")?.as_str()?;
+    let model = row.get("model")?.as_str()?;
+    let id = match row.get("id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.trim().is_empty() => Some(id.as_str()),
+        _ => return None,
+    };
+    (!provider.trim().is_empty() && !matches!(model.trim(), "" | "*"))
+        .then_some((provider, model, id))
+}
+
+/// Only the storage worker sees the original. A deleted entry has no target, and neither a
+/// new account nor a new favorite of the same model may inherit its private options.
+fn preserve_favorite_options(
+    original: &[Value],
+    public: &[Value],
+    next: &mut [Value],
+) -> Result<(), SettingsError> {
+    let mut protected = HashMap::new();
+    for (raw, projected) in original.iter().zip(public) {
+        if raw != projected {
+            let identity = favorite_identity(raw).ok_or(SettingsError::Invalid)?;
+            protected.insert(identity, [None; 2]);
+        }
+    }
+    if protected.is_empty() {
+        return Ok(());
+    }
+    // Check both lists before restoring anything. Legacy rows without IDs need a unique
+    // provider/model pair, not a guessed position among multiple account records.
+    for (side, rows) in [original, &*next].into_iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
+            let Some(identity @ (provider, model, id)) = favorite_identity(row) else {
+                continue;
+            };
+            let legacy = (provider, model, None);
+            if id.is_some() && protected.contains_key(&legacy) {
+                return Err(SettingsError::Invalid);
+            }
+            if let Some(matches) = protected.get_mut(&identity) {
+                if matches[side].replace(index).is_some() {
+                    return Err(SettingsError::Invalid);
+                }
+            }
+        }
+    }
+    let matches: Vec<_> = protected
+        .into_values()
+        .filter_map(|[source, target]| source.zip(target))
+        .collect();
+    for (source, target) in matches {
+        restore_private_fields(&original[source], &public[source], &mut next[target])?;
+    }
+    Ok(())
+}
+
+fn restore_private_fields(
+    raw: &Value,
+    projected: &Value,
+    next: &mut Value,
+) -> Result<(), SettingsError> {
+    if projected == &*next {
+        next.clone_from(raw);
+        return Ok(());
+    }
+    // Changed arrays have no verified element identity; do not guess which entry owns a secret.
+    let (Some(raw), Some(projected), Some(next)) =
+        (raw.as_object(), projected.as_object(), next.as_object_mut())
+    else {
+        return Err(SettingsError::Invalid);
+    };
+    for (key, original) in raw {
+        match projected.get(key) {
+            None => {
+                next.insert(key.clone(), original.clone());
+            }
+            Some(visible) if visible != original => {
+                let edited = next.get_mut(key).ok_or(SettingsError::Invalid)?;
+                restore_private_fields(original, visible, edited)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Resolve chat selection, honoring the saved custom consciousness model.
+pub(crate) fn selection(store: &SettingsStore) -> anyhow::Result<ChatProviderSettings> {
+    let mut selection = store.load_section::<ChatProviderSettings>()?;
+    let consciousness = store.load_section::<ConsciousnessSettings>()?;
+    let custom = consciousness.active_custom_model.trim();
+    if !custom.is_empty() {
+        selection.active_model = custom.to_owned();
+    }
+    Ok(selection)
+}
+
+/// Saved voice-design records, grouped by provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDesignsSettings {
+    /// Provider ids mapped to their existing opaque design records.
+    #[serde(default)]
+    pub designs: HashMap<String, Vec<Value>>,
+}
+
+impl SettingsSection for VoiceDesignsSettings {
+    const KEY: &'static str = "settings/voices";
+}
+
+/// Saved model favorites and deleted-key tombstones that prevent reseeding.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFavoritesSettings {
+    /// Existing favorite records, including their provider-specific options.
+    #[serde(default)]
+    pub favorites: Vec<Value>,
+    /// Deleted provider/model keys in their established serialized form.
+    #[serde(default)]
+    pub deleted_keys: Vec<String>,
+}
+
+impl SettingsSection for ModelFavoritesSettings {
+    const KEY: &'static str = "settings/model-favorites";
+}
+
+/// The local chat presentation saved in the existing profile settings table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatWindowMode {
+    /// Compact companion chat.
+    #[default]
+    Floating,
+    /// Chat with character and session columns.
+    Legacy,
+    /// Chat within the stage; its separate experimental gate still applies.
+    Fullscreen,
+}
+
+/// How a floating chat is placed relative to the stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatWindowPlacement {
+    /// In-process panel attached to the stage window.
+    #[default]
+    Attached,
+    /// Independent compositor-managed window.
+    Free,
+}
+
+/// Optional stage-relative floating-chat position, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChatWindowOffset {
+    /// Horizontal stage-relative offset.
+    pub x: f64,
+    /// Vertical stage-relative offset.
+    pub y: f64,
+}
+
+/// Floating-chat bounds. Missing compositor coordinates stay absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatWindowBounds {
+    /// Preferred logical width; layout clamps it to the available work area.
+    pub width: f64,
+    /// Preferred logical height; layout clamps it to the available work area.
+    pub height: f64,
+    /// Optional free-window horizontal position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Optional free-window vertical position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Optional attached position; absent when geometry is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached_offset: Option<ChatWindowOffset>,
+}
+
+impl Default for ChatWindowBounds {
+    fn default() -> Self {
+        Self {
+            width: 520.0,
+            height: 640.0,
+            x: None,
+            y: None,
+            attached_offset: None,
+        }
+    }
+}
+
+/// Approved device-local chat-window preferences (`settings/chat-window`).
+///
+/// Visibility remains `ControlStripSettings::chat_open`. This section stores
+/// neither conversation content nor a second draft, and is not a legacy RPC
+/// section or a manual-transfer domain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatWindowSettings {
+    /// Preferred chat presentation.
+    pub mode: ChatWindowMode,
+    /// Attached panel or independent floating window.
+    pub placement: ChatWindowPlacement,
+    /// Free-window pin preference, applied only where the OS supports it.
+    pub pinned: bool,
+    /// Whether the optional message-feed presentation is enabled.
+    pub danmaku: bool,
+    /// Floating-chat size and optional coordinates.
+    pub floating: ChatWindowBounds,
+    /// Whether the legacy session column is collapsed.
+    pub legacy_sessions_collapsed: bool,
+    /// Explicit gate for the experimental fullscreen presentation.
+    pub fullscreen_enabled: bool,
+}
+
+impl Default for ChatWindowSettings {
+    fn default() -> Self {
+        Self {
+            mode: ChatWindowMode::Floating,
+            placement: ChatWindowPlacement::Attached,
+            pinned: true,
+            danmaku: false,
+            floating: ChatWindowBounds::default(),
+            legacy_sessions_collapsed: false,
+            fullscreen_enabled: false,
+        }
+    }
+}
+
+impl SettingsSection for ChatWindowSettings {
+    const KEY: &'static str = "settings/chat-window";
+}

@@ -1,104 +1,36 @@
 ---
 name: airi-ui-design-conventions
 description: >-
-  Apply Flutter Material 3 theme conventions: AppTheme and AppThemeSettings
-  parsing of daemon theme settings, seedColor, dark/light, 24-swatch palette,
-  companion canvas/surface/subtle colors, shared ui/ widgets, and reduced-motion
-  rules. Stage layout uses airi-stage-ui-surfaces; theme persistence uses
-  airi-settings.
+  Build accessible Rune controls and adaptive layouts with apps/anima/src/theme.rs, settings.rs and adaptive.rs. Trace OKLCH contrast, dynamic hue, reduced motion, keyboard focus, phone insets, tablet reflow and modal Back handling.
 ---
 
-# AIRI UI Design Conventions (Flutter)
+# Rune controls, color and adaptive layout
 
-Flutter is the sole renderer; the Rust daemon owns theme settings. Never
-invent client-side defaults or hardcode a competing palette.
+Start with `apps/anima/src/theme.rs` (`Theme`, `action`, `field_changed`, `Selected`) and `apps/anima/src/adaptive.rs` (`view`, `overlay`, `dismiss`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../ARCHITECTURE.md). Use the shared Rune kit, not a second palette or Material widget layer.
 
-## Theme pipeline
+## Choose the control for the task
 
-- Import Material types from `package:material_ui/material_ui.dart` (and
-  Cupertino types from `package:cupertino_ui/cupertino_ui.dart` where
-  needed), not the deprecated `package:flutter/material.dart` /
-  `package:flutter/cupertino.dart`. `flutter_localizations` is retained only
-  for `GlobalWidgetsLocalizations` (see `apps/flutter/lib/app.dart`).
-- `apps/flutter/lib/theme/app_theme.dart`: `AppTheme.fromSettings(map)` →
-  `AppThemeSettings.fromSettings` → `AppTheme.fromParsed` → Material 3
-  `ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(...))`.
-- `AppThemeSettings.daemonDefaults` mirrors `ThemeSettings` serde defaults
-  in `crates/anima-core/src/settings.rs`: `hue 220.44`, `hueDynamic false`,
-  `chromaMultiplier 1.0`, `dark true`. Each field is validated separately:
-  an invalid field falls back to that field's daemon default while valid
-  fields in the same reply survive.
-- `AppTheme.seedColor(hue, chromaMultiplier)` converts the daemon's stored
-  hue/chroma to a Material seed. Call it; never reimplement its conversion
-  elsewhere. It is an approximation, not a second source of settings.
-- Dark scaffold uses `AppTheme.canvas`; light uses `scheme.surface`.
+- Use `theme::primary` for the main action, `button` for alternatives and `tx_button` for focus or native effects. Keep stable keys, visible focus and Return/Space activation. Shared actions have a 48-point minimum touch target. Label a switch and expose `.checked(...)`; `Selected::selected` announces the choice in a group. Hide decorative shapes from accessibility, not the name or the action.
+- `field` provides a labelled input; `field_changed` receives the edited value before its callback, useful for invalidating stale results. `area` is a bounded multiline document editor whose Return inserts a newline. Do not reuse it for a chat submit shortcut. Pair color with descriptive text, announce success as status and actionable failures as alerts. Avoid exposing a skeleton's hidden content or stacking stale messages.
+- `Theme::at_millis` maps `ThemeSettings` into gamut-mapped OKLCH, corrects contrast on opaque `bg`, `surface` and `subtle`, and chooses black or white `on_accent`. Keep reading surfaces opaque over imagery. Target 4.5:1 for normal text/action labels and 3:1 for focus. Test both polarities and zero chroma; a corrected output color is not a persisted hue.
 
-## Startup and reconnect (`apps/flutter/lib/app.dart`)
+## Diagnose motion and appearance
 
-- `_theme` is initialized to `AppTheme.fromParsed(AppThemeSettings.daemonDefaults)`,
-  so the first frame uses daemon defaults until the reply arrives.
-- `initState` calls `unawaited(_loadTheme())` and subscribes to
-  `client.statusStream`; on the disconnected→connected edge it calls
-  `_loadTheme()` again (reconnect reload).
-- `_loadTheme()` does `client.settingsGet('theme')`, then `setState` with
-  `AppTheme.fromSettings(settings)` if still mounted. On failure it keeps
-  the current `_theme` (startup: defaults; reconnect: last loaded theme)
-  and never writes a local fallback back to the daemon.
+`apps/anima/src/shell.rs` applies the profile snapshot and schedules dynamic color updates. `Theme::new` avoids a clock read for fixed or reduced palettes. Dynamic hue rotates once per hour without changing storage. Respect reduced motion from General Preferences and the host; avoid forced animations inside a reduced scope. Test the actual feedback as well as the theme calculation.
 
-## Companion colors (direct paint only)
+`apps/anima/src/settings.rs` previews a draft in `appearance`. The 24 choices in `SWATCHES` retain exact hue values; picking one disables dynamic hue. Dynamic mode disables manual hue but not vibrancy. Reset restores the palette from `ThemeSettings::default()` without changing brightness. Only **Save theme** commits. See [settings](../airi-settings/SKILL.md) for persistence. `apps/flutter/lib/theme/app_theme.dart` is a behavior reference, not the native color algorithm.
 
-`AppTheme.canvas` (`0xFF0E1117`), `surface` (`0xFF171B24`), `subtle`
-(`0xFF9AA4B2`) in `app_theme.dart` are for surfaces that paint directly
-(cards, chat bubbles). Theme-driven widgets use
-`Theme.of(context).colorScheme` instead.
+## Diagnose clipped controls or lost edits
 
-## Swatch palette
+- `adaptive::view` owns the mobile Stage/Chat layout. Keep the keyed conversation and composer through reflow. Tablet starts at 768 points only if safe width fits the 56-point rail, 240-point stage and at least 320 points of chat. Constrain resize to the remaining space. Use the larger of the keyboard inset and bottom safe area, never their sum. Settings, Appearance and About use `settings::view`, not the Stage overlay.
+- A committed horizontal right swipe of at least 56 points opens contacts. Only the drawer handle accepts the downward dismissal drag; scrolling and cancellation must not dismiss. Sibling overlays replace each other, pause the stage and restore the originating focus on dismissal. Back closes the top layer before leaving the conversation; do not duplicate the draft or session to manage layout.
 
-- `_themeHueGroups` in `apps/flutter/lib/features/settings/settings_screen.dart`:
-  24 swatches, 4 groups of 6 (`warm`, `flora`, `ocean`, `bloom`), each
-  `({key, label, hue})`. Keys are `theme-swatch-<group>-<key>`.
-- `_applyThemeHue` sets `hue` and `hueDynamic=false` together. `_resetTheme`
-  restores hue/hueDynamic/chromaMultiplier from `daemonDefaults` only;
-  it must not flip `dark`. Ocean `cyan` hue `220.44` is the daemon default.
-- Hue slider (`0..360`) is disabled while `hueDynamic`; Vibrancy slider
-  (`chromaMultiplier`, `0..2`) stays enabled. Persist via `Save theme`;
-  see `airi-settings`.
+## Evidence for the coordinator
 
-## Shared widgets (`apps/flutter/lib/ui/`)
-
-- `app_snackbar.dart` `showAppSnackbar`: hides the current SnackBar first
-  (replace, never queue); message capped at 2 lines with ellipsis.
-- `status_bits.dart` `ConnectionBadge`: `StreamBuilder` over
-  `client.statusStream` seeded with `client.snapshot`; color is paired
-  with a text label inside `Semantics(liveRegion: true, label: 'Connection …')`
-  wrapping `ExcludeSemantics` content.
-- `loading_placeholder.dart` `LoadingPlaceholder`: child defines skeleton
-  shape; pulses opacity `0.4→1.0` over 1200ms reversed. Honor
-  `MediaQuery.maybeDisableAnimationsOf`: static at `0.7` opacity, announce
-  only the label (`ExcludeSemantics` on the child).
-- `model_stage.dart` is the stage surface; layout ownership is
-  `airi-stage-ui-surfaces`, not this skill.
-
-## Pitfalls
-
-- Daemon `dark=false` or a new hue has no effect → check `_loadTheme` ran
-  and `AppTheme.fromSettings` got the reply; do not add a hardcoded theme.
-- Malformed field wipes valid siblings → per-field fallback belongs in
-  `AppThemeSettings.fromSettings`, not callers.
-- Swatch tap leaves dynamic hue on, or reset flips dark mode → broken
-  `_applyThemeHue`/`_resetTheme` contract above.
-
-## Verification
-
-**Red→Green TDD:** any theme/UI-convention bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/app_theme_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w255_app_snackbar_tdd_test.dart`, `apps/flutter/test/tdd/w258_loading_placeholder_tdd_test.dart`, `apps/flutter/test/tdd/w260_app_theme_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
-
-```bash
-# cwd: apps/flutter
-flutter test test/app_theme_test.dart test/theme_swatch_palette_test.dart test/loading_placeholder_test.dart test/app_snackbar_test.dart
+```sh
+cargo test --locked -p anima-app --features ui-test --test theme --test adaptive
+cargo test --locked -p anima-app --features ui-test --test settings-legacy-d all_twenty_four_swatches
+cargo test --locked -p anima-app --features ui-test --lib theme::tests
 ```
 
-Expected: invalid fields fall back per-field while valid ones survive,
-hue/chroma drive `seedColor`, reconnect reloads theme, failure keeps the
-current theme, all 24 swatches write their exact hue with
-`hueDynamic=false`, reset leaves dark mode alone, placeholder is static
-under reduced motion.
+These headless tests exercise production views, not a live compositor. Inspect keyboard navigation, text scaling, contrast over real imagery and motion manually on the user's Wayland compositor. Do not infer visual or screen-reader parity from an accessibility tree alone.

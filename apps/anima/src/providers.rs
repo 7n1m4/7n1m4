@@ -1,0 +1,2083 @@
+// SPDX-License-Identifier: MIT
+
+//! Provider accounts and the persisted chat selection. Credentials are write-only.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use anima_core::settings::ChatProviderSettings;
+use anima_runtime::provider_tools::{
+    Availability, EngineState, EngineStatus, ProviderCapabilities, ProviderCatalog,
+    ProviderCategory, ProviderDefinition, ProviderModel, ValidationResult,
+};
+use anima_runtime::providers::{ProviderEdit, ProviderError, ProviderValidation};
+use anima_runtime::settings::ModelFavoritesSettings;
+use anima_types::ProviderInfo;
+use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
+use zeroize::Zeroize;
+
+use crate::{State, theme};
+
+/// Account drafts, public provider metadata and the explicitly chosen chat model.
+#[derive(Default)]
+pub struct Providers {
+    rows: Vec<ProviderInfo>,
+    chat_accounts: HashSet<String>,
+    loading: bool,
+    load_generation: u64,
+    editor_generation: u64,
+    operation: u64,
+    busy: Option<u64>,
+    editor: Option<Editor>,
+    pending_edit: Option<(String, String)>,
+    definitions: bool,
+    definition_rows: Vec<ProviderDefinition>,
+    definitions_generation: u64,
+    definitions_loading: bool,
+    definitions_error: bool,
+    search: TextEdit,
+    catalog_open: bool,
+    catalog: Option<Arc<ProviderCatalog>>,
+    catalog_generation: u64,
+    catalog_loading: bool,
+    catalog_error: bool,
+    catalog_search: TextEdit,
+    catalog_visible: usize,
+    confirm_delete: Option<u64>,
+    saved: ChatProviderSettings,
+    favorites: Option<ModelFavoritesSettings>,
+    confirm_remove: Option<usize>,
+    chosen: String,
+    model: TextEdit,
+    selection_generation: u64,
+    selection_dirty: bool,
+    models: Vec<ProviderModel>,
+    models_generation: u64,
+    models_account: String,
+    models_loading: bool,
+    models_known: bool,
+    models_error: bool,
+    error: Option<&'static str>,
+    load_error: Option<&'static str>,
+    status: Option<&'static str>,
+}
+
+struct Editor {
+    existing: bool,
+    id: TextEdit,
+    instance_id: String,
+    label: TextEdit,
+    model: TextEdit,
+    base_url: TextEdit,
+    original_base_url: Option<String>,
+    key: TextEdit,
+    enabled: bool,
+    primary: bool,
+    advanced: bool,
+    validation_generation: u64,
+    validation_loading: bool,
+    validation: Option<ProviderValidation>,
+    validation_error: bool,
+    probe: Option<ValidationResult>,
+    capabilities: Option<ProviderCapabilities>,
+    capabilities_error: bool,
+    engine: Option<EngineStatus>,
+    engine_generation: u64,
+    engine_loading: bool,
+    engine_error: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LoadTicket {
+    generation: u64,
+    selection: u64,
+}
+
+struct PendingEdit {
+    operation: u64,
+    editor: u64,
+    edit: ProviderEdit,
+}
+
+#[derive(Clone)]
+struct ModelTicket {
+    generation: u64,
+    account: String,
+    id: String,
+    instance: String,
+}
+
+type Loaded = Result<
+    (
+        Vec<ProviderInfo>,
+        HashSet<String>,
+        ChatProviderSettings,
+        Option<ModelFavoritesSettings>,
+    ),
+    &'static str,
+>;
+
+fn identity(row: &ProviderInfo) -> String {
+    format!(
+        "{}:{}",
+        row.id,
+        row.instance_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("*")
+    )
+}
+
+fn account_name(row: &ProviderInfo) -> &str {
+    row.label
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&row.id)
+}
+
+fn find_selection<'a>(rows: &'a [ProviderInfo], selected: &str) -> Option<&'a ProviderInfo> {
+    if selected.contains(':') {
+        rows.iter().find(|row| identity(row) == selected)
+    } else {
+        rows.iter()
+            .filter(|row| {
+                row.id == selected
+                    && (row.is_primary || row.instance_id.as_deref().unwrap_or("").is_empty())
+            })
+            .max_by_key(|row| row.is_primary)
+    }
+}
+
+fn editable_definition(definition: &ProviderDefinition) -> bool {
+    matches!(&definition.category, ProviderCategory::Chat)
+        && definition.capabilities.chat
+        && matches!(
+            &definition.capabilities.availability,
+            Availability::Supported
+        )
+        && definition
+            .credentials
+            .iter()
+            .all(|field| field.key == "api_key" || field.key == "model" || field.key == "base_url")
+}
+
+impl Editor {
+    fn new(id: &str, base_url: &str) -> Self {
+        Self {
+            existing: false,
+            id: TextEdit::new(id),
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            label: TextEdit::new(""),
+            model: TextEdit::new(""),
+            base_url: TextEdit::new(base_url),
+            original_base_url: None,
+            key: TextEdit::new("").secure(),
+            enabled: true,
+            primary: false,
+            advanced: false,
+            validation_generation: 0,
+            validation_loading: false,
+            validation: None,
+            validation_error: false,
+            probe: None,
+            capabilities: None,
+            capabilities_error: false,
+            engine: None,
+            engine_generation: 0,
+            engine_loading: false,
+            engine_error: false,
+        }
+    }
+
+    fn from_row(row: ProviderInfo) -> Self {
+        let mut editor = Self::new(&row.id, &row.base_url);
+        editor.original_base_url = Some(row.base_url);
+        editor.existing = true;
+        editor.instance_id = row.instance_id.unwrap_or_default();
+        editor.label.replace_text(row.label.unwrap_or_default());
+        editor.model.replace_text(row.model);
+        editor.enabled = row.enabled;
+        editor.primary = row.is_primary;
+        editor
+    }
+
+    fn take_key(&mut self) -> Option<String> {
+        // Retire the secure editing model too: no undo history may restore a submitted key.
+        let mut previous = std::mem::replace(&mut self.key, TextEdit::new("").secure());
+        let mut key = std::mem::take(&mut previous.text);
+        if key.trim().is_empty() || key.trim() == "********" {
+            key.zeroize();
+            None
+        } else {
+            Some(key)
+        }
+    }
+}
+
+impl Providers {
+    fn open(&mut self, account: ProviderInfo) {
+        self.editor_generation += 1;
+        self.editor = Some(Editor::from_row(account));
+        self.definitions = false;
+        self.catalog_open = false;
+        self.confirm_delete = None;
+        self.error = None;
+        self.status = None;
+    }
+
+    fn create(&mut self, id: &str, base_url: &str) {
+        self.editor_generation += 1;
+        self.editor = Some(Editor::new(id, base_url));
+        self.definitions = false;
+        self.catalog_open = false;
+        self.confirm_delete = None;
+        self.error = None;
+        self.status = None;
+    }
+
+    fn begin_load(&mut self) -> LoadTicket {
+        self.load_generation += 1;
+        self.loading = true;
+        self.load_error = None;
+        self.reset_models();
+        LoadTicket {
+            generation: self.load_generation,
+            selection: self.selection_generation,
+        }
+    }
+
+    fn finish_load(&mut self, ticket: LoadTicket, result: Loaded) {
+        if ticket.generation != self.load_generation {
+            return;
+        }
+        self.loading = false;
+        match result {
+            Ok((rows, chat_accounts, saved, favorites)) => {
+                self.chat_accounts = chat_accounts;
+                self.favorites = favorites;
+                self.confirm_remove = None;
+                if ticket.selection == self.selection_generation
+                    && !self.selection_dirty
+                    && self.busy.is_none()
+                {
+                    self.chosen = saved.active_provider.clone();
+                    let model = if saved.active_model.is_empty() {
+                        find_selection(&rows, &self.chosen)
+                            .map(|row| row.model.as_str())
+                            .unwrap_or("")
+                    } else {
+                        &saved.active_model
+                    };
+                    self.model.replace_text(model);
+                }
+                self.saved = saved;
+                self.rows = rows;
+                if let Some((id, instance)) = self.pending_edit.take() {
+                    if let Some(row) = self
+                        .rows
+                        .iter()
+                        .find(|row| {
+                            row.id == id && row.instance_id.as_deref().unwrap_or("") == instance
+                        })
+                        .cloned()
+                    {
+                        self.open(row);
+                    } else {
+                        self.error = Some("That provider account is no longer available.");
+                    }
+                }
+            }
+            Err(message) => self.load_error = Some(message),
+        }
+    }
+
+    fn chat_account(&self, selected: &str) -> Option<&ProviderInfo> {
+        find_selection(&self.rows, selected)
+            .filter(|row| row.enabled && self.chat_accounts.contains(&identity(row)))
+    }
+
+    fn choose(&mut self, key: String) {
+        if !self.chat_accounts.contains(&key) {
+            return;
+        }
+        let Some(account) = find_selection(&self.rows, &key).filter(|row| row.enabled) else {
+            return;
+        };
+        self.chosen = key;
+        self.model.replace_text(&account.model);
+        self.reset_models();
+        self.selection_generation += 1;
+        self.selection_dirty = true;
+        self.error = None;
+        self.status = None;
+    }
+
+    fn reset_models(&mut self) {
+        self.models_generation += 1;
+        self.models.clear();
+        self.models_account.clear();
+        self.models_loading = false;
+        self.models_known = false;
+        self.models_error = false;
+    }
+
+    fn begin_models(&mut self) -> Option<ModelTicket> {
+        let account = self.chat_account(&self.chosen)?;
+        let identity = identity(account);
+        let id = account.id.clone();
+        let instance = account.instance_id.clone().unwrap_or_default();
+        if self.models_account != identity {
+            self.models.clear();
+            self.models_known = false;
+        }
+        self.models_generation += 1;
+        self.models_account = identity.clone();
+        self.models_loading = true;
+        self.models_error = false;
+        Some(ModelTicket {
+            generation: self.models_generation,
+            account: identity,
+            id,
+            instance,
+        })
+    }
+
+    fn finish_models(&mut self, ticket: ModelTicket, result: Result<Vec<ProviderModel>, ()>) {
+        if ticket.generation != self.models_generation || ticket.account != self.models_account {
+            return;
+        }
+        self.models_loading = false;
+        match result {
+            Ok(models) => {
+                self.models = models;
+                self.models_known = true;
+                self.models_error = false;
+            }
+            Err(()) => self.models_error = true,
+        }
+    }
+
+    fn begin_operation(&mut self) -> Option<u64> {
+        if self.busy.is_some() {
+            return None;
+        }
+        self.operation += 1;
+        self.busy = Some(self.operation);
+        self.load_generation += 1;
+        self.loading = false;
+        self.error = None;
+        self.status = None;
+        Some(self.operation)
+    }
+
+    fn prepare_save(&mut self) -> Option<PendingEdit> {
+        if self.busy.is_some() {
+            return None;
+        }
+        let editor = self.editor.as_ref()?;
+        if editor.id.text.trim().is_empty() || editor.id.text.contains(':') {
+            self.error = Some("Enter a provider ID without a colon.");
+            return None;
+        }
+        if !editor.existing && editor.label.text.trim().is_empty() {
+            self.error = Some("Give this account a label so you can find it later.");
+            return None;
+        }
+        let operation = self.begin_operation()?;
+        let editor = self.editor.as_mut()?;
+        let api_key = editor.take_key();
+        // A displayed URL omits private parameters. Only send it if the user edited it.
+        let base_url = editor.base_url.text.trim();
+        Some(PendingEdit {
+            operation,
+            editor: self.editor_generation,
+            edit: ProviderEdit {
+                id: editor.id.text.trim().to_owned(),
+                instance_id: editor.instance_id.clone(),
+                label: editor.label.text.trim().to_owned(),
+                model: editor.model.text.trim().to_owned(),
+                base_url: (editor.original_base_url.as_deref() != Some(base_url))
+                    .then(|| base_url.to_owned()),
+                api_key,
+                enabled: editor.enabled,
+                primary: editor.primary,
+            },
+        })
+    }
+
+    fn finish_save(
+        &mut self,
+        operation: u64,
+        editor: u64,
+        result: Result<(), ProviderError>,
+    ) -> bool {
+        if self.busy != Some(operation) {
+            return false;
+        }
+        self.busy = None;
+        let success = result.is_ok();
+        if editor == self.editor_generation {
+            if success {
+                self.editor = None;
+                self.editor_generation += 1;
+                self.status =
+                    Some("Provider account saved. Use Find models to check availability.");
+            } else {
+                self.error = Some(
+                    "Could not save this provider account. Your draft is still here; try again.",
+                );
+            }
+        }
+        success
+    }
+}
+
+pub(crate) fn accounts(s: &State) -> &[ProviderInfo] {
+    &s.providers.rows
+}
+
+/// Reload public metadata without replacing an open account draft.
+pub(crate) fn refresh(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let ticket = s.providers.begin_load();
+    s.task(
+        |runtime| async move {
+            let rows = runtime
+                .providers()
+                .await
+                .map_err(|_| "Could not load provider accounts.")?;
+            let saved = runtime
+                .settings::<ChatProviderSettings>()
+                .await
+                .map_err(|_| "Could not load the saved chat provider.")?;
+            let mut chat_accounts = HashSet::new();
+            for row in rows.iter().filter(|row| row.enabled) {
+                let key = identity(row);
+                if runtime
+                    .provider_capabilities(&key)
+                    .await
+                    .is_ok_and(|caps| caps.chat)
+                {
+                    chat_accounts.insert(key);
+                }
+            }
+            let favorites = runtime.settings::<ModelFavoritesSettings>().await.ok();
+            Ok((rows, chat_accounts, saved, favorites))
+        },
+        move |s, result| {
+            let accepted = ticket.generation == s.providers.load_generation && result.is_ok();
+            s.providers.finish_load(ticket, result);
+            if accepted {
+                crate::settings::refresh(s);
+            }
+        },
+    );
+}
+
+pub(crate) fn edit_provider(s: &mut State, id: String, instance_id: String) {
+    if let Some(row) = s
+        .providers
+        .rows
+        .iter()
+        .find(|row| row.id == id && row.instance_id.as_deref().unwrap_or("") == instance_id)
+        .cloned()
+    {
+        s.providers.open(row);
+    } else {
+        s.providers.pending_edit = Some((id, instance_id));
+        if !s.providers.loading {
+            refresh(s);
+        }
+    }
+}
+
+fn save(s: &mut State) {
+    if !s.ready() {
+        s.providers.error = Some("Your profile is not ready yet.");
+        return;
+    }
+    let Some(PendingEdit {
+        operation,
+        editor,
+        edit,
+    }) = s.providers.prepare_save()
+    else {
+        return;
+    };
+    s.task(
+        move |runtime| async move { runtime.save_provider(edit).await },
+        move |s, result| {
+            if s.providers.finish_save(operation, editor, result) {
+                refresh(s);
+            }
+        },
+    );
+}
+
+fn new_account(s: &mut State) {
+    s.providers.definitions = true;
+    s.providers.catalog_open = false;
+    s.providers.search.clear();
+    s.providers.error = None;
+    s.providers.status = None;
+    if s.providers.definition_rows.is_empty() {
+        load_definitions(s);
+    }
+}
+
+fn load_definitions(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    s.providers.definitions_generation += 1;
+    s.providers.definitions_loading = true;
+    s.providers.definitions_error = false;
+    let generation = s.providers.definitions_generation;
+    s.task(
+        |runtime| async move { runtime.provider_definitions().await.map_err(|_| ()) },
+        move |s, result| {
+            if generation != s.providers.definitions_generation {
+                return;
+            }
+            s.providers.definitions_loading = false;
+            match result {
+                Ok(definitions) => s.providers.definition_rows = definitions,
+                Err(()) => s.providers.definitions_error = true,
+            }
+        },
+    );
+}
+
+fn open_catalog(s: &mut State) {
+    s.providers.catalog_open = true;
+    s.providers.definitions = false;
+    s.providers.catalog_search.clear();
+    s.providers.catalog_visible = 40;
+    if s.providers.catalog.is_none() {
+        load_catalog(s);
+    }
+}
+
+fn load_catalog(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    s.providers.catalog_generation += 1;
+    s.providers.catalog_loading = true;
+    s.providers.catalog_error = false;
+    let generation = s.providers.catalog_generation;
+    s.task(
+        |runtime| async move { runtime.provider_catalog().await.map_err(|_| ()) },
+        move |s, result| {
+            if generation != s.providers.catalog_generation {
+                return;
+            }
+            s.providers.catalog_loading = false;
+            match result {
+                Ok(catalog) => s.providers.catalog = Some(catalog),
+                Err(()) => s.providers.catalog_error = true,
+            }
+        },
+    );
+}
+
+fn load_models(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let Some(mut ticket) = s.providers.begin_models() else {
+        s.providers.error = Some("Choose an enabled account before finding its models.");
+        return;
+    };
+    let id = std::mem::take(&mut ticket.id);
+    let instance = std::mem::take(&mut ticket.instance);
+    s.task(
+        move |runtime| async move {
+            runtime
+                .provider_models(&id, &instance)
+                .await
+                .map_err(|_| ())
+        },
+        move |s, result| s.providers.finish_models(ticket, result),
+    );
+}
+
+fn close_editor(s: &mut State) {
+    if s.providers.busy.is_some() {
+        return;
+    }
+    s.providers.editor_generation += 1;
+    s.providers.editor = None;
+    s.providers.definitions = false;
+    s.providers.catalog_open = false;
+    s.providers.confirm_delete = None;
+    s.providers.error = None;
+}
+
+fn delete(s: &mut State) {
+    if !s.ready() || s.providers.confirm_delete != Some(s.providers.editor_generation) {
+        return;
+    }
+    let Some(editor) = s.providers.editor.as_ref().filter(|editor| editor.existing) else {
+        return;
+    };
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    let generation = s.providers.editor_generation;
+    let Some(operation) = s.providers.begin_operation() else {
+        return;
+    };
+    s.providers.confirm_delete = None;
+    if let Some(editor) = s.providers.editor.as_mut() {
+        editor.key.clear();
+    }
+    s.task(
+        move |runtime| async move { runtime.delete_provider(&id, &instance).await },
+        move |s, result| {
+            if s.providers.busy != Some(operation) { return; }
+            s.providers.busy = None;
+            if generation == s.providers.editor_generation {
+                match &result {
+                    Ok(true) => {
+                        s.providers.editor = None;
+                        s.providers.editor_generation += 1;
+                        s.providers.status = Some("Provider account deleted.");
+                    }
+                    Ok(false) => s.providers.error = Some("That account no longer exists. Refresh the account list."),
+                    Err(_) => s.providers.error = Some("Could not delete this provider account. Refresh the account list before trying again."),
+                }
+            }
+            if matches!(result, Ok(true)) { refresh(s); }
+        },
+    );
+}
+
+fn select(s: &mut State) {
+    if !s.ready() || s.providers.busy.is_some() {
+        return;
+    }
+    let Some(account) = s.providers.chat_account(&s.providers.chosen) else {
+        s.providers.error = Some("Choose an enabled account that supports chat first.");
+        return;
+    };
+    let id = identity(account);
+    let model = s.providers.model.text.trim().to_owned();
+    if model.is_empty() {
+        s.providers.error = Some("Enter the model you want to use for chat.");
+        return;
+    }
+    let generation = s.providers.selection_generation;
+    let Some(operation) = s.providers.begin_operation() else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            let result = runtime.select_provider(&id, &model).await;
+            (result, id, model)
+        },
+        move |s, (result, id, model)| {
+            if s.providers.busy != Some(operation) { return; }
+            s.providers.busy = None;
+            if generation != s.providers.selection_generation { return; }
+            match result {
+                Ok(()) => {
+                    s.providers.saved = ChatProviderSettings { active_provider: id.clone(), active_model: model.clone() };
+                    s.providers.chosen = id;
+                    s.providers.model.replace_text(model);
+                    s.providers.selection_dirty = false;
+                    s.providers.status = Some("Chat provider saved.");
+                }
+                Err(_) => s.providers.error = Some("Could not save the chat provider. Your selection is still here; try again."),
+            }
+        },
+    );
+}
+
+fn favorite_pair(record: &serde_json::Value) -> Option<(&str, &str)> {
+    let provider = record.get("provider")?.as_str()?;
+    let model = record.get("model")?.as_str()?;
+    (!provider.trim().is_empty() && !model.trim().is_empty() && model.trim() != "*")
+        .then_some((provider, model))
+}
+
+fn stage_favorite(s: &mut State, index: usize) {
+    let p = &mut s.providers;
+    let Some((provider, model)) = p
+        .favorites
+        .as_ref()
+        .and_then(|settings| settings.favorites.get(index))
+        .and_then(favorite_pair)
+    else {
+        return;
+    };
+    let Some(account) = p.chat_account(provider) else {
+        p.error = Some(
+            "This favorite’s account is unavailable for chat. Choose an enabled chat account instead.",
+        );
+        p.status = None;
+        return;
+    };
+    let model = model.to_owned();
+    p.choose(identity(account));
+    p.model.replace_text(model);
+    p.confirm_remove = None;
+}
+
+fn save_favorite(s: &mut State) {
+    let p = &mut s.providers;
+    let model = p.model.text.trim();
+    let Some(row) = p
+        .chat_account(&p.chosen)
+        .filter(|_| !model.is_empty() && model != "*")
+    else {
+        p.error = Some("Choose an enabled account and a specific model first.");
+        p.status = None;
+        return;
+    };
+    // Retain a legacy family favorite only when it still resolves to this account.
+    let mut provider = identity(row);
+    if let Some(settings) = &p.favorites {
+        let has = |key: &str| {
+            settings
+                .favorites
+                .iter()
+                .any(|r| favorite_pair(r) == Some((key, model)))
+        };
+        if !has(&provider)
+            && has(&row.id)
+            && find_selection(&p.rows, &row.id)
+                .is_some_and(|resolved| resolved.instance_id == row.instance_id)
+        {
+            provider.clone_from(&row.id);
+        }
+    }
+    let model = model.to_owned();
+    change_favorite(s, provider, model, None);
+}
+
+fn remove_favorite(s: &mut State) {
+    let Some(index) = s.providers.confirm_remove.take() else {
+        return;
+    };
+    let Some(record) = s
+        .providers
+        .favorites
+        .as_ref()
+        .and_then(|settings| settings.favorites.get(index))
+    else {
+        return;
+    };
+    let Some((provider, model)) = favorite_pair(record) else {
+        return;
+    };
+    let (provider, model, id) = (provider.to_owned(), model.to_owned(), record["id"].clone());
+    change_favorite(s, provider, model, Some(id));
+}
+
+fn change_favorite(
+    s: &mut State,
+    provider: String,
+    model: String,
+    remove_id: Option<serde_json::Value>,
+) {
+    if !s.ready() || s.providers.favorites.is_none() {
+        return;
+    }
+    let remove = remove_id.is_some();
+    let Some(operation) = s.providers.begin_operation() else {
+        return;
+    };
+    s.providers.confirm_remove = None;
+    s.task(
+        move |runtime| async move {
+            runtime
+                .update::<ModelFavoritesSettings>(move |settings| {
+                    let keys = [
+                        format!("{provider}::{model}"),
+                        format!("{provider}:{model}"),
+                    ];
+                    let index = settings.favorites.iter().position(|r| {
+                        favorite_pair(r) == Some((provider.as_str(), model.as_str()))
+                            && remove_id.as_ref().is_none_or(|id| &r["id"] == id)
+                    });
+                    if remove {
+                        let Some(index) = index else {
+                            return;
+                        };
+                        settings.favorites.remove(index);
+                        for key in keys {
+                            if !settings.deleted_keys.contains(&key) {
+                                settings.deleted_keys.push(key);
+                            }
+                        }
+                    } else {
+                        settings.deleted_keys.retain(|key| !keys.contains(key));
+                        let name = format!(
+                            "{provider} ({})",
+                            model.rsplit('/').next().unwrap_or_default()
+                        );
+                        if let Some(index) = index {
+                            settings.favorites[index]["name"] = name.into();
+                        } else {
+                            settings.favorites.push(serde_json::json!({
+                                "id": uuid::Uuid::new_v4().to_string(), "name": name,
+                                "provider": provider, "model": model,
+                            }));
+                        }
+                    }
+                })
+                .await
+        },
+        move |s, result| {
+            if s.providers.busy != Some(operation) {
+                return;
+            }
+            s.providers.busy = None;
+            match result {
+                Ok(settings) => {
+                    s.providers.favorites = Some(settings);
+                    s.providers.status = Some(if remove {
+                        "Favorite removed."
+                    } else {
+                        "Favorite saved."
+                    });
+                }
+                Err(_) => {
+                    s.providers.error = Some("Could not update favorites. Refresh and try again.")
+                }
+            }
+        },
+    );
+}
+
+fn advanced(s: &mut State) {
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.advanced = !editor.advanced;
+    if !editor.advanced || !editor.existing || !s.ready() {
+        return;
+    }
+    load_validation(s);
+    load_details(s);
+}
+
+fn load_validation(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.validation_generation += 1;
+    editor.validation_loading = true;
+    editor.validation_error = false;
+    editor.probe = None;
+    let request = editor.validation_generation;
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    s.task(
+        move |runtime| async move { runtime.provider_validation(&id, &instance).await },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            if request != editor.validation_generation {
+                return;
+            }
+            editor.validation_loading = false;
+            match result {
+                Ok(validation) => editor.validation = Some(validation),
+                Err(_) => editor.validation_error = true,
+            }
+        },
+    );
+}
+
+fn validate(s: &mut State, force: bool) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.validation_generation += 1;
+    editor.validation_loading = true;
+    editor.validation_error = false;
+    editor.probe = None;
+    let request = editor.validation_generation;
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    s.task(
+        move |runtime| async move {
+            runtime
+                .validate_provider(&id, &instance, force)
+                .await
+                .map_err(|_| ())
+        },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            if request != editor.validation_generation {
+                return;
+            }
+            editor.validation_loading = false;
+            match result {
+                Ok(result) => editor.probe = Some(result),
+                Err(()) => editor.validation_error = true,
+            }
+        },
+    );
+}
+
+fn validation_bypassed(editor: &Editor) -> bool {
+    editor
+        .probe
+        .as_ref()
+        .map(|result| result.bypassed)
+        .unwrap_or_else(|| {
+            editor
+                .validation
+                .as_ref()
+                .and_then(|validation| validation.validation.as_ref())
+                .is_some_and(|state| state.validation_bypassed)
+        })
+}
+
+fn bypass(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    if editor.validation_loading {
+        return;
+    }
+    let enabled = !validation_bypassed(editor);
+    editor.validation_generation += 1;
+    editor.validation_loading = true;
+    editor.validation_error = false;
+    let request = editor.validation_generation;
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    s.task(
+        move |runtime| async move {
+            runtime
+                .set_provider_validation_bypass(&id, &instance, enabled)
+                .await
+                .map_err(|_| ())
+        },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            if request != editor.validation_generation {
+                return;
+            }
+            editor.validation_loading = false;
+            match result {
+                Ok(result) => editor.probe = Some(result),
+                Err(()) => editor.validation_error = true,
+            }
+        },
+    );
+}
+
+fn load_details(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.engine_generation += 1;
+    editor.engine_loading = true;
+    editor.engine_error = false;
+    editor.capabilities_error = false;
+    let request = editor.engine_generation;
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    s.task(
+        move |runtime| async move {
+            let capability_id = if instance.is_empty() {
+                id.clone()
+            } else {
+                format!("{id}:{instance}")
+            };
+            let capabilities = runtime
+                .provider_capabilities(&capability_id)
+                .await
+                .map_err(|_| ());
+            let engine = runtime
+                .provider_engine_status(&id, &instance)
+                .await
+                .map_err(|_| ());
+            (capabilities, engine)
+        },
+        move |s, (capabilities, engine)| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            if request != editor.engine_generation {
+                return;
+            }
+            editor.engine_loading = false;
+            match capabilities {
+                Ok(capabilities) => editor.capabilities = Some(capabilities),
+                Err(()) => editor.capabilities_error = true,
+            }
+            match engine {
+                Ok(engine) => editor.engine = Some(engine),
+                Err(()) => editor.engine_error = true,
+            }
+        },
+    );
+}
+
+fn engine_action(s: &mut State, prepare: bool) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    if editor.engine_loading {
+        return;
+    }
+    editor.engine_generation += 1;
+    editor.engine_loading = true;
+    editor.engine_error = false;
+    let request = editor.engine_generation;
+    let id = editor.id.text.clone();
+    let instance = editor.instance_id.clone();
+    s.task(
+        move |runtime| async move {
+            if prepare {
+                runtime
+                    .load_provider_engine(&id, &instance)
+                    .await
+                    .map_err(|_| ())
+            } else {
+                runtime
+                    .dispose_provider_engine(&id, &instance)
+                    .await
+                    .map_err(|_| ())
+            }
+        },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            if request != editor.engine_generation {
+                return;
+            }
+            editor.engine_loading = false;
+            match result {
+                Ok(engine) => editor.engine = Some(engine),
+                Err(()) => editor.engine_error = true,
+            }
+        },
+    );
+}
+
+fn header(s: &State, title: &str, editor: bool) -> El {
+    let mut header = row().w_full().min_h(44.0).center_y().gap(16.0);
+    if !editor || s.providers.busy.is_none() {
+        header = header.child(if editor {
+            theme::button(
+                &s.theme,
+                "provider-editor-back",
+                "Back to accounts",
+                close_editor,
+            )
+        } else {
+            theme::back(&s.theme)
+        });
+    }
+    header.child(theme::title(&s.theme, title))
+}
+
+fn definitions(s: &State) -> El {
+    let t = &s.theme;
+    let query = s.providers.search.text.trim().to_lowercase();
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(header(s, "Add a provider account", true))
+        .child(theme::hint(
+            t,
+            "Choose your provider, then give this account a name.",
+        ))
+        .child(theme::field(
+            t,
+            "provider-definition-search",
+            "Find a provider",
+            &s.providers.search,
+            |s| &mut s.providers.search,
+        ))
+        .child(theme::button(
+            t,
+            "provider-custom",
+            "Custom OpenAI-compatible endpoint",
+            |s| s.providers.create("", ""),
+        ));
+    if s.providers.definitions_loading {
+        body = body.child(
+            theme::hint(t, "Loading provider choices…")
+                .key("provider-definitions-loading")
+                .role("status"),
+        );
+    }
+    if s.providers.definitions_error {
+        body = body
+            .child(theme::hint(t, "Could not load provider choices."))
+            .child(theme::button(
+                t,
+                "provider-definitions-retry",
+                "Try again",
+                load_definitions,
+            ));
+    }
+    for definition in s
+        .providers
+        .definition_rows
+        .iter()
+        .filter(|definition| editable_definition(definition))
+    {
+        if !query.is_empty()
+            && !definition.label.to_lowercase().contains(&query)
+            && !definition.id.contains(&query)
+        {
+            continue;
+        }
+        let id = definition.id.clone();
+        let base_url = definition.base_url.clone().unwrap_or_default();
+        body = body.child(theme::button(
+            t,
+            &format!("provider-definition-{}", definition.id),
+            &definition.label,
+            move |s| {
+                s.providers.create(&id, &base_url);
+            },
+        ));
+    }
+    body
+}
+
+fn catalog(s: &State) -> El {
+    let t = &s.theme;
+    let mut body = col().w_full().gap(16.0)
+        .child(header(s, "Model catalog", true))
+        .child(theme::hint(t, "A reference catalog, not a check of which models your account can access. Find models in your account to check availability."))
+        .child(theme::field_changed(t, "provider-catalog-search", "Search model catalog", &s.providers.catalog_search, |s| &mut s.providers.catalog_search, |s, _| s.providers.catalog_visible = 40));
+    if s.providers.catalog_loading {
+        body = body.child(
+            theme::hint(t, "Loading model catalog…")
+                .key("provider-catalog-loading")
+                .role("status"),
+        );
+    } else {
+        body = body.child(theme::button(
+            t,
+            "provider-catalog-refresh",
+            "Refresh catalog",
+            load_catalog,
+        ));
+    }
+    if s.providers.catalog_error {
+        body = body.child(
+            theme::hint(t, "Could not load the model catalog. Try refreshing it.").role("alert"),
+        );
+    }
+    if let Some(catalog) = &s.providers.catalog {
+        body = body.child(
+            theme::hint(t, &format!("Catalog {}", catalog.version)).key("provider-catalog-version"),
+        );
+        let query = s.providers.catalog_search.text.trim().to_lowercase();
+        let mut found = false;
+        let mut matching = catalog.models.iter().filter(|model| {
+            query.is_empty()
+                || model.model_id.to_lowercase().contains(&query)
+                || model.display_name.to_lowercase().contains(&query)
+                || model.platform.to_lowercase().contains(&query)
+        });
+        for model in matching.by_ref().take(s.providers.catalog_visible.max(40)) {
+            found = true;
+            let platform = catalog
+                .platforms
+                .iter()
+                .find(|platform| platform.id == model.platform)
+                .map(|platform| platform.name.as_str())
+                .unwrap_or(&model.platform);
+            body = body.child(
+                col()
+                    .key(format!(
+                        "provider-catalog-model-{}:{}",
+                        model.platform, model.model_id
+                    ))
+                    .w_full()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .radius(16.0)
+                    .fill(t.surface)
+                    .child(
+                        text(if model.display_name.is_empty() {
+                            model.model_id.as_str()
+                        } else {
+                            model.display_name.as_str()
+                        })
+                        .color(t.text)
+                        .font(TextStyle::new(16.0, 500.0))
+                        .wrap(),
+                    )
+                    .child(theme::hint(
+                        t,
+                        &format!(
+                            "{platform} · {}{}",
+                            model.model_id,
+                            if model.enabled {
+                                ""
+                            } else {
+                                " · Not enabled in this catalog"
+                            }
+                        ),
+                    )),
+            );
+        }
+        if !found {
+            body = body.child(theme::hint(t, "No catalog models match that search."));
+        } else if matching.next().is_some() {
+            body = body.child(theme::button(
+                t,
+                "provider-catalog-more",
+                "Show more models",
+                |s| s.providers.catalog_visible += 40,
+            ));
+        }
+    }
+    body
+}
+
+fn account_list(s: &State) -> El {
+    let t = &s.theme;
+    let busy = s.providers.busy.is_some();
+    let mut body = col()
+        .w_full()
+        .gap(16.0)
+        .child(header(s, "Providers", false));
+    if !busy {
+        body = body
+            .child(
+                row()
+                    .gap(16.0)
+                    .child(theme::primary(
+                        t,
+                        "providers-new",
+                        "Add account",
+                        new_account,
+                    ))
+                    .child(theme::button(t, "providers-reload", "Refresh", refresh)),
+            )
+            .child(theme::button(
+                t,
+                "providers-catalog",
+                "Browse model catalog",
+                open_catalog,
+            ));
+    }
+    if s.providers.loading {
+        body = body.child(
+            theme::hint(t, "Loading provider accounts…")
+                .key("providers-loading")
+                .role("status"),
+        );
+    }
+    if s.providers.rows.is_empty() && !s.providers.loading {
+        body = body.child(theme::hint(
+            t,
+            "Add a provider account to start chatting. Your API key stays private on this device.",
+        ));
+    }
+    for account in &s.providers.rows {
+        let key = identity(account);
+        let chosen = find_selection(&s.providers.rows, &s.providers.chosen)
+            .is_some_and(|row| identity(row) == key);
+        let mut card = col()
+            .key(format!("provider-account-{key}"))
+            .w_full()
+            .padding(16.0)
+            .gap(8.0)
+            .radius(16.0)
+            .fill(t.surface)
+            .border(1.0, if chosen { t.accent } else { t.border })
+            .child(
+                text(account_name(account))
+                    .font(TextStyle::new(16.0, 500.0))
+                    .color(t.text),
+            )
+            .child(theme::hint(
+                t,
+                &format!(
+                    "{} · {}{}{}",
+                    account.id,
+                    if account.model.is_empty() {
+                        "No default model"
+                    } else {
+                        &account.model
+                    },
+                    if account.is_primary {
+                        " · Primary"
+                    } else {
+                        ""
+                    },
+                    if account.enabled { "" } else { " · Disabled" }
+                ),
+            ));
+        if !busy {
+            let id = account.id.clone();
+            let instance = account.instance_id.clone().unwrap_or_default();
+            let choice = key.clone();
+            let mut actions = row().gap(16.0).child(theme::button(
+                t,
+                &format!("provider-edit-{key}"),
+                "Edit account",
+                move |s| edit_provider(s, id.clone(), instance.clone()),
+            ));
+            if s.providers.chat_accounts.contains(&key) {
+                actions = actions.child(theme::button(
+                    t,
+                    &format!("provider-choose-{key}"),
+                    if chosen {
+                        "Selected for chat"
+                    } else {
+                        "Choose for chat"
+                    },
+                    move |s| s.providers.choose(choice.clone()),
+                ));
+            }
+            card = card.child(actions);
+        }
+        body = body.child(card);
+    }
+    if !s.providers.rows.is_empty() || !s.providers.saved.active_provider.is_empty() {
+        let mut picker = col()
+            .w_full()
+            .padding(16.0)
+            .gap(16.0)
+            .radius(16.0)
+            .fill(t.surface)
+            .child(theme::title(t, "Chat provider"));
+        if let Some(account) = find_selection(&s.providers.rows, &s.providers.chosen) {
+            picker = picker.child(theme::hint(
+                t,
+                &format!("Selected account: {}", account_name(account)),
+            ));
+            if !account.enabled {
+                picker = picker.child(theme::hint(
+                    t,
+                    "This account is disabled. Enable it or choose another account.",
+                ));
+            } else if !s.providers.chat_accounts.contains(&identity(account)) {
+                picker = picker.child(theme::hint(
+                    t,
+                    "This account is not available for chat. Choose another account.",
+                ));
+            }
+        } else {
+            picker = picker.child(theme::hint(t, "Choose an account above. A missing saved account will not be replaced automatically."));
+        }
+        if busy {
+            picker = picker.child(
+                theme::hint(t, "Saving changes…")
+                    .key("provider-selection-saving")
+                    .role("status"),
+            );
+        } else {
+            picker = picker
+                .child(theme::field_changed(t, "provider-chat-model", "Model for chat", &s.providers.model, |s| &mut s.providers.model, |s, _| {
+                    s.providers.selection_generation += 1;
+                    s.providers.selection_dirty = true;
+                }))
+                .child(theme::hint(t, "Enter the model ID from your provider, or find its available models. Your saved model is kept even when it is not listed."));
+            if s.providers.models_loading {
+                picker = picker.child(
+                    theme::hint(t, "Finding models…")
+                        .key("provider-models-loading")
+                        .role("status"),
+                );
+            } else {
+                picker = picker.child(theme::button(
+                    t,
+                    "provider-load-models",
+                    "Find models",
+                    load_models,
+                ));
+            }
+            if s.providers.models_error {
+                picker = picker.child(theme::hint(t, "Could not find models for this account. Your saved model has not been changed.").key("provider-models-error").role("alert"));
+            }
+            if s.providers.models_known && s.providers.models.is_empty() {
+                picker = picker.child(theme::hint(
+                    t,
+                    "This provider returned no models. You can enter a model ID above.",
+                ));
+            }
+            for model in &s.providers.models {
+                let id = model.id.clone();
+                let mut choice = col()
+                    .key(format!("provider-model-row-{}", model.id))
+                    .gap(8.0)
+                    .child(theme::button(
+                        t,
+                        &format!("provider-model-choice-{}", model.id),
+                        &model.id,
+                        move |s| {
+                            s.providers.model.replace_text(&id);
+                            s.providers.selection_generation += 1;
+                            s.providers.selection_dirty = true;
+                        },
+                    ));
+                if let Some(owner) = &model.owned_by {
+                    choice = choice.child(
+                        theme::hint(t, owner).key(format!("provider-model-owner-{}", model.id)),
+                    );
+                }
+                picker = picker.child(choice);
+            }
+            picker = picker.child(theme::primary(
+                t,
+                "provider-use-chat",
+                "Use for chat",
+                select,
+            ));
+            if s.providers.favorites.is_some() {
+                picker = picker.child(theme::button(
+                    t,
+                    "provider-favorite-save",
+                    "Save as favorite",
+                    save_favorite,
+                ));
+            }
+        }
+        body = body.child(picker);
+    }
+    if let Some(settings) = &s.providers.favorites {
+        if !busy {
+            for (index, record) in settings.favorites.iter().enumerate() {
+                let Some((provider, model)) = favorite_pair(record) else {
+                    continue;
+                };
+                let label = find_selection(&s.providers.rows, provider)
+                    .map(account_name)
+                    .unwrap_or(provider);
+                let mut favorite = col()
+                    .w_full()
+                    .gap(8.0)
+                    .padding(16.0)
+                    .radius(16.0)
+                    .fill(t.surface)
+                    .child(theme::hint(t, &format!("Favorite · {label} · {model}")));
+                if s.providers.confirm_remove == Some(index) {
+                    favorite = favorite
+                        .child(theme::hint(
+                            t,
+                            "Remove this favorite? Your chat selection will not change.",
+                        ))
+                        .child(theme::button(
+                            t,
+                            "provider-favorite-cancel",
+                            "Keep favorite",
+                            |s| s.providers.confirm_remove = None,
+                        ))
+                        .child(theme::primary(
+                            t,
+                            "provider-favorite-confirm",
+                            "Remove favorite",
+                            remove_favorite,
+                        ));
+                } else {
+                    if s.providers.chat_account(provider).is_some() {
+                        favorite = favorite.child(theme::button(
+                            t,
+                            &format!("provider-favorite-{index}"),
+                            "Choose model",
+                            move |s| stage_favorite(s, index),
+                        ));
+                    } else {
+                        favorite = favorite.child(theme::hint(
+                            t,
+                            "This favorite’s account is unavailable for chat.",
+                        ));
+                    }
+                    favorite = favorite.child(theme::button(
+                        t,
+                        &format!("provider-favorite-remove-{index}"),
+                        "Remove favorite…",
+                        move |s| s.providers.confirm_remove = Some(index),
+                    ));
+                }
+                body = body.child(favorite);
+            }
+        }
+    } else if !s.providers.loading && s.providers.load_error.is_none() {
+        body = body
+            .child(theme::hint(t, "Could not load favorites. Refresh to try again.").role("alert"));
+    }
+    body
+}
+
+fn editor_view(s: &State, editor: &Editor) -> El {
+    let t = &s.theme;
+    let mut body = col()
+        .key("provider-editor")
+        .w_full()
+        .gap(16.0)
+        .child(header(
+            s,
+            if editor.existing {
+                "Edit provider account"
+            } else {
+                "New provider account"
+            },
+            true,
+        ));
+    if s.providers.busy.is_some() {
+        return body.child(
+            theme::hint(t, "Saving changes…")
+                .key("provider-saving")
+                .role("status"),
+        );
+    }
+    if editor.existing {
+        body = body.child(theme::hint(t, &format!("Provider: {}", editor.id.text)));
+    } else {
+        body = body.child(theme::field(
+            t,
+            "provider-id",
+            "Provider ID",
+            &editor.id,
+            |s| &mut s.providers.editor.as_mut().unwrap().id,
+        ));
+        if let Some(definition) = s
+            .providers
+            .definition_rows
+            .iter()
+            .find(|d| d.id == editor.id.text.trim())
+        {
+            let required = definition
+                .credentials
+                .iter()
+                .filter(|field| field.required)
+                .map(|field| field.label.as_str())
+                .collect::<Vec<_>>();
+            if !required.is_empty() {
+                body = body.child(
+                    theme::hint(t, &format!("Required for use: {}", required.join(", ")))
+                        .key("provider-required-fields"),
+                );
+            }
+        }
+    }
+    body = body
+        .child(theme::field(t, "provider-label", "Account label", &editor.label, |s| &mut s.providers.editor.as_mut().unwrap().label))
+        .child(theme::field(t, "provider-model", "Default model", &editor.model, |s| &mut s.providers.editor.as_mut().unwrap().model))
+        .child(theme::field(t, "provider-base-url", "Base URL", &editor.base_url, |s| &mut s.providers.editor.as_mut().unwrap().base_url))
+        .child(col().w_full().gap(8.0)
+            .child(theme::hint(t, "API key (write-only)"))
+            .child(text_input(&editor.key, TextStyle::new(14.0, 400.0)).key("provider-key")
+                .label("API key (write-only)").secure().w_full().h(48.0).px(12.0)
+                .color(t.text).fill(t.surface).radius(12.0).border(1.0, t.border).focus_border(t.accent)
+                .on_edit(|s: &mut State| &mut s.providers.editor.as_mut().unwrap().key)))
+        .child(theme::hint(t, "Leave the key blank to keep the existing one. A new key replaces it and is cleared from this form before saving."))
+        .child(theme::button(t, "provider-enabled", if editor.enabled { "Account enabled" } else { "Account disabled" }, |s| {
+            if let Some(editor) = s.providers.editor.as_mut() { editor.enabled = !editor.enabled; }
+        }))
+        .child(theme::button(t, "provider-primary", if editor.primary { "Primary account: on" } else { "Primary account: off" }, |s| {
+            if let Some(editor) = s.providers.editor.as_mut() { editor.primary = !editor.primary; }
+        }))
+        .child(theme::button(t, "provider-advanced", if editor.advanced { "Hide advanced details" } else { "Advanced details" }, advanced));
+    if editor.advanced {
+        body = body.child(theme::hint(t, "Primary applies only to this provider family. Deleting a primary does not promote another account."));
+        if let Some(capabilities) = &editor.capabilities {
+            body = body.child(theme::hint(
+                t,
+                &format!(
+                    "Client supports: {}{}{}{}",
+                    if capabilities.chat {
+                        "chat"
+                    } else {
+                        "no chat client"
+                    },
+                    if capabilities.streaming {
+                        ", streaming"
+                    } else {
+                        ""
+                    },
+                    if capabilities.tools {
+                        ", tool calls"
+                    } else {
+                        ""
+                    },
+                    if capabilities.models {
+                        ", model discovery"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+            match &capabilities.availability {
+                Availability::Supported => {}
+                Availability::FeatureDisabled => {
+                    body = body.child(theme::hint(t, "This client is not enabled in this build."))
+                }
+                Availability::Unavailable => {
+                    body = body.child(theme::hint(
+                        t,
+                        "This client is not available on this device.",
+                    ))
+                }
+            }
+        }
+        if editor.capabilities_error {
+            body = body.child(theme::hint(
+                t,
+                "Could not read this provider's capabilities.",
+            ));
+        }
+        if editor.existing {
+            body = body.child(theme::hint(t, "Validation and engine actions use the last saved configuration, not unsaved changes in this form."));
+            if editor.validation_loading {
+                body = body.child(theme::hint(t, "Checking provider status…").role("status"));
+            } else {
+                if editor.validation_error {
+                    body = body.child(theme::hint(
+                        t,
+                        "Could not read the saved credential status.",
+                    ));
+                } else if let Some(probe) = &editor.probe {
+                    body = body.child(
+                        theme::hint(
+                            t,
+                            if probe.bypassed {
+                                "Validation was bypassed. This is not a successful provider check."
+                            } else if probe.valid {
+                                "The saved account passed validation."
+                            } else {
+                                "The saved account did not pass validation."
+                            },
+                        )
+                        .key("provider-validation-result")
+                        .role("status"),
+                    );
+                    if let Some(reason) = &probe.reason {
+                        body = body.child(theme::hint(t, &reason.to_string()));
+                    }
+                    if probe.cached {
+                        body = body.child(theme::hint(t, "Showing a saved validation result."));
+                    }
+                } else if let Some(validation) = &editor.validation {
+                    body = body.child(theme::hint(
+                        t,
+                        if validation.has_credentials {
+                            "An API key is stored for this account."
+                        } else {
+                            "No API key is stored for this account."
+                        },
+                    ));
+                    body = body.child(theme::hint(t, match &validation.validation {
+                        Some(state) if state.validated => "The last saved configuration has a recorded successful validation.",
+                        Some(state) if state.validation_bypassed => "Validation was bypassed for the last saved configuration.",
+                        _ => "There is no current successful validation. Saving an account does not test its credentials.",
+                    }));
+                }
+                body = body
+                    .child(theme::button(
+                        t,
+                        "provider-validation-refresh",
+                        "Refresh saved credential status",
+                        load_validation,
+                    ))
+                    .child(theme::button(
+                        t,
+                        "provider-validate",
+                        "Validate saved account",
+                        |s| validate(s, false),
+                    ))
+                    .child(theme::button(
+                        t,
+                        "provider-validate-force",
+                        "Recheck saved account",
+                        |s| validate(s, true),
+                    ))
+                    .child(theme::button(
+                        t,
+                        "provider-validation-bypass",
+                        if validation_bypassed(editor) {
+                            "Require validation"
+                        } else {
+                            "Skip validation for this saved account"
+                        },
+                        bypass,
+                    ));
+            }
+            if editor.engine_loading {
+                body = body.child(
+                    theme::hint(t, "Reading or updating the provider engine…")
+                        .key("provider-engine-loading")
+                        .role("status"),
+                );
+            } else {
+                if editor.engine_error {
+                    body = body.child(theme::hint(t, "Could not update the provider engine. Refresh its status before trying again."));
+                } else if let Some(engine) = &editor.engine {
+                    let lifecycle = editor
+                        .capabilities
+                        .as_ref()
+                        .is_some_and(|capabilities| capabilities.lifecycle);
+                    if engine.disposed {
+                        body = body.child(theme::hint(t, "The retained engine was released."));
+                    }
+                    match &engine.state {
+                        EngineState::Remote => body = body.child(theme::hint(t, "This account uses a remote provider; there is no local engine to prepare.")),
+                        EngineState::Unloaded if lifecycle => body = body.child(theme::button(t, "provider-engine-prepare", "Prepare engine", |s| engine_action(s, true))),
+                        EngineState::Unloaded => body = body.child(theme::hint(t, "This provider has no separately managed engine.")),
+                        EngineState::Prepared => {
+                            body = body.child(theme::hint(t, "Engine prepared. Model assets are loaded when inference needs them."));
+                            if lifecycle {
+                                body = body.child(theme::button(t, "provider-engine-dispose", "Release engine", |s| engine_action(s, false)));
+                            }
+                        }
+                        EngineState::FeatureDisabled => body = body.child(theme::hint(t, "This build does not include the local engine.")),
+                        EngineState::Unavailable => body = body.child(theme::hint(t, "This engine is not available on this device.")),
+                    }
+                }
+                body = body.child(theme::button(
+                    t,
+                    "provider-engine-refresh",
+                    "Refresh engine status",
+                    load_details,
+                ));
+            }
+        }
+    }
+    body = body.child(theme::primary(t, "provider-save", "Save account", save));
+    if editor.existing {
+        body = body.child(theme::button(
+            t,
+            "provider-delete",
+            "Delete account…",
+            |s| {
+                s.providers.confirm_delete = Some(s.providers.editor_generation);
+            },
+        ));
+    }
+    body
+}
+
+fn confirmation(s: &State) -> El {
+    let t = &s.theme;
+    let name = s
+        .providers
+        .editor
+        .as_ref()
+        .map(|editor| {
+            if editor.label.text.trim().is_empty() {
+                editor.id.text.as_str()
+            } else {
+                editor.label.text.as_str()
+            }
+        })
+        .unwrap_or("");
+    let dialog = col()
+        .key("provider-delete-dialog")
+        .role("dialog")
+        .label("Delete provider account?")
+        .w_full()
+        .max_w(440.0)
+        .padding(24.0)
+        .gap(16.0)
+        .radius(24.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .modal_tx(true, |s: &mut State, _| s.providers.confirm_delete = None)
+        .on_escape(|s: &mut State, _| s.providers.confirm_delete = None)
+        .focus_return("provider-delete")
+        .child(theme::title(t, "Delete this account?"))
+        .child(theme::hint(
+            t,
+            &format!("Delete {name}? This cannot be undone. Other accounts will not be deleted."),
+        ))
+        .child(theme::button(
+            t,
+            "provider-delete-cancel",
+            "Keep account",
+            |s| s.providers.confirm_delete = None,
+        ))
+        .child(theme::primary(
+            t,
+            "provider-delete-confirm",
+            "Delete account",
+            delete,
+        ));
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .padding(16.0)
+        .center()
+        .fill(rune::Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.35,
+        })
+        .child(dialog)
+}
+
+pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
+    let mut body = if let Some(editor) = &s.providers.editor {
+        editor_view(s, editor)
+    } else if s.providers.definitions {
+        definitions(s)
+    } else if s.providers.catalog_open {
+        catalog(s)
+    } else {
+        account_list(s)
+    };
+    if let Some(error) = s.providers.error {
+        body = body.child(
+            text(error)
+                .key("provider-error")
+                .role("alert")
+                .color(s.theme.danger)
+                .font(TextStyle::new(14.0, 400.0))
+                .wrap(),
+        );
+    }
+    if let Some(error) = s.providers.load_error {
+        body = body.child(
+            text(error)
+                .key("providers-load-error")
+                .role("alert")
+                .color(s.theme.danger)
+                .font(TextStyle::new(14.0, 400.0))
+                .wrap(),
+        );
+    }
+    if let Some(status) = s.providers.status {
+        body = body.child(
+            theme::hint(&s.theme, status)
+                .key("provider-status")
+                .role("status"),
+        );
+    }
+    let mut root = col().w_full().h_full().min_h(0.0).fill(s.theme.bg).child(
+        col()
+            .key("providers-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(16.0)
+            .scroll(ScrollSpec::default())
+            .child(body),
+    );
+    if s.providers.confirm_delete == Some(s.providers.editor_generation) {
+        root = root.child(confirmation(s));
+    }
+    root
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(instance: &str, model: &str) -> ProviderInfo {
+        ProviderInfo {
+            id: "openai".into(),
+            kind: "open-ai-compatible".into(),
+            instance_id: Some(instance.into()),
+            label: Some(instance.into()),
+            model: model.into(),
+            base_url: String::new(),
+            enabled: true,
+            updated_at: 0,
+            is_primary: false,
+            config: json!({}),
+        }
+    }
+
+    #[test]
+    fn failed_save_keeps_editable_draft_but_never_restores_submitted_password() {
+        let mut providers = Providers::default();
+        providers.open(row("work", "old-model"));
+        let editor = providers.editor.as_mut().unwrap();
+        editor.label.replace_text("Research");
+        editor.model.replace_text("corrected-model");
+        editor.key.replace_text("sk-once-only-canary");
+        assert!(!format!("{:?}", editor.key).contains("sk-once-only-canary"));
+        let request = providers.prepare_save().unwrap();
+        assert_eq!(request.edit.api_key.as_deref(), Some("sk-once-only-canary"));
+        assert!(providers.editor.as_ref().unwrap().key.text.is_empty());
+        assert!(
+            providers.prepare_save().is_none(),
+            "a second submission must not dispatch"
+        );
+        providers.finish_save(
+            request.operation,
+            request.editor,
+            Err(ProviderError::Storage),
+        );
+        let editor = providers.editor.as_ref().unwrap();
+        assert_eq!(editor.label.text, "Research");
+        assert_eq!(editor.model.text, "corrected-model");
+        assert!(editor.key.text.is_empty());
+        assert!(providers.error.is_some());
+        assert!(providers.status.is_none());
+        assert!(!format!("{:?}", editor.key).contains("sk-once-only-canary"));
+        let retry = providers.prepare_save().unwrap();
+        assert_eq!(retry.edit.model, "corrected-model");
+        assert!(retry.edit.api_key.is_none());
+    }
+
+    #[test]
+    fn late_save_failure_does_not_relabel_or_error_a_new_editor() {
+        let mut providers = Providers::default();
+        providers.open(row("work", "work-model"));
+        let request = providers.prepare_save().unwrap();
+        providers.open(row("personal", "personal-model"));
+        providers.finish_save(
+            request.operation,
+            request.editor,
+            Err(ProviderError::Storage),
+        );
+        assert_eq!(providers.editor.as_ref().unwrap().instance_id, "personal");
+        assert_eq!(
+            providers.editor.as_ref().unwrap().model.text,
+            "personal-model"
+        );
+        assert!(providers.error.is_none());
+        assert!(providers.busy.is_none());
+    }
+
+    #[test]
+    fn model_results_are_scoped_to_the_selected_account_and_latest_request() {
+        let mut providers = Providers::default();
+        providers.rows = vec![
+            row("work", "work-default"),
+            row("personal", "personal-default"),
+        ];
+        providers.chat_accounts = providers.rows.iter().map(identity).collect();
+        providers.choose("openai:work".into());
+        let work = providers.begin_models().unwrap();
+        providers.choose("openai:personal".into());
+        let personal = providers.begin_models().unwrap();
+        providers.finish_models(work.clone(), Err(()));
+        assert!(providers.models_loading);
+        assert!(!providers.models_error);
+        providers.finish_models(
+            personal,
+            Ok(vec![ProviderModel {
+                id: "personal-model".into(),
+                owned_by: Some("openai".into()),
+            }]),
+        );
+        providers.model.replace_text("personal-model");
+        providers.finish_models(
+            work,
+            Ok(vec![ProviderModel {
+                id: "stale-work-model".into(),
+                owned_by: None,
+            }]),
+        );
+        assert!(!providers.models_loading);
+        assert_eq!(
+            providers
+                .models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["personal-model"]
+        );
+        assert_eq!(providers.chosen, "openai:personal");
+        assert_eq!(providers.model.text, "personal-model");
+    }
+
+    #[test]
+    fn discovering_models_keeps_an_unlisted_saved_choice_and_empty_refresh_clears_old_results() {
+        let mut providers = Providers::default();
+        providers.rows = vec![row("work", "work-default")];
+        providers.chat_accounts = providers.rows.iter().map(identity).collect();
+        providers.choose("openai:work".into());
+        providers.model.replace_text("saved-unlisted-model");
+        let first = providers.begin_models().unwrap();
+        providers.finish_models(
+            first,
+            Ok(vec![ProviderModel {
+                id: "discovered-model".into(),
+                owned_by: None,
+            }]),
+        );
+        assert_eq!(providers.model.text, "saved-unlisted-model");
+        let refresh = providers.begin_models().unwrap();
+        providers.finish_models(refresh, Ok(Vec::new()));
+        assert!(providers.models.is_empty());
+        assert_eq!(providers.model.text, "saved-unlisted-model");
+        assert!(!providers.models_loading);
+    }
+
+    #[test]
+    fn late_reload_cannot_replace_a_newer_picker_choice_or_its_model() {
+        let mut providers = Providers::default();
+        providers.rows = vec![row("work", "work-model"), row("personal", "personal-model")];
+        providers.chat_accounts = providers.rows.iter().map(identity).collect();
+        let older = providers.begin_load();
+        let newer = providers.begin_load();
+        providers.choose("openai:personal".into());
+        providers.model.replace_text("unsaved-personal-model");
+        providers.finish_load(older, Err("Could not load provider accounts."));
+        assert!(
+            providers.loading,
+            "an old response must not complete the newer load"
+        );
+        assert!(providers.error.is_none());
+        assert!(providers.load_error.is_none());
+        let saved = ChatProviderSettings {
+            active_provider: "openai:work".into(),
+            active_model: "saved-work-model".into(),
+        };
+        providers.finish_load(
+            newer,
+            Ok((
+                providers.rows.clone(),
+                providers.chat_accounts.clone(),
+                saved,
+                None,
+            )),
+        );
+        assert!(!providers.loading);
+        assert_eq!(providers.chosen, "openai:personal");
+        assert_eq!(providers.model.text, "unsaved-personal-model");
+    }
+}

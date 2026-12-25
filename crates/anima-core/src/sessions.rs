@@ -264,8 +264,23 @@ struct Snapshot {
 /// no-op; an older or divergent equal-revision snapshot is rejected and the
 /// local session stays canonical.
 pub fn import_jsonl(db: &Database, jsonl: &str) -> Result<ImportOutcome> {
+    import_jsonl_checked(db, jsonl, |_| Ok(())).map(|(_, outcome)| outcome)
+}
+
+/// Import under the caller's admission gate, returning the parsed session identity.
+///
+/// Check permission before taking the SQLite lock: a finishing turn can hold its
+/// state lock while writing its final message. Only a mutation requires permission;
+/// older, duplicate and conflicting snapshots still report the canonical revision.
+pub fn import_jsonl_checked(
+    db: &Database,
+    jsonl: &str,
+    check: impl FnOnce(&str) -> Result<()>,
+) -> Result<(String, ImportOutcome)> {
     let snapshot = parse_snapshot(jsonl)?;
-    import_inner(db, snapshot)
+    let permission = check(&snapshot.session.id);
+    let outcome = import_inner(db, &snapshot, permission)?;
+    Ok((snapshot.session.id, outcome))
 }
 
 /// Parse and normalize JSONL, deduplicating repeated message IDs.
@@ -321,7 +336,11 @@ fn parse_snapshot(jsonl: &str) -> Result<Snapshot> {
     })
 }
 
-fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
+fn import_inner(
+    db: &Database,
+    snapshot: &Snapshot,
+    permission: Result<()>,
+) -> Result<ImportOutcome> {
     let session = &snapshot.session;
 
     db.with_connection(|conn| {
@@ -346,6 +365,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
             .optional()?;
 
         let Some(existing) = existing else {
+            permission?;
             tx.execute(
                 "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -375,7 +395,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
             // Content equality ignores JSON object key order: semantically
             // identical metadata must not be reported as a conflict.
             let existing_messages = load_messages(&tx, &session.id)?;
-            if snapshots_equal(&snapshot, &existing, &existing_messages) {
+            if snapshots_equal(snapshot, &existing, &existing_messages) {
                 return Ok(ImportOutcome {
                     status: ImportStatus::Duplicate,
                     revision: existing.updated_at,
@@ -387,6 +407,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
             });
         }
 
+        permission?;
         // Newer revision: guarded update on observed updated_at.
         let changed = tx.execute(
             "update sessions set title = ?1, created_at = ?2, updated_at = ?3, metadata = ?4 \
@@ -471,6 +492,51 @@ mod tests {
                 panic!("export too large: {EXPORT_TOO_LARGE} (at least {bytes} bytes)")
             }
         }
+    }
+
+    #[test]
+    fn held_session_refuses_writes_without_hiding_duplicate_conflict_or_older() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("held.sqlite")).unwrap();
+        let original = r#"{"type":"session","session":{"id":"held","title":"local","created_at":1,"updated_at":7,"metadata":{}}}"#;
+        import_jsonl(&db, original).unwrap();
+        let local = export_complete(&db, "held");
+        let blocked = |id: &str| {
+            assert_eq!(id, "held");
+            anyhow::bail!("busy")
+        };
+        for (input, status) in [
+            (original.to_owned(), ImportStatus::Duplicate),
+            (original.replace("local", "other"), ImportStatus::Conflict),
+            (original.replace(":7", ":6"), ImportStatus::Older),
+        ] {
+            let (_, result) = import_jsonl_checked(&db, &input, blocked).unwrap();
+            assert_eq!(
+                result,
+                ImportOutcome {
+                    status,
+                    revision: 7
+                }
+            );
+        }
+        let newer = original.replace(":7", ":8");
+        assert_eq!(
+            import_jsonl_checked(&db, &newer, blocked)
+                .unwrap_err()
+                .to_string(),
+            "busy"
+        );
+        assert_eq!(export_complete(&db, "held"), local);
+        let (id, result) = import_jsonl_checked(&db, &newer, |_| Ok(())).unwrap();
+        assert_eq!(id, "held");
+        assert_eq!(
+            result,
+            ImportOutcome {
+                status: ImportStatus::Applied,
+                revision: 8
+            }
+        );
+        assert_eq!(export_complete(&db, &id), format!("{newer}\n"));
     }
 
     #[test]
@@ -1140,8 +1206,16 @@ mod tdd_w068_tests {
     use tempfile::tempdir;
 
     fn jsonl(session: serde_json::Value, msgs: &[serde_json::Value]) -> String {
-        let mut s = format!("{}\n", serde_json::json!({"type":"session","session":session}));
-        for m in msgs { s.push_str(&format!("{}\n", serde_json::json!({"type":"message","message":m}))); }
+        let mut s = format!(
+            "{}\n",
+            serde_json::json!({"type":"session","session":session})
+        );
+        for m in msgs {
+            s.push_str(&format!(
+                "{}\n",
+                serde_json::json!({"type":"message","message":m})
+            ));
+        }
         s
     }
     fn sess(id: &str, rev: i64, title: &str) -> serde_json::Value {
@@ -1153,38 +1227,88 @@ mod tdd_w068_tests {
 
     #[test]
     fn metadata_eq_ignores_key_order_but_not_values_or_array_order() {
-        assert!(metadata_eq(&serde_json::json!({"a":1,"n":{"y":2,"x":1}}), &serde_json::json!({"n":{"x":1,"y":2},"a":1})));
-        assert!(!metadata_eq(&serde_json::json!({"a":1}), &serde_json::json!({"a":2})));
-        assert!(!metadata_eq(&serde_json::json!([1,2]), &serde_json::json!([2,1])));
-        assert!(metadata_eq(&serde_json::json!(null), &serde_json::json!(null)));
+        assert!(metadata_eq(
+            &serde_json::json!({"a":1,"n":{"y":2,"x":1}}),
+            &serde_json::json!({"n":{"x":1,"y":2},"a":1})
+        ));
+        assert!(!metadata_eq(
+            &serde_json::json!({"a":1}),
+            &serde_json::json!({"a":2})
+        ));
+        assert!(!metadata_eq(
+            &serde_json::json!([1, 2]),
+            &serde_json::json!([2, 1])
+        ));
+        assert!(metadata_eq(
+            &serde_json::json!(null),
+            &serde_json::json!(null)
+        ));
     }
 
     #[test]
     fn parse_snapshot_rejects_missing_and_mistyped_header() {
-        assert!(parse_snapshot("").unwrap_err().to_string().contains("missing session header"));
-        assert!(parse_snapshot("   \n").unwrap_err().to_string().contains("missing session header"));
-        assert!(parse_snapshot("not-json\n").unwrap_err().to_string().contains("invalid session header"));
+        assert!(parse_snapshot("")
+            .unwrap_err()
+            .to_string()
+            .contains("missing session header"));
+        assert!(parse_snapshot("   \n")
+            .unwrap_err()
+            .to_string()
+            .contains("missing session header"));
+        assert!(parse_snapshot("not-json\n")
+            .unwrap_err()
+            .to_string()
+            .contains("invalid session header"));
         let wrong = format!("{}\n", serde_json::json!({"type":"message","message":{}}));
-        assert!(parse_snapshot(&wrong).unwrap_err().to_string().contains("first line must be a session header"));
+        assert!(parse_snapshot(&wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("first line must be a session header"));
         let no_body = format!("{}\n", serde_json::json!({"type":"session"}));
-        assert!(parse_snapshot(&no_body).unwrap_err().to_string().contains("missing session header body"));
+        assert!(parse_snapshot(&no_body)
+            .unwrap_err()
+            .to_string()
+            .contains("missing session header body"));
     }
 
     #[test]
     fn parse_snapshot_rejects_bad_message_lines_and_session_mismatch() {
-        let h = format!("{}\n", serde_json::json!({"type":"session","session":sess("s1",1,"T")}));
-        assert!(parse_snapshot(&format!("{h}oops\n")).unwrap_err().to_string().contains("invalid message line"));
-        let wrong_type = format!("{h}{}\n", serde_json::json!({"type":"session","session":sess("s1",1,"T")}));
-        assert!(parse_snapshot(&wrong_type).unwrap_err().to_string().contains("expected message line"));
+        let h = format!(
+            "{}\n",
+            serde_json::json!({"type":"session","session":sess("s1",1,"T")})
+        );
+        assert!(parse_snapshot(&format!("{h}oops\n"))
+            .unwrap_err()
+            .to_string()
+            .contains("invalid message line"));
+        let wrong_type = format!(
+            "{h}{}\n",
+            serde_json::json!({"type":"session","session":sess("s1",1,"T")})
+        );
+        assert!(parse_snapshot(&wrong_type)
+            .unwrap_err()
+            .to_string()
+            .contains("expected message line"));
         let no_body = format!("{h}{}\n", serde_json::json!({"type":"message"}));
-        assert!(parse_snapshot(&no_body).unwrap_err().to_string().contains("missing message body"));
-        let mismatch = jsonl(sess("s1",1,"T"), &[msg("m1","other","hi")]);
-        assert!(parse_snapshot(&mismatch).unwrap_err().to_string().contains("message session_id does not match header session"));
+        assert!(parse_snapshot(&no_body)
+            .unwrap_err()
+            .to_string()
+            .contains("missing message body"));
+        let mismatch = jsonl(sess("s1", 1, "T"), &[msg("m1", "other", "hi")]);
+        assert!(parse_snapshot(&mismatch)
+            .unwrap_err()
+            .to_string()
+            .contains("message session_id does not match header session"));
     }
 
     #[test]
     fn parse_snapshot_dedupes_last_wins_first_seen_order_and_skips_blanks() {
-        let s = format!("\n{}\n\n{}\n{}\n", serde_json::json!({"type":"session","session":sess("s1",1,"T")}), serde_json::json!({"type":"message","message":msg("m1","s1","first")}), serde_json::json!({"type":"message","message":msg("m1","s1","last")}));
+        let s = format!(
+            "\n{}\n\n{}\n{}\n",
+            serde_json::json!({"type":"session","session":sess("s1",1,"T")}),
+            serde_json::json!({"type":"message","message":msg("m1","s1","first")}),
+            serde_json::json!({"type":"message","message":msg("m1","s1","last")})
+        );
         let snap = parse_snapshot(&s).unwrap();
         assert_eq!(snap.messages.len(), 1);
         assert_eq!(snap.messages[0].content, "last");
@@ -1199,12 +1323,42 @@ mod tdd_w068_tests {
         assert_eq!(ImportStatus::Conflict.as_str(), "conflict");
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("c.sqlite")).unwrap();
-        let first = import_jsonl(&db, &jsonl(sess("s1",10,"Original"), &[msg("m1","s1","orig")])).unwrap();
-        assert_eq!(first, ImportOutcome{status:ImportStatus::Applied, revision:10});
-        let divergent = import_jsonl(&db, &jsonl(sess("s1",10,"Changed"), &[msg("m1","s1","changed")])).unwrap();
-        assert_eq!(divergent, ImportOutcome{status:ImportStatus::Conflict, revision:10});
-        assert_eq!(SessionRepo::new(db.clone()).get("s1").unwrap().unwrap().title, "Original");
-        assert_eq!(MessageRepo::new(db.clone()).list("s1").unwrap()[0].content, "orig");
+        let first = import_jsonl(
+            &db,
+            &jsonl(sess("s1", 10, "Original"), &[msg("m1", "s1", "orig")]),
+        )
+        .unwrap();
+        assert_eq!(
+            first,
+            ImportOutcome {
+                status: ImportStatus::Applied,
+                revision: 10
+            }
+        );
+        let divergent = import_jsonl(
+            &db,
+            &jsonl(sess("s1", 10, "Changed"), &[msg("m1", "s1", "changed")]),
+        )
+        .unwrap();
+        assert_eq!(
+            divergent,
+            ImportOutcome {
+                status: ImportStatus::Conflict,
+                revision: 10
+            }
+        );
+        assert_eq!(
+            SessionRepo::new(db.clone())
+                .get("s1")
+                .unwrap()
+                .unwrap()
+                .title,
+            "Original"
+        );
+        assert_eq!(
+            MessageRepo::new(db.clone()).list("s1").unwrap()[0].content,
+            "orig"
+        );
         // Same content, metadata keys reordered in source JSON text -> Duplicate not Conflict.
         let raw = "{\"type\":\"session\",\"session\":{\"id\":\"s1\",\"title\":\"Original\",\"created_at\":1,\"updated_at\":10,\"metadata\":{\"a\":1,\"b\":2}}}\n{\"type\":\"message\",\"message\":{\"id\":\"m1\",\"session_id\":\"s1\",\"role\":\"user\",\"content\":\"orig\",\"created_at\":1,\"metadata\":{}}}\n";
         let dup = import_jsonl(&db, raw).unwrap();
@@ -1216,11 +1370,25 @@ mod tdd_w068_tests {
     fn export_bounded_too_large_by_content_and_missing_session() {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("big.sqlite")).unwrap();
-        assert!(export_bounded(&db, "ghost").unwrap_err().to_string().contains("ghost"));
+        assert!(export_bounded(&db, "ghost")
+            .unwrap_err()
+            .to_string()
+            .contains("ghost"));
         SessionRepo::new(db.clone()).create("s", "big").unwrap();
-        MessageRepo::new(db.clone()).insert(&StoredMessage{id:"m1".into(),session_id:"s".into(),role:"user".into(),content:"x".repeat(EXPORT_MAX_BYTES+1),created_at:1,metadata:serde_json::json!({})}).unwrap();
+        MessageRepo::new(db.clone())
+            .insert(&StoredMessage {
+                id: "m1".into(),
+                session_id: "s".into(),
+                role: "user".into(),
+                content: "x".repeat(EXPORT_MAX_BYTES + 1),
+                created_at: 1,
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
         match export_bounded(&db, "s").unwrap() {
-            ExportOutcome::TooLarge{bytes} => assert!(bytes > EXPORT_MAX_BYTES as u64, "{bytes}"),
+            ExportOutcome::TooLarge { bytes } => {
+                assert!(bytes > EXPORT_MAX_BYTES as u64, "{bytes}")
+            }
             other => panic!("expected TooLarge, got {other:?}"),
         }
         assert_eq!(EXPORT_TOO_LARGE, "session export exceeds the 8 MiB limit");
@@ -1230,7 +1398,7 @@ mod tdd_w068_tests {
     fn import_jsonl_propagates_parse_errors_without_writing() {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("e.sqlite")).unwrap();
-        let bad = jsonl(sess("s1",1,"T"), &[msg("m1","WRONG","hi")]);
+        let bad = jsonl(sess("s1", 1, "T"), &[msg("m1", "WRONG", "hi")]);
         assert!(import_jsonl(&db, &bad).is_err());
         assert!(SessionRepo::new(db).get("s1").unwrap().is_none());
     }

@@ -11,9 +11,11 @@
 //! literal documented values.
 
 use anima_speech::{
-    build_tts_client, find_tts_provider, AudioFormat, KokoroConfig, KokoroSynthesizer,
-    SynthesizeOptions, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, AudioFormat, SynthesizeOptions, TtsProviderConfig,
+    TtsProviderKind, TTS_PROVIDER_DEFS,
 };
+#[cfg(feature = "kokoro")]
+use anima_speech::{KokoroConfig, KokoroSynthesizer};
 
 /// The four embedded engines deliberately not ported to Rust.
 const UNSUPPORTED_IDS: &[&str] = &[
@@ -65,10 +67,13 @@ fn default_config_and_voice_profile_struct_values() {
     assert!(opts.extra.is_empty());
 
     // --- KokoroConfig voice-profile defaults ---
-    let kcfg = KokoroConfig::default();
-    assert_eq!(kcfg.voice, "af_heart");
-    assert!(kcfg.auto_download);
-    assert_eq!(kcfg.download_timeout_secs, 600);
+    #[cfg(feature = "kokoro")]
+    {
+        let kcfg = KokoroConfig::default();
+        assert_eq!(kcfg.voice, "af_heart");
+        assert!(kcfg.auto_download);
+        assert_eq!(kcfg.download_timeout_secs, 600);
+    }
 
     // --- Catalog is non-empty and documents every id ---
     assert!(!TTS_PROVIDER_DEFS.is_empty());
@@ -137,10 +142,7 @@ fn unsupported_embedded_engines_return_explicit_error_not_fake_audio() {
 fn invalid_synthesis_parameters_fail_cleanly_without_panic() {
     // Unknown provider id.
     let err = build_err(build_tts_client(empty_cfg("no-such-provider")));
-    assert!(
-        err.contains("unknown"),
-        "expected 'unknown' in {err:?}"
-    );
+    assert!(err.contains("unknown"), "expected 'unknown' in {err:?}");
 
     // Missing required API key for OpenAI-compatible.
     let err = build_err(build_tts_client(empty_cfg("openai-audio-speech")));
@@ -150,17 +152,25 @@ fn invalid_synthesis_parameters_fail_cleanly_without_panic() {
     let mut cfg = empty_cfg("openai-audio-speech");
     cfg.api_key = Some("   ".to_string());
     let err = build_err(build_tts_client(cfg));
-    assert!(err.contains("API key"), "expected 'API key' for blank key in {err:?}");
+    assert!(
+        err.contains("API key"),
+        "expected 'API key' for blank key in {err:?}"
+    );
 
     // Missing base_url for a family with no catalog default.
-    let err = build_err(build_tts_client(empty_cfg("openai-compatible-audio-speech")));
+    let err = build_err(build_tts_client(empty_cfg(
+        "openai-compatible-audio-speech",
+    )));
     assert!(err.contains("base_url"), "expected 'base_url' in {err:?}");
 
     // Polly requires a non-blank secret_access_key.
     let mut cfg = empty_cfg("aws-polly-tts");
     cfg.api_key = Some("AKIDEXAMPLE".to_string());
     let err = build_err(build_tts_client(cfg));
-    assert!(err.contains("secret_access_key"), "expected 'secret_access_key' in {err:?}");
+    assert!(
+        err.contains("secret_access_key"),
+        "expected 'secret_access_key' in {err:?}"
+    );
 
     // Blank polly secret is rejected too.
     let mut cfg = empty_cfg("aws-polly-tts");
@@ -168,9 +178,13 @@ fn invalid_synthesis_parameters_fail_cleanly_without_panic() {
     cfg.extra
         .insert("secret_access_key".to_string(), serde_json::json!("   "));
     let err = build_err(build_tts_client(cfg));
-    assert!(err.contains("secret_access_key"), "expected 'secret_access_key' for blank secret in {err:?}");
+    assert!(
+        err.contains("secret_access_key"),
+        "expected 'secret_access_key' for blank secret in {err:?}"
+    );
 }
 
+#[cfg(feature = "kokoro")]
 #[test]
 fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -195,8 +209,7 @@ fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
     // Once a (dummy) model file exists the synthesizer builds in degraded mode
     // (no espeak-ng binary reachable in this environment).
     std::fs::write(&kcfg.model_path, b"placeholder").expect("write dummy model");
-    let synth = KokoroSynthesizer::with_config(kcfg)
-        .expect("builds once the model file exists");
+    let synth = KokoroSynthesizer::with_config(kcfg).expect("builds once the model file exists");
     assert!(synth.is_degraded());
     let debug = format!("{synth:?}");
     assert!(debug.contains("am_michael"), "{debug}");
@@ -220,7 +233,15 @@ fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
 #[test]
 fn invalid_json_config_fails_cleanly_without_panic() {
     // TtsProviderKind rejects arbitrary strings without panicking.
-    for bad in ["\"banana\"", "\"UNSUPPORTED\"", "42", "null", "", "{", "\"nope\""] {
+    for bad in [
+        "\"banana\"",
+        "\"UNSUPPORTED\"",
+        "42",
+        "null",
+        "",
+        "{",
+        "\"nope\"",
+    ] {
         assert!(
             serde_json::from_str::<TtsProviderKind>(bad).is_err(),
             "{bad:?} must not deserialize to a TtsProviderKind"
@@ -228,7 +249,15 @@ fn invalid_json_config_fails_cleanly_without_panic() {
     }
 
     // AudioFormat rejects unknown containers without panicking.
-    for bad in ["\"ogg\"", "\"wma\"", "42", "null", "", "{", "\"NOTAFORMAT\""] {
+    for bad in [
+        "\"ogg\"",
+        "\"wma\"",
+        "42",
+        "null",
+        "",
+        "{",
+        "\"NOTAFORMAT\"",
+    ] {
         assert!(
             serde_json::from_str::<AudioFormat>(bad).is_err(),
             "{bad:?} must not deserialize to an AudioFormat"
@@ -236,8 +265,8 @@ fn invalid_json_config_fails_cleanly_without_panic() {
     }
 
     // Well-formed values still deserialize (the serde contract holds).
-    let k: TtsProviderKind = serde_json::from_str("\"kokoro-local\"")
-        .expect("valid kokoro-local kind");
+    let k: TtsProviderKind =
+        serde_json::from_str("\"kokoro-local\"").expect("valid kokoro-local kind");
     assert_eq!(k, TtsProviderKind::KokoroLocal);
     let f: AudioFormat = serde_json::from_str("\"wav\"").expect("valid wav format");
     assert_eq!(f, AudioFormat::Wav);

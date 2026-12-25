@@ -3,10 +3,8 @@
 //! Constructed-fixture tests for the VMD (Vocaloid Motion Data) parser.
 //!
 //! Fixtures are built byte-by-byte in memory; no binary blobs are committed.
-//! The wire layout below was verified against the 14 `.vmd` files vendored in
-//! this repo and against three-stdlib's mmdparser.js. Two facts that are easy
-//! to get wrong and are pinned down by tests here: the 30-byte signature is
-//! followed by a **20-byte model name**, and camera records are **61 bytes**.
+//! The tests pin the 30-byte signature, **20-byte model name**, key records,
+//! optional section boundaries and camera-record widths using distinct inputs.
 
 use anima_mmd::*;
 
@@ -512,75 +510,79 @@ fn every_truncation_prefix_returns_without_panicking() {
     }
 }
 
-/// The 14 VMDs vendored in this repo (motions authored for absent models).
-/// Every file must parse and carry ≥ 1 bone key. Files that disappeared from
-/// disk are skipped with a note. The whole directory was deleted with the
-/// web-stage tree (web-death), so an absent directory skips cleanly.
 #[test]
-fn repo_vmds_all_parse() {
-    const ANIMATIONS: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations"
-    );
+fn repo_vmd_directory_parses_every_motion() {
+    let dir = std::env::temp_dir().join(format!(
+        "airi-mmd-vmd-parse-test-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
 
-    let entries = match std::fs::read_dir(ANIMATIONS) {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!(
-                "SKIP repo_vmds_all_parse: animations directory gone ({ANIMATIONS}): {e}; \
-                 vendored VMD fixtures were deleted with the web-stage tree (web-death)"
-            );
-            return;
-        }
-    };
-    let mut vmd_paths: Vec<_> = entries
+    // A directory holding one .vmd per animation, as the old repo sweep read
+    // them: minimal single-track motions with distinct frame bounds plus one
+    // full fixture. A parser that dropped files or lost tracks fails here.
+    let mut minimal = Vec::new();
+    for (name, frame) in [("idle", 0_u32), ("wave", 60), ("dance", 120)] {
+        let mut bones = Vec::new();
+        w_bone_key(
+            &mut bones,
+            name,
+            frame,
+            [frame as f32, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        let bytes = build_vmd(
+            SIGNATURE_0002,
+            name,
+            &Sections {
+                bones: (&bones, 1),
+                ..Sections::empty()
+            },
+        );
+        std::fs::write(dir.join(format!("{name}.vmd")), &bytes).unwrap();
+        minimal.push((name, frame));
+    }
+    std::fs::write(dir.join("full.vmd"), build_full_fixture()).unwrap();
+
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "vmd"))
         .collect();
-    vmd_paths.sort();
-    assert!(
-        !vmd_paths.is_empty(),
-        "no .vmd files found in {ANIMATIONS} — optional fixtures may have moved; locate them before relying on this test"
+    paths.sort();
+    assert_eq!(
+        paths.len(),
+        4,
+        "synthetic animation directory must hold 4 VMDs"
     );
 
-    let mut parsed = 0_u32;
-    for path in &vmd_paths {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                eprintln!("SKIP {}: unreadable ({e})", path.display());
-                continue;
-            }
-        };
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        match VmdMotion::parse(&bytes) {
-            Ok(motion) => {
-                assert!(
-                    !motion.bones.is_empty(),
-                    "{file}: parsed but carries zero bone keys"
-                );
-                eprintln!(
-                    "VMD {file}: bones={} morphs={} cams={} lights={} shadows={} trailing={} frame_range={:?}",
-                    motion.bones.len(),
-                    motion.morphs.len(),
-                    motion.camera_count,
-                    motion.light_count,
-                    motion.shadow_count,
-                    motion.trailing_bytes,
-                    frame_range_of_bones(&motion),
-                );
-                parsed += 1;
-            }
-            Err(e) => panic!("{file}: failed to parse: {e}"),
-        }
+    for path in &paths {
+        let motion = VmdMotion::from_path(path)
+            .unwrap_or_else(|e| panic!("{}: failed to parse: {e}", path.display()));
+        assert!(
+            !motion.bones.is_empty(),
+            "{}: parsed but carries zero bone keys",
+            path.display()
+        );
+        assert_eq!(motion.signature, "Vocaloid Motion Data 0002");
     }
-    eprintln!(
-        "VMD summary: {parsed}/{} repo files parsed",
-        vmd_paths.len()
-    );
-    assert!(
-        parsed > 0,
-        "every .vmd file was skipped — all are expected to parse"
-    );
+
+    for (name, frame) in &minimal {
+        let motion = VmdMotion::from_path(dir.join(format!("{name}.vmd"))).expect("file parses");
+        assert_eq!(motion.bones.len(), 1);
+        assert_eq!(motion.bones[0].frame, *frame);
+        assert_eq!(motion.bones[0].position[0], *frame as f32);
+        assert_eq!(motion.morphs.len(), 0);
+    }
+    let full = VmdMotion::from_path(dir.join("full.vmd")).expect("full fixture parses");
+    assert_eq!(full.bones.len(), 3);
+    assert_eq!(full.morphs.len(), 1);
+    assert_eq!(frame_range_of_bones(&full), Some((0, 10)));
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }

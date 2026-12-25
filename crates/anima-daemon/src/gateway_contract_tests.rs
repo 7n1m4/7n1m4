@@ -16,11 +16,11 @@ mod tests {
     use anima_channel::dispatch::{RendererHandlers, RpcContext, RpcError, RpcRegistry};
     use anima_channel::wire::{
         CardCreateRequest, CardGetReply, CardImportReply, CardInfo, CardListReply,
-        CardMetadataReply, CatalogDescriptor, ChatSendReply, ChatSendRequest, GatewayServerFrame,
-        ProviderInfo, ProvidersListReply, SessionDeleteReply, SessionDeleteRequest,
-        SessionMediaScrubReply, VaultArchiveApplyReply, VaultArchiveInspectReply,
-        VaultArchiveReply,
+        CardMetadataReply, ChatSendRequest, GatewayServerFrame, SessionDeleteReply,
+        SessionDeleteRequest, SessionMediaScrubReply, VaultArchiveApplyReply,
+        VaultArchiveInspectReply, VaultArchiveReply,
     };
+    use anima_types::{CatalogDescriptor, ChatSendReply, ProviderInfo, ProvidersListReply};
     use tempfile::tempdir;
 
     use crate::core::CoreService;

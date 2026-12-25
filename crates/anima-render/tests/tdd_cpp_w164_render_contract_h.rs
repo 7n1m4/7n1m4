@@ -201,7 +201,11 @@ unsafe extern "C" fn register_cb(ctx: *mut c_void, w: u32, h: u32) -> u32 {
 
 unsafe extern "C" fn release_cb(ctx: *mut c_void, id: u32) {
     let state = &*(ctx as *const Mutex<RegistryState>);
-    state.lock().unwrap_or_else(|e| e.into_inner()).released.push(id);
+    state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .released
+        .push(id);
 }
 
 struct TestBackend {
@@ -224,21 +228,14 @@ impl TestBackend {
             )
         };
         assert!(!backend.is_null(), "airi_render_create never returns NULL");
-        Self {
-            backend,
-            ctx,
-        }
+        Self { backend, ctx }
     }
 
     fn null_callbacks(kind_: i32) -> Self {
         let ctx = Box::into_raw(Box::new(Mutex::new(RegistryState::default())));
-        let backend =
-            unsafe { airi_render_create(kind_, None, None, ctx as *mut c_void) };
+        let backend = unsafe { airi_render_create(kind_, None, None, ctx as *mut c_void) };
         assert!(!backend.is_null(), "airi_render_create never returns NULL");
-        Self {
-            backend,
-            ctx,
-        }
+        Self { backend, ctx }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, RegistryState> {
@@ -248,7 +245,9 @@ impl TestBackend {
     fn last_error(&self) -> String {
         let ptr = unsafe { airi_render_last_error(self.backend) };
         assert!(!ptr.is_null(), "last_error must never return NULL");
-        unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn load(&self, path: &std::path::Path) -> Result<Handle, i32> {
@@ -256,7 +255,11 @@ impl TestBackend {
         self.load_raw(cpath.as_ptr(), std::ptr::null())
     }
 
-    fn load_with_options(&self, path: &std::path::Path, options: Option<&str>) -> Result<Handle, i32> {
+    fn load_with_options(
+        &self,
+        path: &std::path::Path,
+        options: Option<&str>,
+    ) -> Result<Handle, i32> {
         let cpath = CString::new(path.to_str().unwrap()).unwrap();
         let copts = options.map(|o| CString::new(o).unwrap());
         self.load_with_options_raw(
@@ -275,9 +278,7 @@ impl TestBackend {
         options: *const c_char,
     ) -> Result<Handle, i32> {
         let mut handle = SENTINEL_HANDLE;
-        let rc = unsafe {
-            airi_render_load_with_options(self.backend, path, options, &mut handle)
-        };
+        let rc = unsafe { airi_render_load_with_options(self.backend, path, options, &mut handle) };
         if rc == 0 {
             Ok(handle)
         } else {
@@ -300,11 +301,7 @@ impl TestBackend {
         (v, i, d)
     }
 
-    fn render_ok(
-        &self,
-        handle: Handle,
-        delta: f32,
-    ) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
+    fn render_ok(&self, handle: Handle, delta: f32) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
         let (nv, ni, nd) = self.counts(handle);
         assert!(nv > 0 && ni > 0 && nd > 0, "expected a non-empty frame");
         let mut verts = vec![Vertex::default(); nv];
@@ -395,7 +392,10 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
         unsafe { airi_render_load(NULL_BACKEND, path.as_ptr(), &mut handle) },
         1
     );
-    assert_eq!(handle, SENTINEL_HANDLE, "failed load must not write out_handle");
+    assert_eq!(
+        handle, SENTINEL_HANDLE,
+        "failed load must not write out_handle"
+    );
     assert_eq!(
         unsafe {
             airi_render_load_with_options(
@@ -409,8 +409,14 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
     );
     assert_eq!(unsafe { airi_render_is_available(NULL_BACKEND) }, 0);
     assert_eq!(unsafe { airi_render_dispose(NULL_BACKEND, BOGUS) }, 1);
-    assert_eq!(unsafe { airi_render_set_options(NULL_BACKEND, BOGUS, c"{}".as_ptr()) }, 1);
-    assert_eq!(unsafe { airi_render_set_lip_sync(NULL_BACKEND, BOGUS, 0.5) }, 1);
+    assert_eq!(
+        unsafe { airi_render_set_options(NULL_BACKEND, BOGUS, c"{}".as_ptr()) },
+        1
+    );
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(NULL_BACKEND, BOGUS, 0.5) },
+        1
+    );
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
@@ -425,12 +431,21 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
         },
         1
     );
-    assert_eq!(unsafe { airi_render_set_ambient_phase(NULL_BACKEND, BOGUS, 0.5) }, 1);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(NULL_BACKEND, BOGUS, 0.5) },
+        1
+    );
     let mut w = 9.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(NULL_BACKEND, BOGUS, &mut w) }, 1);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(NULL_BACKEND, BOGUS, &mut w) },
+        1
+    );
     assert_eq!(w, 9.0, "NULL-backend getter must not write its out-param");
     let mut p = 9.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(NULL_BACKEND, BOGUS, &mut p) }, 1);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(NULL_BACKEND, BOGUS, &mut p) },
+        1
+    );
     assert_eq!(p, 9.0);
     let (mut tag, mut ckind) = (c"s".as_ptr(), c"k".as_ptr());
     let (mut inten, mut seq, mut ts) = (9.0f32, 9u64, 9i64);
@@ -450,7 +465,10 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
     );
     assert_eq!((inten, seq, ts), (9.0, 9, 9));
     // render with NULL backend returns 1 before touching any buffer.
-    let mut v = Vertex { x: 42.0, ..Vertex::default() };
+    let mut v = Vertex {
+        x: 42.0,
+        ..Vertex::default()
+    };
     assert_eq!(
         unsafe {
             airi_render_render(
@@ -486,7 +504,10 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
 #[test]
 fn null_backend_last_error_is_empty_string_and_destroy_is_safe() {
     let ptr = unsafe { airi_render_last_error(NULL_BACKEND) };
-    assert!(!ptr.is_null(), "last_error(NULL) returns a literal, not NULL");
+    assert!(
+        !ptr.is_null(),
+        "last_error(NULL) returns a literal, not NULL"
+    );
     assert_eq!(unsafe { CStr::from_ptr(ptr) }.to_bytes(), b"");
     unsafe { airi_render_destroy(NULL_BACKEND) };
 }
@@ -501,7 +522,15 @@ fn pages_with_null_backend_or_null_out_count_fails_and_preserves_sentinels() {
     );
     assert_eq!(count, 777, "NULL backend must not write out_count");
     assert_eq!(
-        unsafe { airi_render_pages(be.backend, BOGUS, std::ptr::null_mut(), 1, std::ptr::null_mut()) },
+        unsafe {
+            airi_render_pages(
+                be.backend,
+                BOGUS,
+                std::ptr::null_mut(),
+                1,
+                std::ptr::null_mut(),
+            )
+        },
         1,
         "NULL out_count fails before the handle lookup"
     );
@@ -516,7 +545,11 @@ fn is_available_by_kind_and_null() {
     // VRM 0 / SPINE 1 / MMD 2 are compiled in (return 1 unconditionally).
     for k in [kind::VRM, kind::SPINE, kind::MMD] {
         let be = TestBackend::create(k);
-        assert_eq!(unsafe { airi_render_is_available(be.backend) }, 1, "kind {k}");
+        assert_eq!(
+            unsafe { airi_render_is_available(be.backend) },
+            1,
+            "kind {k}"
+        );
         assert_eq!(be.last_error(), "", "fresh backend has no error (kind {k})");
     }
     for k in [99, -1, i32::MAX] {
@@ -537,8 +570,7 @@ fn unknown_kind_load_fails_2_and_verbs_miss_the_model_table() {
     let be = TestBackend::create(99);
     let mut handle = SENTINEL_HANDLE;
     let cpath = CString::new(bundle.to_str().unwrap()).unwrap();
-    let rc =
-        unsafe { airi_render_load(be.backend, cpath.as_ptr(), &mut handle) };
+    let rc = unsafe { airi_render_load(be.backend, cpath.as_ptr(), &mut handle) };
     assert_eq!(rc, 2);
     assert!(
         be.last_error().contains("no native backend"),
@@ -551,9 +583,15 @@ fn unknown_kind_load_fails_2_and_verbs_miss_the_model_table() {
     // Spine-path verbs on a kind-unknown backend fall through to the (empty)
     // model table: rc 2, except idempotent dispose (0) and set_options (2,
     // rejected by the kind != SPINE guard before lookup).
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) }, 2);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) },
+        2
+    );
     assert!(be.last_error().contains("set_lip_sync: unknown handle"));
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) }, 2);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) },
+        2
+    );
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
@@ -572,12 +610,23 @@ fn unknown_kind_load_fails_2_and_verbs_miss_the_model_table() {
         unsafe { airi_render_set_options(be.backend, BOGUS, c"{}".as_ptr()) },
         2
     );
-    assert_eq!(unsafe { airi_render_dispose(be.backend, BOGUS) }, 0, "dispose is idempotent");
+    assert_eq!(
+        unsafe { airi_render_dispose(be.backend, BOGUS) },
+        0,
+        "dispose is idempotent"
+    );
     let w = 3.0f32;
     let mut w = w;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, BOGUS, &mut w) }, 2);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, BOGUS, &mut w) },
+        2
+    );
     assert_eq!(w, 3.0, "failed getter writes nothing");
-    assert_eq!(be.counts(BOGUS), (0, 0, 0), "unknown handle zeroes frame counts");
+    assert_eq!(
+        be.counts(BOGUS),
+        (0, 0, 0),
+        "unknown handle zeroes frame counts"
+    );
 }
 
 #[test]
@@ -603,13 +652,22 @@ fn live2d_kind_without_core_fails_loudly_and_never_fabricates() {
         }
     };
     assert!(err.contains("Cubism Core not present"), "unexpected: {err}");
-    assert!(be.state().minted.is_empty(), "no texture minted without a Core");
+    assert!(
+        be.state().minted.is_empty(),
+        "no texture minted without a Core"
+    );
 
     // Every model-touching verb fails loudly (rc 1); dispose stays a no-op 0
     // and frame counts zero out.
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) }, 1);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) },
+        1
+    );
     assert!(be.last_error().contains("Cubism Core not present"));
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) }, 1);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) },
+        1
+    );
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
@@ -642,15 +700,14 @@ fn load_with_null_arguments_fails_1_sets_error_and_preserves_out_handle() {
     // NULL asset_path.
     let mut handle = SENTINEL_HANDLE;
     let rc = unsafe {
-        airi_render_load_with_options(
-            be.backend,
-            std::ptr::null(),
-            std::ptr::null(),
-            &mut handle,
-        )
+        airi_render_load_with_options(be.backend, std::ptr::null(), std::ptr::null(), &mut handle)
     };
     assert_eq!(rc, 1);
-    assert!(be.last_error().contains("null argument"), "{}", be.last_error());
+    assert!(
+        be.last_error().contains("null argument"),
+        "{}",
+        be.last_error()
+    );
     assert_eq!(handle, SENTINEL_HANDLE);
 
     // NULL out_handle (valid path).
@@ -676,7 +733,11 @@ fn spine_load_failures_report_errors_mint_nothing_and_leave_backend_usable() {
     // Nonexistent bundle.
     let missing = dir.path().join("missing.bundle");
     assert_eq!(be.load(&missing), Err(1));
-    assert!(be.last_error().contains("cannot read bundle"), "{}", be.last_error());
+    assert!(
+        be.last_error().contains("cannot read bundle"),
+        "{}",
+        be.last_error()
+    );
 
     // Bad bundle kind byte (not SPINE, not a ZIP).
     let bad_kind = dir.path().join("bad-kind.bundle");
@@ -684,7 +745,11 @@ fn spine_load_failures_report_errors_mint_nothing_and_leave_backend_usable() {
     bytes[0] = 9;
     std::fs::write(&bad_kind, &bytes).unwrap();
     assert_eq!(be.load(&bad_kind), Err(1));
-    assert!(be.last_error().contains("bad bundle kind"), "{}", be.last_error());
+    assert!(
+        be.last_error().contains("bad bundle kind"),
+        "{}",
+        be.last_error()
+    );
 
     // Truncated: kind byte present, length prefixes missing.
     let truncated = dir.path().join("truncated.bundle");
@@ -718,17 +783,17 @@ fn spine_load_failures_report_errors_mint_nothing_and_leave_backend_usable() {
             "garbage skeleton case {idx} must set last_error"
         );
     }
-    assert!(be.state().minted.is_empty(), "failed loads mint no textures");
+    assert!(
+        be.state().minted.is_empty(),
+        "failed loads mint no textures"
+    );
     assert!(be.state().released.is_empty());
 
     // The backend stays usable and a successful load clears the error.
     let good = write_bundle(dir.path());
     let handle = be.load_spine(&good);
     assert_eq!(be.last_error(), "", "successful load clears last_error");
-    assert_eq!(
-        unsafe { airi_render_dispose(be.backend, handle) },
-        0
-    );
+    assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
     assert_eq!(be.state().minted.len(), 1);
     assert_eq!(be.state().released, vec![handle.texture_id]);
 }
@@ -742,8 +807,15 @@ fn successful_spine_load_mints_one_texture_at_default_page_size() {
     assert_ne!(handle.id, 0);
     assert_ne!(handle.texture_id, NO_TEXTURE);
     let state = be.state();
-    assert_eq!(state.minted.len(), 1, "exactly one composited page is minted");
-    assert_eq!(state.minted[0].0, handle.texture_id, "handle carries the minted id");
+    assert_eq!(
+        state.minted.len(),
+        1,
+        "exactly one composited page is minted"
+    );
+    assert_eq!(
+        state.minted[0].0, handle.texture_id,
+        "handle carries the minted id"
+    );
     assert_eq!(
         (state.minted[0].1, state.minted[0].2),
         (512, 512),
@@ -771,9 +843,7 @@ fn pages_reports_the_composited_rgba8_page_with_real_pixels() {
         pixels_len: 0,
     }; 1];
     let mut count = 999usize;
-    let rc = unsafe {
-        airi_render_pages(be.backend, handle, pages.as_mut_ptr(), 1, &mut count)
-    };
+    let rc = unsafe { airi_render_pages(be.backend, handle, pages.as_mut_ptr(), 1, &mut count) };
     assert_eq!(rc, 0, "{}", be.last_error());
     assert_eq!(count, 1);
     let page = &pages[0];
@@ -785,7 +855,7 @@ fn pages_reports_the_composited_rgba8_page_with_real_pixels() {
     );
     assert_eq!((page.width, page.height), (512, 512));
     assert_eq!(page.format, 0, "AIRI_RENDER_TEX_RGBA8");
-    assert_eq!(page.premultiplied_alpha, 0);
+    assert_eq!(page.premultiplied_alpha, 1);
     assert!(!page.pixels.is_null(), "rasterizer produced pixels");
     assert_eq!(
         page.pixels_len,
@@ -811,9 +881,7 @@ fn pages_cap_zero_returns_3_but_still_reports_count_and_leaves_buffer() {
         pixels_len: 12345,
     }; 1];
     let mut count = 0usize;
-    let rc = unsafe {
-        airi_render_pages(be.backend, handle, pages.as_mut_ptr(), 0, &mut count)
-    };
+    let rc = unsafe { airi_render_pages(be.backend, handle, pages.as_mut_ptr(), 0, &mut count) };
     assert_eq!(rc, 3, "page_cap < 1 after the count is reported");
     assert_eq!(count, 1, "out_count is written before the cap check");
     assert_eq!(pages[0].width, 777, "cap-0 call must not write the page");
@@ -840,7 +908,11 @@ fn pages_unknown_handle_fails_2_and_disposed_handle_fails_too() {
         unsafe { airi_render_pages(be.backend, BOGUS, pages.as_mut_ptr(), 1, &mut count) },
         2
     );
-    assert!(be.last_error().contains("pages: unknown handle"), "{}", be.last_error());
+    assert!(
+        be.last_error().contains("pages: unknown handle"),
+        "{}",
+        be.last_error()
+    );
     assert_eq!(count, 555, "unknown handle writes no count");
 
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
@@ -862,8 +934,20 @@ fn frame_counts_zero_unknown_handles_and_tolerate_null_out_params() {
     // NULL out-params are skipped individually (no crash, others written).
     let mut draws = 999usize;
     unsafe {
-        airi_render_frame_counts(be.backend, handle, std::ptr::null_mut(), std::ptr::null_mut(), &mut draws);
-        airi_render_frame_counts(be.backend, BOGUS, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        airi_render_frame_counts(
+            be.backend,
+            handle,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut draws,
+        );
+        airi_render_frame_counts(
+            be.backend,
+            BOGUS,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
     }
     assert!(draws > 0, "draw count written while neighbours are NULL");
     let (nv, ni, nd) = be.counts(handle);
@@ -885,7 +969,10 @@ fn render_produces_finite_geometry_with_consistent_draw_ranges() {
     let (verts, indices, draws) = be.render_ok(handle, 1.0 / 60.0);
 
     for v in &verts {
-        assert!(v.x.is_finite() && v.y.is_finite() && v.u.is_finite() && v.v.is_finite(), "vertex {v:?}");
+        assert!(
+            v.x.is_finite() && v.y.is_finite() && v.u.is_finite() && v.v.is_finite(),
+            "vertex {v:?}"
+        );
         assert_eq!(v.z, 0.0, "flat 2D scenes carry z = 0");
     }
     assert!(
@@ -895,8 +982,15 @@ fn render_produces_finite_geometry_with_consistent_draw_ranges() {
     assert_eq!(draws.len(), 2, "body + mouth slots");
     for d in &draws {
         assert_eq!(d.page, 0, "single composited output page");
-        assert!((0..=3).contains(&d.blend), "blend mode in AIRI_RENDER_BLEND_* range");
-        assert!((0.0..=1.0).contains(&d.alpha), "alpha in [0,1], got {}", d.alpha);
+        assert!(
+            (0..=3).contains(&d.blend),
+            "blend mode in AIRI_RENDER_BLEND_* range"
+        );
+        assert!(
+            (0.0..=1.0).contains(&d.alpha),
+            "alpha in [0,1], got {}",
+            d.alpha
+        );
         assert!(
             (d.vertex_offset as usize) + (d.vertex_count as usize) <= verts.len(),
             "draw vertex range inside the vertex buffer"
@@ -915,8 +1009,22 @@ fn render_with_short_buffers_returns_3_and_writes_nothing() {
     let handle = be.load_spine(&write_bundle(dir.path()));
     let (nv, ni, nd) = be.counts(handle);
 
-    let sentinel_v = Vertex { x: 111.0, y: 222.0, z: 333.0, u: 444.0, v: 555.0 };
-    let sentinel_d = Draw { page: 9, blend: 9, alpha: 9.0, vertex_offset: 9, vertex_count: 9, index_offset: 9, index_count: 9 };
+    let sentinel_v = Vertex {
+        x: 111.0,
+        y: 222.0,
+        z: 333.0,
+        u: 444.0,
+        v: 555.0,
+    };
+    let sentinel_d = Draw {
+        page: 9,
+        blend: 9,
+        alpha: 9.0,
+        vertex_offset: 9,
+        vertex_count: 9,
+        index_offset: 9,
+        index_count: 9,
+    };
     // Each dimension short by one (and all-zero caps) must fail with 3.
     for (vc, ic, dc) in [
         (nv - 1, ni, nd),
@@ -941,7 +1049,10 @@ fn render_with_short_buffers_returns_3_and_writes_nothing() {
             )
         };
         assert_eq!(rc, 3, "caps ({vc},{ic},{dc}) vs counts ({nv},{ni},{nd})");
-        assert_eq!(verts[0], sentinel_v, "short-buffer render writes no vertices");
+        assert_eq!(
+            verts[0], sentinel_v,
+            "short-buffer render writes no vertices"
+        );
         assert_eq!(indices[0], 777, "short-buffer render writes no indices");
         assert_eq!(draws[0], sentinel_d, "short-buffer render writes no draws");
     }
@@ -967,7 +1078,11 @@ fn render_unknown_and_disposed_handles_fail_2() {
         )
     };
     assert_eq!(render(&be, BOGUS), 2);
-    assert!(be.last_error().contains("render: unknown handle"), "{}", be.last_error());
+    assert!(
+        be.last_error().contains("render: unknown handle"),
+        "{}",
+        be.last_error()
+    );
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
     assert_eq!(render(&be, handle), 2, "disposed handle cannot render");
     let _ = (&mut v, &mut i, &mut d);
@@ -984,21 +1099,32 @@ fn fresh_handle_sink_readbacks_are_zeroed_defaults() {
     let handle = be.load_spine(&write_bundle(dir.path()));
 
     let mut w = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) },
+        0
+    );
     assert_eq!(w, 0.0);
     let mut phase = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, handle, &mut phase) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(be.backend, handle, &mut phase) },
+        0
+    );
     assert_eq!(phase, 0.0);
 
     let (mut tag, mut ckind): (*const c_char, *const c_char) = (std::ptr::null(), std::ptr::null());
     let (mut inten, mut seq, mut ts) = (-1.0f32, 42u64, -42i64);
     assert_eq!(
         unsafe {
-            airi_render_get_emotion(be.backend, handle, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts)
+            airi_render_get_emotion(
+                be.backend, handle, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts,
+            )
         },
         0
     );
-    assert!(!tag.is_null() && !ckind.is_null(), "defaults are empty strings, not NULL");
+    assert!(
+        !tag.is_null() && !ckind.is_null(),
+        "defaults are empty strings, not NULL"
+    );
     assert_eq!(unsafe { CStr::from_ptr(tag) }.to_bytes(), b"");
     assert_eq!(unsafe { CStr::from_ptr(ckind) }.to_bytes(), b"");
     assert_eq!((inten, seq, ts), (0.0, 0, 0));
@@ -1012,30 +1138,60 @@ fn sinks_round_trip_and_clamp_into_unit_interval() {
 
     let lip = |be: &TestBackend, h: Handle| -> f32 {
         let mut w = f32::NAN;
-        assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, h, &mut w) }, 0);
+        assert_eq!(
+            unsafe { airi_render_get_lip_sync(be.backend, h, &mut w) },
+            0
+        );
         w
     };
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, 0.25) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, 0.25) },
+        0
+    );
     assert_eq!(lip(&be, handle), 0.25);
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, 1.7) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, 1.7) },
+        0
+    );
     assert_eq!(lip(&be, handle), 1.0, "above-range weight clamps to 1");
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, -0.3) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, -0.3) },
+        0
+    );
     assert_eq!(lip(&be, handle), 0.0, "below-range weight clamps to 0");
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, f32::INFINITY) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, f32::INFINITY) },
+        0
+    );
     assert_eq!(lip(&be, handle), 1.0);
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, f32::NEG_INFINITY) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, f32::NEG_INFINITY) },
+        0
+    );
     assert_eq!(lip(&be, handle), 0.0);
 
     let phase = |be: &TestBackend, h: Handle| -> f32 {
         let mut p = f32::NAN;
-        assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, h, &mut p) }, 0);
+        assert_eq!(
+            unsafe { airi_render_get_ambient_phase(be.backend, h, &mut p) },
+            0
+        );
         p
     };
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, 0.75) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, handle, 0.75) },
+        0
+    );
     assert_eq!(phase(&be, handle), 0.75);
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, 2.0) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, handle, 2.0) },
+        0
+    );
     assert_eq!(phase(&be, handle), 1.0);
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, -2.0) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, handle, -2.0) },
+        0
+    );
     assert_eq!(phase(&be, handle), 0.0);
 }
 
@@ -1047,16 +1203,34 @@ fn sinks_clamp01_sanitizes_nan_to_zero() {
     let be = TestBackend::create(kind::SPINE);
     let handle = be.load_spine(&write_bundle(dir.path()));
 
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, 0.5) }, 0);
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, f32::NAN) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, 0.5) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, f32::NAN) },
+        0
+    );
     let mut w = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) },
+        0
+    );
     assert_eq!(w, 0.0, "NaN lip-sync weight must sanitize to 0.0");
 
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, 0.5) }, 0);
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, f32::NAN) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, handle, 0.5) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, handle, f32::NAN) },
+        0
+    );
     let mut p = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, handle, &mut p) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(be.backend, handle, &mut p) },
+        0
+    );
     assert_eq!(p, 0.0, "NaN ambient phase must sanitize to 0.0");
 
     assert_eq!(
@@ -1103,13 +1277,19 @@ fn emotion_round_trips_and_clamps_and_null_strings_become_empty() {
         let (mut inten, mut seq, mut ts) = (f32::NAN, 0u64, 0i64);
         assert_eq!(
             unsafe {
-                airi_render_get_emotion(be.backend, h, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts)
+                airi_render_get_emotion(
+                    be.backend, h, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts,
+                )
             },
             0
         );
         (
-            unsafe { CStr::from_ptr(tag) }.to_string_lossy().into_owned(),
-            unsafe { CStr::from_ptr(ckind) }.to_string_lossy().into_owned(),
+            unsafe { CStr::from_ptr(tag) }
+                .to_string_lossy()
+                .into_owned(),
+            unsafe { CStr::from_ptr(ckind) }
+                .to_string_lossy()
+                .into_owned(),
             inten,
             seq,
             ts,
@@ -1121,21 +1301,39 @@ fn emotion_round_trips_and_clamps_and_null_strings_become_empty() {
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
-                be.backend, handle, tag.as_ptr(), ckind.as_ptr(), 0.8, 1234, 1_700_000_000_000,
+                be.backend,
+                handle,
+                tag.as_ptr(),
+                ckind.as_ptr(),
+                0.8,
+                1234,
+                1_700_000_000_000,
             )
         },
         0
     );
     assert_eq!(
         get(&be, handle),
-        ("happy".into(), "emotion".into(), 0.8, 1234, 1_700_000_000_000)
+        (
+            "happy".into(),
+            "emotion".into(),
+            0.8,
+            1234,
+            1_700_000_000_000
+        )
     );
 
     // Over-range intensity clamps; a second cue fully replaces the first.
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
-                be.backend, handle, tag.as_ptr(), ckind.as_ptr(), 5.0, 1235, -7,
+                be.backend,
+                handle,
+                tag.as_ptr(),
+                ckind.as_ptr(),
+                5.0,
+                1235,
+                -7,
             )
         },
         0
@@ -1179,7 +1377,10 @@ fn emotion_round_trips_and_clamps_and_null_strings_become_empty() {
         },
         0
     );
-    assert_eq!(get(&be, handle), (String::new(), String::new(), 0.25, 1236, 42));
+    assert_eq!(
+        get(&be, handle),
+        (String::new(), String::new(), 0.25, 1236, 42)
+    );
 }
 
 #[test]
@@ -1187,7 +1388,10 @@ fn sink_getters_tolerate_null_out_params_on_valid_handle() {
     let dir = tempfile::tempdir().unwrap();
     let be = TestBackend::create(kind::SPINE);
     let handle = be.load_spine(&write_bundle(dir.path()));
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, 0.5) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, handle, 0.5) },
+        0
+    );
     assert_eq!(
         unsafe { airi_render_get_lip_sync(be.backend, handle, std::ptr::null_mut()) },
         0
@@ -1219,14 +1423,28 @@ fn sink_verbs_on_unknown_handle_fail_2_and_write_nothing() {
     let be = TestBackend::create(kind::SPINE);
     let _handle = be.load_spine(&write_bundle(dir.path())); // live model exists, wrong id below
 
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) }, 2);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, BOGUS, 0.5) },
+        2
+    );
     assert!(be.last_error().contains("set_lip_sync: unknown handle"));
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) }, 2);
-    assert!(be.last_error().contains("set_ambient_phase: unknown handle"));
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, BOGUS, 0.5) },
+        2
+    );
+    assert!(be
+        .last_error()
+        .contains("set_ambient_phase: unknown handle"));
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
-                be.backend, BOGUS, c"happy".as_ptr(), c"emotion".as_ptr(), 0.5, 1, 1,
+                be.backend,
+                BOGUS,
+                c"happy".as_ptr(),
+                c"emotion".as_ptr(),
+                0.5,
+                1,
+                1,
             )
         },
         2
@@ -1234,16 +1452,25 @@ fn sink_verbs_on_unknown_handle_fail_2_and_write_nothing() {
     assert!(be.last_error().contains("set_emotion: unknown handle"));
 
     let mut w = 7.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, BOGUS, &mut w) }, 2);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, BOGUS, &mut w) },
+        2
+    );
     assert_eq!(w, 7.0, "failed getter must not clobber the out-param");
     let mut p = 7.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, BOGUS, &mut p) }, 2);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(be.backend, BOGUS, &mut p) },
+        2
+    );
     assert_eq!(p, 7.0);
-    let (mut tag, mut ckind): (*const c_char, *const c_char) =
-        (c"s".as_ptr(), c"k".as_ptr());
+    let (mut tag, mut ckind): (*const c_char, *const c_char) = (c"s".as_ptr(), c"k".as_ptr());
     let (mut inten, mut seq, mut ts) = (7.0f32, 7u64, 7i64);
     assert_eq!(
-        unsafe { airi_render_get_emotion(be.backend, BOGUS, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts) },
+        unsafe {
+            airi_render_get_emotion(
+                be.backend, BOGUS, &mut tag, &mut ckind, &mut inten, &mut seq, &mut ts,
+            )
+        },
         2
     );
     assert_eq!((inten, seq, ts), (7.0, 7, 7));
@@ -1260,14 +1487,26 @@ fn sinks_are_isolated_per_handle() {
     assert_ne!(h1.id, h2.id);
 
     assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, h1, 0.9) }, 0);
-    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, h1, 0.4) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_ambient_phase(be.backend, h1, 0.4) },
+        0
+    );
     let mut w1 = 0.0f32;
     let mut w2 = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, h1, &mut w1) }, 0);
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, h2, &mut w2) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, h1, &mut w1) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, h2, &mut w2) },
+        0
+    );
     assert_eq!((w1, w2), (0.9, 0.0), "lip sync on h1 must not leak into h2");
     let mut p2 = -1.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, h2, &mut p2) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(be.backend, h2, &mut p2) },
+        0
+    );
     assert_eq!(p2, 0.0);
 }
 
@@ -1283,9 +1522,15 @@ fn handle_lookup_keys_on_id_the_texture_id_field_is_ignored() {
         id: handle.id,
         texture_id: 424242,
     };
-    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, forged, 0.3) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_lip_sync(be.backend, forged, 0.3) },
+        0
+    );
     let mut w = 0.0f32;
-    assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) },
+        0
+    );
     assert_eq!(w, 0.3);
     assert_eq!(unsafe { airi_render_dispose(be.backend, forged) }, 0);
     assert_eq!(
@@ -1341,7 +1586,10 @@ fn load_with_options_render_scale_clamps_to_rasterizer_bounds() {
             "options {options:?} minted size"
         );
         drop(state);
-        assert_eq!(page_size(&be, handle), (edge, edge, edge as usize * edge as usize * 4));
+        assert_eq!(
+            page_size(&be, handle),
+            (edge, edge, edge as usize * edge as usize * 4)
+        );
         assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
     }
 }
@@ -1373,18 +1621,35 @@ fn set_options_applies_only_present_keys_and_validates_handle() {
 
     // renderScale present -> rasterizer resized.
     let opts = cstr(r#"{"renderScale":0.5}"#);
-    assert_eq!(unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) }, 0);
+    assert_eq!(
+        unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) },
+        0
+    );
     assert_eq!(page_size(&be, handle), (256, 256, 256 * 256 * 4));
 
     // Only another key present: the earlier scale survives (partial update).
     let opts = cstr(r#"{"animationSpeed":2.0}"#);
-    assert_eq!(unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) }, 0);
-    assert_eq!(page_size(&be, handle).0, 256, "absent renderScale must be preserved");
+    assert_eq!(
+        unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        page_size(&be, handle).0,
+        256,
+        "absent renderScale must be preserved"
+    );
 
     // RenderScale clamps like the load path.
     let opts = cstr(r#"{"renderScale":16.0}"#);
-    assert_eq!(unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) }, 0);
-    assert_eq!(page_size(&be, handle).0, 2048, "renderScale 16 clamps to 4.0");
+    assert_eq!(
+        unsafe { airi_render_set_options(be.backend, handle, opts.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        page_size(&be, handle).0,
+        2048,
+        "renderScale 16 clamps to 4.0"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1399,7 +1664,11 @@ fn dispose_releases_exactly_once_and_is_idempotent() {
 
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
     assert_eq!(be.state().released, vec![handle.texture_id]);
-    assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0, "second dispose");
+    assert_eq!(
+        unsafe { airi_render_dispose(be.backend, handle) },
+        0,
+        "second dispose"
+    );
     assert_eq!(
         be.state().released,
         vec![handle.texture_id],
@@ -1422,13 +1691,14 @@ fn disposing_one_handle_leaves_the_other_fully_usable() {
 
     assert_eq!(unsafe { airi_render_dispose(be.backend, h1) }, 0);
     assert_eq!(be.state().released, vec![h1.texture_id]);
-    assert_eq!(page_size(&be, h2).0, 512, "surviving handle still reports pages");
+    assert_eq!(
+        page_size(&be, h2).0,
+        512,
+        "surviving handle still reports pages"
+    );
     let (verts, _, _) = be.render_ok(h2, 0.0);
     assert!(!verts.is_empty(), "surviving handle still renders");
-    assert_eq!(
-        unsafe { airi_render_dispose(be.backend, h2) },
-        0
-    );
+    assert_eq!(unsafe { airi_render_dispose(be.backend, h2) }, 0);
     assert_eq!(be.state().released, vec![h1.texture_id, h2.texture_id]);
 }
 
@@ -1449,7 +1719,11 @@ fn destroy_releases_every_live_texture_exactly_once() {
         airi_render_destroy(backend);
         let state = &*ctx;
         let released = state.lock().unwrap().released.clone();
-        assert_eq!(released, vec![h1.texture_id, h2.texture_id], "destroy releases the survivor once");
+        assert_eq!(
+            released,
+            vec![h1.texture_id, h2.texture_id],
+            "destroy releases the survivor once"
+        );
         drop(Box::from_raw(ctx));
     }
 }
@@ -1459,8 +1733,15 @@ fn null_texture_callbacks_yield_texture_id_zero_and_dispose_safely() {
     let dir = tempfile::tempdir().unwrap();
     let be = TestBackend::null_callbacks(kind::SPINE);
     let handle = be.load_spine(&write_bundle(dir.path()));
-    assert_eq!(handle.texture_id, 0, "no register callback -> tid 0, not fabricated");
-    assert_eq!(page_size(&be, handle).0, 512, "pages still produced without a registry");
+    assert_eq!(
+        handle.texture_id, 0,
+        "no register callback -> tid 0, not fabricated"
+    );
+    assert_eq!(
+        page_size(&be, handle).0,
+        512,
+        "pages still produced without a registry"
+    );
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
 }
@@ -1483,10 +1764,7 @@ fn register_callback_returning_no_texture_is_carried_verbatim() {
         )
     };
     assert!(!backend.is_null());
-    let be = TestBackend {
-        backend,
-        ctx,
-    };
+    let be = TestBackend { backend, ctx };
     let handle = be.load_spine(&write_bundle(dir.path()));
     assert_eq!(handle.texture_id, NO_TEXTURE);
     assert_eq!(unsafe { airi_render_dispose(be.backend, handle) }, 0);
@@ -1525,13 +1803,19 @@ const WRAPPER_BOGUS: anima_render::contract::airi_render_handle =
 fn public_wrapper_is_available_reports_compiled_kinds_and_rejects_unknown() {
     for k in [kind::VRM, kind::SPINE, kind::MMD] {
         let (backend, state) = make_wrapper(k);
-        assert!(backend.is_available(), "kind {k} has a compiled-in renderer");
+        assert!(
+            backend.is_available(),
+            "kind {k} has a compiled-in renderer"
+        );
         drop(backend);
         reclaim_wrapper_state(state);
     }
     for k in [99, -1] {
         let (backend, state) = make_wrapper(k);
-        assert!(!backend.is_available(), "unknown kind {k} must be unavailable");
+        assert!(
+            !backend.is_available(),
+            "unknown kind {k} must be unavailable"
+        );
         drop(backend);
         reclaim_wrapper_state(state);
     }
@@ -1547,7 +1831,10 @@ fn public_wrapper_getters_on_unknown_handle_fail_with_exact_contract_messages() 
         "airi_render_get_lip_sync failed: airi_render_get_lip_sync: unknown handle"
     );
     assert_eq!(
-        backend.get_ambient_phase(WRAPPER_BOGUS).unwrap_err().to_string(),
+        backend
+            .get_ambient_phase(WRAPPER_BOGUS)
+            .unwrap_err()
+            .to_string(),
         "airi_render_get_ambient_phase failed: airi_render_get_ambient_phase: unknown handle"
     );
     assert_eq!(
@@ -1571,15 +1858,23 @@ fn public_wrapper_sink_getters_round_trip_on_valid_handle() {
 
     // Zeroed defaults before any sink call.
     assert_eq!(backend.get_lip_sync(handle).expect("default lip sync"), 0.0);
-    assert_eq!(backend.get_ambient_phase(handle).expect("default ambient"), 0.0);
+    assert_eq!(
+        backend.get_ambient_phase(handle).expect("default ambient"),
+        0.0
+    );
     assert_eq!(
         backend.get_emotion(handle).expect("default emotion"),
         (String::new(), String::new(), 0.0, CueStamp::default())
     );
 
     backend.set_lip_sync(handle, 0.75).expect("set lip sync");
-    assert_eq!(backend.get_lip_sync(handle).expect("lip sync read-back"), 0.75);
-    backend.set_lip_sync(handle, 1.7).expect("set clamped lip sync");
+    assert_eq!(
+        backend.get_lip_sync(handle).expect("lip sync read-back"),
+        0.75
+    );
+    backend
+        .set_lip_sync(handle, 1.7)
+        .expect("set clamped lip sync");
     assert_eq!(
         backend.get_lip_sync(handle).expect("clamped lip sync"),
         1.0,
@@ -1611,11 +1906,21 @@ fn public_wrapper_sink_getters_round_trip_on_valid_handle() {
         )
     );
 
-    backend.set_ambient_phase(handle, 0.25).expect("set ambient");
-    assert_eq!(backend.get_ambient_phase(handle).expect("ambient read-back"), 0.25);
+    backend
+        .set_ambient_phase(handle, 0.25)
+        .expect("set ambient");
+    assert_eq!(
+        backend
+            .get_ambient_phase(handle)
+            .expect("ambient read-back"),
+        0.25
+    );
 
     backend.dispose(handle).expect("dispose");
-    assert_eq!(unsafe { &*state }.lock().unwrap().released, vec![handle.texture_id]);
+    assert_eq!(
+        unsafe { &*state }.lock().unwrap().released,
+        vec![handle.texture_id]
+    );
     drop(backend);
     reclaim_wrapper_state(state);
 }
@@ -1628,9 +1933,18 @@ fn public_wrapper_getters_after_dispose_fail_and_dispose_stays_idempotent() {
     let handle = backend.load(bundle.to_str().unwrap()).expect("load");
     backend.dispose(handle).expect("first dispose");
     let err = backend.get_lip_sync(handle).unwrap_err().to_string();
-    assert!(err.contains("unknown handle"), "post-dispose get_lip_sync: {err}");
-    assert!(backend.get_emotion(handle).is_err(), "post-dispose get_emotion");
-    assert!(backend.get_ambient_phase(handle).is_err(), "post-dispose get_ambient_phase");
+    assert!(
+        err.contains("unknown handle"),
+        "post-dispose get_lip_sync: {err}"
+    );
+    assert!(
+        backend.get_emotion(handle).is_err(),
+        "post-dispose get_emotion"
+    );
+    assert!(
+        backend.get_ambient_phase(handle).is_err(),
+        "post-dispose get_ambient_phase"
+    );
     backend.dispose(handle).expect("dispose is idempotent");
     assert_eq!(
         unsafe { &*state }.lock().unwrap().released.len(),

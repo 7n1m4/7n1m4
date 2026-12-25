@@ -2,12 +2,12 @@
 // through the public exports of `anima_channel`.
 
 use anima_channel::{
-    AcpEventData, AcpEventKind, CardInfo, ChatMessage, CueKind, EmotionTagData,
-    EventPayload, EventTopic, GatewayClientFrame, GatewayEvent, GatewayServerFrame,
-    HeartbeatData, HeartbeatKind, LipSyncRmsData, LiveSessionFrameData,
-    PresenceChangedData, RpcErrorObject, RuntimePingReply, SessionInfo,
-    SettingsChangedData, StatusChangedData, SttTranscribeRequest, TokenDeltaData,
+    AcpEventData, AcpEventKind, CardInfo, ChatMessage, EmotionTagData, EventPayload, EventTopic,
+    GatewayClientFrame, GatewayEvent, GatewayServerFrame, HeartbeatData, HeartbeatKind,
+    LipSyncRmsData, LiveSessionFrameData, PresenceChangedData, RpcErrorObject, RuntimePingReply,
+    SessionInfo, SettingsChangedData, StatusChangedData, SttTranscribeRequest, TokenDeltaData,
 };
+use anima_types::CueKind;
 use serde_json::json;
 
 #[test]
@@ -58,9 +58,7 @@ fn rpc_error_envelope_and_error_object_round_trip() {
 #[test]
 fn gateway_client_frame_unknown_type_rejected_id_echoed_verbatim_unknown_fields_ignored() {
     // Unknown `type` is rejected.
-    assert!(
-        serde_json::from_str::<GatewayClientFrame>(r#"{"type":"not_a_real_type"}"#).is_err()
-    );
+    assert!(serde_json::from_str::<GatewayClientFrame>(r#"{"type":"not_a_real_type"}"#).is_err());
 
     // Unknown fields are ignored (no deny_unknown_fields on client frames);
     // re-serialization drops them.

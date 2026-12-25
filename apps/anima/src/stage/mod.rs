@@ -1,0 +1,2673 @@
+// SPDX-License-Identifier: MIT
+
+mod worker;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anima_core::settings::{
+    ControlStripSettings, Live2dSettings, MmdSettings, PositionScale, PositioningSettings,
+    SpineSettings, StageModelSettings, StageWindowSettings,
+};
+use anima_render::contract::BackendKind;
+use anima_runtime::events::ActCue;
+use anima_runtime::models::{MODEL_ASSET_PREFIX, ModelImport};
+use anima_runtime::scenes::SceneLibrary;
+use anima_types::{CatalogDescriptor, CatalogFormat, CueKind};
+use rune::{
+    Cx, El, FileDialogOptions, FileHandle, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el,
+    row, text,
+};
+use serde_json::Value;
+
+use crate::{Screen, State, theme};
+
+const MISSING_FILE: &str = "The model file does not exist on this device.";
+const OFFLINE_MODEL: &str = "This model is not available offline. Choose a local model file.";
+const INVALID_MODEL: &str =
+    "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
+const UNKNOWN_MODEL: &str = "The selected model is no longer in your library. Choose it again.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelKind {
+    Vrm,
+    Live2d,
+    Spine,
+    Mmd,
+    Tachie,
+}
+
+impl ModelKind {
+    fn native(self) -> Option<BackendKind> {
+        match self {
+            Self::Vrm => Some(BackendKind::Vrm),
+            Self::Live2d => Some(BackendKind::Live2d),
+            Self::Spine => Some(BackendKind::Spine),
+            Self::Mmd => Some(BackendKind::Mmd),
+            Self::Tachie => None,
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Vrm => "vrm",
+            Self::Live2d => "live2d",
+            Self::Spine => "spine",
+            Self::Mmd => "mmd",
+            Self::Tachie => "tachie",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Descriptor {
+    kind: ModelKind,
+    source: String,
+    value: String,
+    id: String,
+    sprite: Option<Value>,
+    outfits: Option<HashSet<String>>,
+}
+
+#[derive(Clone, Default)]
+struct Background {
+    id: Option<String>,
+    path: Option<String>,
+    label: String,
+    tint: Option<u32>,
+    pixels: Option<Pixels>,
+    error: Option<&'static str>,
+}
+
+struct Cue {
+    value: ActCue,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct Portrait {
+    base: Option<Pixels>,
+    expressions: BTreeMap<String, Pixels>,
+    mouths: BTreeMap<String, Pixels>,
+    blink: Option<Pixels>,
+    layers: Vec<(String, i64, bool, Pixels)>,
+    selected_outfits: Option<HashSet<String>>,
+    scale: f32,
+    offset: [f32; 2],
+}
+
+/// The one companion surface. Default never reads files or starts a renderer.
+#[derive(Default)]
+pub(crate) struct Stage {
+    player: worker::Player,
+    portrait: Option<Portrait>,
+    descriptor: Option<Descriptor>,
+    actor: String,
+    generation: u64,
+    actor_epoch: u64,
+    resolving: bool,
+    paused: bool,
+    hidden: bool,
+    error: Option<&'static str>,
+    background: Background,
+    scenes: Option<SceneLibrary>,
+    strip: ControlStripSettings,
+    options: String,
+    max_fps: u32,
+    placement: PositionScale,
+    catalogue: Vec<CatalogDescriptor>,
+    cue: Option<Cue>,
+    cue_timer: Option<tokio::task::JoinHandle<()>>,
+    load_timer: Option<tokio::task::JoinHandle<()>>,
+    blink_timer: Option<tokio::task::JoinHandle<()>>,
+    blinking: bool,
+    picked_model: Option<(String, FileHandle)>,
+    picker_revision: u64,
+    model_import: Option<ModelImport>,
+    loading_since: Option<Instant>,
+    loading_detail: u8,
+    panel: bool,
+    tint: TextEdit,
+    saving: bool,
+    message: Option<&'static str>,
+    mouth: f32,
+    visibility_revision: u64,
+    visibility_saving: bool,
+    visibility_reread: bool,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if let Some(operation) = self.model_import.take() {
+            operation.cancel();
+        }
+        if let Some(timer) = self.cue_timer.take() {
+            timer.abort();
+        }
+        if let Some(timer) = self.load_timer.take() {
+            timer.abort();
+        }
+        if let Some(timer) = self.blink_timer.take() {
+            timer.abort();
+        }
+    }
+}
+
+impl Stage {
+    fn accept_cue(&mut self, actor: &str, mut value: ActCue) -> bool {
+        if self.paused
+            || self.hidden
+            || actor.is_empty()
+            || (value.actor_id != actor && value.actor_id != "default")
+            || !value.intensity.is_finite()
+            || value.tag.is_empty()
+        {
+            return false;
+        }
+        let model = self.descriptor.as_ref().and_then(|descriptor| {
+            self.catalogue
+                .iter()
+                .find(|model| model.id == descriptor.id)
+        });
+        let Some(tag) = playable_tag(model, value.kind, &value.tag) else {
+            return false;
+        };
+        value.tag = tag.to_owned();
+        value.intensity = value.intensity.clamp(0.0, 1.0);
+        let duration = Duration::from_millis(value.duration_ms.unwrap_or(3000).min(60_000));
+        if value.kind != CueKind::Emotion {
+            self.release_emotion();
+        }
+        self.cue = Some(Cue {
+            value,
+            expires: Instant::now() + duration,
+        });
+        true
+    }
+
+    fn release_emotion(&mut self) {
+        if let Some(cue) = &self.cue
+            && cue.value.kind == CueKind::Emotion
+            && (self.player.pixels().is_some() || self.player.loading())
+        {
+            // VRM treats "neutral" as an unmanaged preset. Fade the actual
+            // active morph; the other backends use a neutral command.
+            let tag = if self
+                .descriptor
+                .as_ref()
+                .is_some_and(|m| m.kind == ModelKind::Vrm)
+            {
+                cue.value.tag.as_str()
+            } else {
+                "neutral"
+            };
+            self.player.emotion(tag, 0.0);
+        }
+    }
+
+    fn clear_cue(&mut self) {
+        self.release_emotion();
+        self.cue = None;
+        if let Some(timer) = self.cue_timer.take() {
+            timer.abort();
+        }
+    }
+
+    fn close_panel(&mut self) {
+        self.panel = false;
+        self.picked_model = None;
+    }
+
+    fn clear_actor(&mut self) {
+        self.actor_epoch = self.actor_epoch.wrapping_add(1);
+        if let Some(timer) = self.blink_timer.take() {
+            timer.abort();
+        }
+        self.blinking = false;
+        self.player.clear();
+        self.portrait = None;
+        self.descriptor = None;
+        self.cue = None;
+        self.mouth = 0.0;
+        self.error = None;
+        if let Some(timer) = self.cue_timer.take() {
+            timer.abort();
+        }
+    }
+}
+
+/// Read authoritative selections off the event loop; reject superseded results.
+pub(crate) fn refresh(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    s.stage.generation = s.stage.generation.wrapping_add(1);
+    let generation = s.stage.generation;
+    let visibility_revision = s.stage.visibility_revision;
+    if s.stage.visibility_saving {
+        s.stage.visibility_reread = true;
+    }
+    let card_id = s.card_id.clone();
+    if s.stage.actor != card_id {
+        s.stage.clear_actor();
+        cancel_picker(s);
+        crate::adaptive::close_model(s);
+        s.stage.message = None;
+        s.stage.actor = card_id.clone();
+    }
+    s.stage.resolving = true;
+    s.stage.loading_since = Some(Instant::now());
+    s.stage.loading_detail = 0;
+    if let Some(timer) = s.stage.load_timer.take() {
+        timer.abort();
+    }
+    let app = s.app.clone();
+    s.stage.load_timer = Some(s.executor.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        app.update(move |s, _| {
+            if s.stage.generation == generation && (s.stage.resolving || s.stage.player.loading()) {
+                s.stage.loading_detail = 1;
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        app.update(move |s, _| {
+            if s.stage.generation == generation && (s.stage.resolving || s.stage.player.loading()) {
+                s.stage.loading_detail = 2;
+            }
+        });
+    }));
+    let previous = s.stage.descriptor.clone();
+    let previous_background = s.stage.background.clone();
+    let previous_options = s.stage.options.clone();
+    let previous_fps = s.stage.max_fps;
+    let retry = s.stage.error.is_some() || s.stage.player.error().is_some();
+    s.task(move |runtime| async move {
+        let card = if card_id.is_empty() { None } else {
+            runtime.card(&card_id).await.map_err(|_| "Your character could not be opened. Please try again.")?
+        };
+        let models = runtime.settings::<StageModelSettings>().await.map_err(|_| "Your model settings could not be opened.")?;
+        let strip = runtime.settings::<ControlStripSettings>().await.map_err(|_| "Your stage controls could not be opened.")?;
+        let window = runtime.settings::<StageWindowSettings>().await.map_err(|_| "Your stage visibility could not be opened.")?;
+        let positioning = runtime.settings::<PositioningSettings>().await.map_err(|_| "Your model placement could not be opened.")?;
+        if let Some(card) = &card {
+            let document: Value = serde_json::from_str(&card.document).map_err(|_| "Your character document could not be opened.")?;
+            let selected = airi(&document).into_iter().find_map(|extension|
+                nonempty(extension.pointer("/active_state/activeBackgroundId"))
+                    .or_else(|| nonempty(extension.pointer("/modules/activeBackgroundId")))).map(str::to_owned);
+            runtime.seed_scene_for_card(card_id.clone(), selected).await.map_err(|_| "Your character background could not be opened.")?;
+        }
+        let scenes = runtime.scenes().await.map_err(|_| "Your backgrounds could not be opened. Please try again.")?;
+        let (selected, selection_error) = match card.as_ref().map(|card| descriptor(
+            &card.document,
+            &models.catalog,
+            (!models.model_id.is_empty()).then_some(models.model_id.as_str()),
+        )).transpose() {
+            Ok(selected) => (selected.flatten(), None),
+            Err(error) => (None, Some(error)),
+        };
+        let mut placement = PositionScale::default();
+        let (options, max_fps) = match selected.as_ref().map(|model| model.kind) {
+            Some(ModelKind::Spine) => {
+                let options = runtime.settings::<SpineSettings>().await.map_err(|_| "Your Spine settings could not be opened.")?;
+                placement = options.scale_pos;
+                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.max_fps)
+            }
+            Some(ModelKind::Mmd) => {
+                let options = runtime.settings::<MmdSettings>().await.map_err(|_| "Your MMD settings could not be opened.")?;
+                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, 0)
+            }
+            Some(ModelKind::Live2d) => {
+                let options = runtime.settings::<Live2dSettings>().await.map_err(|_| "Your Live2D settings could not be opened.")?;
+                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.live2d_max_fps)
+            }
+            _ => ("{}".to_owned(), 0),
+        };
+        if let Some(model) = &selected {
+            let key = if model.id.is_empty() { &model.value } else { &model.id };
+            if let Some(saved) = positioning.models.get(key) { placement = *saved; }
+        }
+        let active = scenes.active_for((!card_id.is_empty()).then_some(card_id.as_str())).cloned();
+        let cache = runtime.cache_directory().map_err(|_| "Your model cache could not be opened.")?;
+        let retained = !retry && selected == previous && options == previous_options && max_fps == previous_fps;
+        let imported = match &selected {
+            Some(model) if !retained && model.source == "file" && model.value.starts_with(MODEL_ASSET_PREFIX) => {
+                Some(runtime.model_asset_path(model.kind.key(), &model.value).await.map_err(|_| MISSING_FILE))
+            }
+            _ => None,
+        };
+        let decoded = tokio::task::spawn_blocking(move || {
+            let background = match active {
+                None => Background::default(),
+                Some(scene) if previous_background.id.as_deref() == Some(scene.id.as_str())
+                    && previous_background.path == scene.image_path && previous_background.tint == scene.tint
+                    && previous_background.error.is_none() => previous_background,
+                Some(scene) => {
+                    let decoded = scene.image_path.as_ref().map(|path| decode_image(Path::new(path)));
+                    Background {
+                        id: Some(scene.id), path: scene.image_path, label: scene.label, tint: scene.tint,
+                        pixels: decoded.as_ref().and_then(|value| value.as_ref().ok()).cloned(),
+                        error: decoded.and_then(Result::err).map(|_| "The background image could not be opened. Choose another image or try again."),
+                    }
+                }
+            };
+            // No replacement means the live player owns *all* of its state,
+            // including any failure delivered while this refresh was decoding.
+            let replacement = if let Some(error) = selection_error { Some(Err(error)) }
+            else if retained { None }
+            else { Some(selected.as_ref().map(|model| {
+                if let Some(path) = imported {
+                    let path = path?;
+                    if model.kind == ModelKind::Tachie {
+                        return Ok(Prepared::Portrait(Box::new(Portrait {
+                            base: Some(decode_image(&path)?), scale: 1.0, ..Default::default()
+                        })));
+                    }
+                    return Ok(Prepared::Native(path, cache.join("model-cache")));
+                }
+                if model.kind == ModelKind::Tachie {
+                    load_portrait(model, &cache).map(Box::new).map(Prepared::Portrait)
+                } else {
+                    resolve_asset(&model.value, &model.source, &cache)
+                        .map(|path| Prepared::Native(path, cache.join("model-cache")))
+                }
+            }).transpose()) };
+            (background, selected, replacement)
+        }).await.map_err(|_| "Your model could not be opened. Please try again.")?;
+        Ok::<_, &'static str>((card_id, models.catalog, strip, window, scenes, placement, options, max_fps, decoded))
+    }, move |s, result| {
+        if generation != s.stage.generation { return; }
+        s.stage.resolving = false;
+        match result {
+            Err(message) => { s.stage.clear_actor(); s.stage.error = Some(message); }
+            Ok((card, catalogue, strip, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
+                if s.card_id != card { return; }
+                s.stage.actor = card;
+                s.stage.background = background;
+                s.stage.scenes = Some(scenes);
+                s.stage.strip = strip;
+                if !s.stage.visibility_saving
+                    && s.stage.visibility_revision == visibility_revision
+                {
+                    apply_hidden(s, !window.visible);
+                }
+                s.stage.catalogue = catalogue;
+                s.stage.placement = placement;
+                if let Some(prepared) = replacement {
+                    s.stage.clear_actor();
+                    s.stage.descriptor = selected;
+                    s.stage.options = options;
+                    s.stage.max_fps = max_fps;
+                    match prepared {
+                        Err(error) => s.stage.error = Some(error),
+                        Ok(Some(Prepared::Native(path, cache_root))) => {
+                            if let Some(kind) = s.stage.descriptor.as_ref().and_then(|model| model.kind.native()) {
+                                s.stage.player.load(kind, path, cache_root, s.stage.options.clone(), max_fps, s.app.clone());
+                                s.stage.player.pause(s.stage.paused || s.stage.hidden);
+                            }
+                        }
+                        Ok(Some(Prepared::Portrait(portrait))) => s.stage.portrait = Some(*portrait),
+                        Ok(None) => {}
+                    }
+                }
+            }
+        }
+        if !s.stage.player.loading() { finish_loading(&mut s.stage); }
+        arm_blink(s);
+    });
+}
+
+fn finish_loading(stage: &mut Stage) {
+    stage.loading_since = None;
+    stage.loading_detail = 0;
+    if let Some(timer) = stage.load_timer.take() {
+        timer.abort();
+    }
+}
+
+enum Prepared {
+    Native(PathBuf, PathBuf),
+    Portrait(Box<Portrait>),
+}
+
+fn arm_blink(s: &mut State) {
+    let enabled = !s.stage.paused
+        && !s.stage.hidden
+        && !s.theme.reduced_motion
+        && s.stage
+            .portrait
+            .as_ref()
+            .is_some_and(|portrait| portrait.blink.is_some());
+    if !enabled {
+        if let Some(timer) = s.stage.blink_timer.take() {
+            timer.abort();
+        }
+        s.stage.blinking = false;
+        return;
+    }
+    if s.stage.blink_timer.is_some() {
+        return;
+    }
+    let epoch = s.stage.actor_epoch;
+    let app = s.app.clone();
+    s.stage.blink_timer = Some(s.executor.spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            app.update_if(move |s, _| {
+                if s.stage.actor_epoch != epoch
+                    || s.stage.paused
+                    || s.stage.hidden
+                    || s.theme.reduced_motion
+                {
+                    return false;
+                }
+                s.stage.blinking = true;
+                true
+            });
+            tokio::time::sleep(Duration::from_millis(140)).await;
+            app.update_if(move |s, _| {
+                if s.stage.actor_epoch != epoch || !s.stage.blinking {
+                    return false;
+                }
+                s.stage.blinking = false;
+                true
+            });
+        }
+    }));
+}
+
+/// Pause native cadence without losing the selected character or scene.
+pub(crate) fn pause(s: &mut State, paused: bool) {
+    if s.stage.paused == paused {
+        return;
+    }
+    s.stage.paused = paused;
+    s.stage.player.pause(paused || s.stage.hidden);
+    if paused {
+        s.stage.clear_cue();
+        spoken_level(s, 0.0);
+    }
+    arm_blink(s);
+}
+
+/// Apply only cues belonging to the visible stage actor. Motion and VFX never become morphs.
+pub(crate) fn cue(s: &mut State, value: ActCue) {
+    let actor = s.card_id.clone();
+    if !s.stage.accept_cue(&actor, value) {
+        return;
+    }
+    let active = s.stage.cue.as_ref().unwrap();
+    if active.value.kind == CueKind::Emotion
+        && (s.stage.player.pixels().is_some() || s.stage.player.loading())
+    {
+        s.stage
+            .player
+            .emotion(&active.value.tag, active.value.intensity);
+    }
+    let expires = active.expires;
+    let epoch = s.stage.actor_epoch;
+    if let Some(timer) = s.stage.cue_timer.take() {
+        timer.abort();
+    }
+    let app = s.app.clone();
+    s.stage.cue_timer = Some(s.executor.spawn(async move {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(expires)).await;
+        app.update(move |s, _| {
+            if s.stage.actor_epoch == epoch
+                && s.stage
+                    .cue
+                    .as_ref()
+                    .is_some_and(|cue| cue.expires == expires)
+            {
+                s.stage.clear_cue();
+            }
+        });
+    }));
+}
+
+// Coalesce fast reversals behind one write. The view already reflects the latest intent.
+fn save_visibility(s: &mut State, previous_hidden: bool) {
+    let hidden = s.stage.hidden;
+    s.stage.visibility_saving = true;
+    s.task(
+        move |runtime| async move {
+            runtime
+                .update::<StageWindowSettings>(move |settings| settings.visible = !hidden)
+                .await
+        },
+        move |s, result| {
+            // A refresh started during this write may still be decoding a model.
+            s.stage.visibility_revision = s.stage.visibility_revision.wrapping_add(1);
+            s.stage.visibility_saving = false;
+            match result {
+                Ok(saved) if s.stage.hidden != !saved.visible => {
+                    save_visibility(s, !saved.visible);
+                    return;
+                }
+                Err(_) if s.stage.hidden == hidden => {
+                    apply_hidden(s, previous_hidden);
+                    s.stage.message =
+                        Some("Your stage visibility could not be saved. Please try again.");
+                }
+                _ => {}
+            }
+            if std::mem::take(&mut s.stage.visibility_reread) {
+                refresh(s);
+            }
+        },
+    );
+}
+
+fn apply_hidden(s: &mut State, hidden: bool) {
+    let changed = s.stage.hidden != hidden;
+    s.stage.hidden = hidden;
+    s.stage.player.pause(s.stage.paused || hidden);
+    if changed && hidden {
+        s.stage.clear_cue();
+        spoken_level(s, 0.0);
+    }
+    arm_blink(s);
+}
+
+/// The sole PCM playback-level input, called by the app's playback owner.
+pub(crate) fn spoken_level(s: &mut State, weight: f32) {
+    let weight = if weight.is_finite() && !s.stage.paused && !s.stage.hidden {
+        weight.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if s.stage.mouth == weight {
+        return;
+    }
+    s.stage.mouth = weight;
+    if s.stage.player.pixels().is_some() || s.stage.player.loading() {
+        s.stage.player.lip_sync(weight);
+    }
+}
+
+pub(crate) fn poll(s: &mut State) -> bool {
+    let changed = s.stage.player.poll();
+    if s.stage.loading_since.is_some() && !s.stage.resolving && !s.stage.player.loading() {
+        finish_loading(&mut s.stage);
+        return true;
+    }
+    changed
+}
+
+/// True only when real model pixels are mounted, never for loading or fallback art.
+pub(crate) fn character_visible(s: &State) -> bool {
+    matches!(s.screen, Screen::Stage | Screen::Chat)
+        && !s.stage.paused
+        && !s.stage.hidden
+        && s.stage.error.is_none()
+        && s.stage.player.error().is_none()
+        && (s.stage.player.pixels().is_some()
+            || s.stage.portrait.as_ref().is_some_and(|p| p.base.is_some()))
+}
+
+fn airi(document: &Value) -> Vec<&Value> {
+    [
+        document.pointer("/extensions/airi"),
+        document.pointer("/data/extensions/airi"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| value.is_object())
+    .collect()
+}
+
+fn nonempty(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn descriptor(
+    document: &str,
+    catalogue: &[CatalogDescriptor],
+    fallback_model_id: Option<&str>,
+) -> Result<Option<Descriptor>, &'static str> {
+    let document: Value = serde_json::from_str(document)
+        .map_err(|_| "Your character document could not be read. Open Characters to repair it.")?;
+    let extensions = airi(&document);
+    for extension in &extensions {
+        for kind in [
+            ModelKind::Vrm,
+            ModelKind::Live2d,
+            ModelKind::Mmd,
+            ModelKind::Spine,
+            ModelKind::Tachie,
+        ] {
+            let Some(value) = extension.get(kind.key()) else {
+                continue;
+            };
+            if value.is_null() {
+                continue;
+            }
+            if kind != ModelKind::Tachie && !value.is_object() {
+                return Err(INVALID_MODEL);
+            }
+            let file = nonempty(value.get("file"))
+                .or_else(|| nonempty(value.get("url")))
+                .or_else(|| {
+                    (kind == ModelKind::Tachie)
+                        .then(|| value.as_str())
+                        .flatten()
+                })
+                .unwrap_or("");
+            let source = nonempty(value.get("source")).unwrap_or(
+                if file.starts_with("http://") || file.starts_with("https://") {
+                    "url"
+                } else {
+                    "file"
+                },
+            );
+            if source != "file" && source != "url" {
+                return Err(INVALID_MODEL);
+            }
+            if source == "url" && !valid_remote(file) {
+                return Err(INVALID_MODEL);
+            }
+            let sprite = (kind == ModelKind::Tachie).then(|| value.clone());
+            if file.is_empty() && kind != ModelKind::Tachie {
+                return Err(
+                    "The character names a model but has no model file. Choose a model file.",
+                );
+            }
+            let outfits = extension
+                .get("outfits")
+                .and_then(Value::as_array)
+                .map(|outfits| {
+                    outfits
+                        .iter()
+                        .filter(|outfit| {
+                            outfit.get("defaultEnabled").and_then(Value::as_bool) == Some(true)
+                        })
+                        .filter_map(|outfit| nonempty(outfit.get("id")).map(str::to_owned))
+                        .collect()
+                });
+            return Ok(Some(Descriptor {
+                kind,
+                source: source.to_owned(),
+                value: file.to_owned(),
+                id: String::new(),
+                sprite,
+                outfits,
+            }));
+        }
+    }
+    for extension in extensions {
+        let id = nonempty(extension.pointer("/active_state/displayModelId"))
+            .or_else(|| nonempty(extension.pointer("/modules/displayModelId")))
+            .or_else(|| nonempty(extension.get("displayModelId")));
+        let Some(id) = id else {
+            continue;
+        };
+        let model = catalogue
+            .iter()
+            .find(|model| model.id == id)
+            .ok_or(UNKNOWN_MODEL)?;
+        let kind = match model.format {
+            CatalogFormat::Vrm => ModelKind::Vrm,
+            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => ModelKind::Live2d,
+            CatalogFormat::SpineZip => ModelKind::Spine,
+            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
+                ModelKind::Mmd
+            }
+        };
+        let (source, value) = if !model.file.trim().is_empty() {
+            ("file", model.file.trim())
+        } else {
+            ("url", model.url.trim())
+        };
+        if value.is_empty() || source == "url" && !valid_remote(value) {
+            return Err(INVALID_MODEL);
+        }
+        return Ok(Some(Descriptor {
+            kind,
+            source: source.to_owned(),
+            value: value.to_owned(),
+            id: id.to_owned(),
+            sprite: None,
+            outfits: None,
+        }));
+    }
+    let Some(id) = fallback_model_id.filter(|id| !id.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let model = catalogue
+        .iter()
+        .find(|model| model.id == id)
+        .ok_or(UNKNOWN_MODEL)?;
+    let kind = match model.format {
+        CatalogFormat::Vrm => ModelKind::Vrm,
+        CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => ModelKind::Live2d,
+        CatalogFormat::SpineZip => ModelKind::Spine,
+        CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => ModelKind::Mmd,
+    };
+    let (source, value) = if !model.file.trim().is_empty() {
+        ("file", model.file.trim())
+    } else {
+        ("url", model.url.trim())
+    };
+    if value.is_empty() || source == "url" && !valid_remote(value) {
+        return Err(INVALID_MODEL);
+    }
+    Ok(Some(Descriptor {
+        kind,
+        source: source.to_owned(),
+        value: value.to_owned(),
+        id: id.to_owned(),
+        sprite: None,
+        outfits: None,
+    }))
+}
+
+fn playable_tag<'a>(
+    model: Option<&'a CatalogDescriptor>,
+    kind: CueKind,
+    tag: &'a str,
+) -> Option<&'a str> {
+    let rows = model.and_then(|model| match kind {
+        CueKind::Emotion => model.expression_capabilities.as_ref(),
+        CueKind::Motion => model.motion_capabilities.as_ref(),
+        CueKind::Vfx => None,
+    });
+    let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
+        return Some(tag);
+    };
+    rows.iter().find_map(|row| {
+        let key = nonempty(row.get("rawKey"))?;
+        let label = nonempty(row.get("label")).unwrap_or(key);
+        if (key.eq_ignore_ascii_case(tag) || label.eq_ignore_ascii_case(tag))
+            && row.get("usable").and_then(Value::as_bool).unwrap_or(true)
+        {
+            Some(key)
+        } else {
+            None
+        }
+    })
+}
+
+fn valid_remote(value: &str) -> bool {
+    value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.split('/').next().unwrap_or("").is_empty()
+                && !rest.chars().any(char::is_whitespace)
+        })
+}
+
+// Match the legacy URL-keyed model-cache mapping. This is a filename, not a security hash.
+fn cache_key(value: &str) -> String {
+    let mut a = 0xcbf29ce484222325_u64;
+    let mut b = 0x9e3779b97f4a7c15_u64;
+    for unit in value.encode_utf16() {
+        a = (a ^ u64::from(unit)).wrapping_mul(0x100000001b3);
+        b = b
+            .wrapping_add(u64::from(unit))
+            .wrapping_add(b << 6)
+            .wrapping_add(b >> 2);
+    }
+    format!("{a:016x}{b:016x}")
+}
+
+fn local_path(value: &str) -> Result<PathBuf, &'static str> {
+    if let Some(file) = value.strip_prefix("file://") {
+        let file = file
+            .strip_prefix("localhost/")
+            .map(|path| format!("/{path}"))
+            .unwrap_or_else(|| file.to_owned());
+        if !file.starts_with('/') {
+            return Err(INVALID_MODEL);
+        }
+        let bytes = file.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = bytes.get(i + 1..i + 3).ok_or(INVALID_MODEL)?;
+                let hex = std::str::from_utf8(hex).map_err(|_| INVALID_MODEL)?;
+                decoded.push(u8::from_str_radix(hex, 16).map_err(|_| INVALID_MODEL)?);
+                i += 3;
+            } else {
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+        return String::from_utf8(decoded)
+            .map(PathBuf::from)
+            .map_err(|_| INVALID_MODEL);
+    }
+    if value.contains("://") || value.trim().is_empty() {
+        return Err(INVALID_MODEL);
+    }
+    Ok(PathBuf::from(value))
+}
+
+fn resolve_asset(value: &str, source: &str, cache: &Path) -> Result<PathBuf, &'static str> {
+    let root = if source == "url" {
+        if !valid_remote(value) {
+            return Err(INVALID_MODEL);
+        }
+        Some(
+            cache
+                .join("model-cache")
+                .canonicalize()
+                .map_err(|_| OFFLINE_MODEL)?,
+        )
+    } else {
+        None
+    };
+    let path = if let Some(root) = &root {
+        let path = root.join(format!("{}.bin", cache_key(value)));
+        if !std::fs::symlink_metadata(&path)
+            .map_err(|_| OFFLINE_MODEL)?
+            .file_type()
+            .is_file()
+        {
+            return Err(OFFLINE_MODEL);
+        }
+        path
+    } else {
+        local_path(value)?
+    };
+    let path = path.canonicalize().map_err(|_| {
+        if source == "url" {
+            OFFLINE_MODEL
+        } else {
+            MISSING_FILE
+        }
+    })?;
+    if root.as_ref().is_some_and(|root| !path.starts_with(root)) {
+        return Err(OFFLINE_MODEL);
+    }
+    if !path.is_file() {
+        return Err(if source == "url" {
+            OFFLINE_MODEL
+        } else {
+            MISSING_FILE
+        });
+    }
+    Ok(path)
+}
+
+fn decode_image(path: &Path) -> Result<Pixels, &'static str> {
+    let file = std::fs::File::open(path).map_err(|_| "The image file could not be opened.")?;
+    if file
+        .metadata()
+        .map_err(|_| "The image file could not be opened.")?
+        .len()
+        > 64 * 1024 * 1024
+    {
+        return Err("This image is too large. Choose a smaller image.");
+    }
+    let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|_| "This image format could not be opened.")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|_| "The image could not be decoded. Choose another image.")?
+        .into_rgba8();
+    Ok(Pixels::from_rgba(
+        image.width(),
+        image.height(),
+        image.into_raw(),
+    ))
+}
+
+fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static str> {
+    let mut raw = model.sprite.clone().ok_or(INVALID_MODEL)?;
+    let mut origin = None;
+    if let Some(json) = raw
+        .as_str()
+        .filter(|value| value.trim_start().starts_with('{'))
+    {
+        raw = serde_json::from_str(json).map_err(|_| "The portrait manifest is not valid JSON.")?;
+    }
+    let is_manifest =
+        raw.get("baseSprite").is_none() && model.value.to_ascii_lowercase().ends_with(".json");
+    if is_manifest {
+        let path = resolve_asset(&model.value, &model.source, cache)?;
+        if std::fs::metadata(&path).map_err(|_| MISSING_FILE)?.len() > 1024 * 1024 {
+            return Err("The portrait manifest is too large.");
+        }
+        let bytes = std::fs::read(&path).map_err(|_| MISSING_FILE)?;
+        raw = serde_json::from_slice(&bytes)
+            .map_err(|_| "The portrait manifest is not valid JSON.")?;
+        origin = path.parent().map(Path::to_path_buf);
+    }
+    let decoded = std::cell::RefCell::new(BTreeMap::<PathBuf, Pixels>::new());
+    let sprite = |value: &Value| -> Result<Pixels, &'static str> {
+        let value = value
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("A portrait sprite is missing or invalid.")?;
+        let path = if valid_remote(value) {
+            resolve_asset(value, "url", cache)?
+        } else {
+            let path = local_path(value)?;
+            if path.is_absolute() {
+                path
+            } else if let Some(origin) = &origin {
+                origin.join(path)
+            } else {
+                path
+            }
+        };
+        if let Some(pixels) = decoded.borrow().get(&path) {
+            return Ok(pixels.clone());
+        }
+        let pixels = decode_image(&path)?;
+        decoded.borrow_mut().insert(path, pixels.clone());
+        Ok(pixels)
+    };
+    let base = raw
+        .get("baseSprite")
+        .or_else(|| raw.get("file"))
+        .or_else(|| raw.get("url"))
+        .or_else(|| raw.is_string().then_some(&raw))
+        .ok_or("Choose a base portrait image for this character.")?;
+    let maps = |name: &str| -> Result<BTreeMap<String, Pixels>, &'static str> {
+        let Some(value) = raw.get(name) else {
+            return Ok(BTreeMap::new());
+        };
+        let map = value
+            .as_object()
+            .ok_or("A portrait sprite map is invalid.")?;
+        map.iter()
+            .map(|(tag, value)| {
+                if tag.trim().is_empty() {
+                    return Err("A portrait sprite tag is invalid.");
+                }
+                Ok((tag.trim().to_owned(), sprite(value)?))
+            })
+            .collect()
+    };
+    let number = |name: &str, default: f32| -> Result<f32, &'static str> {
+        raw.get(name)
+            .map(|value| {
+                value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .map(|value| value as f32)
+                    .filter(|value| value.is_finite())
+                    .ok_or("The portrait placement is invalid.")
+            })
+            .unwrap_or(Ok(default))
+    };
+    let mut layers = Vec::new();
+    let mut ids = HashSet::new();
+    let mut layer = |id: Option<&str>, value: &Value| -> Result<(), &'static str> {
+        let id = nonempty(value.get("id"))
+            .or(id)
+            .ok_or("A portrait outfit is missing its name.")?;
+        let z = value
+            .get("zIndex")
+            .map(|value| value.as_i64().ok_or("A portrait layer order is invalid."))
+            .transpose()?
+            .unwrap_or(0);
+        let enabled = value
+            .get("defaultEnabled")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or("A portrait outfit selection is invalid.")
+            })
+            .transpose()?
+            .unwrap_or(false);
+        if !ids.insert(id.to_owned()) {
+            return Err("The portrait has duplicate outfit names.");
+        }
+        layers.push((
+            id.to_owned(),
+            z,
+            enabled,
+            sprite(
+                value
+                    .get("path")
+                    .ok_or("A portrait outfit image is missing.")?,
+            )?,
+        ));
+        Ok(())
+    };
+    match raw.get("outfitLayers") {
+        Some(Value::Array(values)) => {
+            for value in values {
+                layer(None, value)?;
+            }
+        }
+        Some(Value::Object(values)) => {
+            for (id, value) in values {
+                layer(Some(id), value)?;
+            }
+        }
+        Some(_) => return Err("The portrait outfit layers are invalid."),
+        None => {}
+    }
+    layers.sort_by_key(|layer| layer.1);
+    let scale = number("scale", 1.0)?;
+    if scale <= 0.0 {
+        return Err("The portrait scale must be greater than zero.");
+    }
+    Ok(Portrait {
+        base: Some(sprite(base)?),
+        expressions: maps("expressions")?,
+        mouths: maps("mouthSprites")?,
+        blink: raw.get("blinkSprite").map(sprite).transpose()?,
+        layers,
+        selected_outfits: model.outfits.clone(),
+        scale,
+        offset: [number("offsetX", 0.0)?, number("offsetY", 0.0)?],
+    })
+}
+
+/// A platform picker can temporarily obscure its window. Cancel only on real
+/// navigation, actor replacement or shutdown, not a visibility notification.
+pub(crate) fn leave(s: &mut State) {
+    cancel_picker(s);
+    if s.mobile {
+        crate::adaptive::back(s);
+    }
+}
+
+fn cancel_picker(s: &mut State) {
+    s.stage.picker_revision = s.stage.picker_revision.wrapping_add(1);
+    if let Some(operation) = s.stage.model_import.take() {
+        operation.cancel();
+    }
+    s.stage.close_panel();
+}
+
+pub(crate) fn choose_model(s: &mut State, tx: &mut Tx) {
+    request_model(s, tx, None);
+}
+
+pub(crate) fn cancel_model_choice(s: &mut State) {
+    s.stage.picked_model = None;
+}
+
+fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
+    if !s.interactive() || s.stage.saving {
+        return;
+    }
+    if s.card_id.is_empty() {
+        s.more = false;
+        if s.mobile {
+            crate::adaptive::back(s);
+        }
+        s.navigate(Screen::Cards);
+        return;
+    }
+    if let Some(kind) = kind
+        && let Some((card, file)) = s.stage.picked_model.take()
+    {
+        crate::adaptive::close_model(s);
+        if s.card_id == card {
+            save_model(s, card, kind, file);
+        }
+        return;
+    }
+    let card = s.card_id.clone();
+    let screen = s.screen;
+    let revision = s.stage.picker_revision;
+    let options = FileDialogOptions {
+        title: "Choose a display model".to_owned(),
+        ..Default::default()
+    }
+    .add_to_recent(false)
+    .filter(
+        "Character models and portraits",
+        &[
+            "vrm", "pmx", "pmd", "zip", "json", "png", "jpg", "jpeg", "webp",
+        ],
+    );
+    tx.pick_file(options, move |s: &mut State, result, tx| {
+        if !s.interactive()
+            || s.screen != screen
+            || s.card_id != card
+            || s.stage.picker_revision != revision
+            || s.stage.saving
+        {
+            return;
+        }
+        let file = match result {
+            Ok(Some(file)) => file,
+            Ok(None) => return,
+            Err(_) => {
+                s.notice = Some("The file picker could not be opened. Please try again.".into());
+                return;
+            }
+        };
+        s.more = false;
+        if let Some(kind) = kind.or_else(|| infer_kind(Path::new(file.name()))) {
+            if s.mobile {
+                crate::adaptive::back(s);
+            }
+            save_model(s, card, kind, file);
+        } else {
+            s.stage.picked_model = Some((card, file));
+            if s.mobile {
+                let replace = s.stage.error.is_some() || s.stage.player.error().is_some();
+                crate::adaptive::open_model(s, tx, replace);
+            } else {
+                s.stage.panel = true;
+            }
+        }
+    });
+}
+
+fn save_model(s: &mut State, card: String, kind: ModelKind, file: FileHandle) {
+    s.stage.saving = true;
+    s.stage.message = None;
+    let revision = s.stage.picker_revision;
+    let operation = file.path().is_none().then(ModelImport::default);
+    s.stage.model_import = operation.clone();
+    let target = card.clone();
+    s.task(
+        move |runtime| async move {
+            if let Some(operation) = operation {
+                let extension = file.extension().unwrap_or_default().to_owned();
+                runtime
+                    .import_card_model(target, kind.key(), &extension, operation, move || {
+                        Ok((file.size(), file.reader()?))
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+            } else {
+                let path = file
+                    .path()
+                    .and_then(Path::to_str)
+                    .ok_or_else(|| INVALID_MODEL.to_owned())?;
+                runtime
+                    .set_card_model(&target, kind.key(), path)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| {
+                        "The model selection could not be saved. Please try again.".to_owned()
+                    })
+            }
+        },
+        move |s, result| {
+            s.stage.saving = false;
+            s.stage.model_import = None;
+            if s.card_id == card && s.stage.picker_revision == revision {
+                match result {
+                    Ok(()) => {
+                        s.stage.close_panel();
+                        s.refresh();
+                    }
+                    Err(error) => s.notice = Some(error),
+                }
+            }
+        },
+    );
+}
+
+pub(crate) fn model_formats(s: &State) -> El {
+    let mut body = col().w_full().gap(12.0);
+    if let Some((_, file)) = &s.stage.picked_model {
+        let name = Path::new(file.name())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("selected file");
+        body = body.child(theme::hint(
+            &s.theme,
+            &format!("Choose the format for {name}."),
+        ));
+    }
+    for (kind, label) in [
+        (ModelKind::Vrm, "VRM"),
+        (ModelKind::Live2d, "Live2D"),
+        (ModelKind::Spine, "Spine"),
+        (ModelKind::Mmd, "MMD"),
+        (ModelKind::Tachie, "Portrait (Tachie)"),
+    ] {
+        body = body.child(
+            theme::tx_button(
+                &s.theme,
+                &format!("stage-pick-{}", kind.key()),
+                label,
+                move |s, tx| request_model(s, tx, Some(kind)),
+            )
+            .disabled(s.stage.saving)
+            .w_full(),
+        );
+    }
+    body
+}
+
+fn infer_kind(path: &Path) -> Option<ModelKind> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".vrm") {
+        Some(ModelKind::Vrm)
+    } else if name.ends_with(".pmx") || name.ends_with(".pmd") {
+        Some(ModelKind::Mmd)
+    } else if name.ends_with(".model3.json") {
+        Some(ModelKind::Live2d)
+    } else if [".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+    {
+        Some(ModelKind::Tachie)
+    } else {
+        None
+    }
+}
+
+fn select_scene(s: &mut State, id: Option<String>) {
+    if !s.ready() || s.stage.saving {
+        return;
+    }
+    s.stage.saving = true;
+    let card = s.card_id.clone();
+    let target = card.clone();
+    s.task(
+        move |runtime| async move {
+            if target.is_empty() {
+                runtime.select_scene(None, id).await.map_err(|_| ())
+            } else {
+                runtime
+                    .set_card_background(&target, id.as_deref().unwrap_or("none"))
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ())
+            }
+        },
+        move |s, result| {
+            s.stage.saving = false;
+            match result {
+                Ok(()) => {
+                    if s.card_id == card {
+                        s.refresh();
+                    }
+                }
+                Err(()) => {
+                    s.stage.message =
+                        Some("The background selection could not be saved. Please try again.")
+                }
+            }
+        },
+    );
+}
+
+fn add_image(s: &mut State, tx: &mut Tx) {
+    if s.stage.saving || !s.ready() {
+        return;
+    }
+    let card = s.card_id.clone();
+    tx.open_file(
+        FileDialogOptions {
+            title: "Choose a background image".to_owned(),
+            ..Default::default()
+        }
+        .add_to_recent(false)
+        .filter("Images", &["png", "jpg", "jpeg", "webp"]),
+        move |s: &mut State, result, _| match result {
+            Ok(Some(path)) => {
+                s.stage.saving = true;
+                let target = card.clone();
+                s.task(
+                    move |runtime| async move {
+                        let scene = runtime.add_scene(None, Some(path)).await.map_err(|_| ())?;
+                        if target.is_empty() {
+                            runtime
+                                .select_scene(None, Some(scene.id))
+                                .await
+                                .map_err(|_| ())
+                        } else {
+                            runtime
+                                .set_card_background(&target, &scene.id)
+                                .await
+                                .map(|_| ())
+                                .map_err(|_| ())
+                        }
+                    },
+                    move |s, result| {
+                        s.stage.saving = false;
+                        match result {
+                            Ok(()) => {
+                                if s.card_id == card {
+                                    s.refresh();
+                                }
+                            }
+                            Err(()) => {
+                                s.stage.message = Some(
+                                    "The background image could not be saved. Please try again.",
+                                )
+                            }
+                        }
+                    },
+                );
+            }
+            Ok(None) => {}
+            Err(_) => {
+                s.stage.message = Some("The file picker could not be opened. Please try again.")
+            }
+        },
+    );
+}
+
+/// Reusable phone/desktop background editor; mutations use the same runtime selection.
+pub(crate) fn scene_controls(s: &State) -> El {
+    let t = &s.theme;
+    let busy = s.stage.saving;
+    let mut body = col()
+        .key("stage-scene-controls")
+        .w_full()
+        .gap(16.0)
+        .child(theme::hint(
+            t,
+            if s.card_id.is_empty() {
+                "Choose a background for the stage."
+            } else {
+                "Choose a background for this character."
+            },
+        ));
+    if let Some(scenes) = &s.stage.scenes {
+        for scene in scenes.entries() {
+            let id = scene.id.clone();
+            let selected = s.stage.background.id.as_deref() == Some(scene.id.as_str());
+            let mut entry = row().w_full().gap(8.0).center_y().child(
+                theme::button(
+                    t,
+                    &format!("stage-scene-{}", scene.id),
+                    &scene.label,
+                    move |s| select_scene(s, Some(id.clone())),
+                )
+                .disabled(busy)
+                .grow(1.0),
+            );
+            if selected {
+                entry = entry.child(
+                    text("Selected")
+                        .color(t.accent)
+                        .font(rune::tok::TextStyle::new(12.0, 500.0)),
+                );
+            }
+            let id = scene.id.clone();
+            entry = entry.child(theme::button(t, &format!("stage-remove-scene-{}", scene.id), "Remove", move |s| {
+                if s.stage.saving { return; }
+                s.stage.saving = true;
+                let id = id.clone();
+                s.task(move |runtime| async move { runtime.remove_scene(id).await }, |s, result| {
+                    s.stage.saving = false;
+                    match result { Ok(_) => s.refresh(), Err(_) => s.stage.message = Some("This background could not be removed. Please try again.") }
+                });
+            }).disabled(busy));
+            body = body.child(entry);
+        }
+    }
+    body = body
+        .child(theme::tx_button(t, "stage-add-image", "Choose an image", add_image).disabled(busy))
+        .child(theme::field(
+            t,
+            "stage-tint",
+            "Background colour (#RRGGBB)",
+            &s.stage.tint,
+            |s| &mut s.stage.tint,
+        ))
+        .child(
+            theme::button(t, "stage-add-tint", "Use colour", |s| {
+                if s.stage.saving || !s.ready() {
+                    return;
+                }
+                let tint = s.stage.tint.text.to_string();
+                let card = s.card_id.clone();
+                s.stage.saving = true;
+                s.task(
+                    move |runtime| async move {
+                        let scene = runtime.add_scene(Some(tint), None).await.map_err(|_| ())?;
+                        if card.is_empty() {
+                            runtime
+                                .select_scene(None, Some(scene.id))
+                                .await
+                                .map_err(|_| ())
+                        } else {
+                            runtime
+                                .set_card_background(&card, &scene.id)
+                                .await
+                                .map(|_| ())
+                                .map_err(|_| ())
+                        }
+                    },
+                    |s, result| {
+                        s.stage.saving = false;
+                        match result {
+                            Ok(()) => s.refresh(),
+                            Err(()) => {
+                                s.stage.message =
+                                    Some("Use a six-digit colour such as #586A73, then try again.")
+                            }
+                        }
+                    },
+                );
+            })
+            .disabled(busy),
+        )
+        .child(
+            theme::button(
+                t,
+                "stage-clear-background",
+                if s.card_id.is_empty() {
+                    "Clear background"
+                } else {
+                    "Use library default"
+                },
+                |s| select_scene(s, None),
+            )
+            .disabled(busy),
+        );
+    if let Some(error) = s.stage.message {
+        body = body.child(text(error).role("alert").color(t.danger).wrap());
+    }
+    body
+}
+
+fn circle(
+    t: &theme::Theme,
+    key: &str,
+    label: &str,
+    icon: El,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .size(48.0, 48.0)
+        .radius(24.0)
+        .center()
+        .fill(t.surface)
+        .hover_fill(t.subtle)
+        .focus_border(t.accent)
+        .border(1.0, t.border)
+        .on_press(press)
+        .child(icon)
+}
+
+fn glyph(t: &theme::Theme, name: &str) -> El {
+    let line = || el().fill(t.text).radius(1.0);
+    match name {
+        "more" => row()
+            .gap(3.0)
+            .child(line().size(3.0, 3.0))
+            .child(line().size(3.0, 3.0))
+            .child(line().size(3.0, 3.0)),
+        "grip" => col()
+            .gap(4.0)
+            .child(line().size(12.0, 2.0))
+            .child(line().size(12.0, 2.0)),
+        "chat" => el()
+            .size(19.0, 15.0)
+            .radius(5.0)
+            .border(1.5, t.text)
+            .child(line().size(5.0, 3.0).absolute(3.0, 13.0)),
+        "mic" => col()
+            .items_center()
+            .gap(2.0)
+            .child(el().size(7.0, 12.0).radius(4.0).border(1.5, t.text))
+            .child(line().size(12.0, 2.0))
+            .child(line().size(2.0, 3.0)),
+        "actor" => col()
+            .items_center()
+            .gap(3.0)
+            .child(el().size(7.0, 7.0).radius(4.0).border(1.5, t.text))
+            .child(el().size(14.0, 7.0).radius(4.0).border(1.5, t.text)),
+        _ => el().size(18.0, 14.0).radius(4.0).border(1.5, t.text),
+    }
+}
+
+fn control_ids(settings: &ControlStripSettings) -> Vec<&str> {
+    if settings.buttons == anima_core::settings::default_control_strip_buttons() {
+        return ["mic", "chat"]
+            .into_iter()
+            .filter(|id| settings.enabled_buttons.get(*id) != Some(&false))
+            .collect();
+    }
+    let mut seen = HashSet::new();
+    settings
+        .buttons
+        .iter()
+        .filter(|button| button.enabled && settings.enabled_buttons.get(&button.id) != Some(&false))
+        .map(|button| button.id.as_str())
+        .filter(|id| {
+            matches!(
+                *id,
+                "mic"
+                    | "chat"
+                    | "actor"
+                    | "actor-characters"
+                    | "stage"
+                    | "stage-atmosphere"
+                    | "settings"
+            )
+        })
+        .filter(|id| seen.insert(*id))
+        .collect()
+}
+
+fn controls(s: &State) -> El {
+    let t = &s.theme;
+    let mut dock = col()
+        .key("stage-controls")
+        .pin(None, Some(8.0), Some(8.0), None)
+        .padding(4.0)
+        .gap(4.0)
+        .radius(28.0)
+        .fill(t.surface)
+        .border(1.0, t.border);
+    dock = dock.child(circle(
+        t,
+        "stage-grip",
+        "Move companion window",
+        glyph(t, "grip"),
+        |_, tx| tx.drag_window(),
+    ));
+    if s.stage.strip.collapsed {
+        return dock.child(circle(
+            t,
+            "stage-expand",
+            "Expand stage controls",
+            glyph(t, "more"),
+            |s, _| {
+                if !s.ready() || s.stage.saving {
+                    return;
+                }
+                s.stage.saving = true;
+                s.task(
+                    |runtime| async move {
+                        runtime
+                            .update::<ControlStripSettings>(|strip| strip.collapsed = false)
+                            .await
+                    },
+                    |s, result| {
+                        s.stage.saving = false;
+                        match result {
+                            Ok(strip) => s.stage.strip = strip,
+                            Err(_) => {
+                                s.stage.message =
+                                    Some("Your controls could not be expanded. Please try again.")
+                            }
+                        }
+                    },
+                );
+            },
+        ));
+    }
+    for id in control_ids(&s.stage.strip) {
+        dock = match id {
+            "mic" => dock.child(circle(
+                t,
+                "stage-mic",
+                "Microphone settings",
+                glyph(t, "mic"),
+                |s, _| {
+                    s.more = false;
+                    s.navigate(Screen::Voice);
+                },
+            )),
+            "chat" => dock.child(circle(
+                t,
+                "stage-chat",
+                "Open conversation",
+                glyph(t, "chat"),
+                |s, _| {
+                    s.more = false;
+                    s.navigate(Screen::Chat);
+                },
+            )),
+            "actor" | "actor-characters" => dock.child(circle(
+                t,
+                "stage-actor",
+                "Choose character",
+                glyph(t, "actor"),
+                |s, _| {
+                    s.more = false;
+                    s.navigate(Screen::Cards);
+                },
+            )),
+            "stage-atmosphere" => dock.child(circle(
+                t,
+                "stage-scenes",
+                "Background",
+                glyph(t, "stage"),
+                |s, _| {
+                    s.more = false;
+                    s.stage.panel = true;
+                },
+            )),
+            "settings" => dock.child(circle(
+                t,
+                "stage-open-settings",
+                "Settings",
+                glyph(t, "more"),
+                |s, _| {
+                    s.more = false;
+                    s.navigate(Screen::Settings);
+                },
+            )),
+            "stage" => dock.child(circle(
+                t,
+                "stage-visibility",
+                if s.stage.hidden {
+                    "Show character"
+                } else {
+                    "Hide character"
+                },
+                glyph(t, "stage"),
+                |s, _| {
+                    if !s.ready() {
+                        return;
+                    }
+                    let previous_hidden = s.stage.hidden;
+                    s.stage.visibility_revision = s.stage.visibility_revision.wrapping_add(1);
+                    apply_hidden(s, !previous_hidden);
+                    if !s.stage.visibility_saving {
+                        save_visibility(s, previous_hidden);
+                    }
+                },
+            )),
+            _ => dock,
+        };
+    }
+    dock.child(circle(
+        t,
+        "stage-more",
+        "More",
+        glyph(t, "more"),
+        |s, tx| {
+            s.more = !s.more;
+            s.stage.close_panel();
+            if s.more {
+                tx.focus("stage-manage-character", true);
+            }
+        },
+    ))
+}
+
+fn more(s: &State) -> El {
+    let t = &s.theme;
+    col()
+        .key("stage-more-menu")
+        .role("menu")
+        .label("Companion actions")
+        .w(264.0)
+        .pin(None, Some(8.0), Some(72.0), None)
+        .padding(16.0)
+        .gap(8.0)
+        .radius(24.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(theme::button(
+            t,
+            "stage-manage-character",
+            "Choose or manage character",
+            |s| {
+                s.more = false;
+                s.navigate(Screen::Cards);
+            },
+        ))
+        .child(
+            theme::tx_button(t, "stage-menu-model", "Choose a model file", |s, tx| {
+                request_model(s, tx, None)
+            })
+            .disabled(s.stage.saving),
+        )
+        .child(theme::button(t, "stage-backgrounds", "Background", |s| {
+            s.more = false;
+            s.stage.panel = true;
+        }))
+        .child(theme::button(
+            t,
+            "stage-voice",
+            "Character voice and microphone",
+            |s| {
+                s.more = false;
+                s.navigate(Screen::Voice);
+            },
+        ))
+        .child(theme::button(t, "stage-appearance", "Appearance", |s| {
+            s.more = false;
+            s.navigate(Screen::Appearance);
+        }))
+        .child(theme::button(t, "stage-settings", "Settings", |s| {
+            s.more = false;
+            s.navigate(Screen::Settings);
+        }))
+        .child(theme::button(t, "stage-quit", "Quit Anima", |s| s.quit()))
+}
+
+fn portrait_view(s: &State, portrait: &Portrait) -> El {
+    let emotion = s
+        .stage
+        .cue
+        .as_ref()
+        .filter(|cue| cue.value.kind == CueKind::Emotion)
+        .map(|cue| cue.value.tag.as_str());
+    let base = emotion
+        .and_then(|tag| portrait.expressions.get(tag))
+        .or_else(|| portrait.expressions.get("neutral"))
+        .or(portrait.base.as_ref());
+    let mut view = el()
+        .key("stage-model-frame")
+        .role("img")
+        .label("Portrait character")
+        .w_full()
+        .h_full();
+    let layer = |pixels: &Pixels| {
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pixels_fit(pixels, SurfaceFit::Fit)
+    };
+    for (id, z, enabled, pixels) in &portrait.layers {
+        if *z < 0
+            && portrait
+                .selected_outfits
+                .as_ref()
+                .map_or(*enabled, |ids| ids.contains(id))
+        {
+            view = view.child(layer(pixels));
+        }
+    }
+    if let Some(base) = base {
+        view = view.child(layer(base));
+    }
+    for (id, z, enabled, pixels) in &portrait.layers {
+        if *z >= 0
+            && portrait
+                .selected_outfits
+                .as_ref()
+                .map_or(*enabled, |ids| ids.contains(id))
+        {
+            view = view.child(layer(pixels));
+        }
+    }
+    let mouth = if s.stage.mouth >= 0.1 {
+        portrait.mouths.get("open").or_else(|| {
+            portrait
+                .mouths
+                .iter()
+                .find(|(key, _)| key.as_str() != "closed")
+                .map(|(_, pixels)| pixels)
+        })
+    } else {
+        portrait.mouths.get("closed")
+    };
+    if let Some(mouth) = mouth {
+        view = view.child(layer(mouth));
+    }
+    if s.stage.blinking
+        && let Some(blink) = &portrait.blink
+    {
+        view = view.child(layer(blink));
+    }
+    let impulse = s
+        .stage
+        .cue
+        .as_ref()
+        .filter(|cue| cue.value.kind == CueKind::Motion && !s.theme.reduced_motion)
+        .map_or(0.0, |cue| cue.value.intensity * 5.0);
+    view.scale(portrait.scale).transform_matrix([
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        portrait.offset[0],
+        portrait.offset[1] - impulse,
+    ])
+}
+
+/// Background and real character only: phone/tablet compose their own controls.
+pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
+    let t = &s.theme;
+    let stage = &s.stage;
+    let mut root = el()
+        .key("stage-backdrop")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .clip_rounded(0.0);
+    if let Some(pixels) = &stage.background.pixels {
+        root = root.child(
+            el().key("stage-background-image")
+                .role("img")
+                .label(stage.background.label.clone())
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .pixels_fit(pixels, SurfaceFit::Fill),
+        );
+    } else if let Some(tint) = stage.background.tint {
+        root = root.child(
+            el().key("stage-background-colour")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(rune::Color::srgb(tint & 0x00ff_ffff)),
+        );
+    }
+    if let Some(message) = stage.background.error {
+        root = root.child(
+            col()
+                .key("stage-background-error")
+                .role("alert")
+                .absolute(16.0, 16.0)
+                .max_w(300.0)
+                .padding(16.0)
+                .gap(8.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .child(text(message).color(t.danger).wrap())
+                .child(theme::button(
+                    t,
+                    "stage-retry-background",
+                    "Retry background",
+                    refresh,
+                ))
+                .child(theme::button(
+                    t,
+                    "stage-change-background",
+                    "Choose background",
+                    |s| {
+                        if s.mobile {
+                            crate::adaptive::open_background(s);
+                        } else {
+                            s.stage.panel = true;
+                        }
+                    },
+                )),
+        );
+    }
+    if !stage.hidden {
+        let model = if let Some(error) = stage.error.or(stage.player.error()) {
+            col()
+                .key("stage-model-error")
+                .role("alert")
+                .max_w(330.0)
+                .gap(16.0)
+                .padding(20.0)
+                .radius(24.0)
+                .fill(t.surface)
+                .child(
+                    text("Model unavailable")
+                        .font(rune::tok::TextStyle::new(18.0, 600.0))
+                        .color(t.text),
+                )
+                .child(text(error).color(t.danger).wrap())
+                .child(
+                    theme::tx_button(t, "stage-change-model", "Choose another model", |s, tx| {
+                        request_model(s, tx, None)
+                    })
+                    .disabled(stage.saving),
+                )
+                .child(
+                    theme::button(t, "stage-retry-model", "Retry", |s| {
+                        s.stage.descriptor = None;
+                        refresh(s);
+                    })
+                    .disabled(stage.saving),
+                )
+        } else if let Some(pixels) = stage.player.pixels() {
+            el().key("stage-model-frame")
+                .role("img")
+                .label(format!("{} — native model", s.card_name))
+                .w_full()
+                .h_full()
+                .pixels_fit(pixels, SurfaceFit::Fit)
+        } else if let Some(portrait) = &stage.portrait {
+            portrait_view(s, portrait)
+        } else if stage.resolving || stage.player.loading() {
+            col()
+                .key("stage-model-loading")
+                .role("status")
+                .max_w(300.0)
+                .padding(16.0)
+                .radius(24.0)
+                .fill(t.surface)
+                .child(theme::hint(
+                    t,
+                    if stage.loading_detail > 1 {
+                        "This model is taking a little longer. You can choose another file."
+                    } else if stage.loading_detail > 0 {
+                        "Opening your model…"
+                    } else {
+                        "Opening character…"
+                    },
+                ))
+        } else {
+            col()
+                .key("stage-no-model")
+                .max_w(310.0)
+                .padding(24.0)
+                .gap(16.0)
+                .radius(28.0)
+                .fill(t.surface)
+                .child(
+                    text(if s.card_id.is_empty() {
+                        "Make room for a companion"
+                    } else {
+                        "Meet your companion"
+                    })
+                    .font(rune::tok::TextStyle::new(22.0, 600.0))
+                    .color(t.text)
+                    .wrap(),
+                )
+                .child(theme::hint(
+                    t,
+                    if s.card_id.is_empty() {
+                        "Create or import a character to get started."
+                    } else {
+                        "Choose a model or portrait for your character."
+                    },
+                ))
+                .child(
+                    theme::tx_button(
+                        t,
+                        "stage-choose-model",
+                        if stage.saving {
+                            "Saving model…"
+                        } else if s.card_id.is_empty() {
+                            "Choose character"
+                        } else {
+                            "Choose a model"
+                        },
+                        |s, tx| request_model(s, tx, None),
+                    )
+                    .disabled(stage.saving),
+                )
+        };
+        let mut actor = el()
+            .pin(Some(16.0), Some(64.0), Some(16.0), Some(24.0))
+            .center()
+            .child(
+                model
+                    .scale(stage.placement.scale.clamp(0.1, 5.0) as f32)
+                    .transform_matrix([
+                        1.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                        stage.placement.x as f32,
+                        stage.placement.y as f32,
+                    ]),
+            );
+        if !stage.paused
+            && !s.theme.reduced_motion
+            && let Some(cue) = &stage.cue
+            && cue.value.kind == CueKind::Vfx
+        {
+            actor = actor.child(
+                el().key("stage-vfx-aura")
+                    .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
+                    .radius(32.0)
+                    .border(2.0, t.accent.alpha(cue.value.intensity * 0.6)),
+            );
+        }
+        root = root.child(actor);
+    }
+    if !stage.paused
+        && !stage.hidden
+        && let Some(cue) = &stage.cue
+        && cue.value.kind != CueKind::Emotion
+    {
+        let channel = match cue.value.kind {
+            CueKind::Motion => "Motion",
+            CueKind::Vfx => "VFX",
+            CueKind::Emotion => unreachable!(),
+        };
+        root = root.child(
+            text(format!("{channel} · {}", cue.value.tag))
+                .key("stage-cue")
+                .role("status")
+                .pin(Some(16.0), None, None, Some(16.0))
+                .padding(8.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .color(t.muted),
+        );
+    }
+    root
+}
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let mut view = el()
+        .key("companion-stage")
+        .w_full()
+        .h_full()
+        .on_secondary_press(|s: &mut State, _, tx| {
+            s.more = true;
+            s.stage.close_panel();
+            tx.focus("stage-manage-character", true);
+        })
+        .on_key(|s: &mut State, event, tx| {
+            if event.key == rune::Key::Escape && (s.more || s.stage.panel) {
+                s.more = false;
+                s.stage.close_panel();
+                tx.focus("stage-more", true);
+                true
+            } else {
+                false
+            }
+        })
+        .child(backdrop(s, cx));
+    if !s.mobile && s.screen == Screen::Stage {
+        view = view.child(controls(s));
+    }
+    if s.more {
+        view = view.child(more(s));
+    }
+    if let Some(message) = s.stage.message.filter(|_| !s.stage.panel) {
+        view = view.child(
+            text(message)
+                .key("stage-feedback")
+                .role("alert")
+                .wrap()
+                .color(s.theme.danger)
+                .pin(Some(16.0), None, Some(72.0), Some(16.0))
+                .padding(16.0)
+                .radius(16.0)
+                .fill(s.theme.surface),
+        );
+    }
+    if s.stage.panel {
+        let mut panel = col()
+            .key("stage-background-panel")
+            .pin(Some(16.0), Some(16.0), Some(72.0), Some(16.0))
+            .padding(16.0)
+            .gap(16.0)
+            .radius(28.0)
+            .fill(s.theme.surface)
+            .border(1.0, s.theme.border)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(theme::title(&s.theme, "Background and model"))
+                    .child(theme::button(
+                        &s.theme,
+                        "stage-close-backgrounds",
+                        "Close",
+                        |s| s.stage.close_panel(),
+                    )),
+            );
+        let mut body = col().w_full().gap(16.0);
+        if s.stage.picked_model.is_some() {
+            body = body.child(model_formats(s));
+        } else {
+            body = body.child(scene_controls(s));
+        }
+        if !s.card_id.is_empty() && s.stage.picked_model.is_none() {
+            body = body
+                .child(theme::title(&s.theme, "Choose a model format"))
+                .child(model_formats(s));
+            for model in &s.stage.catalogue {
+                let id = model.id.clone();
+                body = body.child(theme::button(&s.theme, &format!("stage-catalog-{}", model.id), &model.name, move |s| {
+                    if s.stage.saving { return; }
+                    s.stage.saving = true;
+                    let id = id.clone();
+                    let card = s.card_id.clone();
+                    let target = card.clone();
+                    s.task(move |runtime| async move { runtime.select_card_model(&target, &id).await }, move |s, result| {
+                        s.stage.saving = false;
+                        match result { Ok(_) => if s.card_id == card { s.stage.panel = false; s.refresh(); }, Err(_) => s.stage.message = Some("The model selection could not be saved. Please try again.") }
+                    });
+                }).disabled(s.stage.saving));
+            }
+        }
+        panel = panel.child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .child(body),
+        );
+        view = view.child(panel);
+    }
+    view
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn seed(s: &mut State, scene: &str) {
+    s.stage.actor = s.card_id.clone();
+    if matches!(
+        scene,
+        "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error" | "model-ready"
+    ) {
+        refresh(s);
+    }
+}
+
+#[cfg(feature = "ui-test")]
+pub(super) fn capture_ready(s: &State, scene: &str) -> bool {
+    let stage = &s.stage;
+    if stage.resolving || stage.scenes.is_none() || stage.player.loading() || stage.hidden {
+        return false;
+    }
+    match scene {
+        "model-ready" => character_visible(s),
+        "model-error" => stage.descriptor.is_some() && stage.error == Some(MISSING_FILE),
+        _ => stage.descriptor.is_none() && stage.error.is_none() && stage.player.error().is_none(),
+    }
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn card(airi: Value) -> String {
+        json!({"name":"Aster", "extensions":{"airi":airi}}).to_string()
+    }
+
+    /// The fixture's async stage refresh lands after the first frame; tests
+    /// that inject state must wait for it (otherwise a late refresh overwrites
+    /// the injected background, card id or selection).
+    fn settled(runtime: &mut rune::Runtime<crate::State>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(1.0 / 60.0);
+            if !runtime.state.stage.resolving {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the stage never finished resolving"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn ready_capture_waits_for_a_real_native_frame() {
+        let size = (450.0, 600.0);
+        let mut runtime =
+            crate::test_app("model-ready", size).headless_runtime(size, rune::Env::new(true, 1.0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(0.0);
+            if capture_ready(&runtime.state, "model-ready") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the selected VRM did not render");
+            std::thread::yield_now();
+        }
+        assert!(
+            runtime
+                .accessibility_json()
+                .to_string()
+                .contains("stage-model-frame")
+        );
+        runtime
+            .state
+            .stage
+            .player
+            .pixels()
+            .unwrap()
+            .with_rgba(|width, height, rgba| {
+                assert_eq!(rgba.len(), width as usize * height as usize * 4);
+                assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
+                assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn current_state_catalogue_selection_wins_over_stale_mirrors() {
+        let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
+            {"id":"current", "name":"Current", "format":"vrm", "source":"file", "file":"/models/current.vrm", "url":""},
+            {"id":"stale", "name":"Stale", "format":"pmx-zip", "source":"file", "file":"/models/stale.zip", "url":""}
+        ])).unwrap();
+        let selected = descriptor(
+            &card(json!({
+                "active_state":{"displayModelId":"current"},
+                "modules":{"displayModelId":"stale"},
+                "displayModelId":"missing"
+            })),
+            &catalog,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.kind, ModelKind::Vrm);
+        assert_eq!(selected.value, "/models/current.vrm");
+        assert_eq!(
+            descriptor(
+                &card(json!({"modules":{"displayModelId":"unknown"}})),
+                &catalog,
+                None,
+            )
+            .unwrap_err(),
+            "The selected model is no longer in your library. Choose it again."
+        );
+    }
+
+    #[test]
+    fn empty_root_state_does_not_mask_data_state_or_valid_inline_assets() {
+        let document =
+            json!({"name":"Aster", "extensions":{"airi":{"active_state":{"displayModelId":""}}},
+            "data":{"extensions":{"airi":{"vrm":{"source":"file","file":"/models/a.vrm"}}}}})
+            .to_string();
+        let selected = descriptor(&document, &[], None).unwrap().unwrap();
+        assert_eq!(selected.kind, ModelKind::Vrm);
+        assert_eq!(selected.value, "/models/a.vrm");
+        assert!(descriptor(&card(json!({})), &[], None).unwrap().is_none());
+        assert!(
+            descriptor(
+                &card(json!({"live2d":{"source":"url","url":"ftp://host/a.zip"}})),
+                &[],
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn global_catalog_selection_fills_a_card_without_a_display_model_id() {
+        let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
+            {"id":"current", "name":"Current", "format":"vrm", "source":"file", "file":"/models/current.vrm", "url":""}
+        ])).unwrap();
+        let selected = descriptor(&card(json!({})), &catalog, Some("current"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.id, "current");
+        assert_eq!(selected.kind, ModelKind::Vrm);
+        assert_eq!(selected.value, "/models/current.vrm");
+    }
+
+    #[test]
+    fn url_models_use_only_the_existing_url_keyed_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = "https://models.example.invalid/avatar.vrm";
+        let request = descriptor(
+            &card(json!({"vrm":{"source":"url","url":value}})),
+            &[],
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(request.kind, ModelKind::Vrm);
+        assert_eq!(request.value, value);
+        assert_eq!(request.source, "url");
+        assert_eq!(
+            resolve_asset(&request.value, &request.source, directory.path()).unwrap_err(),
+            "This model is not available offline. Choose a local model file."
+        );
+        let cache = directory.path().join("model-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let cached = cache.join(format!("{}.bin", cache_key(value)));
+        std::fs::write(&cached, b"existing user-supplied model").unwrap();
+        assert_eq!(
+            resolve_asset(&request.value, &request.source, directory.path()).unwrap(),
+            cached.canonicalize().unwrap()
+        );
+        let missing = directory.path().join("missing.vrm");
+        assert_eq!(
+            resolve_asset(missing.to_str().unwrap(), "file", directory.path()).unwrap_err(),
+            "The model file does not exist on this device."
+        );
+    }
+
+    #[test]
+    fn disabled_controls_stay_out_of_the_rendered_action_list() {
+        let mut settings = ControlStripSettings::default();
+        settings.buttons = vec![
+            anima_core::settings::ControlStripButton {
+                id: "mic".into(),
+                enabled: false,
+                label: "Microphone".into(),
+                icon: String::new(),
+            },
+            anima_core::settings::ControlStripButton {
+                id: "chat".into(),
+                enabled: true,
+                label: "Conversation".into(),
+                icon: String::new(),
+            },
+        ];
+        assert_eq!(control_ids(&settings), ["chat"]);
+        settings.enabled_buttons.insert("chat".into(), false);
+        assert!(control_ids(&settings).is_empty());
+    }
+
+    #[test]
+    fn decoded_scene_pixels_preserve_real_image_content_and_reject_missing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scene.png");
+        let image =
+            image::RgbaImage::from_raw(2, 1, vec![255, 12, 0, 255, 0, 24, 255, 128]).unwrap();
+        image.save(&path).unwrap();
+        let pixels = decode_image(&path).unwrap();
+        assert_eq!(pixels.rgba(), vec![255, 12, 0, 255, 0, 24, 255, 128]);
+        assert!(decode_image(&directory.path().join("missing.png")).is_err());
+    }
+
+    #[test]
+    fn portrait_load_keeps_expression_pixels_and_layer_order() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, rgba) in [
+            ("base.png", [10, 20, 30, 255]),
+            ("happy.png", [80, 90, 100, 255]),
+            ("coat.png", [120, 130, 140, 255]),
+            ("back.png", [160, 170, 180, 255]),
+        ] {
+            image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba))
+                .save(directory.path().join(name))
+                .unwrap();
+        }
+        let path = directory.path().join("portrait.json");
+        std::fs::write(
+            &path,
+            json!({"baseSprite":"base.png", "expressions":{"happy":"happy.png"},
+            "outfitLayers":[{"id":"coat", "path":"coat.png", "zIndex":2, "defaultEnabled":true},
+                {"id":"back", "path":"back.png", "zIndex":-1}]})
+            .to_string(),
+        )
+        .unwrap();
+        let selected = descriptor(
+            &card(json!({"tachie":{"file":path.to_str().unwrap()},
+            "outfits":[{"id":"coat", "defaultEnabled":true}]})),
+            &[],
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let portrait = load_portrait(&selected, directory.path()).unwrap();
+        assert_eq!(portrait.base.as_ref().unwrap().rgba(), [10, 20, 30, 255]);
+        assert_eq!(portrait.expressions["happy"].rgba(), [80, 90, 100, 255]);
+        assert_eq!(
+            portrait
+                .layers
+                .iter()
+                .map(|layer| layer.0.as_str())
+                .collect::<Vec<_>>(),
+            ["back", "coat"]
+        );
+        assert_eq!(
+            portrait.selected_outfits.unwrap(),
+            HashSet::from(["coat".to_owned()])
+        );
+    }
+
+    #[test]
+    fn cue_channels_are_presented_separately_and_pause_removes_the_active_effect() {
+        let mut runtime = crate::test_app("stage", (450.0, 600.0))
+            .headless_runtime((450.0, 600.0), rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        runtime.update(|s, _| {
+            let actor_id = s.card_id.clone();
+            cue(
+                s,
+                ActCue {
+                    actor_id,
+                    kind: CueKind::Motion,
+                    tag: "wave".into(),
+                    intensity: 0.6,
+                    duration_ms: None,
+                },
+            );
+        });
+        runtime.frame(0.0);
+        let motion = runtime.accessibility_json().to_string();
+        assert!(motion.contains("Motion · wave"));
+        assert!(!motion.contains("Emotion · wave"));
+        runtime.update(|s, _| {
+            let actor_id = s.card_id.clone();
+            cue(
+                s,
+                ActCue {
+                    actor_id,
+                    kind: CueKind::Vfx,
+                    tag: "sparkle".into(),
+                    intensity: 0.8,
+                    duration_ms: None,
+                },
+            );
+        });
+        runtime.frame(0.0);
+        let effect = runtime.accessibility_json().to_string();
+        assert!(effect.contains("VFX · sparkle"));
+        assert!(!effect.contains("Motion · wave"));
+        runtime.update(|s, _| pause(s, true));
+        runtime.frame(0.0);
+        assert!(
+            !runtime
+                .accessibility_json()
+                .to_string()
+                .contains("VFX · sparkle")
+        );
+    }
+
+    #[test]
+    fn selected_scene_image_and_tint_replace_each_other_in_the_real_backdrop() {
+        let mut runtime = crate::test_app("stage", (450.0, 600.0))
+            .headless_runtime((450.0, 600.0), rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        runtime.update(|s, _| {
+            s.stage.background = Background {
+                id: Some("tint".into()),
+                tint: Some(0xff00ff00),
+                ..Default::default()
+            }
+        });
+        runtime.frame(0.0);
+        assert!(
+            runtime
+                .accessibility_json()
+                .to_string()
+                .contains("stage-background-colour")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scene.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([24, 56, 88, 255]))
+            .save(&path)
+            .unwrap();
+        let pixels = decode_image(&path).unwrap();
+        runtime.update(move |s, _| {
+            s.stage.background = Background {
+                id: Some("image".into()),
+                label: "My scene".into(),
+                pixels: Some(pixels),
+                ..Default::default()
+            }
+        });
+        runtime.frame(0.0);
+        let tree = runtime.accessibility_json().to_string();
+        assert!(tree.contains("stage-background-image"));
+        assert!(tree.contains("My scene"));
+        assert!(!tree.contains("stage-background-colour"));
+    }
+
+    #[test]
+    fn no_card_offers_character_management_without_opening_a_model_picker() {
+        let mut runtime = crate::test_app("stage", (450.0, 600.0))
+            .headless_runtime((450.0, 600.0), rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        runtime.update(|s, _| {
+            s.card_id.clear();
+            s.stage.clear_actor();
+            s.stage.resolving = false;
+        });
+        runtime.frame(0.0);
+        let tree = runtime.accessibility_json().to_string();
+        assert!(tree.contains("Choose character"));
+        assert!(!tree.contains("stage-model-error"));
+        runtime.click("stage-choose-model");
+        runtime.frame(0.0);
+        assert!(runtime.file_dialog().is_none());
+        assert!(runtime.state.screen == Screen::Cards);
+    }
+
+    #[test]
+    fn choosing_a_missing_file_cannot_claim_a_rendered_model() {
+        let mut runtime = crate::test_app("stage", (450.0, 600.0))
+            .headless_runtime((450.0, 600.0), rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        runtime.click("stage-choose-model");
+        let directory = tempfile::tempdir().unwrap();
+        runtime
+            .resolve_file_dialog(Some(directory.path().join("missing.vrm")))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let tree = loop {
+            runtime.frame(0.0);
+            let tree = runtime.accessibility_json().to_string();
+            if tree.contains("stage-model-error") {
+                break tree;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing model error did not appear: {tree}"
+            );
+            std::thread::yield_now();
+        };
+        assert!(tree.contains(MISSING_FILE));
+        assert!(tree.contains("stage-retry-model"));
+        assert!(!tree.contains("stage-model-frame"));
+        assert!(!tree.contains("stage-no-model"));
+        assert!(!character_visible(&runtime.state));
+    }
+
+    #[test]
+    fn phone_zip_choice_mounts_coloured_spine_pixels_from_the_profile_cache() {
+        let size = (390.0, 844.0);
+        let mut runtime =
+            crate::test_app("phone", size).headless_runtime(size, rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        let cache = runtime
+            .state
+            .runtime_handle()
+            .unwrap()
+            .cache_directory()
+            .unwrap()
+            .join("model-cache");
+        runtime.click("mobile-menu");
+        runtime.click("mobile-menu-model");
+        let bytes = include_bytes!("../../../../assets/test-models/synthetic/synthetic.zip");
+        runtime
+            .resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+                "character.zip",
+                bytes.to_vec(),
+            )))
+            .unwrap();
+        runtime.frame(0.0);
+        assert!(
+            runtime
+                .accessibility_json()
+                .to_string()
+                .contains("mobile-model-format")
+        );
+        runtime.click("stage-pick-spine");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(0.0);
+            if character_visible(&runtime.state) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Spine did not mount: {}",
+                runtime.accessibility_json()
+            );
+            std::thread::yield_now();
+        }
+        let player = &runtime.state.stage.player;
+        assert!(
+            player
+                .pixels()
+                .unwrap()
+                .with_rgba(|_, _, pixels| {
+                    pixels.chunks_exact(4).any(|p| p[3] > 0 && p[0] != p[1])
+                })
+                .unwrap(),
+            "the imported atlas must be coloured, not a fallback silhouette"
+        );
+        assert!(
+            cache.read_dir().unwrap().any(|entry| entry
+                .unwrap()
+                .path()
+                .join("synthetic.png")
+                .is_file())
+        );
+        assert!(
+            !runtime
+                .accessibility_json()
+                .to_string()
+                .contains("mobile-model-format")
+        );
+    }
+
+    #[test]
+    fn phone_missing_background_opens_the_shared_mobile_editor() {
+        let mut runtime = crate::test_app("phone", (390.0, 844.0))
+            .headless_runtime((390.0, 844.0), rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        runtime.update(|s, _| {
+            s.stage.background.error = Some("The background image could not be opened.")
+        });
+        runtime.frame(0.0);
+        runtime.click("stage-change-background");
+        runtime.frame(0.0);
+        let tree = runtime.accessibility_json().to_string();
+        assert!(tree.contains("mobile-background"));
+        assert!(tree.contains("stage-add-image"));
+        assert!(!tree.contains("stage-background-panel"));
+    }
+
+    #[test]
+    fn saved_expression_labels_resolve_but_disabled_or_unknown_cues_are_blocked() {
+        let model: CatalogDescriptor =
+            serde_json::from_value(json!({"id":"model", "name":"Model", "format":"vrm",
+            "source":"file", "file":"/models/a.vrm", "url":"", "expressionCapabilities":[
+                {"rawKey":"smile", "label":"Joy", "usable":true},
+                {"rawKey":"angry_face", "label":"Angry", "usable":false}]}))
+            .unwrap();
+        assert_eq!(
+            playable_tag(Some(&model), CueKind::Emotion, "joy"),
+            Some("smile")
+        );
+        assert_eq!(
+            playable_tag(Some(&model), CueKind::Emotion, "SMILE"),
+            Some("smile")
+        );
+        assert_eq!(playable_tag(Some(&model), CueKind::Emotion, "Angry"), None);
+        assert_eq!(
+            playable_tag(Some(&model), CueKind::Emotion, "angry_face"),
+            None
+        );
+        assert_eq!(
+            playable_tag(Some(&model), CueKind::Emotion, "unknown"),
+            None
+        );
+        assert_eq!(playable_tag(None, CueKind::Emotion, "happy"), Some("happy"));
+    }
+
+    #[test]
+    fn other_actor_invalid_and_paused_cues_cannot_replace_the_active_channel() {
+        let mut stage = Stage::default();
+        let make = |actor: &str, kind, tag: &str, intensity| ActCue {
+            actor_id: actor.into(),
+            kind,
+            tag: tag.into(),
+            intensity,
+            duration_ms: None,
+        };
+        assert!(stage.accept_cue("aster", make("aster", CueKind::Motion, "wave", 0.5)));
+        assert_eq!(stage.cue.as_ref().unwrap().value.kind, CueKind::Motion);
+        assert!(!stage.accept_cue("aster", make("other", CueKind::Emotion, "angry", 1.0)));
+        assert!(!stage.accept_cue("aster", make("aster", CueKind::Emotion, "happy", f32::NAN)));
+        assert_eq!(stage.cue.as_ref().unwrap().value.tag, "wave");
+        stage.paused = true;
+        assert!(!stage.accept_cue("aster", make("aster", CueKind::Vfx, "sparkle", 0.8)));
+        stage.paused = false;
+        assert!(stage.accept_cue("aster", make("aster", CueKind::Vfx, "sparkle", 0.8)));
+        assert_eq!(stage.cue.as_ref().unwrap().value.kind, CueKind::Vfx);
+    }
+}

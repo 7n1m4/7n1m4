@@ -29,7 +29,9 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 
 use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
-use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry, TextureRollback};
+use crate::contract::ffi::{
+    airi_render_handle, airi_render_page, RenderBackend, TextureRegistry, TextureRollback,
+};
 use crate::contract::frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
 };
@@ -123,15 +125,15 @@ struct Model {
     engine: Engine,
     /// Immutable topology. Only vertex values change during animation.
     counts: (usize, usize, usize),
-    /// Decoded base-colour pages, one per distinct source image.
+    /// Base-colour pages followed by private emissive-only raster inputs.
     pages: Vec<Image>,
     /// Material index → page index (materials share source images).
     page_by_material: HashMap<u32, u32>,
-    /// One platform texture id per decoded page (`pages.len()` entries), then
-    /// the shaded output surface's id.
+    emissive_by_material: HashMap<u32, u32>,
+    /// One platform texture per distinct base-colour page, then the output.
     texture_ids: Vec<u32>,
-    /// Shaded RGBA8 output page (rebuilt every frame).
-    output: Image,
+    /// Colour and depth storage are reused across frames.
+    output: RasterTarget,
     camera: Camera,
     /// Last applied sinks, read back by the getters.
     lip_sync_sink: f32,
@@ -237,37 +239,45 @@ impl VrmNativeRenderer {
         // texture id for it. Materials that share a source image share a page.
         let mut rollback = TextureRollback::new(self.backend.registry());
         let mut pages: Vec<Image> = Vec::new();
-        let mut page_by_material: HashMap<u32, u32> = HashMap::new();
-        let mut page_by_source: HashMap<String, u32> = HashMap::new();
-        for material in 0..engine.material_count() {
-            let Some(texture) = engine.material_texture(material as u32) else {
-                continue;
-            };
-            // Materials that reference the same encoded image share a page.
-            let source = format!(
-                "{}:{}:{}",
-                texture.mime,
-                texture.bytes.len(),
-                texture.extension
-            );
-            let page = match page_by_source.get(&source) {
-                Some(page) => *page,
-                None => {
-                    let image = decode_texture(texture).ok_or_else(|| {
-                        VrmNativeError::UnsupportedDocument(format!(
-                            "{asset_path} material {material} base colour is not decodable"
-                        ))
-                    })?;
-                    let texture_id = self.backend.register_texture(image.width, image.height)?;
-                    rollback.track(texture_id);
-                    page_by_source.insert(source, pages.len() as u32);
-                    pages.push(image);
-                    (pages.len() - 1) as u32
-                }
-            };
-            page_by_material.insert(material as u32, page);
+        let mut page_by_material = HashMap::new();
+        let mut emissive_by_material = HashMap::new();
+        let mut page_by_source = HashMap::new();
+        // Keep the public base-colour indices stable even when a material's
+        // emission map is also used as another material's base colour.
+        for (emissive, map) in [
+            (false, &mut page_by_material),
+            (true, &mut emissive_by_material),
+        ] {
+            for material in 0..engine.material_count() as u32 {
+                let (base, emission) = engine.material_image_indices(material);
+                let (source, texture, label) = if emissive {
+                    (emission, engine.emissive_texture(material), "emissive")
+                } else {
+                    (base, engine.material_texture(material), "base colour")
+                };
+                let Some(source) = source else { continue };
+                let page = match page_by_source.entry(source) {
+                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let image = texture.and_then(decode_texture).ok_or_else(|| {
+                            VrmNativeError::UnsupportedDocument(format!(
+                                "{asset_path} material {material} {label} is not decodable"
+                            ))
+                        })?;
+                        if !emissive {
+                            rollback
+                                .track(self.backend.register_texture(image.width, image.height)?);
+                        }
+                        let index = pages.len() as u32;
+                        entry.insert(index);
+                        pages.push(image);
+                        index
+                    }
+                };
+                map.insert(material, page);
+            }
         }
-        if pages.is_empty() {
+        if page_by_material.is_empty() {
             return Err(VrmNativeError::UnsupportedDocument(format!(
                 "{asset_path} has no decoded base-colour texture"
             )));
@@ -289,8 +299,9 @@ impl VrmNativeRenderer {
             counts,
             pages,
             page_by_material,
+            emissive_by_material,
             texture_ids: rollback.commit(),
-            output: Image::new(OUTPUT_SIZE, OUTPUT_SIZE),
+            output: RasterTarget::new(OUTPUT_SIZE, OUTPUT_SIZE),
             camera: Camera::default(),
             lip_sync_sink: 0.0,
             viseme_sink: crate::vrm::lipsync::VisemeWeights::default(),
@@ -312,8 +323,8 @@ impl VrmNativeRenderer {
     /// shaded output surface the platform presents.
     pub fn pages(&mut self, handle: airi_render_handle) -> anyhow::Result<Vec<TexturePayload>> {
         let model = self.model(handle)?;
-        let mut pages = Vec::with_capacity(model.pages.len() + 1);
-        for (index, image) in model.pages.iter().enumerate() {
+        let mut pages = Vec::with_capacity(model.texture_ids.len());
+        for (index, image) in model.base_pages().iter().enumerate() {
             pages.push(TexturePayload {
                 name: format!("vrm-page-{index}"),
                 width: image.width,
@@ -538,6 +549,10 @@ impl RendererBackend for VrmNativeRenderer {
 }
 
 impl Model {
+    fn base_pages(&self) -> &[Image] {
+        &self.pages[..self.texture_ids.len() - 1]
+    }
+
     /// Advance the engine, the spring bones and the MToon raster.
     fn tick(&mut self, delta_seconds: f32) {
         self.engine.tick(delta_seconds * 1000.0);
@@ -570,15 +585,14 @@ impl Model {
             scale: self.output.height as f32 / height,
         };
 
-        let mut target = RasterTarget::new(self.output.width, self.output.height);
         raster::rasterize(
-            &mut target,
+            &mut self.output,
             &self.engine,
             &self.pages,
             &self.page_by_material,
+            &self.emissive_by_material,
             &self.camera,
         );
-        self.output = target.into_image();
     }
 
     /// The frozen-contract frame for the current output page.
@@ -589,7 +603,7 @@ impl Model {
         let mut draws = Vec::with_capacity(draw_count);
         // The shaded output page is the last page; one draw range covers the
         // whole mesh into it.
-        let page = self.pages.len() as u32;
+        let page = self.base_pages().len() as u32;
         let mut vertex_offset = 0u32;
         for index in 0..self.engine.primitive_count() {
             let Some(verts) = self.engine.vertex_floats(index) else {
@@ -631,10 +645,14 @@ impl Model {
     }
 }
 
-/// Decode one base-colour texture into RGBA8 pixels.
+/// Decode one material texture into RGBA8 pixels.
 fn decode_texture(texture: &crate::vrm::engine::MaterialTexture) -> Option<Image> {
-    let decoded = image::load_from_memory(&texture.bytes).ok()?.to_rgba8();
-    Some(Image::new(decoded.width(), decoded.height()).with_pixels(decoded.into_raw()))
+    let decoded = image::load_from_memory(&texture.bytes).ok()?.into_rgba8();
+    Some(Image {
+        width: decoded.width(),
+        height: decoded.height(),
+        pixels: decoded.into_raw(),
+    })
 }
 // ---------------------------------------------------------------------------
 // C ABI for the VRM backend in `cpp/vrm_backend.cpp`.
@@ -754,9 +772,9 @@ pub unsafe extern "C" fn anima_vrm_page_count(
         return VRM_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer).renderer.pages(handle) {
-        Ok(pages) => {
-            *out_count = pages.len();
+    match (*renderer).renderer.model(handle) {
+        Ok(model) => {
+            *out_count = model.texture_ids.len();
             VRM_OK
         }
         Err(err) => {
@@ -785,33 +803,72 @@ pub unsafe extern "C" fn anima_vrm_page(
         return VRM_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
-    let pages = match (*renderer).renderer.pages(handle) {
-        Ok(pages) => pages,
+    let model = match (*renderer).renderer.model(handle) {
+        Ok(model) => model,
         Err(err) => {
             store_error(renderer, &err.to_string());
             return VRM_ERR;
         }
     };
-    let Some(page) = pages.get(index) else {
+    let (width, height, pixels) = if index == model.base_pages().len() {
+        (
+            model.output.width,
+            model.output.height,
+            &model.output.pixels,
+        )
+    } else if let Some(page) = model.base_pages().get(index) {
+        (page.width, page.height, &page.pixels)
+    } else {
         return VRM_ERR;
     };
-    if page.pixels.len() > pixel_cap {
-        // A zero cap is the caller's size query (it wants width/height and the
-        // byte length); only a real, too-small buffer is an error.
-        if pixel_cap != 0 {
-            return VRM_ERR;
-        }
+    if pixel_cap != 0 && pixels.len() > pixel_cap {
+        return VRM_ERR;
     }
     if !out_width.is_null() {
-        *out_width = page.width;
+        *out_width = width;
     }
     if !out_height.is_null() {
-        *out_height = page.height;
+        *out_height = height;
     }
-    if !out_pixels.is_null() {
-        std::ptr::copy_nonoverlapping(page.pixels.as_ptr(), out_pixels, page.pixels.len());
+    if pixel_cap != 0 && !out_pixels.is_null() {
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), out_pixels, pixels.len());
     }
     VRM_OK
+}
+
+/// Advance once, borrowing only the shaded surface until the next mutation.
+///
+/// # Safety
+/// `renderer` must be a live instance and `out_page` writable. The caller
+/// must finish reading the returned pixels before mutating the instance.
+#[no_mangle]
+unsafe extern "C" fn anima_vrm_output(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    delta_seconds: f32,
+    out_page: *mut airi_render_page,
+) -> i32 {
+    if renderer.is_null() || out_page.is_null() {
+        return VRM_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer).renderer.model_mut(handle) {
+        Ok(model) => {
+            model.tick(delta_seconds);
+            let output = &model.output;
+            out_page.write(airi_render_page::output(
+                c"vrm-output",
+                output.width,
+                output.height,
+                &output.pixels,
+            ));
+            VRM_OK
+        }
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            VRM_ERR
+        }
+    }
 }
 
 /// Write the resolved frame into the frozen vertex/index/draw buffers.

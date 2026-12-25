@@ -14,7 +14,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,17 +55,11 @@ void destroyVrm(VrmModel *model) {
 
 /// Copy one page's pixels out of the Rust driver into `page`.
 bool readPage(VrmCInstance *renderer, uint64_t id, size_t index, VrmPage &page) {
-    // Query the real pixel count first: the driver allocates a tightly packed
-    // RGBA8 buffer, so the cap is the page's byte length, not w*h*4 assumed
-    // from the (possibly zero) width/height query.
-    size_t count = 0;
-    if (anima_vrm_page_count(renderer, id, &count) != 0) return false;
-    if (index >= count) return false;
     uint32_t w = 0, h = 0;
     if (anima_vrm_page(renderer, id, index, &w, &h, nullptr, 0) != 0) return false;
     page.width = w;
     page.height = h;
-    page.pixels.assign((size_t) w * (size_t) h * 4, 0);
+    page.pixels.resize((size_t) w * (size_t) h * 4);
     if (page.pixels.empty()) return true;
     return anima_vrm_page(renderer, id, index, &w, &h, page.pixels.data(),
                           page.pixels.size()) == 0;
@@ -109,28 +102,8 @@ extern "C" int32_t airi_vrm_load(airi_render_backend *backend,
         return 2;
     }
 
-    auto model = std::make_unique<VrmModel>();
-    size_t page_count = 0;
-    if (anima_vrm_page_count(renderer, id, &page_count) != 0) {
-        backend->lastError = "airi_vrm_load: page count failed";
-        anima_vrm_dispose(renderer, id);
-        return 2;
-    }
-    model->pages.resize(page_count);
-    for (size_t i = 0; i < page_count; ++i) {
-        if (!readPage(renderer, id, i, model->pages[i])) {
-            backend->lastError = "airi_vrm_load: page read failed";
-            anima_vrm_dispose(renderer, id);
-            return 2;
-        }
-        // Names mirror the Rust driver's page order (base colours, then the
-        // shaded output) so callers can identify the surface they are reading.
-        model->pages[i].name = (i + 1 == page_count)
-                                   ? "vrm-output"
-                                   : "vrm-page-" + std::to_string(i);
-    }
-
-    backend->models[id].vrm = model.release();
+    // Only legacy pages() callers need a C++ snapshot of the source textures.
+    backend->models[id].vrm = new VrmModel();
     out_handle->id = id;
     out_handle->texture_id = output_texture;
     return 0;
@@ -142,8 +115,7 @@ extern "C" int32_t airi_vrm_pages(airi_render_backend *backend,
                                   size_t page_cap,
                                   size_t *out_count) {
     VrmModel *m = findVrm(backend, handle.id);
-    // The shaded output changes every frame, so read the current pixels from
-    // the Rust driver rather than the cached copy taken at load time.
+    // The source pages are immutable; only the shaded output needs refreshing.
     VrmCInstance *renderer = backend ? static_cast<VrmCInstance *>(backend->vrm) : nullptr;
     if (!m || !renderer) return vrmFail(backend, "airi_vrm_pages: unknown handle");
 
@@ -164,7 +136,8 @@ extern "C" int32_t airi_vrm_pages(airi_render_backend *backend,
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        if (!readPage(renderer, handle.id, i, m->pages[i])) {
+        if ((i + 1 == count || m->pages[i].pixels.empty()) &&
+            !readPage(renderer, handle.id, i, m->pages[i])) {
             return vrmFail(backend, "airi_vrm_pages: page read failed");
         }
         airi_render_page page{};
@@ -295,6 +268,10 @@ extern "C" int32_t airi_vrm_dispose(airi_render_backend *backend,
 extern "C" void airi_vrm_shutdown(airi_render_backend *backend) {
     if (!backend) return;
     if (backend->vrm) {
+        for (auto &entry : backend->models) {
+            destroyVrm(static_cast<VrmModel *>(entry.second.vrm));
+            entry.second.vrm = nullptr;
+        }
         anima_vrm_destroy(static_cast<VrmCInstance *>(backend->vrm));
         backend->vrm = nullptr;
     }

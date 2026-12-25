@@ -8,6 +8,8 @@ license = "MIT"
 description = "Anima gateway channel server (:6121) for Anima — local websocket protocol with authToken handshake"
 
 [dependencies]
+anima-types = { path = "../anima-types" }
+base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -15,7 +17,7 @@ dirs = { workspace = true }
 tracing = { workspace = true }
 rcgen = { workspace = true }
 time = { workspace = true }
-rustls = { workspace = true }
+rustls = { workspace = true, default-features = true }
 rustls-pemfile = { workspace = true }
 local-ip-address = { workspace = true }
 

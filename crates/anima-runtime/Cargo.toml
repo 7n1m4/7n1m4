@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "anima-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Profile-owned in-process Anima application services"
+
+[features]
+default = []
+kokoro = ["anima-speech/kokoro"]
+whisper-local = ["anima-stt/whisper-local"]
+local-llm = ["anima-core/local-llm"]
+
+[dependencies]
+anima-acp = { path = "../anima-acp" }
+bytes = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true, features = ["std", "ring"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+anima-speech = { path = "../anima-speech", default-features = false }
+anima-stt = { path = "../anima-stt", default-features = false }
+rune-audio = { workspace = true }
+cpal = { workspace = true }
+anima-types = { path = "../anima-types" }
+anima-core = { path = "../anima-core", default-features = false }
+anima-llm = { path = "../anima-llm" }
+anima-store = { path = "../anima-store" }
+anima-mcp = { path = "../anima-mcp" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+dirs = { workspace = true }
+futures-util = { workspace = true }
+regex = "1"
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+zip = { workspace = true }
+rusqlite = { workspace = true, features = [ "backup" ] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [ "fs", "process", "io-util" ] }
+uuid = { workspace = true }

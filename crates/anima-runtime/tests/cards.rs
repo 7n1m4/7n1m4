@@ -1,0 +1,1316 @@
+// SPDX-License-Identifier: MIT
+//! Card behavior through the real, profile-scoped runtime and SQLite store.
+
+use anima_core::cards::CardSpec;
+use anima_runtime::cards::{parse_document, CardError, CardImport, CardImportOutcome};
+use anima_runtime::{ProfilePaths, Runtime, RuntimeError};
+use anima_store::{CardMetadata, CardRepo, Database};
+use base64::Engine;
+use serde_json::{json, Value};
+
+fn paths(dir: &tempfile::TempDir) -> ProfilePaths {
+    ProfilePaths::preview(dir.path()).unwrap()
+}
+
+fn v2(name: &str) -> String {
+    json!({"spec": "chara_card_v2", "data": {"name": name}}).to_string()
+}
+
+fn lain() -> String {
+    json!({
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "Lain",
+            "description": "wired",
+            "extensions": {"airi": {"cognition": {"enabled": true}}},
+            "x_vendor_probe": {"nested": [1, 2, 3]}
+        }
+    })
+    .to_string()
+}
+
+fn fixture(paths: &ProfilePaths, sql: &str) {
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch(sql)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn assert_store_failure(error: CardError) {
+    assert!(matches!(error, CardError::Runtime(RuntimeError::Store)));
+    let message = format!("{error:?}: {error}");
+    assert!(!message.contains("PRIVATE-SQL-DETAIL"));
+}
+
+#[tokio::test]
+async fn full_documents_remain_available_after_restart_without_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let document = lain();
+    let created = handle.create_card("Lain", document.clone()).await.unwrap();
+    assert_eq!(handle.cards().await.unwrap(), [created.clone()]);
+    let aria_document = json!({
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "Aria", "description": "test",
+            "extensions": {"airi": {"model": "vrm"}},
+            "x_unknown": 42
+        }
+    })
+    .to_string();
+    let aria = handle
+        .create_card("Aria", aria_document.clone())
+        .await
+        .unwrap();
+    handle
+        .set_card_metadata(
+            "metadata-only",
+            CardMetadata {
+                liked: true,
+                bookmarked: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(!created.id.is_empty());
+    assert_ne!(created.id, aria.id);
+    assert_eq!(created.name, "Lain");
+    assert_eq!(
+        handle.card(&created.id).await.unwrap(),
+        Some(created.clone())
+    );
+    let listed = handle.cards().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&created));
+    assert!(listed.contains(&aria));
+    assert_eq!(created.document, document);
+    let typed = handle.card_document(&created.id).await.unwrap().unwrap();
+    assert_eq!(typed.spec, CardSpec::V2);
+    assert_eq!(typed.data.extra["x_vendor_probe"]["nested"][2], 3);
+    let aria_typed = handle.card_document(&aria.id).await.unwrap().unwrap();
+    assert_eq!(
+        aria_typed.data.extensions.airi.unwrap().extra["model"],
+        "vrm"
+    );
+    assert_eq!(aria_typed.data.extra["x_unknown"], 42);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let listed = handle.cards().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&created));
+    assert!(listed.contains(&aria));
+    assert_eq!(handle.export_card(&created.id).await.unwrap(), document);
+    assert_eq!(handle.export_card(&aria.id).await.unwrap(), aria_document);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let original = json!({
+        "spec": "chara_card_v3", "spec_version": "3.0",
+        "unknownTopLevelKey": {"keep": [null, "雪", 42]},
+        "data": {
+            "name": "Card One", "description": "before",
+            "first_mes": "old first",
+            "alternate_greetings": ["second greeting", "third greeting", "", "   "],
+            "greetings": ["old first", "second greeting", "third greeting"],
+            "extensions": {
+                "vendor": {"origin": "upstream-tool", "nested": {"flags": ["keep", "exact"]}},
+                "airi": {"generation": {
+                    "known": {"maxTokens": 256, "temperature": 0.9, "vendorSampler": {"keep": true}},
+                    "compaction": {"strategy": "winnow", "vendorWindow": 7}
+                }}
+            }
+        }
+    });
+    let created = handle
+        .create_card("Card One", original.to_string())
+        .await
+        .unwrap();
+    let other = handle.create_card("Other", v2("Other")).await.unwrap();
+    let mut draft = original.clone();
+    draft["data"]["name"] = json!("Iris");
+    draft["data"]["description"] = json!("updated description");
+    draft["data"]["first_mes"] = json!("new first greeting");
+    draft["data"]["greetings"][0] = json!("new first greeting");
+    draft["data"]["extensions"]["airi"]["generation"]["known"]["maxTokens"] = json!(512);
+    draft["data"]["extensions"]["airi"]["generation"]["known"]["temperature"] = json!(0.5);
+    draft["data"]["extensions"]["airi"]["generation"]["compaction"]["strategy"] = json!("prune");
+    assert_eq!(
+        handle.card(&created.id).await.unwrap(),
+        Some(created.clone())
+    );
+
+    let saved = handle
+        .update_card(
+            &format!("  {}\t", created.id),
+            Some(" Iris "),
+            draft.to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.id, created.id);
+    assert_eq!(saved.created_at, created.created_at);
+    assert!(saved.updated_at >= created.updated_at);
+    assert_eq!(saved.name, "Iris");
+    assert_eq!(handle.card(&other.id).await.unwrap(), Some(other.clone()));
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let loaded = handle.card(&created.id).await.unwrap().unwrap();
+    let document: Value = serde_json::from_str(&loaded.document).unwrap();
+    assert_eq!(document, draft);
+    assert_eq!(
+        document["data"]["greetings"],
+        json!(["new first greeting", "second greeting", "third greeting"])
+    );
+    assert_eq!(
+        document["data"]["extensions"]["vendor"],
+        original["data"]["extensions"]["vendor"]
+    );
+    assert_eq!(
+        document["unknownTopLevelKey"],
+        original["unknownTopLevelKey"]
+    );
+    assert_eq!(
+        document["data"]["extensions"]["airi"]["generation"]["known"]["vendorSampler"]["keep"],
+        true
+    );
+    let typed = handle.card_document(&created.id).await.unwrap().unwrap();
+    assert_eq!(typed.spec, CardSpec::V3);
+    assert_eq!(typed.spec_version.as_deref(), Some("3.0"));
+    assert_eq!(typed.data.description, "updated description");
+    assert_eq!(typed.data.first_mes, "new first greeting");
+    assert_eq!(
+        typed.alternate_greetings(),
+        ["second greeting", "third greeting", "", "   "]
+    );
+    let generation = typed.airi_extension().unwrap().generation.as_ref().unwrap();
+    assert_eq!(generation.known.as_ref().unwrap().max_tokens, Some(512.0));
+    assert_eq!(generation.known.as_ref().unwrap().temperature, Some(0.5));
+    assert!(handle.cards().await.unwrap().contains(&loaded));
+    assert_eq!(handle.card(&other.id).await.unwrap(), Some(other));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn replacement_retains_listing_name_and_rejects_missing_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let original = handle.create_card("Old", v2("Old")).await.unwrap();
+    let other = handle
+        .create_card("Unchanged", v2("Unchanged"))
+        .await
+        .unwrap();
+    let replacement =
+        json!({"spec": "chara_card_v2", "data": {"name": "New", "x_extra": true}}).to_string();
+    let updated = handle
+        .update_card(&original.id, None, replacement.clone())
+        .await
+        .unwrap();
+    assert_eq!(updated.id, original.id);
+    assert_eq!(updated.created_at, original.created_at);
+    assert_eq!(updated.name, "Old");
+    assert_eq!(updated.document, replacement);
+    assert_eq!(
+        handle
+            .card_document(&updated.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .name(),
+        "New"
+    );
+    assert!(handle
+        .card_document(&updated.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .data
+        .extra["x_extra"]
+        .as_bool()
+        .unwrap());
+    assert_eq!(handle.card(&other.id).await.unwrap(), Some(other));
+    assert!(handle.cards().await.unwrap().contains(&updated));
+    assert!(matches!(
+        handle.update_card("missing", None, "{}".into()).await,
+        Err(CardError::NotFound)
+    ));
+    assert_eq!(handle.card(&updated.id).await.unwrap(), Some(updated));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_documents_and_blank_identifiers_do_not_mutate_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    assert!(handle.card("nope").await.unwrap().is_none());
+    assert!(matches!(
+        handle.card("   ").await,
+        Err(CardError::MissingId)
+    ));
+    assert!(matches!(
+        handle.export_card("nope").await,
+        Err(CardError::NotFound)
+    ));
+    for name in ["", "   "] {
+        assert!(matches!(
+            handle.create_card(name, lain()).await,
+            Err(CardError::MissingName)
+        ));
+    }
+    for (document, expected) in [
+        ("", "missing"),
+        ("{not json", "json"),
+        ("{broken", "json"),
+        ("[1,2,3]", "object"),
+        ("\"just a string\"", "object"),
+        ("{}", "schema"),
+        (
+            r#"{"spec":"chara_card_v4","data":{"name":"Bad"}}"#,
+            "schema",
+        ),
+        (
+            r#"{"spec":"chara_card_v3","data":{"name":"Bad","extensions":{"airi":{"generation":{"known":{"maxTokens":"lots"}}}}}}"#,
+            "schema",
+        ),
+        (
+            r#"{"spec":"chara_card_v3","data":{"name":"Bad","extensions":{"airi":{"generation":{"compaction":{"strategy":"explode"}}}}}}"#,
+            "schema",
+        ),
+    ] {
+        let error = handle
+            .create_card("Named Card", document.into())
+            .await
+            .unwrap_err();
+        assert!(match expected {
+            "missing" => matches!(error, CardError::MissingDocument),
+            "json" => matches!(error, CardError::InvalidJson),
+            "object" => matches!(error, CardError::ObjectRequired),
+            "schema" => matches!(error, CardError::InvalidDocument),
+            _ => unreachable!(),
+        });
+    }
+    assert!(handle.cards().await.unwrap().is_empty());
+    let original = handle.create_card("Lain", lain()).await.unwrap();
+    assert!(matches!(
+        handle.update_card(&original.id, Some(""), lain()).await,
+        Err(CardError::MissingName)
+    ));
+    assert!(matches!(
+        handle
+            .update_card(&original.id, None, "{broken".into())
+            .await,
+        Err(CardError::InvalidJson)
+    ));
+    assert_eq!(handle.card(&original.id).await.unwrap(), Some(original));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn metadata_uses_the_exact_normalized_id_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_eq!(
+        handle.card_metadata("never-seen").await.unwrap(),
+        CardMetadata::default()
+    );
+    let liked = CardMetadata {
+        liked: true,
+        bookmarked: false,
+    };
+    assert_eq!(
+        handle.set_card_metadata("  card-1\t", liked).await.unwrap(),
+        liked
+    );
+    assert_eq!(handle.card_metadata("  card-1\t").await.unwrap(), liked);
+    assert_eq!(handle.card_metadata("card-1").await.unwrap(), liked);
+    assert_eq!(
+        handle.card_metadata("card-2").await.unwrap(),
+        CardMetadata::default()
+    );
+    let both = CardMetadata {
+        liked: true,
+        bookmarked: true,
+    };
+    assert_eq!(
+        handle.set_card_metadata("card-1", both).await.unwrap(),
+        both
+    );
+    let bookmarked = CardMetadata {
+        liked: false,
+        bookmarked: true,
+    };
+    assert_eq!(
+        handle
+            .set_card_metadata("card-1", bookmarked)
+            .await
+            .unwrap(),
+        bookmarked
+    );
+    assert_eq!(handle.card_metadata("card-1").await.unwrap(), bookmarked);
+    assert!(matches!(
+        handle.card_metadata("  \t ").await,
+        Err(CardError::MissingId)
+    ));
+    assert!(matches!(
+        handle.set_card_metadata("  \t ", both).await,
+        Err(CardError::MissingId)
+    ));
+    assert!(handle.cards().await.unwrap().is_empty());
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert_eq!(handle.card_metadata("card-1").await.unwrap(), bookmarked);
+    assert_eq!(
+        handle.card_metadata("card-2").await.unwrap(),
+        CardMetadata::default()
+    );
+    assert!(handle.cards().await.unwrap().is_empty());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn keyset_pages_preserve_tied_rows_during_interleaved_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let mut originals = Vec::new();
+    for i in 0..3 {
+        let name = format!("Card {i}");
+        originals.push(
+            handle
+                .create_card(&name, json!({"name": name}).to_string())
+                .await
+                .unwrap(),
+        );
+    }
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "update cards set updated_at = 100;");
+
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let first = handle.cards_page(2, None).await.unwrap();
+    assert_eq!(
+        first.records.iter().map(|c| &c.id).collect::<Vec<_>>(),
+        [&originals[2].id, &originals[1].id]
+    );
+    let cursor = first.next.unwrap();
+    assert_eq!(cursor.updated_at, 100);
+    assert!(cursor.row_id > 0);
+    let interleaved = handle.create_card("Newer", v2("Newer")).await.unwrap();
+    let second = handle.cards_page(2, Some(cursor)).await.unwrap();
+    assert_eq!(
+        second.records.iter().map(|c| &c.id).collect::<Vec<_>>(),
+        [&originals[0].id]
+    );
+    assert!(second.next.is_none());
+    assert!(!second.records.iter().any(|c| c.id == interleaved.id));
+    let zero = handle.cards_page(0, None).await.unwrap();
+    assert!(zero.records.is_empty());
+    assert!(zero.next.is_none());
+    assert_eq!(handle.cards().await.unwrap().len(), 4);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn complete_listing_includes_documents_beyond_the_first_two_hundred() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    {
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        let cards = CardRepo::new(db);
+        for i in 0..205 {
+            let name = format!("Card {i}");
+            cards
+                .insert(&format!("fixture-{i}"), &v2(&name), &name)
+                .unwrap();
+        }
+    }
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let all = handle.cards().await.unwrap();
+    assert_eq!(all.len(), 205);
+    for i in 0..205 {
+        let card = all.iter().find(|c| c.id == format!("fixture-{i}")).unwrap();
+        assert_eq!(
+            parse_document(&card.document).unwrap().name(),
+            format!("Card {i}")
+        );
+    }
+    let first = handle.cards_page(200, None).await.unwrap();
+    assert_eq!(first.records.len(), 200);
+    let second = handle.cards_page(200, first.next).await.unwrap();
+    assert_eq!(second.records.len(), 5);
+    assert!(second.next.is_none());
+    let mut ids = first
+        .records
+        .into_iter()
+        .chain(second.records)
+        .map(|c| c.id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 205);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn deletion_is_explicit_idempotent_and_removes_only_target_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    for document in [json!({"name": "Temp"}).to_string(), v2("Temp")] {
+        let target = handle.create_card("Temp", document).await.unwrap();
+        let keeper = handle.create_card("Keeper", v2("Keeper")).await.unwrap();
+        let flags = CardMetadata {
+            liked: true,
+            bookmarked: true,
+        };
+        handle.set_card_metadata(&target.id, flags).await.unwrap();
+        handle.set_card_metadata(&keeper.id, flags).await.unwrap();
+        assert!(handle.delete_card(&target.id).await.unwrap());
+        assert!(!handle.delete_card(&target.id).await.unwrap());
+        assert!(handle.card(&target.id).await.unwrap().is_none());
+        assert_eq!(
+            handle.card_metadata(&target.id).await.unwrap(),
+            CardMetadata::default()
+        );
+        assert_eq!(handle.card_metadata(&keeper.id).await.unwrap(), flags);
+        assert_eq!(handle.cards().await.unwrap(), [keeper.clone()]);
+        assert!(handle.delete_card(&keeper.id).await.unwrap());
+        assert!(handle.cards().await.unwrap().is_empty());
+    }
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert!(reopened.handle().cards().await.unwrap().is_empty());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_writes_do_not_claim_success_or_replace_persisted_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let original = handle.create_card("Lain", lain()).await.unwrap();
+    let flags = CardMetadata {
+        liked: false,
+        bookmarked: true,
+    };
+    handle.set_card_metadata(&original.id, flags).await.unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "
+        create trigger deny_card_create before insert on cards begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;
+        create trigger deny_card_update before update on cards begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;
+        create trigger deny_metadata_update before update on card_metadata begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;
+    ");
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_store_failure(
+        handle
+            .create_card("Rejected", v2("Rejected"))
+            .await
+            .unwrap_err(),
+    );
+    assert_store_failure(
+        handle
+            .update_card(&original.id, Some("Rejected"), v2("Rejected"))
+            .await
+            .unwrap_err(),
+    );
+    assert_store_failure(
+        handle
+            .set_card_metadata(&original.id, CardMetadata::default())
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(
+        handle.card(&original.id).await.unwrap(),
+        Some(original.clone())
+    );
+    assert_eq!(handle.cards().await.unwrap(), [original.clone()]);
+    assert_eq!(handle.card_metadata(&original.id).await.unwrap(), flags);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(reopened.handle().cards().await.unwrap(), [original]);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_delete_rolls_back_card_and_metadata_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let original = handle.create_card("Lain", lain()).await.unwrap();
+    let flags = CardMetadata {
+        liked: true,
+        bookmarked: false,
+    };
+    handle.set_card_metadata(&original.id, flags).await.unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "create trigger deny_metadata_delete before delete on card_metadata begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;");
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_store_failure(handle.delete_card(&original.id).await.unwrap_err());
+    assert_eq!(
+        handle.card(&original.id).await.unwrap(),
+        Some(original.clone())
+    );
+    assert_eq!(handle.cards().await.unwrap(), [original.clone()]);
+    assert_eq!(handle.card_metadata(&original.id).await.unwrap(), flags);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "drop trigger deny_metadata_delete;");
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert!(handle.delete_card(&original.id).await.unwrap());
+    assert!(!handle.delete_card(&original.id).await.unwrap());
+    assert!(handle.card(&original.id).await.unwrap().is_none());
+    assert_eq!(
+        handle.card_metadata(&original.id).await.unwrap(),
+        CardMetadata::default()
+    );
+    assert!(handle.cards().await.unwrap().is_empty());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn imports_preserve_documents_and_collision_names_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let document = json!({
+        "spec": "chara_card_v3", "spec_version": "3.0",
+        "vendorEnvelope": {"keep": true},
+        "data": {
+            "name": "Lain", "first_mes": "Welcome!", "alternate_greetings": ["", "   ", "Hello"],
+            "extensions": {"vendor": {"nested": [1, 2, 3]}},
+            "x_payload": {"source": "first"}
+        }
+    });
+    let CardImportOutcome::Imported(first) = handle
+        .import_card(CardImport::Json(document.to_string()))
+        .await
+        .unwrap()
+    else {
+        panic!("a free name must not be reported as renamed");
+    };
+    assert_eq!(first.name, "Lain");
+    let CardImportOutcome::Renamed(second) = handle
+        .import_card(CardImport::Json(document.to_string()))
+        .await
+        .unwrap()
+    else {
+        panic!("a collision must be reported");
+    };
+    assert_eq!(second.name, "Lain (2)");
+    let renamed: Value = serde_json::from_str(&second.document).unwrap();
+    let mut expected = document.clone();
+    expected["data"]["name"] = json!("Lain (2)");
+    assert_eq!(renamed, expected);
+    let flat = r#"{"name":"Lain","description":"legacy flat","data":{"name":"vendor data","payload":1},"unknownTopLevel":42,"extensions":{"vendor":{"keep":true}}}"#;
+    let CardImportOutcome::Renamed(third) = handle
+        .import_card(CardImport::Json(flat.into()))
+        .await
+        .unwrap()
+    else {
+        panic!("the suffix must advance past existing names");
+    };
+    assert_eq!(third.name, "Lain (3)");
+    let typed = handle.card_document(&third.id).await.unwrap().unwrap();
+    assert_eq!(typed.spec, CardSpec::V2);
+    assert!(typed.spec_version.is_none());
+    assert_eq!(typed.name(), "Lain (3)");
+    assert_eq!(typed.data.extra["unknownTopLevel"], 42);
+    assert_eq!(
+        typed.data.extra["data"],
+        json!({"name": "vendor data", "payload": 1})
+    );
+    assert_ne!(first.id, second.id);
+    assert_ne!(second.id, third.id);
+    let before = handle.cards().await.unwrap();
+    assert!(matches!(
+        handle
+            .import_card(CardImport::Json("{broken PRIVATE-SQL-DETAIL".into()))
+            .await,
+        Err(CardError::InvalidJson)
+    ));
+    assert!(matches!(
+        handle.import_card(CardImport::Json("{}".into())).await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert!(matches!(
+        handle.import_card(CardImport::Png(vec![0, 1, 2, 3])).await,
+        Err(CardError::InvalidPng)
+    ));
+    assert_eq!(handle.cards().await.unwrap(), before);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert_eq!(handle.card(&first.id).await.unwrap(), Some(first));
+    assert_eq!(handle.card(&second.id).await.unwrap(), Some(second));
+    assert_eq!(handle.card(&third.id).await.unwrap(), Some(third));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn corrupt_records_are_not_hidden_as_missing_cards_or_an_empty_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let broken = {
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        CardRepo::new(db)
+            .insert("broken", "{broken", "Repair me")
+            .unwrap()
+    };
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_eq!(handle.card("broken").await.unwrap(), Some(broken.clone()));
+    assert_eq!(handle.cards().await.unwrap(), [broken]);
+    assert!(matches!(
+        handle.card_document("broken").await,
+        Err(CardError::InvalidJson)
+    ));
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(
+        &paths,
+        "update cards set document = zeroblob(1) where id = 'broken';",
+    );
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert_store_failure(handle.cards().await.unwrap_err());
+    assert_store_failure(handle.card("broken").await.unwrap_err());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn outfit_selection_preserves_saved_sources_and_latest_fields_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let outfits = json!([
+        {"id": "a", "name": "Casual", "defaultEnabled": true, "vendor": {"keep": [1, null, "雪"]}},
+        {"id": "b", "name": "Formal", "texture": "blue"}
+    ]);
+    let sources = [
+        (
+            json!({
+                "spec": "chara_card_v3", "spec_version": "3.0",
+                "vendorEnvelope": {"keep": true},
+                "data": {"name": "Outfit Card", "extensions": {
+                    "airi": {"outfits": outfits.clone(), "vendorAiri": 7},
+                    "vendor": {"keep": "wrapped"}
+                }},
+                "extensions": {"airi": {"outfits": [{"id": "shadow"}]}}
+            }),
+            "/data/extensions/airi/outfits",
+        ),
+        (
+            json!({
+                "name": "Outfit Card", "description": "flat",
+                "extensions": {"airi": {"outfits": outfits.clone()}, "vendor": {"keep": "flat"}}
+            }),
+            "/extensions/airi/outfits",
+        ),
+        (
+            json!({
+                "spec": "chara_card_v2", "data": {"name": "Outfit Card", "extensions": {"airi": {"outfits": null}}},
+                "outfits": outfits.clone(),
+                "extensions": {"airi": {"outfits": [{"id": "shadow"}]}}
+            }),
+            "/outfits",
+        ),
+        (
+            json!({"name": "Outfit Card", "outfits": outfits}),
+            "/outfits",
+        ),
+    ];
+    let mut committed = Vec::new();
+    for (index, (mut document, source)) in sources.into_iter().enumerate() {
+        let card = handle
+            .create_card(&format!("Listing {index}"), document.to_string())
+            .await
+            .unwrap();
+        // Another saved edit must not be replaced by the selection's older view.
+        document["updatedElsewhere"] = json!({"keep": index});
+        let current = handle
+            .update_card(&card.id, None, document.to_string())
+            .await
+            .unwrap();
+        let flags = CardMetadata {
+            liked: true,
+            bookmarked: false,
+        };
+        handle.set_card_metadata(&card.id, flags).await.unwrap();
+        for row in document
+            .pointer_mut(source)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+        {
+            row["defaultEnabled"] = json!(row["id"] == "b");
+        }
+        let selected = handle
+            .set_card_outfit(&format!(" {}\t", card.id), "b")
+            .await
+            .unwrap();
+        assert_eq!(selected.id, card.id);
+        assert_eq!(selected.name, current.name);
+        assert_eq!(selected.created_at, card.created_at);
+        assert_eq!(
+            serde_json::from_str::<Value>(&selected.document).unwrap(),
+            document
+        );
+        assert_eq!(handle.card(&card.id).await.unwrap(), Some(selected.clone()));
+        assert_eq!(handle.card_metadata(&card.id).await.unwrap(), flags);
+        committed.push(selected);
+    }
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let listed = handle.cards().await.unwrap();
+    assert_eq!(listed.len(), committed.len());
+    for selected in committed {
+        assert_eq!(
+            handle.card(&selected.id).await.unwrap(),
+            Some(selected.clone())
+        );
+        assert!(listed.contains(&selected));
+    }
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unreadable_or_ambiguous_saved_outfits_are_rejected_without_data_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let valid = json!([{"id": "a", "defaultEnabled": true}, {"id": "b"}]);
+    let cases = [
+        (json!([{"id": "a"}, "unknown entry", {"id": "b"}]), "b"),
+        (json!("not a list"), "b"),
+        (json!([["a", "not an object"], {"id": "b"}]), "b"),
+        (Value::Null, "b"),
+        (json!([]), "b"),
+        (json!([{"id": "a"}, {"id": "a"}, {"id": "b"}]), "b"),
+        (json!([{"id": "b"}, {"id": "b"}]), "b"),
+        (json!([{"name": "Missing ID"}, {"id": "b"}]), "b"),
+        (json!([{"id": 7}, {"id": "b"}]), "b"),
+        (json!([{"id": "  "}, {"id": "b"}]), "b"),
+        (
+            json!([{"id": "a", "defaultEnabled": "yes"}, {"id": "b"}]),
+            "b",
+        ),
+        (json!([{"id": "a", "name": 7}, {"id": "b"}]), "b"),
+        (json!([{"id": "a", "meshes": [1]}, {"id": "b"}]), "b"),
+        (valid.clone(), "missing"),
+        (valid.clone(), ""),
+        (valid.clone(), "   "),
+    ];
+    let originals = {
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        let repo = CardRepo::new(db);
+        cases
+            .into_iter()
+            .enumerate()
+            .map(|(index, (outfits, selected))| {
+                let mut document = json!({
+                    "spec": "chara_card_v3", "data": {"name": "Repair outfits", "extensions": {
+                        "airi": {"outfits": outfits}, "vendor": {"keep": [1, 2, 3]}
+                    }}
+                });
+                if index == 1 {
+                    // A malformed canonical list must not silently select a fallback.
+                    document["outfits"] = valid.clone();
+                }
+                let card = repo
+                    .insert(
+                        &format!("bad-outfits-{index}"),
+                        &document.to_string(),
+                        "Repair outfits",
+                    )
+                    .unwrap();
+                (card, selected)
+            })
+            .collect::<Vec<_>>()
+    };
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    for (original, selected) in &originals {
+        assert!(matches!(
+            handle.set_card_outfit(&original.id, selected).await,
+            Err(CardError::InvalidDocument)
+        ));
+        assert_eq!(
+            handle.card(&original.id).await.unwrap(),
+            Some(original.clone())
+        );
+    }
+    assert_eq!(handle.cards().await.unwrap().len(), originals.len());
+    assert!(matches!(
+        handle.set_card_outfit("missing", "b").await,
+        Err(CardError::NotFound)
+    ));
+    assert!(matches!(
+        handle.set_card_outfit("  ", "b").await,
+        Err(CardError::MissingId)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_outfit_write_retains_the_saved_selection_until_retry_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let document = json!({
+        "spec": "chara_card_v3", "data": {"name": "Outfit Card", "extensions": {"airi": {
+            "outfits": [{"id": "a", "defaultEnabled": true}, {"id": "b", "texture": "blue"}]
+        }}}
+    });
+    let original = handle
+        .create_card("Outfit Card", document.to_string())
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "create trigger deny_outfit_update before update on cards begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;");
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_store_failure(handle.set_card_outfit(&original.id, "b").await.unwrap_err());
+    assert_eq!(
+        handle.card(&original.id).await.unwrap(),
+        Some(original.clone())
+    );
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "drop trigger deny_outfit_update;");
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let selected = handle.set_card_outfit(&original.id, "b").await.unwrap();
+    let saved: Value = serde_json::from_str(&selected.document).unwrap();
+    assert_eq!(
+        saved["data"]["extensions"]["airi"]["outfits"],
+        json!([
+            {"id": "a", "defaultEnabled": false},
+            {"id": "b", "texture": "blue", "defaultEnabled": true}
+        ])
+    );
+    assert_eq!(handle.card(&original.id).await.unwrap(), Some(selected));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn checked_saves_compare_both_listing_and_document_not_only_the_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let original = handle.create_card("Lain", lain()).await.unwrap();
+    let renamed = handle
+        .update_card(
+            &original.id,
+            Some("Listing edit"),
+            original.document.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .update_card_if_unchanged(original, "Stale", lain())
+            .await,
+        Err(CardError::Changed)
+    ));
+    let newer = handle
+        .set_card_background(&renamed.id, "forest")
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .update_card_if_unchanged(renamed, "Listing edit", lain())
+            .await,
+        Err(CardError::Changed)
+    ));
+    runtime.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(
+        reopened.handle().card(&newer.id).await.unwrap().as_ref(),
+        Some(&newer)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_model_and_background_selections_preserve_mirrors_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let document = json!({
+        "spec": "chara_card_v3", "spec_version": "3.0", "vendorEnvelope": [null, "雪"],
+        "extensions": {"rootVendor": true, "airi": {
+            "vrm": {"source": "file", "file": "old.vrm"},
+            "displayModelId": "legacy-root",
+            "active_state": {"displayModelId": "old-root", "rootState": 7},
+            "modules": {"displayModelId": "old-root", "rootModule": true},
+            "rootAiri": {"keep": [1, 2]}
+        }},
+        "data": {"name": "Stage Card", "description": "before", "extensions": {"nestedVendor": 42, "airi": {
+            "tachie": {"file": "old.json"},
+            "displayModelId": "legacy-nested",
+            "active_state": {"displayModelId": "old-nested", "nestedState": false},
+            "modules": {"displayModelId": "old-nested", "speech": {"voice_id": "saved-voice"}}
+        }}}
+    });
+    let original = handle
+        .create_card("Stage Card", document.to_string())
+        .await
+        .unwrap();
+    let keeper = handle.create_card("Keeper", v2("Keeper")).await.unwrap();
+    let mut latest = document.clone();
+    latest["data"]["description"] = json!("saved elsewhere");
+    handle
+        .update_card(&original.id, None, latest.to_string())
+        .await
+        .unwrap();
+    let selected = handle
+        .set_card_model(&original.id, "spine", "/private fixture/actor.json")
+        .await
+        .unwrap();
+    let selected_doc: Value = serde_json::from_str(&selected.document).unwrap();
+    for pointer in ["/extensions/airi", "/data/extensions/airi"] {
+        let airi = selected_doc.pointer(pointer).unwrap();
+        assert_eq!(
+            airi["spine"],
+            json!({"source": "file", "file": "/private fixture/actor.json"})
+        );
+        assert_eq!(airi["displayModelId"], "");
+        assert_eq!(airi["active_state"]["displayModelId"], "");
+        assert_eq!(airi["modules"]["displayModelId"], "");
+        for stale in ["vrm", "live2d", "mmd", "tachie"] {
+            assert!(airi.get(stale).is_none());
+        }
+    }
+    assert_eq!(selected_doc["data"]["description"], "saved elsewhere");
+    assert_eq!(selected_doc["extensions"]["rootVendor"], true);
+    assert_eq!(selected_doc["data"]["extensions"]["nestedVendor"], 42);
+    assert_eq!(
+        selected_doc["extensions"]["airi"]["rootAiri"],
+        document["extensions"]["airi"]["rootAiri"]
+    );
+    assert_eq!(selected_doc["vendorEnvelope"], document["vendorEnvelope"]);
+    let selected = handle
+        .select_card_model(&original.id, " catalog-model ")
+        .await
+        .unwrap();
+    let selected_doc: Value = serde_json::from_str(&selected.document).unwrap();
+    for pointer in ["/extensions/airi", "/data/extensions/airi"] {
+        let airi = selected_doc.pointer(pointer).unwrap();
+        for kind in ["vrm", "live2d", "mmd", "spine", "tachie"] {
+            assert!(airi.get(kind).is_none());
+        }
+        assert_eq!(airi["displayModelId"], "catalog-model");
+        assert_eq!(airi["active_state"]["displayModelId"], "catalog-model");
+        assert_eq!(airi["modules"]["displayModelId"], "catalog-model");
+    }
+    assert_eq!(
+        selected_doc["extensions"]["airi"]["active_state"]["rootState"],
+        7
+    );
+    assert_eq!(
+        selected_doc["extensions"]["airi"]["modules"]["rootModule"],
+        true
+    );
+    assert_eq!(
+        selected_doc["data"]["extensions"]["airi"]["active_state"]["nestedState"],
+        false
+    );
+    assert_eq!(
+        selected_doc["data"]["extensions"]["airi"]["modules"]["speech"]["voice_id"],
+        "saved-voice"
+    );
+    let background = handle
+        .set_card_background(&original.id, "builtin:cozy-tea-corner")
+        .await
+        .unwrap();
+    let background_doc: Value = serde_json::from_str(&background.document).unwrap();
+    for pointer in ["/extensions/airi", "/data/extensions/airi"] {
+        let airi = background_doc.pointer(pointer).unwrap();
+        assert_eq!(
+            airi["active_state"]["activeBackgroundId"],
+            "builtin:cozy-tea-corner"
+        );
+        assert_eq!(
+            airi["modules"]["activeBackgroundId"],
+            "builtin:cozy-tea-corner"
+        );
+        assert_eq!(airi["active_state"]["displayModelId"], "catalog-model");
+    }
+    let cleared = handle
+        .set_card_background(&original.id, "none")
+        .await
+        .unwrap();
+    let cleared_doc: Value = serde_json::from_str(&cleared.document).unwrap();
+    for pointer in ["/extensions/airi", "/data/extensions/airi"] {
+        let airi = cleared_doc.pointer(pointer).unwrap();
+        assert_eq!(airi["active_state"]["activeBackgroundId"], "none");
+        assert_eq!(airi["modules"]["activeBackgroundId"], "none");
+    }
+    assert_eq!(cleared.id, original.id);
+    assert_eq!(cleared.created_at, original.created_at);
+    assert_eq!(cleared.name, original.name);
+    assert_eq!(handle.card(&keeper.id).await.unwrap(), Some(keeper.clone()));
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(
+        reopened.handle().card(&original.id).await.unwrap(),
+        Some(cleared)
+    );
+    assert_eq!(
+        reopened.handle().card(&keeper.id).await.unwrap(),
+        Some(keeper)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stage_mutations_reject_unreadable_mirrors_and_invalid_inputs_without_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let plain = handle
+        .create_card("Flat", json!({"name": "Flat", "vendor": true}).to_string())
+        .await
+        .unwrap();
+    for (kind, path) in [("unknown", "model.bin"), ("vrm", "  ")] {
+        assert!(matches!(
+            handle.set_card_model(&plain.id, kind, path).await,
+            Err(CardError::InvalidDocument)
+        ));
+    }
+    assert!(matches!(
+        handle.select_card_model(&plain.id, "   ").await,
+        Err(CardError::MissingId)
+    ));
+    assert!(matches!(
+        handle.set_card_background(&plain.id, "   ").await,
+        Err(CardError::MissingId)
+    ));
+    assert_eq!(handle.card(&plain.id).await.unwrap(), Some(plain.clone()));
+    let background = handle.set_card_background(&plain.id, "none").await.unwrap();
+    let background_doc: Value = serde_json::from_str(&background.document).unwrap();
+    assert_eq!(
+        background_doc["extensions"]["airi"]["modules"]["activeBackgroundId"],
+        "none"
+    );
+    assert_eq!(
+        background_doc["extensions"]["airi"]["active_state"]["activeBackgroundId"],
+        "none"
+    );
+    assert!(background_doc.get("data").is_none());
+    assert_eq!(background_doc["vendor"], true);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let bad_cards = {
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        let repo = CardRepo::new(db);
+        [
+            json!({"name": "Bad", "extensions": "unreadable"}),
+            json!({"name": "Bad", "extensions": {"airi": [1, 2]}}),
+            json!({"name": "Bad", "extensions": {"airi": {"active_state": "keep me"}}}),
+            json!({"spec": "chara_card_v3", "data": {"name": "Bad", "extensions": {"airi": {"modules": [1]}}}}),
+        ].into_iter().enumerate().map(|(i, doc)| repo.insert(&format!("bad-stage-{i}"), &doc.to_string(), "Bad").unwrap()).collect::<Vec<_>>()
+    };
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    for card in bad_cards {
+        assert!(matches!(
+            handle.set_card_model(&card.id, "vrm", "/fixture.vrm").await,
+            Err(CardError::InvalidDocument)
+        ));
+        assert!(matches!(
+            handle.select_card_model(&card.id, "chosen").await,
+            Err(CardError::InvalidDocument)
+        ));
+        assert!(matches!(
+            handle.set_card_background(&card.id, "none").await,
+            Err(CardError::InvalidDocument)
+        ));
+        assert_eq!(handle.card(&card.id).await.unwrap(), Some(card));
+    }
+    assert!(matches!(
+        handle
+            .set_card_model("missing", "vrm", "/fixture.vrm")
+            .await,
+        Err(CardError::NotFound)
+    ));
+    assert!(matches!(
+        handle.select_card_model("missing", "chosen").await,
+        Err(CardError::NotFound)
+    ));
+    assert!(matches!(
+        handle.set_card_background("missing", "none").await,
+        Err(CardError::NotFound)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_stage_selection_writes_leave_saved_models_and_backgrounds_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let original = runtime
+        .handle()
+        .create_card("Stage Card", v2("Stage Card"))
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    fixture(&paths, "create trigger deny_stage_update before update on cards begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;");
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert_store_failure(
+        handle
+            .set_card_model(&original.id, "vrm", "/fixture.vrm")
+            .await
+            .unwrap_err(),
+    );
+    assert_store_failure(
+        handle
+            .select_card_model(&original.id, "chosen")
+            .await
+            .unwrap_err(),
+    );
+    assert_store_failure(
+        handle
+            .set_card_background(&original.id, "none")
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(handle.card(&original.id).await.unwrap(), Some(original));
+    runtime.shutdown().await.unwrap();
+}
+
+// A real one-pixel PNG with a pre-IDAT iTXt chunk; no image library or file picker.
+// iTXt (not tEXt) because the keyword's text is UTF-8 by definition, so card
+// documents that carry non-Latin scripts survive the chunk verbatim.
+fn card_png(document: &str) -> Vec<u8> {
+    let base = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jNcoAAAAASUVORK5CYII=")
+        .unwrap();
+    // keyword \0 compression-flag compression-method language-tag \0 translated-keyword \0 text
+    let payload = format!("ccv3\0\0\0\0\0{document}");
+    let mut crc = u32::MAX;
+    for byte in b"iTXt".iter().copied().chain(payload.bytes()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    let mut png = base[..33].to_vec();
+    png.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    png.extend_from_slice(b"iTXt");
+    png.extend_from_slice(payload.as_bytes());
+    png.extend_from_slice(&(!crc).to_be_bytes());
+    png.extend_from_slice(&base[33..]);
+    png
+}
+
+#[tokio::test]
+async fn png_import_uses_the_embedded_character_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let document = json!({
+        "spec": "chara_card_v3", "spec_version": "3.0",
+        "vendorEnvelope": {"future": [1, "雪"]},
+        "data": {"name": "PNG Aria", "nickname": "Ari", "first_mes": "hello from PNG",
+            "alternate_greetings": ["", "Welcome!"],
+            "extensions": {"vendor": {"unchanged": [1, null, "雪"]},
+                "airi": {"generation": {"known": {"contextWidth": 8192, "vendor": "retained"}}}}}
+    });
+    let CardImportOutcome::Imported(stored) = handle
+        .import_card(CardImport::Png(card_png(&document.to_string())))
+        .await
+        .unwrap()
+    else {
+        panic!("the PNG card's free name should be retained");
+    };
+    assert_eq!(stored.name, "PNG Aria");
+    assert_eq!(
+        handle.export_card(&stored.id).await.unwrap(),
+        document.to_string()
+    );
+    let typed = handle.card_document(&stored.id).await.unwrap().unwrap();
+    assert_eq!(typed.spec, CardSpec::V3);
+    assert_eq!(typed.name(), "PNG Aria");
+    assert_eq!(typed.nickname(), Some("Ari"));
+    assert_eq!(typed.data.first_mes, "hello from PNG");
+    assert_eq!(typed.alternate_greetings(), ["", "Welcome!"]);
+    assert_eq!(
+        typed.data.extensions.extra["vendor"]["unchanged"],
+        json!([1, null, "雪"])
+    );
+    assert_eq!(handle.cards().await.unwrap(), [stored]);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(document.to_string());
+    let CardImportOutcome::Renamed(copy) = handle
+        .import_card(CardImport::Png(card_png(&encoded)))
+        .await
+        .unwrap()
+    else {
+        panic!("a second PNG import must get a distinct name");
+    };
+    let mut expected = document;
+    expected["data"]["name"] = json!("PNG Aria (2)");
+    assert_eq!(
+        serde_json::from_str::<Value>(&handle.export_card(&copy.id).await.unwrap()).unwrap(),
+        expected
+    );
+    runtime.shutdown().await.unwrap();
+}

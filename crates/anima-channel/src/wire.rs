@@ -73,6 +73,13 @@
 //!   control plane and JSON fixture checks together. The event lane is
 //!   another typed frame on the same WS connection.
 
+use anima_types::{CatalogDescriptor, CueKind, PersonaPrompt};
+#[cfg(test)]
+use anima_types::{
+    CatalogFormat, DatingSimGenerateNarrativeReply, DatingSimGenerateNarrativeRequest,
+    LlmCompleteReply, LlmCompleteRequest, ProviderInfo, ProviderModelInfo, ProvidersListReply,
+    ProvidersModelsReply, VisionDescribeReply, CANONICAL_EMOTION_KEYS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -187,280 +194,6 @@ pub struct CoreStatusReply {
     pub message_count: u64,
 }
 
-/// `data` payload of a `providers.list` reply.
-///
-/// Lists configured LLM providers (metadata only, no secrets). The `apiKey`
-/// field is NEVER included in this reply — it is write-only via `providers.set`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersListReply {
-    /// List of provider metadata (no secrets).
-    pub providers: Vec<ProviderInfo>,
-}
-
-/// Provider metadata (no secrets).
-///
-/// Never carries credential values. `config` is the secret-redacted stored
-/// config (`strip_secret_config_keys`): secret-shaped keys are dropped,
-/// matching `providers.get_instance` policy — see the W4 options-bag ruling.
-/// The doc comment "never contains `config`" is retired by that ruling.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderInfo {
-    /// Provider identifier (e.g. `openai`, `llama-cpp-local`).
-    pub id: String,
-    /// Provider kind tag (`openai`, `llama-cpp`, etc.).
-    pub kind: String,
-    /// Model name (empty string if not configured).
-    pub model: String,
-    /// Base URL (empty string if using default).
-    pub base_url: String,
-    /// Whether this provider is active.
-    pub enabled: bool,
-    /// Unix milliseconds of last update.
-    pub updated_at: i64,
-    /// Instance id, if any (legacy rows project `None`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_id: Option<String>,
-    /// Human-readable label, if any (legacy rows project `None`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Whether this instance is the primary one.
-    #[serde(default)]
-    pub is_primary: bool,
-    /// Secret-redacted stored config. Credential-shaped keys are absent.
-    #[serde(default)]
-    pub config: Value,
-}
-/// `data` payload of a `providers.get_instance` reply (V-01).
-///
-/// Full metadata for one provider instance. `config` is the secret-redacted
-/// stored config (`strip_secret_config_keys`): secret-shaped keys are dropped,
-/// never masked, matching `providers.list` policy. `kind` here is the stored
-/// row kind, not the registry definition kind.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderInstanceInfo {
-    /// Provider identifier (e.g. `openai`).
-    pub id: String,
-    /// Stored provider kind tag (`open-ai-compatible`, `anthropic`, ...).
-    pub kind: String,
-    /// Secret-redacted stored config. Secret-shaped keys are absent.
-    pub config: Value,
-    /// Whether this instance is enabled.
-    pub enabled: bool,
-    /// Unix milliseconds of last update.
-    pub updated_at: i64,
-    /// Instance id within the provider (empty string for the legacy row).
-    pub instance_id: String,
-    /// Human-readable label (empty string when unset).
-    pub label: String,
-    /// Whether this instance is the primary one for its provider id.
-    #[serde(default)]
-    pub is_primary: bool,
-}
-
-/// `data` payload of a `providers.validate` reply (V-02).
-///
-/// Secret-free by construction: the reply carries only the verdict, a
-/// human-readable `reason`, and `hasCredentials` presence bits. No config
-/// value, raw API key, or token ever reaches this struct. Gated like
-/// `chat.send`: validation may issue a bounded network probe with the
-/// daemon-held credential, so it requires the `allowActions` opt-in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersValidateReply {
-    /// Whether the effective config validates.
-    pub valid: bool,
-    /// Human-readable failure reason (empty when valid). Never contains a
-    /// credential value; names the missing/invalid field instead.
-    pub reason: String,
-    /// Whether required credential fields are present (presence only).
-    pub has_credentials: bool,
-    /// Whether the verdict came from the config-hash cache (no re-probe).
-    pub cached: bool,
-}
-
-/// One voice in a `providers.voices` reply (V-03).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderVoiceInfo {
-    /// Voice identifier the TTS call expects.
-    pub id: String,
-    /// Human-readable voice name.
-    pub name: String,
-    /// Owning speech provider id.
-    pub provider: String,
-    /// Short description, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Gender label (`female`/`male`), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gender: Option<String>,
-    /// Compatible model ids, when the provider scopes voices to models.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub compatible_models: Vec<String>,
-    /// BCP-47-ish `{code,title}` language tags.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub languages: Vec<ProviderVoiceLanguage>,
-}
-
-/// Language tag on a [`ProviderVoiceInfo`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderVoiceLanguage {
-    /// Language code (e.g. `en-US`).
-    pub code: String,
-    /// Human-readable language title.
-    pub title: String,
-}
-
-/// `data` payload of a `providers.voices` reply (V-03).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersVoicesReply {
-    /// Speech provider id the voices belong to.
-    pub provider: String,
-    /// Discovered voices (empty for providers with no daemon-side catalog;
-    /// runtime discovery stays client-side there).
-    pub voices: Vec<ProviderVoiceInfo>,
-}
-
-/// `data` payload of a `providers.capabilities` reply (V-03).
-///
-/// Static, live-read projection of the daemon's provider definition plus
-/// speech catalog rows matching `providerId`. No config, no secret, no
-/// network: a client learns what a definition can do without a probe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersCapabilitiesReply {
-    /// Provider definition id (`openai`, `kokoro-local`, ...).
-    pub provider_id: String,
-    /// Registry label, when the daemon knows this definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Category: `chat`, `speech`, `transcription`, ... (first match wins).
-    pub category: String,
-    /// Capability tasks (`chat`, `text-to-speech`, ...).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tasks: Vec<String>,
-    /// Whether the provider can serve chat via a wired daemon client.
-    #[serde(default)]
-    pub chat: bool,
-    /// Whether streaming (SSE) responses are supported.
-    #[serde(default)]
-    pub streaming: bool,
-    /// Whether the wire accepts a `tools` parameter.
-    #[serde(default)]
-    pub tools: bool,
-    /// Whether a models list endpoint exists.
-    #[serde(default)]
-    pub models_endpoint: bool,
-    /// Whether `speech.synthesize` admits this provider id today.
-    #[serde(default)]
-    pub speech_synthesize: bool,
-    /// Whether an API key is required (LLM credential schema / speech def).
-    #[serde(default)]
-    pub requires_api_key: bool,
-    /// Default base URL from the definition, when any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    /// Default model id from the definition, when any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<String>,
-}
-
-/// `data` payload of a `providers.load_model` reply (V-04).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersLoadModelReply {
-    /// Composite `providerId:instanceId` (or bare provider id) that loaded.
-    pub provider_id: String,
-    /// Whether the daemon owns a live local-engine handle for this instance.
-    pub loaded: bool,
-    /// Honest note: client-side adapters (`loaded: false`) stay on-device.
-    pub note: String,
-}
-
-/// `data` payload of a `providers.catalog` reply (V-08).
-///
-/// Curated free-AI catalog bundled into the daemon (`include_str!`).
-/// R-019 merge: the daemon owns this catalog; clients keep their bundled
-/// copy as fallback and merge by `platform`/`modelId`. `counts` and the
-/// per-section arrays mirror the bundled JSON shape verbatim (opaque
-/// `Value` passthrough, so a catalog refresh needs no wire change).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersCatalogReply {
-    /// Catalog version string (e.g. `2026.11.07.3db98c`).
-    pub version: String,
-    /// Generation timestamp from the bundled catalog.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generated_at: Option<String>,
-    /// Tier label (`monthly`, ...), when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<String>,
-    /// Section counts object, verbatim.
-    pub counts: Value,
-    /// Platform rows, verbatim.
-    pub platforms: Value,
-    /// Model rows, verbatim.
-    pub models: Value,
-    /// Quirk rows, verbatim.
-    pub quirks: Value,
-    /// Embedding rows, verbatim (empty array when absent).
-    pub embeddings: Value,
-    /// Transcription model rows, verbatim (empty array when absent).
-    pub transcription_models: Value,
-    /// Video model rows, verbatim (empty array when absent).
-    pub video_models: Value,
-    /// Search engine rows, verbatim (empty array when absent).
-    pub search_engines: Value,
-    /// Decision model rows, verbatim (empty array when absent).
-    pub decision_models: Value,
-}
-
-/// `data` payload of a `providers.registry` reply (V-08).
-///
-/// Live projection of the daemon's static LLM [`crate::PROVIDER_DEFS`]-mirror
-/// is intentionally NOT modelled here as typed defs; instead the reply carries
-/// the merged metadata verbatim as `Value` so the client registry merge (R-019:
-/// daemon owns curated rows, client keeps local-engine entries) never needs a
-/// wire change when a definition is added. Struct shape stays typed at the
-/// envelope (`version`/`providers`) for forward compatibility.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersRegistryReply {
-    /// Registry schema version (bumped on envelope changes only).
-    pub version: u32,
-    /// One entry per daemon-known LLM definition, plus speech/transcription
-    /// catalog rows. Each entry is `{id,label,kind,baseUrl,compat,...}` JSON.
-    pub providers: Value,
-}
-
-/// Model metadata returned by a provider's model listing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderModelInfo {
-    /// Model identifier (e.g. `gpt-4o`).
-    pub id: String,
-    /// Owning organization, if reported by the provider.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owned_by: Option<String>,
-    /// Human-readable name, when the upstream reports one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Description, when reported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Capability tags (e.g. `vision`, `tools`), when known.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
-    /// Context window length in tokens, when reported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_length: Option<i64>,
-}
-
 /// `data` payload of a `providers.models` request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -477,16 +210,6 @@ pub struct ProvidersModelsRequest {
     /// Secrets are used for discovery only and never echoed in the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
-}
-
-/// `data` payload of a `providers.models` reply.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersModelsReply {
-    /// Provider identifier the models belong to.
-    pub provider_id: String,
-    /// Available models.
-    pub models: Vec<ProviderModelInfo>,
 }
 
 /// `data` payload of a `settings.get` reply.
@@ -673,112 +396,6 @@ where
     Ok(Option::<Vec<AttachmentDescriptor>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// Ordered persona sections for a `chat.send` turn.
-///
-/// Every field is optional and omitted when absent, so a client can send only
-/// the sections it has. `deny_unknown_fields` makes prompt injection by extra
-/// keys fail at the wire boundary: the daemon owns `system`, `a2ui` and all
-/// grounding/A2UI instruction text, and only these declared sections cross.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PersonaPrompt {
-    /// Character card's own system prompt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
-    /// Nickname, emitted as the `Nickname: …` prefix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nickname: Option<String>,
-    /// Character description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Personality description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personality: Option<String>,
-    /// Scenario, omitted when the dating-sim storyline takes its place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scenario: Option<String>,
-    /// Greeting/dialog starters, emitted as `- …` bullets.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub greetings: Option<Vec<String>>,
-    /// Acting directives (`modelExpression`, `speechExpression`, …) in order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acting_directives: Option<Vec<String>>,
-    /// Artistry widget-spawning instruction.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artistry_instruction: Option<String>,
-    /// Text-journal widget instruction.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_journal_instruction: Option<String>,
-    /// Sandbox workstation instruction.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox_instruction: Option<String>,
-    /// Dating-sim customized premise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dating_sim_premise: Option<String>,
-    /// Dating-sim character appearance for this story.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dating_sim_appearances: Option<String>,
-    /// Dating-sim setting/location for this encounter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dating_sim_scene: Option<String>,
-}
-
-impl PersonaPrompt {
-    /// Join the declared sections with `\n` in a fixed order, skipping
-    /// empty sections. Nicknames get their prefix
-    /// and greetings their bullet header here so the wire stays section-shaped.
-    pub fn join(&self) -> String {
-        let mut sections: Vec<String> = Vec::new();
-        push_section(&mut sections, self.system_prompt.as_deref());
-        if let Some(nickname) = self.nickname.as_deref().filter(|s| !s.is_empty()) {
-            sections.push(format!("Nickname: {nickname}"));
-        }
-        push_section(&mut sections, self.description.as_deref());
-        push_section(&mut sections, self.personality.as_deref());
-        push_section(&mut sections, self.scenario.as_deref());
-        // Preserve individual entries so an empty greeting becomes a `- ` bullet.
-        if let Some(greetings) = self.greetings.as_ref().filter(|g| !g.is_empty()) {
-            let bullets = greetings
-                .iter()
-                .map(|g| format!("- {g}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            sections.push(format!("Greetings / Dialog Starters:\n{bullets}"));
-        }
-        if let Some(directives) = &self.acting_directives {
-            for directive in directives.iter().filter(|d| !d.is_empty()) {
-                sections.push(directive.clone());
-            }
-        }
-        push_section(&mut sections, self.artistry_instruction.as_deref());
-        push_section(&mut sections, self.text_journal_instruction.as_deref());
-        push_section(&mut sections, self.sandbox_instruction.as_deref());
-        // Keep the exact dating-sim prompt prefixes.
-        if let Some(premise) = self.dating_sim_premise.as_deref().filter(|s| !s.is_empty()) {
-            sections.push(format!("The user wants to customize or tweak the premise of this encounter, please adjust to the text below: {premise}"));
-        }
-        if let Some(appearances) = self
-            .dating_sim_appearances
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            sections.push(format!("This is what your appearance is for this story. Try to make it work with your known appearance; you're free to modify or adjust as needed: {appearances}"));
-        }
-        if let Some(scene) = self.dating_sim_scene.as_deref().filter(|s| !s.is_empty()) {
-            sections.push(format!(
-                "The setting and location for this encounter is: {scene}"
-            ));
-        }
-        sections.join("\n")
-    }
-}
-
-fn push_section(sections: &mut Vec<String>, section: Option<&str>) {
-    if let Some(section) = section.filter(|s| !s.is_empty()) {
-        sections.push(section.to_string());
-    }
-}
-
 /// Request payload for `chat.send`.
 ///
 /// Unknown top-level keys stay ignored (clients historically send selection
@@ -834,98 +451,6 @@ pub struct ChatSendRequest {
     pub scene_hint: Option<String>,
 }
 
-/// Reply payload for `providers.dispose_instance` (V-04).
-///
-/// Success means the daemon-held handle for the instance was released:
-/// `disposed: true` when a daemon-owned handle existed (the Kokoro
-/// synthesizer per-call build), `false` when there was nothing daemon-held
-/// to release (client-side adapters dispose in the renderer; remote
-/// providers hold no handle). Mirrors [`ProvidersLoadModelReply`] minus
-/// the `loaded` field, which belongs to load semantics only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProvidersDisposeReply {
-    /// Composite `providerId:instanceId` (or bare provider id) disposed.
-    pub provider_id: String,
-    /// Whether a daemon-held handle was actually released.
-    pub disposed: bool,
-    /// Honest note: client-side adapters (`disposed: false`) stay on-device.
-    pub note: String,
-}
-
-/// Reply payload for `chat.send` (initial ack; deltas stream as events).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatSendReply {
-    /// Effective session id.
-    pub session_id: String,
-    /// Assistant message id for the turn.
-    pub message_id: String,
-    /// Whether the turn was accepted.
-    pub accepted: bool,
-}
-
-/// Request payload for `llm.complete`: a bounded one-shot completion with
-/// caller-supplied messages. No session, persona, grounding, tools, or
-/// persistence. Provider/model are optional hints resolved daemon-side
-/// against stored provider rows + the static registry; client-supplied
-/// credentials (`apiKey`/`baseUrl` and twins) are rejected by the gateway.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmCompleteRequest {
-    /// Optional provider id hint; absent = daemon chat-provider selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_id: Option<String>,
-    /// Optional model hint; absent = selection/row default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Caller messages (roles `system`/`user`/`assistant`), ≤64, ≤256 KiB total.
-    pub messages: Vec<LlmCompleteMessage>,
-    /// Optional JSON Schema object (structured mode), object only, ≤16 KiB serialized.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema: Option<Value>,
-    /// `text` (default) or `json`; `json` implies prompt+parse structured mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_format: Option<String>,
-    /// Sample temperature; daemon clamps to 0..2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f64>,
-    /// Max output tokens; daemon defaults 1024, clamps ≤8192.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u64>,
-    /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
-}
-
-/// One caller-supplied message for `llm.complete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmCompleteMessage {
-    /// Role: `system` | `user` | `assistant`.
-    pub role: String,
-    /// Message content.
-    pub content: String,
-}
-
-/// Reply payload for `llm.complete`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmCompleteReply {
-    /// Raw completion text, capped at 256 KiB by the daemon.
-    pub text: String,
-    /// Parsed JSON value, present iff `responseFormat` was `json` and parsing succeeded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub json: Option<Value>,
-    /// Provider finish reason (`stop`, `length`, ...), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_reason: Option<String>,
-    /// Resolved provider id echo (non-secret).
-    pub provider_id: String,
-    /// Resolved model echo (non-secret).
-    pub model: String,
-}
-
 /// Request payload for `vision.describe`: a bounded one-shot image
 /// description over a daemon-resolved provider. No session, persona,
 /// grounding, tools, or persistence. The image is forwarded as a content
@@ -952,59 +477,6 @@ pub struct VisionDescribeRequest {
     /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-}
-
-/// Reply payload for `vision.describe`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VisionDescribeReply {
-    /// Image caption, capped at 4 KiB by the daemon.
-    pub caption: String,
-    /// Provider finish reason (`stop`, `length`, ...), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_reason: Option<String>,
-    /// Resolved provider id echo (non-secret).
-    pub provider_id: String,
-    /// Resolved model echo (non-secret).
-    pub model: String,
-}
-
-/// Request payload for `dating_sim.generate_narrative`: a bounded one-shot
-/// narrative generation over a caller-supplied context. Provider/model are
-/// daemon-resolved (chat-provider selection like `chat.send`); client-supplied
-/// credentials are rejected by the gateway. The prompt template lives
-/// daemon-side in `anima-core`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatingSimGenerateNarrativeRequest {
-    /// Optional character id hint (routing/logging only; no persistence).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub character_id: Option<String>,
-    /// Optional universe id hint (routing/logging only; no persistence).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub universe_id: Option<String>,
-    /// Conversation context fed into the daemon prompt template (required, ≤8 KiB).
-    pub context: String,
-    /// Optional mood metric (0..=100 preferred); daemon only interpolates finite values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mood: Option<f64>,
-    /// Optional intimacy metric (0..=100 preferred); daemon only interpolates finite values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intimacy: Option<f64>,
-}
-
-/// Reply payload for `dating_sim.generate_narrative`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatingSimGenerateNarrativeReply {
-    /// Scene subtitle / character dialogue for this turn (≤4 KiB).
-    pub subtitle: String,
-    /// Player choice texts (1..=4, each ≤512 B).
-    pub choices: Vec<String>,
-    /// Resolved provider id echo (non-secret).
-    pub provider_id: String,
-    /// Resolved model echo (non-secret).
-    pub model: String,
 }
 
 /// Stream cursor for daemon-authoritative gap detection.
@@ -1235,71 +707,6 @@ pub struct CardDeleteRequest {
 pub struct CardDeleteReply {
     /// Whether the deletion succeeded.
     pub deleted: bool,
-}
-
-/// Format of a catalog asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CatalogFormat {
-    /// VRM model.
-    Vrm,
-    /// Live2D zip archive.
-    Live2dZip,
-    /// Live2D directory.
-    Live2dDirectory,
-    /// Spine zip archive.
-    SpineZip,
-    /// PMX zip archive.
-    PmxZip,
-    /// PMX directory.
-    PmxDirectory,
-    /// PMD model.
-    Pmd,
-}
-
-/// Descriptor of a catalog entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogDescriptor {
-    /// Stable catalog identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Format of the catalog entry.
-    pub format: CatalogFormat,
-    /// Source of the entry.
-    pub source: String,
-    /// File path.
-    pub file: String,
-    /// URL.
-    pub url: String,
-    /// Preview image URL, when the entry carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview_image: Option<String>,
-    /// Tags assigned to the entry, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
-    /// Groups the entry belongs to, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<String>>,
-    /// Whether the entry is marked NSFW, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nsfw: Option<bool>,
-    /// External catalog identifier, when the entry came from one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_catalog_id: Option<String>,
-    /// Expression capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expression_capabilities: Option<Vec<Value>>,
-    /// Motion capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion_capabilities: Option<Vec<Value>>,
-    /// Outfits (`AiriOutfit` rows) as verbatim JSON, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outfits: Option<Vec<Value>>,
-    /// VFX mappings as verbatim JSON, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vfx_mappings: Option<Value>,
 }
 
 /// Reply of `display-model.list`.
@@ -1743,41 +1150,6 @@ impl std::str::FromStr for EventTopic {
         }
     }
 }
-
-/// Broad class of an `emotion.tag` cue.
-///
-/// Carrying the class on the wire lets every renderer distinguish a motion
-/// cue from a facial morph and
-/// dispatch correctly without embedding morph names, `.exp3` paths, blend
-/// modes or DSL opcodes in the daemon protocol — those stay in card/model
-/// metadata. `motion` and `vfx` MUST NOT be treated as facial expressions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CueKind {
-    /// Facial expression / emotion key (the common case).
-    Emotion,
-    /// Body motion cue — not a facial morph.
-    Motion,
-    /// Visual effect cue — not a facial morph.
-    Vfx,
-}
-
-/// Normalized emotion keys used by `emotion.tag` when `kind` is
-/// [`CueKind::Emotion`]. Renderers share the first nine; `cool` is in the
-/// canonical union but is not implemented by every renderer. Raw,
-/// model-specific pass-through tags are allowed for card-specific cues.
-pub const CANONICAL_EMOTION_KEYS: &[&str] = &[
-    "happy",
-    "sad",
-    "angry",
-    "surprised",
-    "think",
-    "awkward",
-    "question",
-    "curious",
-    "neutral",
-    "cool",
-];
 
 /// Payload of a `lip_sync.rms` event: one amplitude sample in `[0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3744,10 +3116,16 @@ mod tdd_w092_tests {
 
     #[test]
     fn heartbeat_ping_omits_optional_pong_fields() {
-        let ping = HeartbeatData { kind: HeartbeatKind::Ping, message: None, at: None };
+        let ping = HeartbeatData {
+            kind: HeartbeatKind::Ping,
+            message: None,
+            at: None,
+        };
         let v = serde_json::to_value(&ping).unwrap();
         assert_eq!(v, serde_json::json!({"kind": "ping"}));
-        let pong: HeartbeatData = serde_json::from_value(serde_json::json!({"kind":"pong","message":"💛","at":42})).unwrap();
+        let pong: HeartbeatData =
+            serde_json::from_value(serde_json::json!({"kind":"pong","message":"💛","at":42}))
+                .unwrap();
         assert_eq!(pong.kind, HeartbeatKind::Pong);
         assert_eq!(pong.message.as_deref(), Some("💛"));
         assert_eq!(pong.at, Some(42));
@@ -3759,7 +3137,10 @@ mod tdd_w092_tests {
     fn persona_prompt_join_order_and_unknown_field_rejection() {
         let p: PersonaPrompt = serde_json::from_str(r#"{"nickname":"Nia","systemPrompt":"SYS","description":"","greetings":["hi",""],"actingDirectives":["","ACT"]}"#).unwrap();
         // Fixed order: system, nickname prefix; empty description/directive skipped, empty greeting kept as "- ".
-        assert_eq!(p.join(), "SYS\nNickname: Nia\nGreetings / Dialog Starters:\n- hi\n- \nACT");
+        assert_eq!(
+            p.join(),
+            "SYS\nNickname: Nia\nGreetings / Dialog Starters:\n- hi\n- \nACT"
+        );
         // deny_unknown_fields: daemon-owned injection keys fail at boundary.
         assert!(serde_json::from_str::<PersonaPrompt>(r#"{"system":"injected"}"#).is_err());
         assert!(serde_json::from_str::<PersonaPrompt>(r#"{"a2ui":"injected"}"#).is_err());
@@ -3770,18 +3151,25 @@ mod tdd_w092_tests {
 
     #[test]
     fn chat_send_legacy_defaults_and_null_attachments() {
-        let legacy: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s1","content":"hi"}"#).unwrap();
+        let legacy: ChatSendRequest =
+            serde_json::from_str(r#"{"sessionId":"s1","content":"hi"}"#).unwrap();
         assert!(!legacy.gen_ui && !legacy.trigger_only);
-        assert!(legacy.attachments.is_empty() && legacy.persona.is_none() && legacy.tools_enabled.is_none());
+        assert!(
+            legacy.attachments.is_empty()
+                && legacy.persona.is_none()
+                && legacy.tools_enabled.is_none()
+        );
         let v = serde_json::to_value(&legacy).unwrap();
         assert_eq!(v, serde_json::json!({"sessionId":"s1","content":"hi"}));
-        let null_att: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s","content":"x","attachments":null}"#).unwrap();
+        let null_att: ChatSendRequest =
+            serde_json::from_str(r#"{"sessionId":"s","content":"x","attachments":null}"#).unwrap();
         assert!(null_att.attachments.is_empty());
         let with_att: ChatSendRequest = serde_json::from_str(r#"{"sessionId":"s","content":"x","attachments":[{"mimeType":"image/png","data":"AA==","fileName":"a.png"}]}"#).unwrap();
         assert_eq!(with_att.attachments.len(), 1);
         assert_eq!(with_att.attachments[0].mime_type, "image/png");
         assert_eq!(with_att.attachments[0].file_name.as_deref(), Some("a.png"));
-        let round: ChatSendRequest = serde_json::from_value(serde_json::to_value(&with_att).unwrap()).unwrap();
+        let round: ChatSendRequest =
+            serde_json::from_value(serde_json::to_value(&with_att).unwrap()).unwrap();
         assert_eq!(round, with_att);
         // Missing required content/session is an error.
         assert!(serde_json::from_str::<ChatSendRequest>(r#"{"sessionId":"s"}"#).is_err());
@@ -3805,8 +3193,13 @@ mod tdd_w092_tests {
     #[test]
     fn server_rpc_error_frame_roundtrip_and_event_wrap() {
         let frame = GatewayServerFrame::Rpc {
-            action: "runtime.ping".into(), ok: false, data: None,
-            error: Some(RpcErrorObject { code: "rpc_unknown_method".into(), message: "unknown".into() }),
+            action: "runtime.ping".into(),
+            ok: false,
+            data: None,
+            error: Some(RpcErrorObject {
+                code: "rpc_unknown_method".into(),
+                message: "unknown".into(),
+            }),
             id: Some(serde_json::json!(7)),
         };
         let v = serde_json::to_value(&frame).unwrap();
@@ -3814,12 +3207,25 @@ mod tdd_w092_tests {
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"]["code"], "rpc_unknown_method");
         assert!(v.get("data").is_none());
-        assert_eq!(serde_json::from_value::<GatewayServerFrame>(v).unwrap(), frame);
+        assert_eq!(
+            serde_json::from_value::<GatewayServerFrame>(v).unwrap(),
+            frame
+        );
 
-        let ev = GatewayEvent::new(EventTopic::TokenDelta, EventPayload::TokenDelta(TokenDeltaData {
-            session_id: "s".into(), message_id: "m".into(), delta: "hi".into(), index: 0,
-            final_: true, seq: 3, ts_ms: 9, reason: Some("complete".into()),
-        })).with_id(serde_json::json!("turn-1"));
+        let ev = GatewayEvent::new(
+            EventTopic::TokenDelta,
+            EventPayload::TokenDelta(TokenDeltaData {
+                session_id: "s".into(),
+                message_id: "m".into(),
+                delta: "hi".into(),
+                index: 0,
+                final_: true,
+                seq: 3,
+                ts_ms: 9,
+                reason: Some("complete".into()),
+            }),
+        )
+        .with_id(serde_json::json!("turn-1"));
         let wrapped = GatewayServerFrame::event(ev.clone());
         let v2 = serde_json::to_value(&wrapped).unwrap();
         assert_eq!(v2["type"], "event");
@@ -3827,16 +3233,24 @@ mod tdd_w092_tests {
         assert_eq!(v2["id"], "turn-1");
         assert_eq!(v2["data"]["final"], true);
         assert_eq!(v2["data"]["reason"], "complete");
-        assert_eq!(serde_json::from_value::<GatewayServerFrame>(v2).unwrap(), wrapped);
+        assert_eq!(
+            serde_json::from_value::<GatewayServerFrame>(v2).unwrap(),
+            wrapped
+        );
         assert_eq!(ev.data.topic(), EventTopic::TokenDelta);
     }
 
     #[test]
     fn gateway_client_frame_rejects_unknown_type_and_rpc_defaults() {
         assert!(serde_json::from_str::<GatewayClientFrame>(r#"{"type":"bogus"}"#).is_err());
-        let rpc: GatewayClientFrame = serde_json::from_str(r#"{"type":"rpc","action":"runtime.ping"}"#).unwrap();
+        let rpc: GatewayClientFrame =
+            serde_json::from_str(r#"{"type":"rpc","action":"runtime.ping"}"#).unwrap();
         match rpc {
-            GatewayClientFrame::Rpc { action, payload, id } => {
+            GatewayClientFrame::Rpc {
+                action,
+                payload,
+                id,
+            } => {
                 assert_eq!(action, "runtime.ping");
                 assert!(payload.is_none() && id.is_none());
             }
@@ -3844,9 +3258,19 @@ mod tdd_w092_tests {
         }
         // Error frame requires the error object.
         assert!(serde_json::from_str::<GatewayServerFrame>(r#"{"type":"error"}"#).is_err());
-        let err: GatewayServerFrame = serde_json::from_str(r#"{"type":"error","error":{"code":"invalid_token","message":"bad"}}"#).unwrap();
-        assert_eq!(serde_json::to_value(&err).unwrap()["error"]["code"], "invalid_token");
-        let ping_reply: RuntimePingReply = serde_json::from_str(r#"{"pong":true,"time":10,"uptimeSeconds":3}"#).unwrap();
-        assert_eq!(serde_json::to_value(&ping_reply).unwrap(), serde_json::json!({"pong":true,"time":10,"uptimeSeconds":3}));
+        let err: GatewayServerFrame = serde_json::from_str(
+            r#"{"type":"error","error":{"code":"invalid_token","message":"bad"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&err).unwrap()["error"]["code"],
+            "invalid_token"
+        );
+        let ping_reply: RuntimePingReply =
+            serde_json::from_str(r#"{"pong":true,"time":10,"uptimeSeconds":3}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&ping_reply).unwrap(),
+            serde_json::json!({"pong":true,"time":10,"uptimeSeconds":3})
+        );
     }
 }

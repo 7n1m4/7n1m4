@@ -235,7 +235,7 @@ fn merged_voice(
 ///
 /// Returns `SpeechError::InvalidConfig` for unknown ids, missing required credentials or
 /// missing base URLs, and `SpeechError::UnsupportedProvider` for catalog entries that are
-/// registered but intentionally not ported.
+/// registered but intentionally not ported or require a disabled build feature.
 pub fn build_tts_client(cfg: TtsProviderConfig) -> Result<Arc<dyn SpeechSynthesizer>, SpeechError> {
     build_tts_client_with_voice(cfg, "")
 }
@@ -286,6 +286,7 @@ pub fn build_tts_client_with_voice(
                 cfg.id
             )))
         }
+        #[cfg(feature = "kokoro")]
         TtsProviderKind::KokoroLocal => {
             let mut kcfg = crate::KokoroConfig::default();
             if !voice.is_empty() {
@@ -293,6 +294,11 @@ pub fn build_tts_client_with_voice(
             }
             Ok(Arc::new(crate::KokoroSynthesizer::with_config(kcfg)?))
         }
+        #[cfg(not(feature = "kokoro"))]
+        TtsProviderKind::KokoroLocal => Err(SpeechError::UnsupportedProvider(format!(
+            "{}: Kokoro is not included in this build; enable the `kokoro` feature",
+            cfg.id
+        ))),
         TtsProviderKind::OpenAiCompatible => {
             let base = base_url.ok_or_else(|| {
                 SpeechError::InvalidConfig(format!("base_url required for {}", cfg.id))
@@ -459,9 +465,7 @@ mod tdd_w002_tests {
         }
     }
 
-    fn invalid_msg(
-        res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>,
-    ) -> String {
+    fn invalid_msg(res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>) -> String {
         match res {
             Err(SpeechError::InvalidConfig(m)) => m,
             Err(other) => panic!("expected InvalidConfig, got {other:?}"),
@@ -469,9 +473,7 @@ mod tdd_w002_tests {
         }
     }
 
-    fn unsupported_msg(
-        res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>,
-    ) -> String {
+    fn unsupported_msg(res: Result<Arc<dyn SpeechSynthesizer>, SpeechError>) -> String {
         match res {
             Err(SpeechError::UnsupportedProvider(m)) => m,
             Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
@@ -518,7 +520,10 @@ mod tdd_w002_tests {
                 );
             }
         }
-        assert!(alias_count >= 3, "expected several aliases, got {alias_count}");
+        assert!(
+            alias_count >= 3,
+            "expected several aliases, got {alias_count}"
+        );
     }
 
     #[test]
@@ -564,7 +569,10 @@ mod tdd_w002_tests {
         assert_eq!(eleven.default_model, "eleven_multilingual_v2");
 
         let ms = find_tts_provider("microsoft-speech").expect("microsoft def");
-        assert_eq!(ms.kind, TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft));
+        assert_eq!(
+            ms.kind,
+            TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft)
+        );
     }
 
     #[test]
@@ -578,8 +586,7 @@ mod tdd_w002_tests {
 
     #[test]
     fn find_returns_reference_into_static_catalog() {
-        let found: &'static TtsProviderDef =
-            find_tts_provider("voicevox").expect("voicevox def");
+        let found: &'static TtsProviderDef = find_tts_provider("voicevox").expect("voicevox def");
         let expected = TTS_PROVIDER_DEFS
             .iter()
             .find(|d| d.id == "voicevox")
@@ -613,7 +620,8 @@ mod tdd_w002_tests {
         cfg.api_key = Some("original".to_owned());
         let mut clone = cfg.clone();
         clone.api_key = Some("changed".to_owned());
-        clone.extra
+        clone
+            .extra
             .insert("region".to_owned(), serde_json::json!("eu-west-1"));
         assert_eq!(cfg.api_key.as_deref(), Some("original"));
         assert!(!cfg.extra.contains_key("region"));
@@ -686,7 +694,11 @@ mod tdd_w002_tests {
 
     #[test]
     fn status_variants_are_distinct() {
-        let all = [TtsStatus::Ported, TtsStatus::Partial, TtsStatus::Unsupported];
+        let all = [
+            TtsStatus::Ported,
+            TtsStatus::Partial,
+            TtsStatus::Unsupported,
+        ];
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate() {
                 assert_eq!(i == j, a == b);
@@ -803,7 +815,10 @@ mod tdd_w002_tests {
             voice: Some("  cfg-voice  ".to_owned()),
             ..Default::default()
         };
-        assert_eq!(merged_voice(&cfg, Some(&RICH_DEF), "call-voice"), "cfg-voice");
+        assert_eq!(
+            merged_voice(&cfg, Some(&RICH_DEF), "call-voice"),
+            "cfg-voice"
+        );
         assert_eq!(merged_voice(&cfg, None, ""), "cfg-voice");
     }
 
@@ -865,20 +880,29 @@ mod tdd_w002_tests {
             "openai-audio-speech",
             Some(TtsProviderKind::OpenAiCompatible),
         )));
-        assert!(msg.starts_with("API key required for speech provider"), "{msg}");
+        assert!(
+            msg.starts_with("API key required for speech provider"),
+            "{msg}"
+        );
 
         // Even an explicit Noop kind is gated by the def's requirement.
         let msg = invalid_msg(build_tts_client(cfg_with(
             "openai-audio-speech",
             Some(TtsProviderKind::Noop),
         )));
-        assert!(msg.starts_with("API key required for speech provider"), "{msg}");
+        assert!(
+            msg.starts_with("API key required for speech provider"),
+            "{msg}"
+        );
     }
 
     #[test]
     fn provider_without_key_requirement_builds_without_key() {
         // voicevox (catalog) requires no key.
-        assert_eq!(built_id(build_tts_client(cfg_with("voicevox", None))), "voicevox");
+        assert_eq!(
+            built_id(build_tts_client(cfg_with("voicevox", None))),
+            "voicevox"
+        );
         // airi-audio-server likewise, via its catalog default base URL.
         assert_eq!(
             built_id(build_tts_client(cfg_with("airi-audio-server", None))),
@@ -941,8 +965,7 @@ mod tdd_w002_tests {
     #[tokio::test]
     async fn noop_from_catalog_builds_and_emits_empty_wav() {
         use futures_util::StreamExt as _;
-        let client = build_tts_client(cfg_with("speech-noop", None))
-            .expect("noop builds");
+        let client = build_tts_client(cfg_with("speech-noop", None)).expect("noop builds");
         assert_eq!(client.id(), "speech-noop");
         let stream = client
             .synthesize("hello", "", &crate::types::SynthesizeOptions::default())
@@ -950,7 +973,11 @@ mod tdd_w002_tests {
             .expect("noop synthesize");
         let chunks: Vec<_> = stream.collect().await;
         assert_eq!(chunks.len(), 1);
-        let bytes = chunks.into_iter().next().expect("one chunk").expect("chunk ok");
+        let bytes = chunks
+            .into_iter()
+            .next()
+            .expect("one chunk")
+            .expect("chunk ok");
         assert_eq!(bytes.len(), 44, "empty WAV is header only");
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
@@ -1034,7 +1061,8 @@ mod tdd_w002_tests {
     fn player2_game_key_extra_variants_build() {
         // String game_key.
         let mut cfg = cfg_with("player2-speech", None);
-        cfg.extra.insert("game_key".to_owned(), serde_json::json!("my-game"));
+        cfg.extra
+            .insert("game_key".to_owned(), serde_json::json!("my-game"));
         assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
 
         // Missing game_key (defaults internally).
@@ -1045,22 +1073,50 @@ mod tdd_w002_tests {
 
         // Non-string game_key falls back internally.
         let mut cfg = cfg_with("player2-speech", None);
-        cfg.extra.insert("game_key".to_owned(), serde_json::json!(42));
+        cfg.extra
+            .insert("game_key".to_owned(), serde_json::json!(42));
         assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
     }
 
+    fn assert_kokoro_factory(id: &str, result: Result<Arc<dyn SpeechSynthesizer>, SpeechError>) {
+        #[cfg(feature = "kokoro")]
+        match result {
+            Ok(client) => assert_eq!(client.id(), id),
+            Err(SpeechError::Provider(message)) => assert!(
+                message.starts_with("kokoro model not found at ")
+                    && message.ends_with(" and auto-download disabled"),
+                "{id}: {message}"
+            ),
+            Err(other) => panic!("{id}: expected Kokoro or a missing model, got {other:?}"),
+        }
+        #[cfg(not(feature = "kokoro"))]
+        assert_eq!(
+            unsupported_msg(result),
+            format!("{id}: Kokoro is not included in this build; enable the `kokoro` feature")
+        );
+    }
+
+    #[cfg(feature = "kokoro")]
     #[test]
     fn kokoro_local_builds_or_reports_missing_model() {
-        // With an explicit voice seed. Depending on the environment the
-        // default model may be absent with auto-download disabled, which
-        // surfaces as a Provider error rather than a config error.
         let cfg = cfg_with("kokoro-local", None);
-        match build_tts_client_with_voice(cfg, "af_heart") {
-            Ok(client) => assert_eq!(client.id(), "kokoro-local"),
-            Err(SpeechError::Provider(m)) => {
-                assert!(m.contains("kokoro"), "{m}");
-            }
-            Err(other) => panic!("expected Ok or kokoro Provider error, got {other:?}"),
+        assert_kokoro_factory("kokoro-local", build_tts_client_with_voice(cfg, "af_heart"));
+    }
+
+    #[cfg(not(feature = "kokoro"))]
+    #[test]
+    fn disabled_kokoro_preserves_selection_and_reports_required_feature() {
+        let def = find_tts_provider("kokoro-local").expect("Kokoro remains selectable");
+        assert_eq!(def.kind, TtsProviderKind::KokoroLocal);
+        assert_eq!(def.default_voice, "af_heart");
+        assert_eq!(def.default_model, "kokoro");
+
+        for cfg in [
+            cfg_with("kokoro-local", None),
+            cfg_with("custom-local-voice", Some(TtsProviderKind::KokoroLocal)),
+        ] {
+            let id = cfg.id.clone();
+            assert_kokoro_factory(&id, build_tts_client_with_voice(cfg, "af_heart"));
         }
     }
 
@@ -1090,10 +1146,7 @@ mod tdd_w002_tests {
     fn polly_requires_secret_access_key() {
         // Missing secret.
         let msg = invalid_msg(build_tts_client(polly_catalog_cfg()));
-        assert!(
-            msg.contains("extra.secret_access_key"),
-            "{msg}"
-        );
+        assert!(msg.contains("extra.secret_access_key"), "{msg}");
 
         // Blank secret.
         let mut cfg = polly_catalog_cfg();
@@ -1120,13 +1173,16 @@ mod tdd_w002_tests {
         let mut cfg = polly_catalog_cfg();
         cfg.extra
             .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        cfg.extra.insert("region".to_owned(), serde_json::json!("  "));
+        cfg.extra
+            .insert("region".to_owned(), serde_json::json!("  "));
         assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
 
         // Explicit padded region; non-string region also defaults.
         let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("  s3cr3t  "));
+        cfg.extra.insert(
+            "secret_access_key".to_owned(),
+            serde_json::json!("  s3cr3t  "),
+        );
         cfg.extra
             .insert("region".to_owned(), serde_json::json!(" eu-west-1 "));
         assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
@@ -1184,15 +1240,7 @@ mod tdd_w002_tests {
                     let msg = unsupported_msg(res);
                     assert_eq!(msg, format!("{}: {}", def.id, def.note));
                 }
-                TtsProviderKind::KokoroLocal => match res {
-                    Ok(client) => assert_eq!(client.id(), def.id),
-                    Err(SpeechError::Provider(m)) => {
-                        assert!(m.contains("kokoro"), "{}: {m}", def.id);
-                    }
-                    Err(other) => {
-                        panic!("{}: expected Ok/Provider, got {other:?}", def.id);
-                    }
-                },
+                TtsProviderKind::KokoroLocal => assert_kokoro_factory(def.id, res),
                 _ => {
                     let client = res.unwrap_or_else(|e| {
                         panic!("{}: expected Ok, got {e:?}", def.id);

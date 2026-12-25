@@ -1,0 +1,694 @@
+// SPDX-License-Identifier: MIT
+//! Profile-local character documents, imports, and independent library flags.
+//!
+//! [`StoredCard`] owns the complete saved document, including fields the typed
+//! [`CharacterCard`] view does not model. Raw editor saves replace that document
+//! explicitly; reading the typed view never rewrites or normalizes saved data.
+
+use std::collections::HashSet;
+
+use anima_core::cards::{
+    extract_card_document_from_png, parse_card_json, AiriOutfit, CharacterCard, WrappedCard,
+};
+use anima_store::{CardMetadata, CardMetadataRepo, CardRepo, Database, StoredCard};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{AppEvent, RuntimeError, RuntimeHandle};
+
+/// User-safe card failure, without raw JSON, PNG contents, SQL, or paths.
+#[derive(Debug, thiserror::Error)]
+pub enum CardError {
+    /// An identifier was empty after trimming.
+    #[error("A card identifier is required.")]
+    MissingId,
+    /// A listing or document name was empty after trimming.
+    #[error("A name is required.")]
+    MissingName,
+    /// The editor supplied no document.
+    #[error("A JSON document is required.")]
+    MissingDocument,
+    /// The input was not valid JSON.
+    #[error("The document is not valid JSON.")]
+    InvalidJson,
+    /// JSON was valid, but was not a card object.
+    #[error("The document must be a JSON object.")]
+    ObjectRequired,
+    /// An object did not conform to the authoritative character-card schema.
+    #[error("The document is not a valid character card.")]
+    InvalidDocument,
+    /// The PNG was invalid or did not contain a readable character card.
+    #[error("The PNG does not contain a readable character card.")]
+    InvalidPng,
+    /// A requested mutation or export targeted a card that no longer exists.
+    #[error("The card was not found.")]
+    NotFound,
+    /// A newer edit would be lost if the open draft replaced this record.
+    #[error("The saved character changed. Copy your edits, then reopen the character to apply them to the latest version.")]
+    Changed,
+    /// The runtime or its backing store could not complete the operation.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+}
+
+impl From<anyhow::Error> for CardError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Runtime(RuntimeError::from(error))
+    }
+}
+
+/// A keyset boundary in newest-first card order, not an offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardCursor {
+    /// Last emitted record's update timestamp.
+    pub updated_at: i64,
+    /// Last emitted record's SQLite row identity, breaking timestamp ties.
+    pub row_id: i64,
+}
+
+/// Complete stored records and an optional continuation boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CardPage {
+    /// Cards with their actual documents, not optional metadata rows.
+    pub records: Vec<StoredCard>,
+    /// Continue after this boundary; absent when the scan is exhausted.
+    pub next: Option<CardCursor>,
+}
+
+/// Exactly one explicit, already-read import source; no picker or tool starts.
+pub enum CardImport {
+    /// A full JSON character-card document, retaining unknown envelope fields.
+    Json(String),
+    /// Original PNG bytes with an embedded CCv2 or CCv3 card.
+    Png(Vec<u8>),
+}
+
+/// A committed import, explicitly distinguishing collision renaming.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CardImportOutcome {
+    /// The original document name was available.
+    Imported(StoredCard),
+    /// The listing and document name received the same incrementing suffix.
+    Renamed(StoredCard),
+}
+
+/// Parse a raw editor document with the existing CCv2/CCv3/flat-card parser.
+///
+/// Failures are typed and never carry the submitted document. Successful parsing
+/// is only a typed view: callers should retain the original document when editing
+/// fields the schema does not model.
+pub fn parse_document(document: &str) -> Result<CharacterCard, CardError> {
+    if document.trim().is_empty() {
+        return Err(CardError::MissingDocument);
+    }
+    match parse_card_json(document.as_bytes()) {
+        Ok(card) => {
+            if card.name().trim().is_empty() {
+                return Err(CardError::MissingName);
+            }
+            Ok(card)
+        }
+        Err(_) => {
+            let value: Value =
+                serde_json::from_str(document).map_err(|_| CardError::InvalidJson)?;
+            if value.is_object() {
+                Err(CardError::InvalidDocument)
+            } else {
+                Err(CardError::ObjectRequired)
+            }
+        }
+    }
+}
+
+impl RuntimeHandle {
+    /// Read every saved card, newest first, with no implicit 200-record cap.
+    ///
+    /// Metadata-only identifiers do not fabricate library entries; ordinary
+    /// cards remain visible even when no liked/bookmarked row has been saved.
+    pub async fn cards(&self) -> Result<Vec<StoredCard>, CardError> {
+        self.read(|s| Ok(scan_cards(&s.core.db, usize::MAX, None)?.records))
+            .await
+    }
+
+    /// Read a newest-first keyset page, including each card's full document.
+    /// A zero limit yields an exhausted empty page.
+    pub async fn cards_page(
+        &self,
+        limit: usize,
+        before: Option<CardCursor>,
+    ) -> Result<CardPage, CardError> {
+        self.read(move |s| scan_cards(&s.core.db, limit, before))
+            .await
+    }
+
+    /// Read the actual stored record; an unknown identifier is absence, not an
+    /// invented document. Raw documents remain available for repair or export.
+    pub async fn card(&self, id: &str) -> Result<Option<StoredCard>, CardError> {
+        let id = identifier(id)?;
+        self.read(move |s| Ok(CardRepo::new(s.core.db.clone()).get(&id)?))
+            .await
+    }
+
+    /// Read a card through the authoritative typed schema without changing its
+    /// stored document. Invalid persisted JSON is an error, never an empty card.
+    pub async fn card_document(&self, id: &str) -> Result<Option<CharacterCard>, CardError> {
+        let id = identifier(id)?;
+        self.read(move |s| {
+            CardRepo::new(s.core.db.clone())
+                .get(&id)?
+                .map(|card| parse_document(&card.document))
+                .transpose()
+        })
+        .await
+    }
+
+    /// Create a validated full document with a generated, stable identity.
+    /// The trimmed listing name is explicit and independent of document fields.
+    pub async fn create_card(&self, name: &str, document: String) -> Result<StoredCard, CardError> {
+        let name = listing_name(name)?;
+        self.write(move |s| {
+            parse_document(&document)?;
+            let card = CardRepo::new(s.core.db.clone()).insert(
+                &anima_core::new_card_id(),
+                &document,
+                &name,
+            )?;
+            s.publish(AppEvent::CardsChanged);
+            Ok(card)
+        })
+        .await
+    }
+
+    /// Explicitly replace a validated raw document, preserving identity and
+    /// creation time. `None` retains the existing listing name; a supplied blank
+    /// name is an error. Unknown fields in the submitted document are untouched.
+    pub async fn update_card(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        document: String,
+    ) -> Result<StoredCard, CardError> {
+        self.replace_card(
+            identifier(id)?,
+            None,
+            name.map(listing_name).transpose()?,
+            document,
+        )
+        .await
+    }
+
+    /// Save a library draft only while the listing and full source document
+    /// still match the version the editor opened, including stage metadata.
+    pub async fn update_card_if_unchanged(
+        &self,
+        original: StoredCard,
+        name: &str,
+        document: String,
+    ) -> Result<StoredCard, CardError> {
+        self.replace_card(
+            identifier(&original.id)?,
+            Some(original),
+            Some(listing_name(name)?),
+            document,
+        )
+        .await
+    }
+
+    async fn replace_card(
+        &self,
+        id: String,
+        original: Option<StoredCard>,
+        name: Option<String>,
+        document: String,
+    ) -> Result<StoredCard, CardError> {
+        self.write(move |s| {
+            let repo = CardRepo::new(s.core.db.clone());
+            let existing = current_card(&repo, &id, original.as_ref())?;
+            parse_document(&document)?;
+            let name = name.unwrap_or(existing.name);
+            if !repo.update(&id, &document, &name)? {
+                return Err(CardError::NotFound);
+            }
+            let saved = repo.get(&id)?.ok_or(CardError::NotFound)?;
+            s.publish(AppEvent::CardsChanged);
+            Ok(saved)
+        })
+        .await
+    }
+
+    /// Persist exclusive outfit selection on the latest saved document only.
+    ///
+    /// Outfit identifiers match exactly. The first saved AIRI object (wrapped
+    /// before flat) supplies the list, falling back to root `outfits` only when
+    /// that canonical list is absent or null. Unknown fields and other lists
+    /// remain untouched; caller-owned editor drafts are not an input.
+    ///
+    /// Missing, unreadable, duplicate-ID, or unmatched outfit lists return
+    /// [`CardError::InvalidDocument`] without writing. Return the actual saved
+    /// record only after the update commits.
+    pub async fn set_card_outfit(
+        &self,
+        id: &str,
+        outfit_id: &str,
+    ) -> Result<StoredCard, CardError> {
+        self.save_outfit(identifier(id)?, None, outfit_id).await
+    }
+
+    /// Select an outfit without rebasing an open editor onto unrelated changes
+    /// it has not seen. Never submit unsaved draft fields with this selection.
+    pub async fn set_card_outfit_if_unchanged(
+        &self,
+        original: StoredCard,
+        outfit_id: &str,
+    ) -> Result<StoredCard, CardError> {
+        self.save_outfit(identifier(&original.id)?, Some(original), outfit_id)
+            .await
+    }
+
+    async fn save_outfit(
+        &self,
+        id: String,
+        original: Option<StoredCard>,
+        outfit_id: &str,
+    ) -> Result<StoredCard, CardError> {
+        if outfit_id.trim().is_empty() {
+            return Err(CardError::InvalidDocument);
+        }
+        let outfit_id = outfit_id.to_owned();
+        self.mutate_saved_card(id, original, move |document| {
+            select_outfit(document, &outfit_id)
+        })
+        .await
+    }
+
+    /// Save a user-selected local model descriptor without opening or loading
+    /// the file. Supported kinds are `vrm`, `live2d`, `mmd`, `spine`, and `tachie`.
+    ///
+    /// Replace stale inline descriptors in both AIRI mirrors and clear catalog
+    /// selection from `active_state` and `modules`. Paths are stored exactly as
+    /// supplied; an empty path or unsupported kind is an invalid document.
+    pub async fn set_card_model(
+        &self,
+        id: &str,
+        kind: &str,
+        path: &str,
+    ) -> Result<StoredCard, CardError> {
+        let id = id.to_owned();
+        let kind = kind.to_owned();
+        let path = path.to_owned();
+        self.write(move |services| save_card_model(services, &id, &kind, &path))
+            .await
+    }
+
+    /// Save a user-selected catalog model identity in both active-state/module
+    /// mirrors, removing stale inline descriptors that would take precedence.
+    /// This does not resolve, download, or load the selected catalog asset.
+    pub async fn select_card_model(
+        &self,
+        id: &str,
+        model_id: &str,
+    ) -> Result<StoredCard, CardError> {
+        let id = identifier(id)?;
+        let model_id = identifier(model_id)?;
+        self.mutate_saved_card(id, None, move |document| {
+            mutate_airi_mirrors(document, |airi| {
+                for stale in MODEL_KINDS {
+                    airi.remove(stale);
+                }
+                if let Some(legacy) = airi.get_mut("displayModelId") {
+                    *legacy = Value::String(model_id.clone());
+                }
+                set_active_field(airi, "displayModelId", &model_id)
+            })
+        })
+        .await
+    }
+
+    /// Save an explicit per-card background choice in both active-state/module
+    /// mirrors. `none` is a durable clear, never deletion of the selection key.
+    /// The scene library remains independently owned; no asset is read here.
+    pub async fn set_card_background(
+        &self,
+        id: &str,
+        scene_id: &str,
+    ) -> Result<StoredCard, CardError> {
+        let id = identifier(id)?;
+        let scene_id = identifier(scene_id)?;
+        self.mutate_saved_card(id, None, move |document| {
+            mutate_airi_mirrors(document, |airi| {
+                set_active_field(airi, "activeBackgroundId", &scene_id)
+            })
+        })
+        .await
+    }
+
+    async fn mutate_saved_card(
+        &self,
+        id: String,
+        original: Option<StoredCard>,
+        mutation: impl FnOnce(&mut Value) -> Result<(), CardError> + Send + 'static,
+    ) -> Result<StoredCard, CardError> {
+        self.write(move |s| mutate_document(s, &id, original.as_ref(), mutation))
+            .await
+    }
+
+    /// Delete a card and its metadata atomically. `false` explicitly means it
+    /// was already absent; a failed transaction never reports successful removal.
+    pub async fn delete_card(&self, id: &str) -> Result<bool, CardError> {
+        let id = identifier(id)?;
+        self.write(move |s| {
+            let deleted = CardRepo::new(s.core.db.clone()).delete(&id)?;
+            if deleted {
+                s.publish(AppEvent::CardsChanged);
+            }
+            Ok(deleted)
+        })
+        .await
+    }
+
+    /// Read the local flags for exactly this normalized identifier. Missing
+    /// metadata is the repository's all-false value, not a new library record.
+    pub async fn card_metadata(&self, id: &str) -> Result<CardMetadata, CardError> {
+        let id = identifier(id)?;
+        self.read(move |s| Ok(CardMetadataRepo::new(s.core.db.clone()).get(&id)?))
+            .await
+    }
+
+    /// Save both explicit flags without toggling, changing the document, or
+    /// writing another selected card's metadata. Return only after commit.
+    pub async fn set_card_metadata(
+        &self,
+        id: &str,
+        metadata: CardMetadata,
+    ) -> Result<CardMetadata, CardError> {
+        let id = identifier(id)?;
+        self.write(move |s| {
+            CardMetadataRepo::new(s.core.db.clone()).set(
+                &id,
+                metadata.liked,
+                metadata.bookmarked,
+            )?;
+            s.publish(AppEvent::CardsChanged);
+            Ok(metadata)
+        })
+        .await
+    }
+
+    /// Export the saved JSON text verbatim, without a picker or file write.
+    pub async fn export_card(&self, id: &str) -> Result<String, CardError> {
+        let id = identifier(id)?;
+        self.read(move |s| {
+            CardRepo::new(s.core.db.clone())
+                .get(&id)?
+                .map(|card| card.document)
+                .ok_or(CardError::NotFound)
+        })
+        .await
+    }
+
+    /// Import one document without executing its extension contents. Name
+    /// collision resolution and insertion share the runtime's serialized write
+    /// gate; only a committed insert returns an import outcome.
+    pub async fn import_card(&self, source: CardImport) -> Result<CardImportOutcome, CardError> {
+        self.write(move |s| {
+            let (parsed, document) = match source {
+                CardImport::Json(document) => (parse_document(&document)?, document),
+                CardImport::Png(bytes) => {
+                    let parsed = extract_card_document_from_png(&bytes)
+                        .map_err(|_| CardError::InvalidPng)?;
+                    if parsed.0.name().trim().is_empty() {
+                        return Err(CardError::MissingName);
+                    }
+                    parsed
+                }
+            };
+            let repo = CardRepo::new(s.core.db.clone());
+            let name = repo.unique_name(parsed.name())?;
+            let renamed = name != parsed.name();
+            let document = if renamed {
+                rename_document(&document, &name)?
+            } else {
+                document
+            };
+            let card = repo.insert(&anima_core::new_card_id(), &document, &name)?;
+            s.publish(AppEvent::CardsChanged);
+            Ok(if renamed {
+                CardImportOutcome::Renamed(card)
+            } else {
+                CardImportOutcome::Imported(card)
+            })
+        })
+        .await
+    }
+}
+
+/// Called under the runtime writer, including by pathless file imports that
+/// must not release their rollback guard until the descriptor is committed.
+pub(crate) fn save_card_model(
+    services: &crate::Services,
+    id: &str,
+    kind: &str,
+    path: &str,
+) -> Result<StoredCard, CardError> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(CardError::MissingId);
+    }
+    let kind = kind.trim();
+    if !MODEL_KINDS.contains(&kind) || path.trim().is_empty() {
+        return Err(CardError::InvalidDocument);
+    }
+    mutate_document(services, id, None, |document| {
+        mutate_airi_mirrors(document, |airi| {
+            for stale in MODEL_KINDS {
+                airi.remove(stale);
+            }
+            if let Some(legacy) = airi.get_mut("displayModelId") {
+                *legacy = Value::String(String::new());
+            }
+            airi.insert(
+                kind.to_owned(),
+                serde_json::json!({"source": "file", "file": path}),
+            );
+            set_active_field(airi, "displayModelId", "")
+        })
+    })
+}
+
+fn mutate_document(
+    services: &crate::Services,
+    id: &str,
+    original: Option<&StoredCard>,
+    mutation: impl FnOnce(&mut Value) -> Result<(), CardError>,
+) -> Result<StoredCard, CardError> {
+    let repo = CardRepo::new(services.core.db.clone());
+    let mut saved = current_card(&repo, id, original)?;
+    let mut document: Value =
+        serde_json::from_str(&saved.document).map_err(|_| CardError::InvalidJson)?;
+    mutation(&mut document)?;
+    saved.document = serde_json::to_string(&document).map_err(|_| CardError::InvalidDocument)?;
+    saved.updated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| RuntimeError::Store)?
+        .as_millis() as i64;
+    // No fallible reload after a successful update: the asset owner must never
+    // roll back a file that the committed card now references.
+    let affected = services.core.db.with_connection(|connection| {
+        Ok(connection.execute(
+            "update cards set document = ?1, updated_at = ?2 where id = ?3",
+            anima_store::params![saved.document, saved.updated_at, id],
+        )?)
+    })?;
+    if affected != 1 {
+        return Err(CardError::NotFound);
+    }
+    services.publish(AppEvent::CardsChanged);
+    Ok(saved)
+}
+
+fn current_card(
+    repo: &CardRepo,
+    id: &str,
+    original: Option<&StoredCard>,
+) -> Result<StoredCard, CardError> {
+    let current = repo.get(id)?.ok_or(CardError::NotFound)?;
+    if original
+        .is_some_and(|before| before.name != current.name || before.document != current.document)
+    {
+        return Err(CardError::Changed);
+    }
+    Ok(current)
+}
+
+fn identifier(id: &str) -> Result<String, CardError> {
+    let id = id.trim();
+    if id.is_empty() {
+        Err(CardError::MissingId)
+    } else {
+        Ok(id.to_owned())
+    }
+}
+
+fn listing_name(name: &str) -> Result<String, CardError> {
+    let name = name.trim();
+    if name.is_empty() {
+        Err(CardError::MissingName)
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
+const MODEL_KINDS: [&str; 5] = ["vrm", "live2d", "mmd", "spine", "tachie"];
+
+fn object_entry<'a>(
+    object: &'a mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, CardError> {
+    let value = object
+        .entry(key.to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    if value.is_null() {
+        *value = serde_json::json!({});
+    }
+    value.as_object_mut().ok_or(CardError::InvalidDocument)
+}
+
+fn mutate_airi_mirrors(
+    document: &mut Value,
+    mut mutation: impl FnMut(&mut serde_json::Map<String, Value>) -> Result<(), CardError>,
+) -> Result<(), CardError> {
+    let root = document.as_object_mut().ok_or(CardError::InvalidDocument)?;
+    let extensions = object_entry(root, "extensions")?;
+    mutation(object_entry(extensions, "airi")?)?;
+    if let Some(data) = root.get_mut("data").and_then(Value::as_object_mut) {
+        let extensions = object_entry(data, "extensions")?;
+        mutation(object_entry(extensions, "airi")?)?;
+    }
+    Ok(())
+}
+
+fn set_active_field(
+    airi: &mut serde_json::Map<String, Value>,
+    field: &str,
+    value: &str,
+) -> Result<(), CardError> {
+    for group in ["active_state", "modules"] {
+        object_entry(airi, group)?.insert(field.to_owned(), Value::String(value.to_owned()));
+    }
+    Ok(())
+}
+
+fn select_outfit(document: &mut Value, selected_id: &str) -> Result<(), CardError> {
+    let canonical = [
+        ("/data/extensions/airi", "/data/extensions/airi/outfits"),
+        ("/extensions/airi", "/extensions/airi/outfits"),
+    ]
+    .into_iter()
+    .find(|(airi, _)| document.pointer(airi).is_some_and(Value::is_object))
+    .map(|(_, outfits)| outfits)
+    .unwrap_or_else(|| {
+        if document.pointer("/data/extensions").is_some() {
+            "/data/extensions/airi/outfits"
+        } else {
+            "/extensions/airi/outfits"
+        }
+    });
+    let path = if document.pointer(canonical).is_none_or(Value::is_null) {
+        "/outfits"
+    } else {
+        canonical
+    };
+    let outfits = document
+        .pointer_mut(path)
+        .and_then(Value::as_array_mut)
+        .ok_or(CardError::InvalidDocument)?;
+    let mut ids = HashSet::with_capacity(outfits.len());
+    let mut found = false;
+    for item in outfits.iter() {
+        // Serde can also decode a positional sequence as a struct, but we
+        // must be able to patch a named property on the original JSON object.
+        if !item.is_object() {
+            return Err(CardError::InvalidDocument);
+        }
+        let outfit = AiriOutfit::deserialize(item).map_err(|_| CardError::InvalidDocument)?;
+        if outfit.id.trim().is_empty() {
+            return Err(CardError::InvalidDocument);
+        }
+        found |= outfit.id == selected_id;
+        if !ids.insert(outfit.id) {
+            return Err(CardError::InvalidDocument);
+        }
+    }
+    if !found {
+        return Err(CardError::InvalidDocument);
+    }
+    for item in outfits {
+        let enabled = item["id"].as_str() == Some(selected_id);
+        item["defaultEnabled"] = Value::Bool(enabled);
+    }
+    Ok(())
+}
+
+fn scan_cards(
+    db: &Database,
+    limit: usize,
+    before: Option<CardCursor>,
+) -> Result<CardPage, CardError> {
+    if limit == 0 {
+        return Ok(CardPage {
+            records: Vec::new(),
+            next: None,
+        });
+    }
+    let fetch = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    Ok(db.with_connection(|conn| {
+        let mut statement = conn.prepare(
+            "select id, name, document, created_at, updated_at, rowid from cards
+             where ?1 is null or updated_at < ?1 or (updated_at = ?1 and rowid < ?2)
+             order by updated_at desc, rowid desc limit ?3",
+        )?;
+        let mut rows = statement.query(anima_store::params![
+            before.map(|cursor| cursor.updated_at),
+            before.map(|cursor| cursor.row_id),
+            fetch,
+        ])?;
+        let mut records = Vec::new();
+        let mut last = None;
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            if records.len() == limit {
+                next = last;
+                break;
+            }
+            let card = StoredCard {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                document: row.get(2)?,
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
+            };
+            last = Some(CardCursor {
+                updated_at: card.updated_at,
+                row_id: row.get(5)?,
+            });
+            records.push(card);
+        }
+        Ok(CardPage { records, next })
+    })?)
+}
+
+fn rename_document(document: &str, name: &str) -> Result<String, CardError> {
+    let mut value: Value = serde_json::from_str(document).map_err(|_| CardError::InvalidJson)?;
+    // Match the existing parser's wrapped-before-flat choice rather than treating
+    // an arbitrary vendor `data` object inside a flat card as the envelope.
+    let wrapped = WrappedCard::deserialize(&value).is_ok();
+    let data = if wrapped {
+        value.get_mut("data")
+    } else {
+        Some(&mut value)
+    }
+    .and_then(Value::as_object_mut)
+    .ok_or(CardError::InvalidDocument)?;
+    data.insert("name".into(), Value::String(name.into()));
+    serde_json::to_string(&value).map_err(|_| CardError::InvalidDocument)
+}

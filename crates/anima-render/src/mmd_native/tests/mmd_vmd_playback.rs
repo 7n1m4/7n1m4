@@ -506,9 +506,15 @@ fn companion_vmd_inside_zip_is_discovered_and_loops() {
     }
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
+    let cache = dir.path().join("model-cache");
     let (handle, _frame) = renderer
-        .load(zip_path.to_str().expect("utf-8"))
+        .load_scoped(zip_path.to_str().expect("utf-8"), None, Some(&cache))
         .expect("zip bundle loads");
+    let extracted = cache.read_dir().unwrap().next().unwrap().unwrap().path();
+    assert_eq!(
+        std::fs::read(extracted.join("model/model.vmd")).unwrap(),
+        build_vmd()
+    );
     let model = renderer.model(handle).unwrap();
     assert!(model.motion.is_some(), "bundled companion bound");
     assert!(model.loop_motion);

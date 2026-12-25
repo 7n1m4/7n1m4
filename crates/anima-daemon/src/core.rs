@@ -641,15 +641,15 @@ where
         .map_err(|_| "save failed".to_string())
 }
 
-/// Project a stored provider into the secret-free wire DTO.
+/// Project a stored provider into secret-free provider metadata.
 ///
 /// `ProviderInfo` has no config field, but system/pooled rows carry managed
 /// credentials in their config blob. Strip secret-shaped keys before reading
 /// any settings out of it so a future DTO field cannot leak them by accident.
-fn provider_info(p: &StoredProvider) -> anima_channel::wire::ProviderInfo {
+fn provider_info(p: &StoredProvider) -> anima_types::ProviderInfo {
     let config = anima_core::providers::strip_secret_config_keys(&p.config);
     let config = config.as_object();
-    anima_channel::wire::ProviderInfo {
+    anima_types::ProviderInfo {
         id: p.id.clone(),
         kind: serde_json::to_string(&p.kind)
             .unwrap_or_else(|_| "\"unknown\"".to_string())
@@ -1129,7 +1129,8 @@ const TRANSCRIPTION_REGISTRY: &[(&str, &str, Option<&str>)] = &[
 /// Bundled free-AI catalog (V-08). Copied verbatim from the TS baseline so
 /// the daemon ships the same curated rows; clients keep their own copy as
 /// fallback per the R-019 merge.
-const FREE_AI_CATALOG_JSON: &str = include_str!("../assets/free-ai-catalog-baseline.json");
+const FREE_AI_CATALOG_JSON: &str =
+    include_str!("../../anima-core/assets/free-ai-catalog-baseline.json");
 
 /// Coarse, secret-free snapshot of core/store availability.
 #[derive(Debug, Clone)]
@@ -1308,7 +1309,7 @@ impl CoreService {
     }
 
     /// List all configured providers (metadata only, no secrets).
-    pub fn providers_list(&self) -> Result<anima_channel::wire::ProvidersListReply, String> {
+    pub fn providers_list(&self) -> Result<anima_types::ProvidersListReply, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = &guard.core;
         let Some(core) = core else {
@@ -1317,7 +1318,7 @@ impl CoreService {
         let repo = core.provider_repo();
         let providers = repo.list().map_err(|_| "store query failed".to_string())?;
         let infos = providers.into_iter().map(|p| provider_info(&p)).collect();
-        Ok(anima_channel::wire::ProvidersListReply { providers: infos })
+        Ok(anima_types::ProvidersListReply { providers: infos })
     }
 
     /// Discover models for one enabled provider. The core mutex is
@@ -1332,7 +1333,7 @@ impl CoreService {
     pub fn providers_models(
         &self,
         request: &anima_channel::wire::ProvidersModelsRequest,
-    ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
+    ) -> Result<anima_types::ProvidersModelsReply, String> {
         if request.definition_id.is_some() || request.config.is_some() {
             return self.providers_models_unsaved(request);
         }
@@ -1373,11 +1374,11 @@ impl CoreService {
                 .await
                 .map_err(|_| "provider model discovery failed".to_string())
         })?;
-        Ok(anima_channel::wire::ProvidersModelsReply {
+        Ok(anima_types::ProvidersModelsReply {
             provider_id: p.id.clone(),
             models: models
                 .into_iter()
-                .map(|m| anima_channel::wire::ProviderModelInfo {
+                .map(|m| anima_types::ProviderModelInfo {
                     id: m.id,
                     owned_by: m.owned_by,
                     name: None,
@@ -1395,7 +1396,7 @@ impl CoreService {
     fn providers_models_unsaved(
         &self,
         request: &anima_channel::wire::ProvidersModelsRequest,
-    ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
+    ) -> Result<anima_types::ProvidersModelsReply, String> {
         let definition_id = request
             .definition_id
             .as_deref()
@@ -1436,7 +1437,7 @@ impl CoreService {
         registry: &anima_llm::ProviderRegistry,
         definition_id: String,
         config: &serde_json::Value,
-    ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
+    ) -> Result<anima_types::ProvidersModelsReply, String> {
         let cfg: anima_llm::ProviderConfig =
             serde::Deserialize::deserialize(config).unwrap_or_default();
         let settings = {
@@ -1471,11 +1472,11 @@ impl CoreService {
                 )
             })
         })?;
-        Ok(anima_channel::wire::ProvidersModelsReply {
+        Ok(anima_types::ProvidersModelsReply {
             provider_id: definition_id,
             models: models
                 .into_iter()
-                .map(|m| anima_channel::wire::ProviderModelInfo {
+                .map(|m| anima_types::ProviderModelInfo {
                     id: m.id,
                     owned_by: m.owned_by,
                     name: None,
@@ -1647,8 +1648,8 @@ impl CoreService {
             .get("setPrimary")
             .or_else(|| payload.get("set_primary"))
             .and_then(|v| v.as_bool());
-        let is_primary = set_primary_explicit
-            .unwrap_or_else(|| existing.as_ref().is_some_and(|p| p.is_primary));
+        let is_primary =
+            set_primary_explicit.unwrap_or_else(|| existing.as_ref().is_some_and(|p| p.is_primary));
 
         repo.upsert_instance(&StoredProvider {
             id: id.to_string(),
@@ -1696,7 +1697,7 @@ impl CoreService {
         &self,
         provider_id: &str,
         instance_id: Option<&str>,
-    ) -> Result<anima_channel::wire::ProviderInstanceInfo, String> {
+    ) -> Result<anima_types::ProviderInstanceInfo, String> {
         let (pid, inst) = split_instance_key(provider_id, instance_id);
         if pid.is_empty() {
             return Err(
@@ -1718,7 +1719,7 @@ impl CoreService {
                         .unwrap_or_default()
                 )
             })?;
-        Ok(anima_channel::wire::ProviderInstanceInfo {
+        Ok(anima_types::ProviderInstanceInfo {
             id: row.id.clone(),
             kind: serde_json::to_string(&row.kind)
                 .unwrap_or_else(|_| "\"unknown\"".to_string())
@@ -1750,8 +1751,8 @@ impl CoreService {
     pub fn providers_validate(
         &self,
         payload: &serde_json::Value,
-    ) -> Result<anima_channel::wire::ProvidersValidateReply, String> {
-        use anima_channel::wire::ProvidersValidateReply;
+    ) -> Result<anima_types::ProvidersValidateReply, String> {
+        use anima_types::ProvidersValidateReply;
         let definition_id = payload
             .get("definitionId")
             .or_else(|| payload.get("definition_id"))
@@ -1943,8 +1944,8 @@ impl CoreService {
     pub fn providers_voices(
         &self,
         provider_id: &str,
-    ) -> Result<anima_channel::wire::ProvidersVoicesReply, String> {
-        use anima_channel::wire::{ProviderVoiceInfo, ProviderVoiceLanguage, ProvidersVoicesReply};
+    ) -> Result<anima_types::ProvidersVoicesReply, String> {
+        use anima_types::{ProviderVoiceInfo, ProviderVoiceLanguage, ProvidersVoicesReply};
         let pid = provider_id.trim();
         if pid.is_empty() {
             return Err(
@@ -2134,8 +2135,8 @@ impl CoreService {
     pub fn providers_capabilities(
         &self,
         provider_id: &str,
-    ) -> Result<anima_channel::wire::ProvidersCapabilitiesReply, String> {
-        use anima_channel::wire::ProvidersCapabilitiesReply;
+    ) -> Result<anima_types::ProvidersCapabilitiesReply, String> {
+        use anima_types::ProvidersCapabilitiesReply;
         let pid = provider_id.trim();
         if pid.is_empty() {
             return Err(
@@ -2204,8 +2205,8 @@ impl CoreService {
     pub fn providers_load_model(
         &self,
         provider_id: &str,
-    ) -> Result<anima_channel::wire::ProvidersLoadModelReply, String> {
-        use anima_channel::wire::ProvidersLoadModelReply;
+    ) -> Result<anima_types::ProvidersLoadModelReply, String> {
+        use anima_types::ProvidersLoadModelReply;
         let (pid, _inst) = split_instance_key(provider_id, None);
         if pid.is_empty() {
             return Err(
@@ -2260,8 +2261,8 @@ impl CoreService {
     pub fn providers_dispose_instance(
         &self,
         provider_id: &str,
-    ) -> Result<anima_channel::wire::ProvidersDisposeReply, String> {
-        use anima_channel::wire::ProvidersDisposeReply;
+    ) -> Result<anima_types::ProvidersDisposeReply, String> {
+        use anima_types::ProvidersDisposeReply;
         let (pid, _inst) = split_instance_key(provider_id, None);
         if pid.is_empty() {
             return Err(
@@ -2289,8 +2290,8 @@ impl CoreService {
     /// Parsed live per call from the `include_str!` blob so a catalog
     /// refresh is picked up without a cache. Malformed bundled JSON fails
     /// naming the remedy (rebuild / re-bundle), never a stale empty reply.
-    pub fn providers_catalog(&self) -> Result<anima_channel::wire::ProvidersCatalogReply, String> {
-        use anima_channel::wire::ProvidersCatalogReply;
+    pub fn providers_catalog(&self) -> Result<anima_types::ProvidersCatalogReply, String> {
+        use anima_types::ProvidersCatalogReply;
         let raw: serde_json::Value = serde_json::from_str(FREE_AI_CATALOG_JSON).map_err(|e| {
             format!(
                 "providers.catalog: bundled catalog is malformed ({e}); re-bundle free-ai-catalog-baseline.json and retry"
@@ -2332,10 +2333,8 @@ impl CoreService {
     /// rows from the speech catalog, transcription ids from the TS-mirrored
     /// list. Clients merge: daemon rows win for shared ids; local-engine
     /// entries the daemon does not know stay client-side.
-    pub fn providers_registry(
-        &self,
-    ) -> Result<anima_channel::wire::ProvidersRegistryReply, String> {
-        use anima_channel::wire::ProvidersRegistryReply;
+    pub fn providers_registry(&self) -> Result<anima_types::ProvidersRegistryReply, String> {
+        use anima_types::ProvidersRegistryReply;
         let mut rows: Vec<serde_json::Value> = Vec::new();
         let registry = anima_llm::ProviderRegistry::new();
         for def in registry.all() {
@@ -2795,7 +2794,7 @@ impl CoreService {
     pub fn resolve_display_model(
         &self,
         id: &str,
-    ) -> Result<anima_channel::wire::CatalogDescriptor, String> {
+    ) -> Result<anima_types::CatalogDescriptor, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("missing display model id".to_string());
@@ -3071,7 +3070,7 @@ impl CoreService {
         &self,
         session_id: &str,
         content: &str,
-        attachments: &[anima_channel::wire::AttachmentDescriptor],
+        attachments: &[anima_types::AttachmentDescriptor],
     ) -> Result<anima_store::StoredMessage, String> {
         let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let msg = {
@@ -6478,14 +6477,25 @@ mod tdd_w043_tests {
         assert_eq!(base["keep"], 1);
         // Object patch over a non-object base value replaces wholesale.
         let mut base2: serde_json::Map<String, serde_json::Value> =
-            serde_json::json!({ "k": "text" }).as_object().unwrap().clone();
+            serde_json::json!({ "k": "text" })
+                .as_object()
+                .unwrap()
+                .clone();
         let patch2: serde_json::Map<String, serde_json::Value> =
-            serde_json::json!({ "k": { "x": 1 } }).as_object().unwrap().clone();
+            serde_json::json!({ "k": { "x": 1 } })
+                .as_object()
+                .unwrap()
+                .clone();
         deep_merge(&mut base2, &patch2);
         assert_eq!(base2["k"], serde_json::json!({ "x": 1 }));
     }
 
-    fn wav_bytes(pcm: &[u8], sample_rate: u32, odd_junk_chunk: bool, declared_data: Option<u32>) -> Vec<u8> {
+    fn wav_bytes(
+        pcm: &[u8],
+        sample_rate: u32,
+        odd_junk_chunk: bool,
+        declared_data: Option<u32>,
+    ) -> Vec<u8> {
         let mut v = Vec::new();
         v.extend_from_slice(b"RIFF");
         v.extend_from_slice(&[0u8; 4]);
@@ -6539,7 +6549,10 @@ mod tdd_w043_tests {
     fn split_instance_key_edge_cases() {
         // Trailing colon / blank suffix means no instance.
         assert_eq!(split_instance_key("openai:", None), ("openai".into(), None));
-        assert_eq!(split_instance_key("openai:  ", None), ("openai".into(), None));
+        assert_eq!(
+            split_instance_key("openai:  ", None),
+            ("openai".into(), None)
+        );
         // Whitespace-only explicit instance is ignored; composite wins.
         assert_eq!(
             split_instance_key("openai:prod", Some("  ")),
@@ -6613,7 +6626,10 @@ mod tdd_w043_tests {
         assert_eq!(info2.base_url, "https://camel.example/v1");
         assert_eq!(info2.model, "");
         // Non-object config yields empty model/base instead of panicking.
-        let p3 = StoredProvider { config: serde_json::json!("nope"), ..p };
+        let p3 = StoredProvider {
+            config: serde_json::json!("nope"),
+            ..p
+        };
         let info3 = provider_info(&p3);
         assert_eq!(info3.model, "");
         assert_eq!(info3.base_url, "");
@@ -6621,7 +6637,13 @@ mod tdd_w043_tests {
 
     #[test]
     fn definitions_without_probe_skips_loopback_and_local_engines() {
-        for id in ["llama-cpp-local", "laya-local", "openjev-local", "lm-studio", "ollama"] {
+        for id in [
+            "llama-cpp-local",
+            "laya-local",
+            "openjev-local",
+            "lm-studio",
+            "ollama",
+        ] {
             assert!(definitions_without_probe(id), "{id} must skip probing");
         }
         for id in ["openai", "bogus-definitely-unknown"] {
@@ -6650,14 +6672,20 @@ mod tdd_w043_tests {
     fn settings_projection_policy_and_requires_actions() {
         for secret in ["mcp", "discord", "twitter"] {
             assert!(
-                matches!(settings_projection(secret), Some(SettingsProjection::Masked(_))),
+                matches!(
+                    settings_projection(secret),
+                    Some(SettingsProjection::Masked(_))
+                ),
                 "{secret} must project through its masked view"
             );
             assert!(settings_section_requires_actions(secret), "{secret}");
         }
         for public in ["general", "chat", "voices", "model-favorites"] {
             assert!(
-                matches!(settings_projection(public), Some(SettingsProjection::Public)),
+                matches!(
+                    settings_projection(public),
+                    Some(SettingsProjection::Public)
+                ),
                 "{public} must stay public"
             );
             assert!(!settings_section_requires_actions(public), "{public}");
@@ -6731,12 +6759,22 @@ mod tdd_w043_tests {
         seed("named", "prod");
         // No instance filter returns the row; "*" matches the legacy row.
         assert!(lookup_instance(&repo, "legacy", None).unwrap().is_some());
-        assert!(lookup_instance(&repo, "legacy", Some("*")).unwrap().is_some());
-        assert!(lookup_instance(&repo, "legacy", Some("")).unwrap().is_some());
+        assert!(lookup_instance(&repo, "legacy", Some("*"))
+            .unwrap()
+            .is_some());
+        assert!(lookup_instance(&repo, "legacy", Some(""))
+            .unwrap()
+            .is_some());
         // "*" must not silently match a named instance; exact name must.
-        assert!(lookup_instance(&repo, "named", Some("*")).unwrap().is_none());
-        assert!(lookup_instance(&repo, "named", Some("prod")).unwrap().is_some());
-        assert!(lookup_instance(&repo, "named", Some("other")).unwrap().is_none());
+        assert!(lookup_instance(&repo, "named", Some("*"))
+            .unwrap()
+            .is_none());
+        assert!(lookup_instance(&repo, "named", Some("prod"))
+            .unwrap()
+            .is_some());
+        assert!(lookup_instance(&repo, "named", Some("other"))
+            .unwrap()
+            .is_none());
         // Unknown provider is None, not an error.
         assert!(lookup_instance(&repo, "ghost", None).unwrap().is_none());
         // normalized_card_id shares the trim/blank contract.

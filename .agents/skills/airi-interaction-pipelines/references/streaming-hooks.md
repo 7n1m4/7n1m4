@@ -1,61 +1,22 @@
-# Streaming, cursor and reconnect
+# Streaming: recover from state, not event replay
 
-Rust daemon owns reply/state; Flutter renders it. The daemon-authoritative wire `StreamCursor {epoch, seq}` survives in `crates/anima-channel/src/wire.rs` (optional paging field); the former Flutter feed/cursor local-prep cluster is retired.
+`crates/anima-runtime/src/chat.rs` owns the latest accepted turn per session. The view is `apps/anima/src/chat/mod.rs`; the host subscription is in `apps/anima/src/shell.rs`. Follow [AGENTS.md](../../../../AGENTS.md).
 
-## Sources
+## Ordering and recovery
 
-- `apps/flutter/lib/features/chat/chat_screen.dart`: `_acceptTokenFrame`, `_applyTokenFrame`, `_applyBufferedFrame`, `_reconcileReconnectedTurn`, `_loadHistory`, `_activeMessageId`, `_finalizedMessageIds`, `_lastTokenSeq`, `_lastTokenIndex`.
-- Peers: [speech runtime](../../airi-speech-runtime/SKILL.md), [ACT tokens](../../airi-acting-cue-act-tokens/SKILL.md), `airi-conversational-pacing`.
+1. `accept` publishes a turn invalidation at revision zero. The effective session and assistant ID come from the typed send reply. A completion may precede the first paint; a later event must not revive an earlier generation.
+2. `crates/anima-core/src/chat.rs` appends ordered text to `TurnBuffer`. Its synchronous `TurnObserver` calls `Turn::produced` once per delta. `AppEvent::Turn` identifies changed state; it carries no text to concatenate. Preserve text even in a chunk with a finish reason.
+3. For a single conversation `RuntimeHandle::subscribe_turn` subscribes before snapshot. `TurnSubscription::changed` refreshes on newer invalidations, lag or core resync; `resync` rereads on demand. Compare revisions **within a message ID**. A new message starts its own sequence. A deleted session must not retain its old reply after resync.
+4. Rune `refresh` reads `turn` before `history_page` so a terminal snapshot's prior commit can replace a partial. It coalesces refreshes and fences by generation/request. `Chat::apply_turn` ignores another session and non-advancing same-ID revisions. `merge_latest`, `row_count` and `history_row` keep one bubble per ID. Failed reads are not proof a turn ended.
+5. Core writes a nonempty assistant row as `pending` for observed turns. `Turn::finish` resolves cancellation, seals `turnOutcome`, advances the revision and invalidates. `run` publishes `TurnFinished`. Never permit generated controls from an unsealed, cancelled or failed answer.
 
-## Live dedup gate
+## Side effects
 
-`_acceptTokenFrame(mid, data, terminal, {replayed})` in `apps/flutter/lib/features/chat/chat_screen.dart` is shared by live `_onEvent` and buffered `_applyBufferedFrame`:
+`Turn::produced` parses transient [ACT cues](../../airi-acting-cue-act-tokens/SKILL.md) at production, never on display. For missing speech, trace `State::apply_events` from `TurnFinished`: selected session, visibility, outcome, enabled speech, message identity and nonempty answer. Do not enqueue a historical reply during repaint. See [speech runtime](../../airi-speech-runtime/SKILL.md).
 
-1. Drop if `mid` in `_finalizedMessageIds` (terminal-applied or history-closed turn).
-2. Seq gate: drop if `seq <= _lastTokenSeq[mid]`. This includes live terminals — a stale live final must not close an active turn early. Exception only: buffered/replayed terminal (`terminal && replayed`, via `_applyBufferedFrame`) keeps its original lower bus seq, is exempt, and still releases Stop; never walk `_lastTokenSeq` backwards for it.
-3. Index gate applies to deltas only: drop non-terminal `index <= _lastTokenIndex[mid]`. Terminals exempt (may carry index 0/next after higher indices).
-4. Frames without `seq`/`index` bypass dedup.
-5. Only accepted frames advance `_lastTokenSeq`/`_lastTokenIndex`. Finalization (`_rememberFinalizedMessage`) only in `_applyTokenFrame` once attributed — never in the gate.
-6. Empty-`mid` terminal while composing is dropped: session-level cancel echo, not attributable to the open turn.
-
-`_applyTokenFrame`: same `mid` appends to `_deltaBuffer`/last bubble; new `mid` or first turn opens a new bubble. Terminal clears `_activeMessageId`/`_deltaBuffer`, calls `_composer.finishTurn(turnId: mid)`; failed terminal (`reason != complete`, missing reason = complete on older daemons) discards partial assistant text.
-
-## Reconnect: keep open, reconcile by message id
-
-On a real disconnect→connected transition (`_wasConnected` edge in the status listener), do not clear `_activeMessageId`/`_deltaBuffer`. The daemon may still be streaming the same `message_id`; later deltas append to the existing bubble.
-
-Call `_reconcileReconnectedTurn()` (fire-and-forget):
-
-- No-op unless streaming or composing, session id present, and `_lastUserText()` non-empty.
-- Reads `chat.history` page once via `widget.client.chatHistoryPage(sid)` (the `_loadHistory` path; `chatHistoryPage` failures are non-fatal — unreadable history says nothing about a live turn, return untouched).
-- Pairs by row order, not content: last user row must equal `sentText` exactly; the next row is the persisted assistant reply. Older identical user turns must not answer the current one.
-- Confirms only when that assistant row's `content` is a non-empty string. If unconfirmed (no matching user row, empty/missing content, unreadable history), return and keep the turn open — do not close, clear, or finalize on absence of evidence.
-- On confirm: finalize `_activeMessageId` and the history row `id` (same id as `token.delta`, so late replays drop at the finalized-id check), replace partial/blank-replay bubble in place with persisted content, clear streaming state, release Stop. Handles a replayed terminal landing mid-read (blank bubble opened, or partial left open) without appending a second bubble.
-- Generation-guarded (`++_historyReadGeneration`, `_transcriptUnchanged`/`_readStillCurrent`): a read that is no longer current must not overwrite a newer turn; only the narrow blank/partial-replay cases may proceed when changed.
-
-`_loadHistory` (session open/`reload` when not streaming): replaces `_messages` wholesale from `chatHistoryPage(sid)`, sets `_historyCursor`; failure sets `_historyUnavailable`. Never replay history mid-stream — `reload()` skips it while `_assistantStreaming`.
-
-## Retired local-prep feed/cursor cluster
-
-The Flutter `features/chat/feed/` cluster (`ChatFeedController`, `ChatFeedFrame`) and `features/chat/state/stream_cursor.dart` (`StreamCursor`, `StreamGapTracker`) were deleted in w7378 D1: they had no production caller and must not be re-added as a second dedup layer — `chat_screen._acceptTokenFrame` above is the only dedup gate. The wire `StreamCursor` in `wire.rs` is separate and survives for the paging path.
-
-## Symptoms
-
-| Symptom | Check |
-|---|---|
-| Duplicate bubbles after reconnect | Open turn cleared on reconnect, or `_reconcileReconnectedTurn` closing on unconfirmed history. Keep open; confirm by message id. |
-| Doubled text on replay | Sink bypassing `_acceptTokenFrame`, or seq/index stripped before gate. |
-| Stale final closes newer/active turn | Live terminal exempted from seq gate; only buffered terminal is exempt. |
-| Stop latched, partial bubble after offline completion | Terminal lost while disconnected; `_reconcileReconnectedTurn` should confirm via `chat.history` and finalize. |
-| Real final dropped after reconnect replay | Buffered terminal not passed `replayed: true`, or pre-finalized unattributed id. |
-| Duplicated/missing text after reconnect | Same gate miss as above; no feed layer exists to consult. |
-
-## Verification
-
-From `apps/flutter`:
+`apps/flutter/lib/features/chat/chat_screen.dart` handled replays and reconnects because it consumed network frames. Preserve the visible result, not the old frame cap, buffering or cursor machinery.
 
 ```sh
-flutter test test/chat_reconnect_stream_test.dart
+cargo test --locked -p anima-runtime --test chat early_completion_and_lagged_subscribers_recover_authoritative_text_without_replay
+cargo test --locked -p anima-app --features ui-test --test chat more_than_sixty_four_deltas_and_repeated_refreshes_show_one_complete_tail_without_markers
 ```
-
-Expected: one bubble per `message_id` across reconnect (replayed delta/final deduped, buffered final releases Stop); unconfirmed history leaves the turn open.

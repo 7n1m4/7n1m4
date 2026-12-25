@@ -1,0 +1,763 @@
+// SPDX-License-Identifier: MIT
+//! Typed, profile-local session operations and bounded keyset history.
+//!
+//! Rows remain the store's authoritative types. Cursors are opaque positions,
+//! bound to their originating runtime (and, for history, conversation); they
+//! are not serialized transport objects. Manual snapshots belong to transfer.
+
+use std::sync::Weak;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anima_store::{SessionRepo, StoredMessage, StoredSession};
+use rusqlite::{Connection, OptionalExtension, Row};
+use serde_json::{json, Value};
+
+use crate::{AppEvent, RuntimeError, RuntimeHandle};
+
+const CHAT_SETTINGS: &str = "settings/chat";
+
+/// Maximum number of records materialized by one paged request.
+pub const MAX_PAGE_SIZE: usize = 200;
+
+/// A nonzero page size with a fixed upper bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageSize(usize);
+
+impl PageSize {
+    /// Accept a size in `1..=MAX_PAGE_SIZE`; reject unbounded requests.
+    pub const fn new(size: usize) -> Option<Self> {
+        if size == 0 || size > MAX_PAGE_SIZE {
+            None
+        } else {
+            Some(Self(size))
+        }
+    }
+
+    /// Return the maximum number of records in the page.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl Default for PageSize {
+    fn default() -> Self {
+        Self(50)
+    }
+}
+
+#[derive(Clone)]
+struct CursorOrigin(Weak<crate::RuntimeOwner>);
+
+impl std::fmt::Debug for CursorOrigin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RuntimeProfile")
+    }
+}
+
+/// Position after the last session already returned, newest first.
+#[derive(Clone, Debug)]
+pub struct SessionCursor {
+    origin: CursorOrigin,
+    updated_at: i64,
+    row_id: i64,
+}
+
+/// Position before the oldest message already returned for one conversation.
+#[derive(Clone, Debug)]
+pub struct HistoryCursor {
+    origin: CursorOrigin,
+    session_id: String,
+    revision: u64,
+    created_at: i64,
+    row_id: i64,
+}
+
+/// A bounded set of stored sessions in descending update/insertion order.
+#[derive(Debug)]
+pub struct SessionPage {
+    /// Authoritative stored rows, without a second session representation.
+    pub sessions: Vec<StoredSession>,
+    /// Position for older rows, absent when the collection is exhausted.
+    pub next: Option<SessionCursor>,
+}
+
+/// A bounded suffix of stored history, in chronological display order.
+#[derive(Debug)]
+pub struct HistoryPage {
+    /// Authoritative stored rows, with their original identities and metadata.
+    pub messages: Vec<StoredMessage>,
+    /// Position for earlier messages, absent when history is exhausted.
+    pub next: Option<HistoryCursor>,
+}
+
+/// The exact portion of a source conversation to copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForkPoint {
+    /// Copy the entire stored history.
+    All,
+    /// Copy this many messages from the start; zero creates an empty fork.
+    Prefix(usize),
+    /// Copy through this source message inclusively, including timestamp ties.
+    ThroughMessage(String),
+}
+
+/// User-safe failure from a typed session action.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// Runtime lifetime, blocking worker, or storage failure.
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    /// The requested session or source message does not exist in this profile.
+    #[error("session or source message not found")]
+    NotFound,
+    /// A session identifier was empty.
+    #[error("session identifier is required")]
+    InvalidId,
+    /// A cursor belongs to another runtime or conversation.
+    #[error("paging position belongs to another profile or conversation")]
+    InvalidCursor,
+    /// A scope identifier was empty or exceeded 128 Unicode characters.
+    #[error("scope identifier must contain between 1 and 128 characters")]
+    InvalidScope,
+    /// Metadata being edited is not an object.
+    #[error("session metadata is not an object")]
+    InvalidMetadata,
+    /// Deletion requested cancellation of an accepted turn; retry after terminal.
+    #[error("conversation is stopping; retry deletion when the turn has finished")]
+    Busy,
+}
+
+impl From<anyhow::Error> for SessionError {
+    fn from(error: anyhow::Error) -> Self {
+        match error.downcast::<Self>() {
+            Ok(error) => error,
+            Err(_) => Self::Runtime(RuntimeError::Store),
+        }
+    }
+}
+
+impl RuntimeHandle {
+    /// Read all sessions, newest first. Use [`Self::sessions_page`] for a view.
+    pub async fn sessions(&self) -> Result<Vec<StoredSession>, RuntimeError> {
+        self.read(|services| {
+            services.core.db.with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "select id, title, created_at, updated_at, metadata from sessions order by updated_at desc, rowid desc",
+                )?;
+                let rows = statement.query_map([], session_row)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            }).map_err(Into::into)
+        }).await
+    }
+
+    /// Get one stored session from this profile without changing selection.
+    pub async fn session(&self, session_id: &str) -> Result<Option<StoredSession>, RuntimeError> {
+        let session_id = session_id.to_owned();
+        self.read(move |services| {
+            valid_id(&session_id).map_err(|_| RuntimeError::Store)?;
+            services
+                .core
+                .db
+                .with_connection(|connection| load_session(connection, &session_id))
+                .map_err(Into::into)
+        })
+        .await
+    }
+
+    /// Read complete chronological history. Use [`Self::history_page`] for a view.
+    pub async fn history(&self, session_id: &str) -> Result<Vec<StoredMessage>, RuntimeError> {
+        let session_id = session_id.to_owned();
+        self.read(move |services| {
+            valid_id(&session_id).map_err(|_| RuntimeError::Store)?;
+            services.core.db.with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "select id, session_id, role, content, created_at, metadata from messages where session_id = ?1 order by created_at asc, rowid asc",
+                )?;
+                let rows = statement.query_map([&session_id], message_row)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            }).map_err(Into::into)
+        }).await
+    }
+
+    /// Read a bounded page of sessions in descending `(updated_at, rowid)` order.
+    pub async fn sessions_page(
+        &self,
+        size: PageSize,
+        after: Option<SessionCursor>,
+    ) -> Result<SessionPage, SessionError> {
+        let origin = CursorOrigin(self.owner.clone());
+        self.read(move |services| {
+            if after
+                .as_ref()
+                .is_some_and(|cursor| !Weak::ptr_eq(&origin.0, &cursor.origin.0))
+            {
+                return Err(SessionError::InvalidCursor);
+            }
+            let (at, row_id) = after.map_or((None, None), |cursor| {
+                (Some(cursor.updated_at), Some(cursor.row_id))
+            });
+            services
+                .core
+                .db
+                .with_connection(|connection| {
+                    let mut statement = connection.prepare(
+                        "select id, title, created_at, updated_at, metadata, rowid from sessions
+                     where (?1 is null or updated_at < ?1 or (updated_at = ?1 and rowid < ?2))
+                     order by updated_at desc, rowid desc limit ?3",
+                    )?;
+                    let mut rows = statement.query(anima_store::params![
+                        at,
+                        row_id,
+                        (size.get() + 1) as i64
+                    ])?;
+                    let mut sessions = Vec::with_capacity(size.get());
+                    let mut last = None;
+                    let mut more = false;
+                    while let Some(row) = rows.next()? {
+                        if sessions.len() == size.get() {
+                            more = true;
+                            break;
+                        }
+                        let session = session_row(row)?;
+                        last = Some((session.updated_at, row.get(5)?));
+                        sessions.push(session);
+                    }
+                    let next = if more {
+                        last.map(|(updated_at, row_id)| SessionCursor {
+                            origin,
+                            updated_at,
+                            row_id,
+                        })
+                    } else {
+                        None
+                    };
+                    Ok(SessionPage { sessions, next })
+                })
+                .map_err(Into::into)
+        })
+        .await
+    }
+
+    /// Read the newest messages before `before`, in chronological display order.
+    ///
+    /// One reverse keyset query reads at most `size + 1` rows, even for a long
+    /// history. Equal timestamps use insertion rowids rather than message IDs.
+    pub async fn history_page(
+        &self,
+        session_id: &str,
+        size: PageSize,
+        before: Option<HistoryCursor>,
+    ) -> Result<HistoryPage, SessionError> {
+        let session_id = session_id.to_owned();
+        let origin = CursorOrigin(self.owner.clone());
+        // The revision and SQLite rows must describe the same side of any
+        // replacement. Import publishes the new revision under this gate.
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            let revision = services.turns.history_revision(&session_id);
+            if before.as_ref().is_some_and(|cursor| {
+                cursor.session_id != session_id || cursor.revision != revision || !Weak::ptr_eq(&origin.0, &cursor.origin.0)
+            }) {
+                return Err(SessionError::InvalidCursor);
+            }
+            let (at, row_id) = before.map_or((None, None), |cursor| (Some(cursor.created_at), Some(cursor.row_id)));
+            services.core.db.with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "select id, session_id, role, content, created_at, metadata, rowid from messages
+                     where session_id = ?1 and (?2 is null or created_at < ?2 or (created_at = ?2 and rowid < ?3))
+                     order by created_at desc, rowid desc limit ?4",
+                )?;
+                let mut rows = statement.query(anima_store::params![session_id, at, row_id, (size.get() + 1) as i64])?;
+                let mut messages = Vec::with_capacity(size.get());
+                let mut last = None;
+                let mut more = false;
+                while let Some(row) = rows.next()? {
+                    if messages.len() == size.get() {
+                        more = true;
+                        break;
+                    }
+                    let message = message_row(row)?;
+                    last = Some((message.created_at, row.get(6)?));
+                    messages.push(message);
+                }
+                let next = if more {
+                    last.map(|(created_at, row_id)| HistoryCursor { origin, session_id, revision, created_at, row_id })
+                } else {
+                    None
+                };
+                messages.reverse();
+                Ok(HistoryPage { messages, next })
+            }).map_err(Into::into)
+        }).await
+    }
+
+    /// Create an empty session through the shared core and publish its change.
+    pub async fn create_session(&self, title: &str) -> Result<StoredSession, RuntimeError> {
+        let title = session_title(title);
+        self.write(move |services| {
+            let session = services.core.create_session(&title)?;
+            services.publish(AppEvent::SessionsChanged);
+            Ok(session)
+        })
+        .await
+    }
+
+    /// Atomically create a session with its complete metadata object.
+    ///
+    /// Character/universe associations use the existing `characterId` and
+    /// `universeId` keys; all other metadata is preserved as supplied.
+    pub async fn create_session_with_metadata(
+        &self,
+        title: &str,
+        metadata: Value,
+    ) -> Result<StoredSession, SessionError> {
+        let title = session_title(title);
+        self.write(move |services| {
+            let object = metadata.as_object().ok_or(SessionError::InvalidMetadata)?;
+            for key in ["characterId", "universeId"] {
+                if let Some(value) = object.get(key) {
+                    let value = value.as_str().ok_or(SessionError::InvalidScope)?;
+                    valid_scope(value)?;
+                }
+            }
+            let at = now_ms()?;
+            let session = StoredSession {
+                id: uuid::Uuid::new_v4().to_string(), title,
+                created_at: at, updated_at: at, metadata,
+            };
+            services.core.db.with_connection(|connection| {
+                connection.execute(
+                    "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
+                    anima_store::params![session.id, session.title, session.created_at, session.updated_at, serde_json::to_string(&session.metadata)?],
+                )?;
+                Ok(())
+            })?;
+            services.publish(AppEvent::SessionsChanged);
+            Ok(session)
+        }).await
+    }
+
+    /// Rename one session without rewriting its metadata, ID, or creation time.
+    pub async fn rename_session(
+        &self,
+        session_id: &str,
+        title: &str,
+    ) -> Result<StoredSession, SessionError> {
+        let session_id = session_id.to_owned();
+        let title = session_title(title);
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            let (session, changed) = services.core.db.with_connection(|connection| {
+                let transaction = connection.unchecked_transaction()?;
+                let mut session =
+                    load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
+                let changed = update_title(connection, &mut session, title)?;
+                transaction.commit()?;
+                Ok((session, changed))
+            })?;
+            if changed {
+                services.publish(AppEvent::SessionsChanged);
+            }
+            Ok(session)
+        })
+        .await
+    }
+
+    /// Delete one session and its FK-cascaded messages, idempotently.
+    ///
+    /// An accepted turn is cancelled first and makes this return `Busy` until
+    /// terminal. The write gate prevents admission from recreating a deleted
+    /// session, without holding that gate while waiting for inference.
+    pub async fn delete_session(&self, session_id: &str) -> Result<bool, SessionError> {
+        let session_id = session_id.to_owned();
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            if services.turns.cancel_session(&session_id) {
+                return Err(SessionError::Busy);
+            }
+            let deleted = SessionRepo::new(services.core.db.clone()).delete(&session_id)?;
+            if deleted {
+                services.turns.invalidate_history(&session_id);
+                services.publish(AppEvent::SessionsChanged);
+            }
+            Ok(deleted)
+        })
+        .await
+    }
+
+    /// Fork a source atomically, assigning fresh session/message IDs only.
+    ///
+    /// Source title, metadata and ordered message payloads are unchanged. A
+    /// selected message belongs to the source, not to a visible page's index.
+    pub async fn fork_session(
+        &self,
+        session_id: &str,
+        point: ForkPoint,
+    ) -> Result<StoredSession, SessionError> {
+        let session_id = session_id.to_owned();
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            let fork = services.core.db.with_connection(|connection| {
+                let transaction = connection.unchecked_transaction()?;
+                let source = load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
+                let (cutoff, row_id, limit) = match point {
+                    ForkPoint::All => (None, None, -1),
+                    ForkPoint::Prefix(count) => (None, None, i64::try_from(count).unwrap_or(i64::MAX)),
+                    ForkPoint::ThroughMessage(id) => {
+                        let anchor: Option<(i64, i64)> = connection.query_row(
+                            "select created_at, rowid from messages where session_id = ?1 and id = ?2",
+                            anima_store::params![session_id, id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        ).optional()?;
+                        let (at, row_id) = anchor.ok_or(SessionError::NotFound)?;
+                        (Some(at), Some(row_id), -1)
+                    }
+                };
+                let at = now_ms()?;
+                let fork = StoredSession {
+                    id: uuid::Uuid::new_v4().to_string(), title: source.title,
+                    created_at: at, updated_at: at, metadata: source.metadata,
+                };
+                connection.execute(
+                    "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
+                    anima_store::params![fork.id, fork.title, fork.created_at, fork.updated_at, serde_json::to_string(&fork.metadata)?],
+                )?;
+                {
+                    let mut select = connection.prepare(
+                        "select role, content, created_at, metadata from messages where session_id = ?1
+                         and (?2 is null or created_at < ?2 or (created_at = ?2 and rowid <= ?3))
+                         order by created_at asc, rowid asc limit ?4",
+                    )?;
+                    let mut insert = connection.prepare(
+                        "insert into messages (id, session_id, role, content, created_at, metadata) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                    )?;
+                    let mut rows = select.query(anima_store::params![session_id, cutoff, row_id, limit])?;
+                    while let Some(row) = rows.next()? {
+                        // Borrow large payloads from this SQLite row rather than
+                        // materializing a second copy of the entire transcript.
+                        insert.execute(anima_store::params![
+                            uuid::Uuid::new_v4().to_string(),
+                            fork.id,
+                            rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(0)?),
+                            rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(1)?),
+                            rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(2)?),
+                            rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(3)?),
+                        ])?;
+                    }
+                }
+                transaction.commit()?;
+                Ok(fork)
+            })?;
+            services.publish(AppEvent::SessionsChanged);
+            Ok(fork)
+        }).await
+    }
+
+    /// Read the persisted active session, treating an orphaned choice as absent.
+    pub async fn active_session(&self) -> Result<Option<StoredSession>, SessionError> {
+        self.read(|services| {
+            let settings: Option<Value> = services.core.settings().load_opt(CHAT_SETTINGS)?;
+            if settings.as_ref().is_some_and(|value| !value.is_object()) {
+                return Err(SessionError::InvalidMetadata);
+            }
+            let Some(id) = settings
+                .as_ref()
+                .and_then(|value| value.get("activeSessionId"))
+                .and_then(Value::as_str)
+            else {
+                return Ok(None);
+            };
+            services
+                .core
+                .db
+                .with_connection(|connection| load_session(connection, id))
+                .map_err(Into::into)
+        })
+        .await
+    }
+
+    /// Activate an existing session, or recover the stored/busiest choice.
+    ///
+    /// Explicit missing IDs fail before any setting changes. Recovery prefers
+    /// a valid stored choice; otherwise it selects the most populated session,
+    /// breaking ties by update time and insertion order. No sessions means None.
+    pub async fn activate_session(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<Option<StoredSession>, SessionError> {
+        let session_id = session_id.map(str::to_owned);
+        self.write(move |services| {
+            let settings = services.core.settings();
+            let mut blob: Value = settings.load_opt(CHAT_SETTINGS)?.unwrap_or_else(|| json!({}));
+            let map = blob.as_object_mut().ok_or(SessionError::InvalidMetadata)?;
+            let stored = map.get("activeSessionId").and_then(Value::as_str);
+            let selected = services.core.db.with_connection(|connection| {
+                if let Some(id) = session_id.as_deref() {
+                    valid_id(id)?;
+                    return load_session(connection, id)?.map(Some).ok_or_else(|| SessionError::NotFound.into());
+                }
+                if let Some(id) = stored {
+                    if let Some(session) = load_session(connection, id)? {
+                        return Ok(Some(session));
+                    }
+                }
+                connection.query_row(
+                    "select s.id, s.title, s.created_at, s.updated_at, s.metadata from sessions s
+                     left join (select session_id, count(*) as total from messages group by session_id) m on m.session_id = s.id
+                     order by coalesce(m.total, 0) desc, s.updated_at desc, s.rowid desc limit 1",
+                    [], session_row,
+                ).optional().map_err(Into::into)
+            })?;
+            if let Some(session) = &selected {
+                if stored != Some(session.id.as_str()) {
+                    map.insert("activeSessionId".into(), json!(session.id));
+                    settings.save(CHAT_SETTINGS, &blob)?;
+                    services.publish(AppEvent::SessionsChanged);
+                }
+            }
+            Ok(selected)
+        }).await
+    }
+
+    /// Change only the session's character association, preserving history.
+    pub async fn set_session_character(
+        &self,
+        session_id: &str,
+        character_id: &str,
+    ) -> Result<StoredSession, SessionError> {
+        self.set_session_scope(session_id, Scope::Character, character_id)
+            .await
+    }
+
+    /// Change universe and atomically retag only the previous universe's artifacts.
+    pub async fn set_session_universe(
+        &self,
+        session_id: &str,
+        universe_id: &str,
+    ) -> Result<StoredSession, SessionError> {
+        self.set_session_scope(session_id, Scope::Universe, universe_id)
+            .await
+    }
+
+    async fn set_session_scope(
+        &self,
+        session_id: &str,
+        scope: Scope,
+        value: &str,
+    ) -> Result<StoredSession, SessionError> {
+        let session_id = session_id.to_owned();
+        let value = value.trim().to_owned();
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            valid_scope(&value)?;
+            let (session, changed, retagged) = services.core.db.with_connection(|connection| {
+                let transaction = connection.unchecked_transaction()?;
+                let mut session =
+                    load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
+                let map = session
+                    .metadata
+                    .as_object_mut()
+                    .ok_or(SessionError::InvalidMetadata)?;
+                let key = match scope {
+                    Scope::Character => "characterId",
+                    Scope::Universe => "universeId",
+                };
+                if map.get(key).and_then(Value::as_str) == Some(value.as_str()) {
+                    transaction.commit()?;
+                    return Ok((session, false, false));
+                }
+                let previous = map
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                map.insert(key.into(), json!(value));
+                session.updated_at = now_ms()?.max(session.created_at).max(session.updated_at);
+                connection.execute(
+                    "update sessions set metadata = ?2, updated_at = ?3 where id = ?1",
+                    anima_store::params![
+                        session.id,
+                        serde_json::to_string(&session.metadata)?,
+                        session.updated_at
+                    ],
+                )?;
+                let retagged = if matches!(scope, Scope::Universe) {
+                    if let Some(previous) = previous {
+                        anima_store::retag_universe(connection, &previous, &value)?
+                            != anima_store::RetaggedArtifacts::default()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                transaction.commit()?;
+                Ok((session, true, retagged))
+            })?;
+            if changed {
+                services.publish(AppEvent::SessionsChanged);
+            }
+            if retagged {
+                services.publish(AppEvent::MemoryChanged);
+            }
+            Ok(session)
+        })
+        .await
+    }
+
+    /// Derive a local title from the first user message, then assistant fallback.
+    ///
+    /// At most forty Unicode scalar values are used; empty history preserves a
+    /// custom title. The selected session's scope and message rows are untouched.
+    pub async fn auto_title_session(
+        &self,
+        session_id: &str,
+    ) -> Result<StoredSession, SessionError> {
+        let session_id = session_id.to_owned();
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            let (session, changed) = services.core.db.with_connection(|connection| {
+                let transaction = connection.unchecked_transaction()?;
+                let mut session = load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
+                let mut title = String::new();
+                for role in ["user", "assistant"] {
+                    let candidate: Option<String> = connection.query_row(
+                        "select content from messages where session_id = ?1 and role = ?2 order by created_at asc, rowid asc limit 1",
+                        anima_store::params![session_id, role], message_title,
+                    ).optional()?;
+                    if let Some(candidate) = candidate {
+                        title = candidate;
+                        if !title.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                if title.is_empty() {
+                    title = session_title(&session.title);
+                }
+                let changed = update_title(connection, &mut session, title)?;
+                transaction.commit()?;
+                Ok((session, changed))
+            })?;
+            if changed {
+                services.publish(AppEvent::SessionsChanged);
+            }
+            Ok(session)
+        }).await
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Character,
+    Universe,
+}
+
+fn valid_id(id: &str) -> Result<(), SessionError> {
+    if id.trim().is_empty() {
+        Err(SessionError::InvalidId)
+    } else {
+        Ok(())
+    }
+}
+
+fn valid_scope(id: &str) -> Result<(), SessionError> {
+    if id.trim().is_empty() || id.chars().count() > 128 {
+        Err(SessionError::InvalidScope)
+    } else {
+        Ok(())
+    }
+}
+
+fn session_title(title: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        "New chat".into()
+    } else {
+        title.into()
+    }
+}
+
+fn now_ms() -> anyhow::Result<i64> {
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
+}
+
+fn metadata(row: &Row<'_>, index: usize) -> rusqlite::Result<Value> {
+    let raw = row.get_ref(index)?;
+    let raw = raw.as_str().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })?;
+    serde_json::from_str(raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn message_title(row: &Row<'_>) -> rusqlite::Result<String> {
+    let content = row.get_ref(0)?;
+    let content = content.as_str().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    let mut title: String = content.trim().chars().take(40).collect();
+    title.truncate(title.trim_end().len());
+    Ok(title)
+}
+
+fn session_row(row: &Row<'_>) -> rusqlite::Result<StoredSession> {
+    Ok(StoredSession {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        created_at: row.get(2)?,
+        updated_at: row.get(3)?,
+        metadata: metadata(row, 4)?,
+    })
+}
+
+fn message_row(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
+    Ok(StoredMessage {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        role: row.get(2)?,
+        content: row.get(3)?,
+        created_at: row.get(4)?,
+        metadata: metadata(row, 5)?,
+    })
+}
+
+fn load_session(connection: &Connection, id: &str) -> anyhow::Result<Option<StoredSession>> {
+    connection
+        .query_row(
+            "select id, title, created_at, updated_at, metadata from sessions where id = ?1",
+            [id],
+            session_row,
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+fn update_title(
+    connection: &Connection,
+    session: &mut StoredSession,
+    title: String,
+) -> anyhow::Result<bool> {
+    if session.title == title {
+        return Ok(false);
+    }
+    session.title = title;
+    session.updated_at = now_ms()?.max(session.created_at).max(session.updated_at);
+    connection.execute(
+        "update sessions set title = ?2, updated_at = ?3 where id = ?1",
+        anima_store::params![session.id, session.title, session.updated_at],
+    )?;
+    Ok(true)
+}

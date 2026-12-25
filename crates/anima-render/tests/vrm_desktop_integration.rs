@@ -496,6 +496,35 @@ fn vrm_custom_and_preset_deform_each_primitive_with_its_own_deltas() {
 }
 
 #[test]
+fn vrm_page_metadata_borrows_without_copying_pixels_or_writing_to_a_zero_cap() {
+    let file = expression_fixture();
+    let mut instance = Instance::create();
+    let (id, _) = instance.load(file.path().to_str().unwrap()).unwrap();
+    let (mut count, mut width, mut height) = (0, 0, 0);
+    let mut sentinel = [0xA5; 4];
+    let (status, allocations) = allocations::measure(|| unsafe {
+        let counted = anima_vrm_page_count(instance.raw, id, &mut count);
+        let queried = anima_vrm_page(
+            instance.raw,
+            id,
+            0,
+            &mut width,
+            &mut height,
+            sentinel.as_mut_ptr(),
+            0,
+        );
+        (counted, queried)
+    });
+    assert_eq!(status, (VRM_OK, VRM_OK));
+    assert_eq!((count, width, height), (2, 1, 1));
+    assert_eq!(sentinel, [0xA5; 4], "a size query must not write pixels");
+    assert_eq!(
+        allocations, 0,
+        "metadata queries must not clone any atlas or output page"
+    );
+}
+
+#[test]
 fn vrm_matrix_survives_ticks_and_frame_counts_allocate_nothing() {
     let file = expression_fixture();
     let mut instance = Instance::create();

@@ -13,9 +13,7 @@ use anima_render::vrm::doc::Vrm1;
 use anima_render::vrm::engine::Engine;
 use anima_render::vrm::materials::MtoonParams;
 use anima_render::vrm::VrmDocument;
-use anima_render::vrm_native::raster::{
-    rasterize, shading::shade_fragment,
-};
+use anima_render::vrm_native::raster::{rasterize, shading::shade_fragment};
 
 fn glb(doc_value: serde_json::Value, bin: Vec<u8>) -> (PathBuf, tempfile::NamedTempFile) {
     let root: gltf::json::Root = serde_json::from_value(doc_value).unwrap();
@@ -73,6 +71,7 @@ fn rasterize_positions(positions: &[[f32; 3]], width: u32, height: u32) -> Raste
         &engine,
         &[],
         &HashMap::new(),
+        &HashMap::new(),
         &Camera::default(),
     );
     target
@@ -121,11 +120,7 @@ fn sample_normal(normal: [f32; 3]) -> Sample {
 /// Collinear triangle projects to zero screen area → nothing written.
 #[test]
 fn degenerate_collinear_triangle_leaves_target_cleared() {
-    let target = rasterize_positions(
-        &[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
-        8,
-        8,
-    );
+    let target = rasterize_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], 8, 8);
     assert_cleared(&target);
 }
 
@@ -175,16 +170,13 @@ fn partially_visible_triangle_only_writes_in_bounds() {
 /// Engine with one material and no pages → default white base colour, shaded.
 #[test]
 fn default_material_no_pages_shades_white_base() {
-    let engine = engine_with_positions(&[
-        [0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [1.0, 0.0, 0.0],
-    ]);
+    let engine = engine_with_positions(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
     let mut target = RasterTarget::new(16, 16);
     rasterize(
         &mut target,
         &engine,
         &[],
+        &HashMap::new(),
         &HashMap::new(),
         &Camera::default(),
     );
@@ -197,11 +189,7 @@ fn default_material_no_pages_shades_white_base() {
 /// page_by_material mapping a material to a page uses the page texel.
 #[test]
 fn page_by_material_uses_mapped_page() {
-    let engine = engine_with_positions(&[
-        [0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [1.0, 0.0, 0.0],
-    ]);
+    let engine = engine_with_positions(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
     // A red page; sampled at UV (0,0) → texel (0,0) = pure red.
     let page = Image::with_pixels(Image::new(1, 1), vec![255, 0, 0, 255]);
     let mut target = RasterTarget::new(16, 16);
@@ -210,6 +198,7 @@ fn page_by_material_uses_mapped_page() {
         &engine,
         &[page],
         &HashMap::from([(0, 0)]),
+        &HashMap::new(),
         &Camera::default(),
     );
     assert!(
@@ -229,17 +218,32 @@ fn sample_base_color_wrap_and_missing() {
     let pages = &[page];
 
     // u = 1.5 → rem_euclid(1.0) = 0.5 → texel x = 1 → green.
-    let s = Sample { u: 1.5, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.0 };
+    let s = Sample {
+        u: 1.5,
+        v: 0.0,
+        normal: [0.0, 0.0, 1.0],
+        depth: 0.0,
+    };
     let got = sample_base_color(pages, Some(0), [1.0, 1.0, 1.0, 1.0], &s);
     assert_eq!(got, [0.0, 1.0, 0.0, 1.0]);
 
     // u negative wraps: u = -0.25 → 0.75 → texel x = 1 → green.
-    let s = Sample { u: -0.25, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.0 };
+    let s = Sample {
+        u: -0.25,
+        v: 0.0,
+        normal: [0.0, 0.0, 1.0],
+        depth: 0.0,
+    };
     let got = sample_base_color(pages, Some(0), [1.0, 1.0, 1.0, 1.0], &s);
     assert_eq!(got, [0.0, 1.0, 0.0, 1.0]);
 
     // None page → factor unchanged (white).
-    let s = Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.0 };
+    let s = Sample {
+        u: 0.0,
+        v: 0.0,
+        normal: [0.0, 0.0, 1.0],
+        depth: 0.0,
+    };
     let got = sample_base_color(pages, None, [0.2, 0.3, 0.4, 1.0], &s);
     assert_eq!(got, [0.2, 0.3, 0.4, 1.0]);
 
@@ -256,8 +260,16 @@ fn sample_base_color_wrap_and_missing() {
 #[test]
 fn zero_normal_falls_back_to_plus_z_shading() {
     let p = default_params();
-    let zero = shade_fragment(Some(&p), &sample_normal([0.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 1.0]);
-    let plus_z = shade_fragment(Some(&p), &sample_normal([0.0, 0.0, 1.0]), [1.0, 1.0, 1.0, 1.0]);
+    let zero = shade_fragment(
+        Some(&p),
+        &sample_normal([0.0, 0.0, 0.0]),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let plus_z = shade_fragment(
+        Some(&p),
+        &sample_normal([0.0, 0.0, 1.0]),
+        [1.0, 1.0, 1.0, 1.0],
+    );
     assert_eq!(zero, plus_z);
     assert_eq!(zero, [216, 216, 216, 255]);
 }
@@ -274,11 +286,7 @@ fn shade_fragment_clamps_overbright_and_out_of_range_colours() {
     );
     assert_eq!(out, [255, 255, 255, 255]);
 
-    let bare = shade_fragment(
-        None,
-        &sample_normal([0.0, 0.0, 1.0]),
-        [2.0, -1.0, 0.5, 2.0],
-    );
+    let bare = shade_fragment(None, &sample_normal([0.0, 0.0, 1.0]), [2.0, -1.0, 0.5, 2.0]);
     assert_eq!(bare, [255, 0, 128, 255]);
 }
 
@@ -306,15 +314,24 @@ fn ramp_levels_via_shade_fragment() {
 
     let mut p = default_params();
     p.toon_shades = Vec::new();
-    assert_eq!(shade_fragment(Some(&p), &sample, white), [128, 128, 128, 255]);
+    assert_eq!(
+        shade_fragment(Some(&p), &sample, white),
+        [128, 128, 128, 255]
+    );
 
     let mut p = default_params();
     p.toon_shades = vec![0.25];
-    assert_eq!(shade_fragment(Some(&p), &sample, white), [159, 159, 159, 255]);
+    assert_eq!(
+        shade_fragment(Some(&p), &sample, white),
+        [159, 159, 159, 255]
+    );
 
     let mut p = default_params();
     p.toon_shades = vec![0.0, 0.2, 1.0];
-    assert_eq!(shade_fragment(Some(&p), &sample, white), [193, 193, 193, 255]);
+    assert_eq!(
+        shade_fragment(Some(&p), &sample, white),
+        [193, 193, 193, 255]
+    );
 }
 
 /// Rim mix adds a soft edge term; zero mix leaves the base shade result.
@@ -323,14 +340,26 @@ fn rim_mix_adds_soft_edge_term() {
     let mut p = default_params();
     p.rim_mix = 1.0;
     // Normal perpendicular to view (+z view) → rim = 1 → rgb = base + rim.
-    let out = shade_fragment(Some(&p), &sample_normal([1.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 1.0]);
+    let out = shade_fragment(
+        Some(&p),
+        &sample_normal([1.0, 0.0, 0.0]),
+        [1.0, 1.0, 1.0, 1.0],
+    );
     assert!(out[0] > 128, "rim should brighten: {out:?}");
 
     // rim_mix 0 leaves the base shade (lit → shade_color applies → 128 each).
     let mut p = default_params();
     p.rim_mix = 0.0;
-    let out = shade_fragment(Some(&p), &sample_normal([1.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 1.0]);
-    assert_eq!(out, [128, 128, 128, 255], "no rim mix leaves shade result: {out:?}");
+    let out = shade_fragment(
+        Some(&p),
+        &sample_normal([1.0, 0.0, 0.0]),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    assert_eq!(
+        out,
+        [128, 128, 128, 255],
+        "no rim mix leaves shade result: {out:?}"
+    );
 }
 
 /// Default MToonParams preserved exactly; not clamped.

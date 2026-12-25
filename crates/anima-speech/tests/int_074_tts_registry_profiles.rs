@@ -5,11 +5,14 @@
 //! registered backends.
 
 use anima_speech::{
-    build_tts_client, find_tts_provider, KokoroConfig, KokoroSynthesizer, SpeechError,
-    SynthesizeOptions, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, SpeechError, SynthesizeOptions, TtsProviderConfig,
+    TtsProviderKind, TTS_PROVIDER_DEFS,
 };
+#[cfg(feature = "kokoro")]
+use anima_speech::{KokoroConfig, KokoroSynthesizer};
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
+#[cfg(feature = "kokoro")]
 use tempfile::tempdir;
 
 fn cfg_for(id: &str) -> TtsProviderConfig {
@@ -57,7 +60,11 @@ fn unsupported_kind_count_is_four() {
         .collect();
     assert_eq!(unsupported.len(), 4);
     for def in &unsupported {
-        assert!(!def.note.is_empty(), "unsupported {} needs a reason note", def.id);
+        assert!(
+            !def.note.is_empty(),
+            "unsupported {} needs a reason note",
+            def.id
+        );
     }
 }
 
@@ -81,8 +88,7 @@ fn alias_targets_resolve_and_share_kind() {
         assert_eq!(
             alias.kind, target.kind,
             "alias {} must share the wire kind of {}",
-            alias_id,
-            target_id
+            alias_id, target_id
         );
     }
 }
@@ -125,8 +131,7 @@ fn tts_provider_kind_serde_kebab_round_trip() {
     ];
     for kind in cases {
         let encoded = serde_json::to_string(&kind).expect("serialize kind");
-        let decoded: TtsProviderKind =
-            serde_json::from_str(&encoded).expect("deserialize kind");
+        let decoded: TtsProviderKind = serde_json::from_str(&encoded).expect("deserialize kind");
         assert_eq!(decoded, kind, "round trip for {kind:?}");
     }
     // Catalog rows with UnspeechProxy kind must round-trip serde too (covered
@@ -239,27 +244,23 @@ fn build_dispatches_every_catalog_id() {
         };
         let res = build_tts_client(cfg);
         match def.kind {
-            TtsProviderKind::Unsupported => {
-                match res {
-                    Err(SpeechError::UnsupportedProvider(msg)) => {
-                        assert!(
-                            msg.starts_with(def.id),
-                            "{}: msg starts with id, got {msg:?}",
-                            def.id
-                        );
-                        assert!(
-                            msg.contains(def.note),
-                            "{}: msg contains note, got {msg:?}",
-                            def.id
-                        );
-                    }
-                    Err(other) => panic!(
-                        "{}: expected UnsupportedProvider, got {other:?}",
+            TtsProviderKind::Unsupported => match res {
+                Err(SpeechError::UnsupportedProvider(msg)) => {
+                    assert!(
+                        msg.starts_with(def.id),
+                        "{}: msg starts with id, got {msg:?}",
                         def.id
-                    ),
-                    Ok(_) => panic!("{}: expected UnsupportedProvider, got Ok", def.id),
+                    );
+                    assert!(
+                        msg.contains(def.note),
+                        "{}: msg contains note, got {msg:?}",
+                        def.id
+                    );
                 }
-            }
+                Err(other) => panic!("{}: expected UnsupportedProvider, got {other:?}", def.id),
+                Ok(_) => panic!("{}: expected UnsupportedProvider, got Ok", def.id),
+            },
+            #[cfg(feature = "kokoro")]
             TtsProviderKind::KokoroLocal => match res {
                 Ok(client) => assert_eq!(client.id(), def.id, "{0} id", def.id),
                 Err(SpeechError::Provider(msg)) => {
@@ -267,10 +268,18 @@ fn build_dispatches_every_catalog_id() {
                 }
                 Err(other) => panic!("{0}: expected Ok/Provider, got {other:?}", def.id),
             },
+            #[cfg(not(feature = "kokoro"))]
+            TtsProviderKind::KokoroLocal => match res {
+                Err(SpeechError::UnsupportedProvider(msg)) => {
+                    assert!(msg.contains(def.id), "{msg}");
+                    assert!(msg.contains("enable the `kokoro` feature"), "{msg}");
+                }
+                Err(other) => panic!("expected disabled-engine error, got {other:?}"),
+                Ok(_) => panic!("disabled Kokoro must not build a synthesizer"),
+            },
             _ => {
-                let client = res.unwrap_or_else(|e| {
-                    panic!("{}: expected Ok build, got {e:?}", def.id)
-                });
+                let client =
+                    res.unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
                 assert_eq!(client.id(), def.id, "{0} id", def.id);
             }
         }
@@ -284,7 +293,11 @@ async fn noop_client_id_and_silent_wav() {
     assert_eq!(client.degraded_reason(), None);
 
     let stream = client
-        .synthesize("anything at all", "ignored-voice", &SynthesizeOptions::default())
+        .synthesize(
+            "anything at all",
+            "ignored-voice",
+            &SynthesizeOptions::default(),
+        )
         .await
         .expect("noop synthesize");
     let wav: Vec<u8> = stream
@@ -303,6 +316,7 @@ async fn noop_client_id_and_silent_wav() {
     );
 }
 
+#[cfg(feature = "kokoro")]
 #[test]
 fn kokoro_local_missing_model_provider_error() {
     let dir = tempdir().expect("tempdir");

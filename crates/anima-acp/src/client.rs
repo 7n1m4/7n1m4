@@ -5,13 +5,12 @@
 //! `session/update` notifications to the session that subscribed.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -29,6 +28,7 @@ use crate::types::{
     SetSessionConfigOptionResult, StopReason, ToolCall, ToolCallUpdate, ACP_PROTOCOL_VERSION,
     CLIENT_NAME, DEFAULT_PROMPT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
+use anima_jsonrpc::stdio::{PeerChild, Reader, Writer};
 use anima_jsonrpc::{
     encode_line, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest,
 };
@@ -52,6 +52,227 @@ pub enum SessionEvent {
     /// payload is the raw `result` object (or the mapped error); the turn
     /// is over either way.
     Finished(Result<Value, AcpError>),
+}
+
+#[cfg(test)]
+mod owned_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_an_owned_turn_releases_only_its_request_and_permissions() {
+        let (sender, _receiver) = mpsc::channel();
+        let subscriptions = Mutex::new(HashMap::from([
+            (
+                "a".to_owned(),
+                Subscription {
+                    generation: 41,
+                    sender: sender.clone(),
+                    draining: false,
+                },
+            ),
+            (
+                "b".to_owned(),
+                Subscription {
+                    generation: 42,
+                    sender,
+                    draining: false,
+                },
+            ),
+        ]));
+        let pending: Mutex<HashMap<u64, PendingCallback>> = Mutex::new(HashMap::from([
+            (41, Box::new(|_| {}) as PendingCallback),
+            (42, Box::new(|_| {}) as PendingCallback),
+        ]));
+        let permission = |session: &str| PendingPermission {
+            reply_id: Value::Null,
+            session_id: session.into(),
+            options: Vec::new(),
+        };
+        let permissions = Mutex::new(HashMap::from([
+            ("permission-a".into(), permission("a")),
+            ("permission-b".into(), permission("b")),
+        ]));
+        let cancelled = std::cell::Cell::new(false);
+        finish_owned_turn(&subscriptions, &pending, &permissions, "a", 41, |_| {
+            cancelled.set(true)
+        });
+        assert!(cancelled.get());
+        assert!(!subscriptions.lock().unwrap().contains_key("a"));
+        assert!(subscriptions.lock().unwrap().contains_key("b"));
+        assert!(!pending.lock().unwrap().contains_key(&41));
+        assert!(pending.lock().unwrap().contains_key(&42));
+        assert!(!permissions.lock().unwrap().contains_key("permission-a"));
+        assert!(permissions.lock().unwrap().contains_key("permission-b"));
+    }
+
+    #[test]
+    fn dropping_an_old_turn_cannot_cancel_or_clear_a_newer_generation() {
+        let (sender, _receiver) = mpsc::channel();
+        let subscriptions = Mutex::new(HashMap::from([(
+            "same".to_owned(),
+            Subscription {
+                generation: 8,
+                sender,
+                draining: false,
+            },
+        )]));
+        let pending: Mutex<HashMap<u64, PendingCallback>> = Mutex::new(HashMap::from([
+            (7, Box::new(|_| {}) as PendingCallback),
+            (8, Box::new(|_| {}) as PendingCallback),
+        ]));
+        let permissions = Mutex::new(HashMap::from([(
+            "new-permission".into(),
+            PendingPermission {
+                reply_id: Value::Null,
+                session_id: "same".into(),
+                options: Vec::new(),
+            },
+        )]));
+        let cancelled = std::cell::Cell::new(false);
+        finish_owned_turn(&subscriptions, &pending, &permissions, "same", 7, |_| {
+            cancelled.set(true)
+        });
+        assert!(!cancelled.get());
+        assert_eq!(subscriptions.lock().unwrap()["same"].generation, 8);
+        assert!(!pending.lock().unwrap().contains_key(&7));
+        assert!(pending.lock().unwrap().contains_key(&8));
+        assert!(permissions.lock().unwrap().contains_key("new-permission"));
+    }
+}
+
+/// Opaque ownership of one streamed prompt generation.
+///
+/// Dropping an unfinished turn requests cancellation. Session-only events
+/// cannot identify a generation, so a replacement must wait for the terminal
+/// response or use a fresh client. The client must outlive this guard.
+pub struct PromptTurn<'a> {
+    client: &'a AcpAgentClient,
+    request_id: u64,
+    session_id: SessionId,
+    receiver: mpsc::Receiver<SessionEvent>,
+    finished: bool,
+}
+
+impl PromptTurn<'_> {
+    /// Wait a bounded time for the next update or terminal response.
+    /// A terminal response releases this turn's local state before returning.
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Result<SessionEvent, RecvTimeoutError> {
+        let result = self.client.stdin.receive(&self.receiver, timeout, None);
+        if matches!(
+            result,
+            Ok(SessionEvent::Finished(_)) | Err(RecvTimeoutError::Disconnected)
+        ) {
+            self.finish();
+        }
+        result
+    }
+
+    /// Request cancellation without blocking on stdin. Continue receiving until
+    /// `Finished`, retiring the client if its peer ignores the drain deadline.
+    pub fn cancel(&mut self) {
+        if self.finished {
+            return;
+        }
+        let Ok(mut subscriptions) = self.client.subscriptions.lock() else {
+            return;
+        };
+        let Some(turn) = subscriptions.get_mut(&self.session_id) else {
+            return;
+        };
+        if turn.generation != self.request_id || turn.draining {
+            return;
+        }
+        turn.draining = true;
+        // Only enqueue while holding admission; no pipe I/O or acknowledgement wait.
+        let notification =
+            JsonRpcNotification::new("session/cancel", json!({ "sessionId": self.session_id }));
+        if let Ok(line) = encode_line::<AcpError>(&notification) {
+            self.client.stdin.notify(line);
+        }
+        self.client.reject_pending(&self.session_id);
+    }
+
+    fn finish(&mut self) {
+        self.finished = true;
+        finish_owned_turn(
+            &self.client.subscriptions,
+            &self.client.pending,
+            &self.client.pending_permissions,
+            &self.session_id,
+            self.request_id,
+            |request| reject_permission(&self.client.stdin, &request.reply_id, &request.options),
+        );
+    }
+}
+
+impl Drop for PromptTurn<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.cancel();
+        // If the reader already claimed the callback, it has seen the barrier.
+        // Otherwise replace the now-unobserved sender with generation cleanup.
+        if let Ok(mut pending) = self.client.pending.lock() {
+            if let Some(callback) = pending.get_mut(&self.request_id) {
+                let subscriptions = Arc::clone(&self.client.subscriptions);
+                let session = std::mem::take(&mut self.session_id);
+                let generation = self.request_id;
+                *callback = Box::new(move |_| {
+                    if let Ok(mut subscriptions) = subscriptions.lock() {
+                        if subscriptions
+                            .get(&session)
+                            .is_some_and(|turn| turn.generation == generation)
+                        {
+                            subscriptions.remove(&session);
+                        }
+                    }
+                });
+                return;
+            }
+        }
+        self.finish();
+    }
+}
+
+struct Subscription {
+    generation: u64,
+    sender: mpsc::Sender<SessionEvent>,
+    draining: bool,
+}
+
+fn finish_owned_turn(
+    subscriptions: &Mutex<HashMap<SessionId, Subscription>>,
+    pending: &Mutex<HashMap<u64, PendingCallback>>,
+    permissions: &Mutex<HashMap<String, PendingPermission>>,
+    session_id: &str,
+    generation: u64,
+    reject: impl Fn(&PendingPermission),
+) {
+    // The request id is generation-specific even if session/close has already
+    // removed its subscription and admitted a later turn.
+    if let Ok(mut pending) = pending.lock() {
+        pending.remove(&generation);
+    }
+    // Keep admission locked until cancellation and permission cleanup finish.
+    // A stale guard must not cancel a replacement admitted after session/close.
+    if let Ok(mut subscriptions) = subscriptions.lock() {
+        if subscriptions
+            .get(session_id)
+            .is_some_and(|turn| turn.generation == generation)
+        {
+            if let Ok(mut permissions) = permissions.lock() {
+                permissions.retain(|_, permission| {
+                    if permission.session_id != session_id {
+                        return true;
+                    }
+                    reject(permission);
+                    false
+                });
+            }
+            subscriptions.remove(session_id);
+        }
+    }
 }
 
 /// A `session/request_permission` request the client enqueued for the
@@ -79,8 +300,7 @@ struct PendingPermission {
 /// `session/request_permission` requests are either answered from the
 /// configured [`PermissionPolicy`](crate::PermissionPolicy) (`auto-*`) or
 /// enqueued for the human (`prompt` policy) — see
-/// [`AcpAgentClient::permission_requests`]. stderr is
-/// drained into `tracing` so a chatty agent cannot block on a full pipe.
+/// [`AcpAgentClient::permission_requests`]. stderr is discarded without logging.
 ///
 /// The wire protocol is JSON-RPC 2.0 as described by the Agent Client
 /// Protocol (`https://agentclientprotocol.com`): one JSON object per line,
@@ -113,10 +333,11 @@ struct PendingPermission {
 ///   `fs/*` and `terminal/*` are never advertised in `clientCapabilities`, so
 ///   a compliant agent will not call them.
 pub struct AcpAgentClient {
-    child: Option<Child>,
-    stdin: Arc<Mutex<ChildStdin>>,
+    child: Option<PeerChild>,
+    stdin: Arc<Writer>,
+    cancel_write: Option<Arc<AtomicBool>>,
     pending: Arc<Mutex<HashMap<u64, PendingCallback>>>,
-    subscriptions: Arc<Mutex<HashMap<SessionId, mpsc::Sender<SessionEvent>>>>,
+    subscriptions: Arc<Mutex<HashMap<SessionId, Subscription>>>,
     policy: Arc<Mutex<crate::types::PermissionPolicy>>,
     /// Receiver side of the permission-request enqueue channel (capacity 8),
     /// shared with the embedder via [`AcpAgentClient::permission_requests`].
@@ -131,7 +352,7 @@ pub struct AcpAgentClient {
     /// Client-side approximation only — see
     /// [`crate::PromptDecision::AllowSession`].
     session_allowlist: Arc<Mutex<HashSet<SessionId>>>,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<Reader>,
     next_id: AtomicU64,
     request_timeout: Duration,
     prompt_timeout: Duration,
@@ -156,29 +377,18 @@ impl AcpAgentClient {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         if let Some(entries) = env {
             for (key, value) in entries {
                 cmd.env(key, value);
             }
         }
 
-        let mut child = cmd.spawn().map_err(AcpError::Spawn)?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AcpError::Protocol("child stdin pipe unavailable".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AcpError::Protocol("child stdout pipe unavailable".into()))?;
-        let stderr = child.stderr.take();
-
-        let stdin = Arc::new(Mutex::new(stdin));
+        let child = cmd.spawn().map_err(AcpError::Spawn)?;
+        let (child, stdout, stdin) = PeerChild::attach(child).map_err(AcpError::Spawn)?;
         let pending: Arc<Mutex<HashMap<u64, PendingCallback>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let subscriptions: Arc<Mutex<HashMap<SessionId, mpsc::Sender<SessionEvent>>>> =
+        let subscriptions: Arc<Mutex<HashMap<SessionId, Subscription>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let policy = Arc::new(Mutex::new(crate::types::PermissionPolicy::default()));
         let closed = Arc::new(AtomicBool::new(false));
@@ -189,27 +399,6 @@ impl AcpAgentClient {
         let session_allowlist: Arc<Mutex<HashSet<SessionId>>> =
             Arc::new(Mutex::new(HashSet::new()));
 
-        if let Some(stderr) = stderr {
-            std::thread::Builder::new()
-                .name("airi-acp-stderr".into())
-                .spawn(move || {
-                    for line in BufReader::new(stderr).lines() {
-                        match line {
-                            Ok(line) => {
-                                let trimmed = line.trim_end();
-                                if !trimmed.is_empty() {
-                                    tracing::debug!(target: "airi-acp", "agent stderr: {trimmed}");
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                })
-                .map_err(|e| {
-                    AcpError::Transport(format!("failed to spawn stderr drain thread: {e}"))
-                })?;
-        }
-
         let reader = {
             let pending = Arc::clone(&pending);
             let subscriptions = Arc::clone(&subscriptions);
@@ -218,27 +407,26 @@ impl AcpAgentClient {
             let policy = Arc::clone(&policy);
             let pending_permissions = Arc::clone(&pending_permissions);
             let session_allowlist = Arc::clone(&session_allowlist);
-            std::thread::Builder::new()
-                .name("airi-acp-reader".into())
-                .spawn(move || {
-                    reader_loop(
-                        stdout,
-                        pending,
-                        subscriptions,
-                        closed,
-                        stdin,
-                        policy,
-                        permission_tx,
-                        pending_permissions,
-                        session_allowlist,
-                    )
-                })
-                .map_err(|e| AcpError::Transport(format!("failed to spawn reader thread: {e}")))?
+            Reader::spawn("airi-acp-reader", move || {
+                reader_loop(
+                    stdout,
+                    pending,
+                    subscriptions,
+                    closed,
+                    stdin,
+                    policy,
+                    permission_tx,
+                    pending_permissions,
+                    session_allowlist,
+                )
+            })
+            .map_err(|e| AcpError::Transport(format!("failed to spawn reader thread: {e}")))?
         };
 
         Ok(Self {
             child: Some(child),
             stdin,
+            cancel_write: None,
             pending,
             subscriptions,
             policy,
@@ -251,6 +439,12 @@ impl AcpAgentClient {
             prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
             closed,
         })
+    }
+
+    /// Register the owner's stop signal and an interrupt for a stalled prompt or permission write.
+    pub fn set_interrupts(&mut self, stop: Arc<AtomicBool>, cancel: Arc<AtomicBool>) {
+        self.stdin.set_stop(stop);
+        self.cancel_write = Some(cancel);
     }
 
     /// Overrides the per-request timeout for short RPCs.
@@ -275,13 +469,13 @@ impl AcpAgentClient {
 
     /// Returns the OS process id of the agent, when it is running.
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        self.child.as_ref().map(PeerChild::id)
     }
 
     /// Returns `true` once the agent has closed its output stream or the
     /// client has been shut down.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.closed.load(Ordering::SeqCst) || self.stdin.closed()
     }
 
     /// Sets the permission policy applied to `session/request_permission`
@@ -350,6 +544,14 @@ impl AcpAgentClient {
         let Some(pending) = pending else {
             return Err(AcpError::UnknownPermissionRequest(request_id.to_string()));
         };
+        if self
+            .cancel_write
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            reject_permission(&self.stdin, &pending.reply_id, &pending.options);
+            return Err(AcpError::UnknownPermissionRequest(request_id.to_owned()));
+        }
         let outcome = decide_prompt_decision(decision, &pending.options);
         // Grant the session allowlist only for a real `allow_once` selection:
         // a `cancelled` outcome (no such option offered) must never leave a
@@ -367,7 +569,18 @@ impl AcpAgentClient {
             "result": permission_result(&outcome),
         });
         let line = encode_line::<AcpError>(&reply)?;
-        self.write_line(&line)
+        let result = self.write_line(
+            line,
+            "session/request_permission",
+            self.request_timeout,
+            self.cancel_write.as_deref(),
+        );
+        // If cancellation won before enqueue, the map no longer owns this
+        // request. Deny it here. An interrupted partial write retires the peer.
+        if result.is_err() && !self.stdin.closed() {
+            reject_permission(&self.stdin, &pending.reply_id, &pending.options);
+        }
+        result
     }
 
     /// Performs the ACP `initialize` handshake.
@@ -438,6 +651,22 @@ impl AcpAgentClient {
         Ok(event_rx)
     }
 
+    /// Start an owned streamed turn whose drop cancels and fences its routing.
+    ///
+    /// Unlike the legacy raw receiver, this guard owns cleanup even when the
+    /// agent never sends a response, allowing the embedder to enforce deadlines
+    /// and stop the process without retaining a client clone in a waiter.
+    pub fn prompt_turn(&self, session_id: &str, text: &str) -> Result<PromptTurn<'_>, AcpError> {
+        let (request_id, receiver) = self.start_prompt(session_id, text)?;
+        Ok(PromptTurn {
+            client: self,
+            request_id,
+            session_id: session_id.to_owned(),
+            receiver,
+            finished: false,
+        })
+    }
+
     /// Starts a streamed prompt turn, invoking `on_update` for every
     /// `session/update` as it arrives and returning the turn's
     /// [`PromptResult`] once the agent answers `session/prompt`.
@@ -459,8 +688,8 @@ impl AcpAgentClient {
     where
         F: FnMut(&SessionUpdate),
     {
-        let (id, event_rx) = self.start_prompt(session_id, text)?;
         let deadline = Instant::now() + self.prompt_timeout;
+        let (id, event_rx) = self.start_prompt(session_id, text)?;
         let mut updates: Vec<SessionUpdate> = Vec::new();
         let prompt_response = loop {
             let remaining = match deadline.checked_duration_since(Instant::now()) {
@@ -478,7 +707,7 @@ impl AcpAgentClient {
                     });
                 }
             };
-            match event_rx.recv_timeout(remaining) {
+            match self.stdin.receive(&event_rx, remaining, None) {
                 Ok(SessionEvent::Update(update)) => {
                     on_update(&update);
                     updates.push(update);
@@ -533,9 +762,8 @@ impl AcpAgentClient {
     ) -> Result<(u64, mpsc::Receiver<SessionEvent>), AcpError> {
         self.ensure_open()?;
 
-        let (event_tx, event_rx) = self.register_subscription(session_id)?;
-
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (event_tx, event_rx) = self.register_subscription(session_id, id)?;
         let finish = make_finish_callback(event_tx);
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(id, finish);
@@ -548,7 +776,12 @@ impl AcpAgentClient {
             "sessionId": session_id,
             "prompt": [{ "type": "text", "text": text }],
         });
-        if let Err(error) = self.write_request_with_id(id, "session/prompt", params) {
+        if let Err(error) = self.write_request_with_id(
+            id,
+            "session/prompt",
+            params,
+            self.request_timeout.min(self.prompt_timeout),
+        ) {
             self.remove_pending(id);
             self.remove_subscription(session_id);
             return Err(error);
@@ -564,6 +797,7 @@ impl AcpAgentClient {
     fn register_subscription(
         &self,
         session_id: &str,
+        generation: u64,
     ) -> Result<(mpsc::Sender<SessionEvent>, mpsc::Receiver<SessionEvent>), AcpError> {
         let (event_tx, event_rx) = mpsc::channel::<SessionEvent>();
         let mut subscriptions = self
@@ -573,7 +807,14 @@ impl AcpAgentClient {
         if subscriptions.contains_key(session_id) {
             return Err(AcpError::PromptInProgress(session_id.to_string()));
         }
-        subscriptions.insert(session_id.to_string(), event_tx.clone());
+        subscriptions.insert(
+            session_id.to_string(),
+            Subscription {
+                generation,
+                sender: event_tx.clone(),
+                draining: false,
+            },
+        );
         Ok((event_tx, event_rx))
     }
 
@@ -590,8 +831,8 @@ impl AcpAgentClient {
         self.ensure_open()?;
         let cwd = absolutise_cwd(cwd)?;
 
-        let (event_tx, event_rx) = self.register_subscription(session_id)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (event_tx, event_rx) = self.register_subscription(session_id, id)?;
         let finish = make_finish_callback(event_tx);
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(id, finish);
@@ -600,8 +841,9 @@ impl AcpAgentClient {
             return Err(AcpError::Transport("pending-requests lock poisoned".into()));
         }
 
+        let deadline = Instant::now() + self.request_timeout;
         let params = json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] });
-        if let Err(error) = self.write_request_with_id(id, method, params) {
+        if let Err(error) = self.write_request_with_id(id, method, params, self.request_timeout) {
             self.remove_pending(id);
             self.remove_subscription(session_id);
             return Err(error);
@@ -611,7 +853,6 @@ impl AcpAgentClient {
         // prompt turn). Bound the whole operation by the short-RPC timeout:
         // agents that replay very long histories may need `set_timeout`
         // raised accordingly.
-        let deadline = Instant::now() + self.request_timeout;
         let mut updates: Vec<SessionUpdate> = Vec::new();
         let response = loop {
             let remaining = match deadline.checked_duration_since(Instant::now()) {
@@ -625,7 +866,7 @@ impl AcpAgentClient {
                     });
                 }
             };
-            match event_rx.recv_timeout(remaining) {
+            match self.stdin.receive(&event_rx, remaining, None) {
                 Ok(SessionEvent::Update(update)) => updates.push(update),
                 Ok(SessionEvent::Finished(Ok(result))) => break result,
                 Ok(SessionEvent::Finished(Err(error))) => {
@@ -679,7 +920,7 @@ impl AcpAgentClient {
         let notification =
             JsonRpcNotification::new("session/cancel", json!({ "sessionId": session_id }));
         let line = encode_line::<AcpError>(&notification)?;
-        self.write_line(&line)
+        self.write_line(line, "session/cancel", self.request_timeout, None)
     }
 
     /// Closes a session (`session/close`) and drops local routing for it.
@@ -701,7 +942,7 @@ impl AcpAgentClient {
         ) {
             Ok(_) => CloseSessionResult::AgentAcknowledged,
             Err(AcpError::JsonRpc { message, .. }) => {
-                tracing::warn!(target: "airi-acp", "agent refused session/close: {message}");
+                tracing::warn!(target: "airi-acp", "agent refused session/close");
                 CloseSessionResult::AgentRefused(message)
             }
             Err(AcpError::Unsupported { method }) => {
@@ -839,7 +1080,7 @@ impl AcpAgentClient {
         let outcome = match result {
             Ok(_) => DeleteSessionResult::AgentAcknowledged,
             Err(AcpError::JsonRpc { message, .. }) => {
-                tracing::warn!(target: "airi-acp", "agent refused session/delete: {message}");
+                tracing::warn!(target: "airi-acp", "agent refused session/delete");
                 DeleteSessionResult::AgentRefused(message)
             }
             Err(other) => {
@@ -912,7 +1153,7 @@ impl AcpAgentClient {
         })
     }
 
-    /// Kills the agent process and joins the background reader thread.
+    /// Reaps the agent process and bounds cleanup of inherited pipe handles.
     ///
     /// Idempotent: dropping the client after `close` is a no-op. Pending
     /// requests are failed with [`AcpError::Closed`]; pending permission
@@ -947,12 +1188,16 @@ impl AcpAgentClient {
             );
         }
 
-        if let Err(error) = self.write_request_with_id(id, method, params) {
+        let started = Instant::now();
+        if let Err(error) = self.write_request_with_id(id, method, params, timeout) {
             self.remove_pending(id);
             return Err(error);
         }
 
-        match rx.recv_timeout(timeout) {
+        match self
+            .stdin
+            .receive(&rx, timeout.saturating_sub(started.elapsed()), None)
+        {
             Ok(result) => map_method_not_found(result, method),
             Err(RecvTimeoutError::Timeout) => {
                 self.remove_pending(id);
@@ -961,32 +1206,53 @@ impl AcpAgentClient {
                     timeout,
                 })
             }
-            Err(RecvTimeoutError::Disconnected) => Err(AcpError::Closed),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.remove_pending(id);
+                Err(AcpError::Closed)
+            }
         }
     }
 
     fn ensure_open(&self) -> Result<(), AcpError> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(AcpError::Closed);
         }
         Ok(())
     }
 
-    fn write_request_with_id(&self, id: u64, method: &str, params: Value) -> Result<(), AcpError> {
+    fn write_request_with_id(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), AcpError> {
         let request = JsonRpcRequest::new(id, method, params);
         let line = encode_line::<AcpError>(&request)?;
-        self.write_line(&line)
+        let cancel = if method == "session/prompt" {
+            self.cancel_write.as_deref()
+        } else {
+            None
+        };
+        self.write_line(line, method, timeout, cancel)
     }
 
-    fn write_line(&self, line: &str) -> Result<(), AcpError> {
-        let mut stdin = self
-            .stdin
-            .lock()
-            .map_err(|_| AcpError::Transport("stdin lock poisoned".into()))?;
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| stdin.flush())
-            .map_err(|e| AcpError::Transport(format!("failed to write to agent stdin: {e}")))
+    fn write_line(
+        &self,
+        line: String,
+        method: &str,
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), AcpError> {
+        self.stdin
+            .write(line, timeout, cancel)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => AcpError::Timeout {
+                    method: method.into(),
+                    timeout,
+                },
+                RecvTimeoutError::Disconnected => AcpError::Closed,
+            })
     }
 
     fn remove_pending(&self, id: u64) {
@@ -1018,6 +1284,18 @@ impl AcpAgentClient {
         }
     }
 
+    fn reject_pending(&self, session_id: &str) {
+        if let Ok(mut pending) = self.pending_permissions.lock() {
+            pending.retain(|_, request| {
+                if request.session_id != session_id {
+                    return true;
+                }
+                reject_permission(&self.stdin, &request.reply_id, &request.options);
+                false
+            });
+        }
+    }
+
     fn remove_pending_permissions_for_session(&self, session_id: &str) {
         if let Ok(mut pending) = self.pending_permissions.lock() {
             pending.retain(|_, entry| entry.session_id != session_id);
@@ -1044,12 +1322,10 @@ impl AcpAgentClient {
             }
             pending_permissions.clear();
         }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stdin.close();
+        drop(self.child.take());
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = reader.finish(Duration::from_millis(100));
         }
     }
 }
@@ -1350,9 +1626,9 @@ fn parse_content_chunk(value: &Value) -> Option<ContentChunk> {
 fn reader_loop(
     stdout: std::process::ChildStdout,
     pending: Arc<Mutex<HashMap<u64, PendingCallback>>>,
-    subscriptions: Arc<Mutex<HashMap<SessionId, mpsc::Sender<SessionEvent>>>>,
+    subscriptions: Arc<Mutex<HashMap<SessionId, Subscription>>>,
     closed: Arc<AtomicBool>,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Writer>,
     policy: Arc<Mutex<crate::types::PermissionPolicy>>,
     permission_tx: mpsc::SyncSender<PermissionRequest>,
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermission>>>,
@@ -1363,6 +1639,7 @@ fn reader_loop(
     loop {
         line.clear();
         match reader.read_line(&mut line) {
+            Ok(_) if closed.load(Ordering::Acquire) || stdin.closed() => break,
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = line.trim();
@@ -1380,8 +1657,8 @@ fn reader_loop(
                         &pending_permissions,
                         &session_allowlist,
                     ),
-                    Err(e) => {
-                        tracing::debug!(target: "airi-acp", "ignoring non-JSON line from agent: {e}");
+                    Err(_) => {
+                        tracing::debug!(target: "airi-acp", "ignoring non-JSON line from agent");
                     }
                 }
             }
@@ -1406,8 +1683,8 @@ fn reader_loop(
 fn handle_message(
     message: &Value,
     pending: &Mutex<HashMap<u64, PendingCallback>>,
-    subscriptions: &Mutex<HashMap<SessionId, mpsc::Sender<SessionEvent>>>,
-    stdin: &Mutex<ChildStdin>,
+    subscriptions: &Mutex<HashMap<SessionId, Subscription>>,
+    stdin: &Writer,
     policy: &Mutex<crate::types::PermissionPolicy>,
     permission_tx: &mpsc::SyncSender<PermissionRequest>,
     pending_permissions: &Mutex<HashMap<String, PendingPermission>>,
@@ -1422,6 +1699,21 @@ fn handle_message(
             if method == "session/request_permission" {
                 let policy = policy.lock().map(|p| *p).unwrap_or_default();
                 let params = message.get("params");
+                // Serialize permission admission with turn cancellation, including
+                // allowlisted sessions. A draining generation can only reject.
+                let subscriptions = subscriptions.lock();
+                let session = params
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(Value::as_str);
+                let draining = subscriptions.as_ref().map_or(true, |map| {
+                    session
+                        .and_then(|id| map.get(id))
+                        .is_some_and(|turn| turn.draining)
+                });
+                if draining {
+                    reject_permission(stdin, &id, &parse_permission_options(params));
+                    return;
+                }
                 let session_allowlisted = params
                     .and_then(|p| p.get("sessionId"))
                     .and_then(Value::as_str)
@@ -1474,19 +1766,21 @@ fn handle_message(
             let parsed = parse_session_update(&update);
             if let Ok(subscriptions) = subscriptions.lock() {
                 if let Some(sender) = subscriptions.get(&session_id) {
-                    let _ = sender.send(SessionEvent::Update(parsed));
+                    if !sender.draining {
+                        let _ = sender.sender.send(SessionEvent::Update(parsed));
+                    }
                 } else {
-                    tracing::trace!(target: "airi-acp", session_id, "session/update with no subscriber (dropped)");
+                    tracing::trace!(target: "airi-acp", "session/update with no subscriber (dropped)");
                 }
             }
         }
-        (Some(method), None) => {
-            tracing::trace!(target: "airi-acp", method, "ignoring agent notification");
+        (Some(_), None) => {
+            tracing::trace!(target: "airi-acp", "ignoring agent notification");
         }
         // Response: route by id.
         (None, Some(id)) => {
             let Some(key) = normalize_response_id(&id) else {
-                tracing::debug!(target: "airi-acp", "dropping response with unusable id: {id}");
+                tracing::debug!(target: "airi-acp", "dropping response with unusable id");
                 return;
             };
             let result = response_to_result(message);
@@ -1614,12 +1908,19 @@ fn plan_permission(
     PermissionPlan::Immediate(decide_permission(policy, &tool_call, &options))
 }
 
-fn write_json_line(stdin: &Mutex<ChildStdin>, reply: &Value) {
+fn reject_permission(stdin: &Writer, id: &Value, options: &[crate::PermissionOption]) {
+    let outcome = decide_prompt_decision(crate::PromptDecision::Reject, options);
+    write_json_line(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0", "id": id, "result": permission_result(&outcome),
+        }),
+    );
+}
+
+fn write_json_line(stdin: &Writer, reply: &Value) {
     if let Ok(line) = encode_line::<AcpError>(reply) {
-        if let Ok(mut stdin) = stdin.lock() {
-            let _ = stdin.write_all(line.as_bytes());
-            let _ = stdin.flush();
-        }
+        stdin.notify(line);
     }
 }
 
@@ -2112,8 +2413,15 @@ mod tdd_w102_tests {
         ));
         let ok = Ok(json!({"ok": 1}));
         assert_eq!(map_session_not_found(ok, "s").unwrap(), json!({"ok": 1}));
-        let other = Err(AcpError::JsonRpc { code: -32603, message: "boom".into(), data: None });
-        assert!(matches!(map_session_not_found(other, "s"), Err(AcpError::JsonRpc { code: -32603, .. })));
+        let other = Err(AcpError::JsonRpc {
+            code: -32603,
+            message: "boom".into(),
+            data: None,
+        });
+        assert!(matches!(
+            map_session_not_found(other, "s"),
+            Err(AcpError::JsonRpc { code: -32603, .. })
+        ));
 
         // map_session_error: both mappings + passthrough
         assert!(matches!(
@@ -2131,10 +2439,16 @@ mod tdd_w102_tests {
 
         // map_method_not_found: -32601 -> Unsupported, ok passthrough
         let mapped = map_method_not_found(
-            Err(AcpError::JsonRpc { code: JSONRPC_METHOD_NOT_FOUND, message: "x".into(), data: None }),
+            Err(AcpError::JsonRpc {
+                code: JSONRPC_METHOD_NOT_FOUND,
+                message: "x".into(),
+                data: None,
+            }),
             "session/list",
         );
-        assert!(matches!(mapped, Err(AcpError::Unsupported { method }) if method == "session/list"));
+        assert!(
+            matches!(mapped, Err(AcpError::Unsupported { method }) if method == "session/list")
+        );
         assert_eq!(map_method_not_found(Ok(json!(2)), "m").unwrap(), json!(2));
     }
 
@@ -2150,7 +2464,11 @@ mod tdd_w102_tests {
         assert_eq!(s.cwd, "/work");
         assert_eq!(s.title.as_deref(), Some("T"));
         assert_eq!(s.updated_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert_eq!(s.additional_directories, vec!["/a", "/b"], "non-string dirs filtered");
+        assert_eq!(
+            s.additional_directories,
+            vec!["/a", "/b"],
+            "non-string dirs filtered"
+        );
         assert_eq!(s.raw, full);
         // missing / non-string sessionId -> None
         assert!(parse_session_summary(&json!({"cwd": "/x"})).is_none());
@@ -2197,7 +2515,8 @@ mod tdd_w102_tests {
         // missing protocolVersion -> default; non-numeric also default
         let p = parse_initialize_result(&json!({}));
         assert_eq!(p.protocol_version, ACP_PROTOCOL_VERSION);
-        let p2 = parse_initialize_result(&json!({"protocolVersion": "1", "authMethods": [{"id": "a"}]}));
+        let p2 =
+            parse_initialize_result(&json!({"protocolVersion": "1", "authMethods": [{"id": "a"}]}));
         assert_eq!(p2.protocol_version, ACP_PROTOCOL_VERSION);
         assert_eq!(p2.auth_methods.len(), 1);
         // agentInfo without name -> None; name only -> version defaults ""
@@ -2210,10 +2529,21 @@ mod tdd_w102_tests {
         assert!(info.title.is_none());
 
         // parse_content_chunk / session update fallbacks
-        assert!(parse_content_chunk(&json!({"messageId": "m"})).is_none(), "no content -> None");
-        let chunk = parse_content_chunk(&json!({"content": {"type": "text", "text": "hello"}, "messageId": "m9"})).unwrap();
+        assert!(
+            parse_content_chunk(&json!({"messageId": "m"})).is_none(),
+            "no content -> None"
+        );
+        let chunk = parse_content_chunk(
+            &json!({"content": {"type": "text", "text": "hello"}, "messageId": "m9"}),
+        )
+        .unwrap();
         assert_eq!(chunk.message_id.as_deref(), Some("m9"));
-        assert_eq!(chunk.content, ContentBlock::Text { text: "hello".into() });
+        assert_eq!(
+            chunk.content,
+            ContentBlock::Text {
+                text: "hello".into()
+            }
+        );
         // user chunk without content falls back to Other preserving tag
         match parse_session_update(&json!({"sessionUpdate": "user_message_chunk"})) {
             SessionUpdate::Other { update, .. } => assert_eq!(update, "user_message_chunk"),
@@ -2224,7 +2554,10 @@ mod tdd_w102_tests {
         assert!(matches!(parse_session_update(&plan_val), SessionUpdate::Plan(v) if v == plan_val));
         // missing tag -> Other with empty update name
         match parse_session_update(&json!({"foo": 1})) {
-            SessionUpdate::Other { update, raw } => { assert_eq!(update, ""); assert_eq!(raw["foo"], 1); }
+            SessionUpdate::Other { update, raw } => {
+                assert_eq!(update, "");
+                assert_eq!(raw["foo"], 1);
+            }
             other => panic!("expected Other, got {other:?}"),
         }
     }

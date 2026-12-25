@@ -17,39 +17,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anima_channel::{EventBus, EventPayload, EventTopic, GatewayEvent, CANONICAL_EMOTION_KEYS};
+use anima_channel::{EventBus, EventPayload, EventTopic, GatewayEvent};
+use anima_core::acting::CueParser;
+use anima_types::CueKind;
 use serde_json::Value;
-
-/// Neutral actor used when a cue arrives without an explicit `actor=` field.
-/// The daemon has no card/actor registry on this path yet; renderers treat the
-/// id as an opaque routing key, never as a morph name or DSL command.
-const DEFAULT_ACTOR_ID: &str = "default";
-/// Bound the incremental marker buffer so an unterminated model marker cannot
-/// grow publisher state without limit. Markers longer than this are dropped.
-const MAX_PENDING_CUE_LEN: usize = 1024;
-
-/// Broad class of an `emotion.tag` cue, mirrored from the channel wire
-/// vocabulary so a future audio/expression service never imports
-/// `anima_channel::CueKind` (or any channel type) to publish a cue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonCueKind {
-    /// Facial expression / emotion key.
-    Emotion,
-    /// Body motion — must not be dispatched to a facial morph.
-    Motion,
-    /// Visual effect — must not be dispatched to a facial morph.
-    Vfx,
-}
-
-impl From<DaemonCueKind> for anima_channel::CueKind {
-    fn from(value: DaemonCueKind) -> Self {
-        match value {
-            DaemonCueKind::Emotion => Self::Emotion,
-            DaemonCueKind::Motion => Self::Motion,
-            DaemonCueKind::Vfx => Self::Vfx,
-        }
-    }
-}
 
 /// Last published coarse-health snapshot: `(core_available, store_available,
 /// store_health)`. Compared by value so a repeated, unchanged health reading
@@ -76,257 +47,6 @@ pub struct EventPublisher {
 /// a terminal cancel/error before the first delta carries an empty id, so
 /// `(session_id, message_id)` identifies that terminal notification.
 type TurnKey = (String, String);
-
-/// One renderer-neutral acting cue extracted from a streamed ACT marker.
-#[derive(Debug, Clone, PartialEq)]
-struct ActCue {
-    actor_id: String,
-    kind: DaemonCueKind,
-    tag: String,
-    intensity: f32,
-    duration_ms: Option<u64>,
-}
-
-/// Bounded, per-turn ACT/ACTOR tokenizer. Plain text is never accumulated.
-#[derive(Debug, Default)]
-struct CueParser {
-    pending: String,
-    actor_id: Option<String>,
-    quote: Option<char>,
-    escaped: bool,
-    last_pipe: bool,
-    dropping: bool,
-}
-
-impl CueParser {
-    fn feed(&mut self, delta: &str, final_: bool) -> Vec<ActCue> {
-        let mut cues = Vec::new();
-        for ch in delta.chars() {
-            if self.pending.is_empty() && !self.dropping {
-                if ch == '<' {
-                    self.pending.push(ch);
-                }
-                continue;
-            }
-            if self.pending == "<" && ch != '|' {
-                self.pending.clear();
-                if ch == '<' {
-                    self.pending.push(ch);
-                }
-                continue;
-            }
-            let closed = self.quote.is_none() && (ch == '>' || (ch == '}' && self.last_pipe));
-            if closed {
-                if !self.dropping {
-                    let end = self.pending.len() - usize::from(self.last_pipe);
-                    let marker = &self.pending[2..end];
-                    if let Some(separator) = marker.find(|c: char| c == ':' || c.is_ascii_whitespace()) {
-                        let (name, body) = marker.split_at(separator);
-                        let body = body[1..].trim();
-                        if name.eq_ignore_ascii_case("ACTOR") && is_safe_tag(body) {
-                            self.actor_id = Some(body.to_string());
-                        } else if name.eq_ignore_ascii_case("ACT") {
-                            cues.extend(parse_act_body_for_actor(
-                                body,
-                                self.actor_id.as_deref().unwrap_or(DEFAULT_ACTOR_ID),
-                            ));
-                        }
-                    }
-                }
-                self.pending.clear();
-                self.dropping = false;
-                self.last_pipe = false;
-                continue;
-            }
-            if self.escaped {
-                self.escaped = false;
-            } else if let Some(quote) = self.quote {
-                if ch == '\\' {
-                    self.escaped = true;
-                } else if ch == quote {
-                    self.quote = None;
-                }
-            } else if ch == '"' || ch == '\'' {
-                self.quote = Some(ch);
-            }
-            self.last_pipe = ch == '|';
-            if !self.dropping {
-                if self.pending.len() + ch.len_utf8() > MAX_PENDING_CUE_LEN {
-                    self.pending.clear();
-                    self.dropping = true;
-                } else {
-                    self.pending.push(ch);
-                }
-            }
-        }
-        if final_ {
-            self.pending.clear();
-            self.actor_id = None;
-            self.quote = None;
-            self.escaped = false;
-            self.last_pipe = false;
-            self.dropping = false;
-        }
-        cues
-    }
-}
-
-#[cfg(test)]
-fn parse_act_body(body: &str) -> Vec<ActCue> {
-    parse_act_body_for_actor(body, DEFAULT_ACTOR_ID)
-}
-
-/// Only grounded kind/tag fields are executable. JSON `call`, camera, outfit,
-/// and other arbitrary keys never become tools or renderer commands.
-fn parse_act_body_for_actor(body: &str, active_actor: &str) -> Vec<ActCue> {
-    let json = serde_json::from_str::<Value>(body)
-        .or_else(|_| serde_json::from_str::<Value>(&format!("{{{body}}}")));
-    if let Ok(Value::Object(object)) = json {
-        let actor = object
-            .get("actor")
-            .and_then(Value::as_str)
-            .filter(|actor| is_safe_tag(actor))
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_else(|| active_actor.to_string());
-        let duration_ms = json_duration(&object);
-        let mut cues = Vec::new();
-        for (key, kind) in [
-            ("emotion", DaemonCueKind::Emotion),
-            ("motion", DaemonCueKind::Motion),
-            ("vfx", DaemonCueKind::Vfx),
-            ("aura", DaemonCueKind::Vfx),
-        ] {
-            let Some(value) = object.get(key) else { continue };
-            let name = value.as_str().or_else(|| value.get("name")?.as_str());
-            let Some(name) = name.filter(|name| is_safe_tag(name)) else { continue };
-            let lower = name.to_ascii_lowercase();
-            let tag = if kind == DaemonCueKind::Emotion && CANONICAL_EMOTION_KEYS.contains(&lower.as_str()) {
-                lower
-            } else {
-                name.to_string()
-            };
-            if cues.iter().any(|cue: &ActCue| cue.kind == kind && cue.tag == tag) {
-                continue;
-            }
-            cues.push(ActCue {
-                actor_id: actor.clone(),
-                kind,
-                tag,
-                intensity: value
-                    .get("intensity")
-                    .and_then(finite_json_number)
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0) as f32,
-                duration_ms: value.as_object().and_then(json_duration).or(duration_ms),
-            });
-        }
-        return cues;
-    }
-    // Malformed JSON is not short-form text: never fish executable fields out
-    // of a broken object or an arbitrary nested `call` body.
-    if body.trim_start().starts_with(['{', '[', '"']) {
-        return Vec::new();
-    }
-    let mut kind_and_tag: Vec<(DaemonCueKind, String)> = Vec::new();
-    let mut actor_id = active_actor.to_string();
-    let mut intensity = 0.7_f32;
-    let mut duration_ms = None;
-    let mut explicit_ms = None;
-    for (key, value) in short_act_fields(body) {
-        match key.to_ascii_lowercase().as_str() {
-            "emotion" | "motion" | "vfx" | "aura" => {
-                let kind = match key.to_ascii_lowercase().as_str() {
-                    "motion" => DaemonCueKind::Motion,
-                    "vfx" | "aura" => DaemonCueKind::Vfx,
-                    _ => DaemonCueKind::Emotion,
-                };
-                if let Some(tag) = normalize_cue_tag(value, kind) {
-                    if !kind_and_tag.contains(&(kind, tag.clone())) {
-                        kind_and_tag.push((kind, tag));
-                    }
-                }
-            }
-            "actor" if is_safe_tag(value) => actor_id = value.to_ascii_lowercase(),
-            "intensity" => {
-                if let Ok(parsed) = value.parse::<f32>() {
-                    if parsed.is_finite() {
-                        intensity = parsed.clamp(0.0, 1.0);
-                    }
-                }
-            }
-            "duration" => duration_ms = value.parse::<f64>().ok().and_then(seconds_to_ms),
-            "duration_ms" => explicit_ms = value.parse::<u64>().ok().map(|ms| ms.min(60_000)),
-            _ => {}
-        }
-    }
-    kind_and_tag.into_iter().map(|(kind, tag)| ActCue {
-        actor_id: actor_id.clone(), kind, tag, intensity,
-        duration_ms: explicit_ms.or(duration_ms),
-    }).collect()
-}
-
-fn finite_json_number(value: &Value) -> Option<f64> {
-    value.as_f64().or_else(|| value.as_str()?.parse().ok()).filter(|number| number.is_finite())
-}
-
-fn seconds_to_ms(seconds: f64) -> Option<u64> {
-    (seconds.is_finite() && (0.0..=60.0).contains(&seconds))
-        .then(|| (seconds * 1000.0).round() as u64)
-}
-
-fn json_duration(object: &serde_json::Map<String, Value>) -> Option<u64> {
-    object.get("duration_ms").and_then(finite_json_number)
-        .filter(|ms| *ms >= 0.0).map(|ms| ms.min(60_000.0).round() as u64)
-        .or_else(|| object.get("duration").and_then(finite_json_number).and_then(seconds_to_ms))
-}
-
-/// Quoted/unquoted short attributes with `:` or `=`, comma or whitespace
-/// separators. Borrow slices from the bounded body instead of copying values.
-fn short_act_fields(mut body: &str) -> Vec<(&str, &str)> {
-    let mut fields = Vec::new();
-    while !body.is_empty() {
-        body = body.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
-        let key_end = body.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(body.len());
-        let key = &body[..key_end];
-        body = body[key_end..].trim_start();
-        if key.is_empty() || !body.starts_with(['=', ':']) {
-            break;
-        }
-        body = body[1..].trim_start();
-        let (value, rest) = if body.starts_with(['"', '\'']) {
-            let quote = body.as_bytes()[0] as char;
-            let end = body[1..].find(quote).map(|end| end + 1).unwrap_or(body.len());
-            (&body[1..end], &body[(end + 1).min(body.len())..])
-        } else {
-            let end = body.find(|c: char| c == ',' || c.is_ascii_whitespace()).unwrap_or(body.len());
-            (&body[..end], &body[end..])
-        };
-        fields.push((key, value.trim()));
-        body = rest;
-    }
-    fields
-}
-
-fn is_safe_tag(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 32
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-fn normalize_cue_tag(value: &str, kind: DaemonCueKind) -> Option<String> {
-    if !is_safe_tag(value) {
-        return None;
-    }
-    let lower = value.to_ascii_lowercase();
-    if kind == DaemonCueKind::Emotion {
-        if let Some(canonical) = CANONICAL_EMOTION_KEYS.iter().find(|key| **key == lower) {
-            return Some((*canonical).to_string());
-        }
-    }
-    Some(lower)
-}
 
 impl std::fmt::Debug for EventPublisher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -520,7 +240,7 @@ impl EventPublisher {
         session_id: Option<String>,
         actor_id: impl Into<String>,
         tag: impl Into<String>,
-        kind: DaemonCueKind,
+        kind: CueKind,
         intensity: f32,
         duration_ms: Option<u64>,
         id: Option<Value>,
@@ -531,7 +251,7 @@ impl EventPublisher {
                 session_id,
                 actor_id: actor_id.into(),
                 tag: tag.into(),
-                kind: kind.into(),
+                kind,
                 intensity,
                 duration_ms,
                 seq: 0,
@@ -791,7 +511,7 @@ mod tests {
             None,
             "actor",
             "happy",
-            DaemonCueKind::Motion,
+            CueKind::Motion,
             0.5,
             Some(120),
             None,
@@ -817,7 +537,7 @@ mod tests {
         };
         assert_eq!(tag.actor_id, "actor");
         assert_eq!(tag.tag, "happy");
-        assert_eq!(tag.kind, anima_channel::CueKind::Motion);
+        assert_eq!(tag.kind, CueKind::Motion);
         assert_eq!(tag.intensity, 0.5);
         assert_eq!(tag.duration_ms, Some(120));
         assert!(tag.session_id.is_none());
@@ -987,14 +707,14 @@ mod tests {
         assert_eq!(cues.len(), 3, "unterminated marker must not emit a cue");
         assert_eq!(cues[0].tag, "wave");
         assert_eq!(cues[0].session_id.as_deref(), Some("s1"));
-        assert_eq!(cues[0].kind, anima_channel::CueKind::Motion);
+        assert_eq!(cues[0].kind, CueKind::Motion);
         assert_eq!(cues[0].duration_ms, Some(2000));
         assert_eq!(cues[1].tag, "fire");
         assert_eq!(cues[1].session_id.as_deref(), Some("s1"));
-        assert_eq!(cues[1].kind, anima_channel::CueKind::Vfx);
+        assert_eq!(cues[1].kind, CueKind::Vfx);
         assert_eq!(cues[2].tag, "calm");
         assert_eq!(cues[2].session_id.as_deref(), Some("s2"));
-        assert_eq!(cues[2].kind, anima_channel::CueKind::Emotion);
+        assert_eq!(cues[2].kind, CueKind::Emotion);
     }
 
     #[test]
@@ -1035,12 +755,12 @@ mod tests {
             .collect();
         assert_eq!(cues.len(), 2, "split cue and trailing cue must both emit");
         assert_eq!(cues[0].tag, "calm");
-        assert_eq!(cues[0].kind, anima_channel::CueKind::Emotion);
+        assert_eq!(cues[0].kind, CueKind::Emotion);
         assert_eq!(cues[0].intensity, 0.5);
         assert_eq!(cues[0].actor_id, "default");
         assert_eq!(cues[0].session_id.as_deref(), Some("s1"));
         assert_eq!(cues[1].tag, "wave");
-        assert_eq!(cues[1].kind, anima_channel::CueKind::Motion);
+        assert_eq!(cues[1].kind, CueKind::Motion);
         assert_eq!(cues[1].intensity, 0.7);
         assert_eq!(cues[1].session_id.as_deref(), Some("s1"));
     }
@@ -1058,22 +778,6 @@ mod tests {
         let drained = lane.drain();
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].topic, EventTopic::PresenceChanged);
-    }
-
-    #[test]
-    fn all_cue_kinds_map_without_importing_wire_types_at_call_sites() {
-        assert_eq!(
-            anima_channel::CueKind::from(DaemonCueKind::Emotion),
-            anima_channel::CueKind::Emotion
-        );
-        assert_eq!(
-            anima_channel::CueKind::from(DaemonCueKind::Motion),
-            anima_channel::CueKind::Motion
-        );
-        assert_eq!(
-            anima_channel::CueKind::from(DaemonCueKind::Vfx),
-            anima_channel::CueKind::Vfx
-        );
     }
 }
 
@@ -1125,12 +829,20 @@ mod tdd_w046_tests {
         let kinds: Vec<_> = drained
             .iter()
             .map(|e| match &e.data {
-                EventPayload::SttSessionFrame(d) => (d.kind, d.text.clone(), d.error.clone(), d.seq),
+                EventPayload::SttSessionFrame(d) => {
+                    (d.kind, d.text.clone(), d.error.clone(), d.seq)
+                }
                 other => panic!("expected SttSessionFrame, got {other:?}"),
             })
             .collect();
-        assert_eq!(kinds[0], (SttSessionFrameKind::Interim, "hel".into(), None, 0));
-        assert_eq!(kinds[1], (SttSessionFrameKind::Final, "hello".into(), None, 1));
+        assert_eq!(
+            kinds[0],
+            (SttSessionFrameKind::Interim, "hel".into(), None, 0)
+        );
+        assert_eq!(
+            kinds[1],
+            (SttSessionFrameKind::Final, "hello".into(), None, 1)
+        );
         assert_eq!(
             kinds[2],
             (
@@ -1187,94 +899,6 @@ mod tdd_w046_tests {
     }
 
     #[test]
-    fn act_body_clamps_intensity_and_bounds_durations() {
-        let cues = parse_act_body("emotion=\"happy\",intensity=\"2.5\",duration=\"90\"");
-        assert_eq!(cues.len(), 1);
-        assert_eq!(cues[0].intensity, 1.0);
-        assert_eq!(cues[0].duration_ms, None, "duration over 60s is ignored");
-
-        let cues = parse_act_body("motion=\"wave\",intensity=\"-1\",duration_ms=\"999999\"");
-        assert_eq!(cues[0].intensity, 0.0);
-        assert_eq!(cues[0].duration_ms, Some(60_000), "duration_ms capped at 60s");
-
-        let cues = parse_act_body("vfx=\"fire\",intensity=\"NaN\",duration=\"abc\",duration_ms=\"-5\"");
-        assert_eq!(cues[0].intensity, 0.7, "non-finite intensity keeps the default");
-        assert_eq!(cues[0].duration_ms, None, "unparsable durations are ignored");
-
-        let cues = parse_act_body("emotion=\"calm\",duration=\"0\"");
-        assert_eq!(cues[0].duration_ms, Some(0), "zero duration is in bounds");
-
-        // One marker may carry several grounded fields; all share the
-        // marker-wide actor/intensity/duration.
-        let cues = parse_act_body("emotion=\"happy\",motion=\"wave\",actor=\"Hero_1\",intensity=\"0.25\"");
-        assert_eq!(cues.len(), 2);
-        assert_eq!(cues[0].kind, DaemonCueKind::Emotion);
-        assert_eq!(cues[1].kind, DaemonCueKind::Motion);
-        assert!(cues.iter().all(|c| c.actor_id == "hero_1" && c.intensity == 0.25));
-    }
-
-    #[test]
-    fn act_body_rejects_unsafe_tags_and_keeps_default_actor() {
-        assert!(parse_act_body("emotion=\"\"").is_empty());
-        assert!(parse_act_body("emotion=\"bad tag\"").is_empty());
-        assert!(parse_act_body("emotion=\"bad/tag\"").is_empty());
-        let long = "a".repeat(33);
-        assert!(parse_act_body(&format!("emotion=\"{long}\"")).is_empty());
-        // A field without '=' and unknown keys never create a cue.
-        assert!(parse_act_body("emotion,happy,name=\"x\"").is_empty());
-        // Unsafe actor values are ignored, not sanitized into a new id.
-        let cues = parse_act_body("emotion=\"happy\",actor=\"bad/actor\"");
-        assert_eq!(cues[0].actor_id, "default");
-        let cues = parse_act_body(&format!("emotion=\"happy\",actor=\"{long}\""));
-        assert_eq!(cues[0].actor_id, "default");
-    }
-
-    #[test]
-    fn safe_tag_and_normalize_boundaries() {
-        assert!(is_safe_tag(&"a".repeat(32)));
-        assert!(!is_safe_tag(&"a".repeat(33)));
-        assert!(!is_safe_tag(""));
-        assert!(is_safe_tag("wave-2_X"));
-        assert!(!is_safe_tag("wave.hand"));
-        assert!(!is_safe_tag("wave\u{2603}"));
-        // Canonical emotion keys resolve case-insensitively.
-        assert_eq!(
-            normalize_cue_tag("HAPPY", DaemonCueKind::Emotion).as_deref(),
-            Some("happy")
-        );
-        // Non-canonical emotions pass through lowercased.
-        assert_eq!(
-            normalize_cue_tag("Ecstatic", DaemonCueKind::Emotion).as_deref(),
-            Some("ecstatic")
-        );
-        // Motion tags are lowercased but never canonical-emotion rewritten.
-        assert_eq!(
-            normalize_cue_tag("Wave-At", DaemonCueKind::Motion).as_deref(),
-            Some("wave-at")
-        );
-        assert_eq!(normalize_cue_tag("bad tag", DaemonCueKind::Vfx), None);
-    }
-
-    #[test]
-    fn cue_parser_drops_oversized_and_final_unterminated_tails() {
-        let mut parser = CueParser::default();
-        let oversized = format!("<|ACT:emotion=\"{}\"", "a".repeat(MAX_PENDING_CUE_LEN + 1));
-        assert!(parser.feed(&oversized, false).is_empty());
-        assert!(
-            parser.pending.is_empty(),
-            "tail over MAX_PENDING_CUE_LEN must not be buffered"
-        );
-        assert!(
-            parser.feed("|>", false).is_empty(),
-            "dropped oversized marker must not resurrect on terminator"
-        );
-
-        let mut parser = CueParser::default();
-        assert!(parser.feed("<|ACT:emotion=\"calm\"", true).is_empty());
-        assert!(parser.pending.is_empty(), "final unterminated tail is dropped");
-    }
-
-    #[test]
     fn bounded_lane_drops_oldest_through_publisher() {
         let bus = EventBus::new(2);
         let lane = EventLane::new(2);
@@ -1317,7 +941,7 @@ mod tdd_w046_tests {
             Some("s1".into()),
             "actor",
             "happy",
-            DaemonCueKind::Emotion,
+            CueKind::Emotion,
             2.0,
             None,
             None,
@@ -1326,7 +950,11 @@ mod tdd_w046_tests {
         assert_eq!(drained.len(), 3);
         assert_eq!(drained[0].id, Some(id.clone()));
         assert_eq!(drained[1].topic, EventTopic::EmotionTag);
-        assert_eq!(drained[1].id, Some(id), "derived cue inherits the token's id");
+        assert_eq!(
+            drained[1].id,
+            Some(id),
+            "derived cue inherits the token's id"
+        );
         let EventPayload::EmotionTag(direct) = &drained[2].data else {
             panic!("expected EmotionTag, got {:?}", drained[2].data);
         };

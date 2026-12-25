@@ -1,5 +1,269 @@
 # Feature-parity checklist
 
+## Rune migration contract — native preview, cutover pending
+
+The approved destination is **one local Rust/Rune application per device**, not a
+new client of the daemon: `anima-app` → `anima-runtime` → the existing domain
+libraries, with `anima-render` linked in-process. One runtime owns a profile;
+views call typed Rust methods and share authoritative values, not another wire
+protocol or a string-dispatch bus. See [Architecture](../ARCHITECTURE.md) for the
+ownership and retirement gates. Rune dependencies are pinned to
+`080b6271e3f0d3e15b2d7c0a718265217a6a8084`; the interaction reference is
+[AIRI Vue at e4874f8](https://github.com/moeru-ai/airi/tree/e4874f8f8ac9860989603f1d9c50fb84931270bb),
+not a new seven-tab diagnostic shell.
+
+**A native preview exists; the platform matrix below records cutover evidence, not source-file presence.**
+See the [Rune views](../apps/anima/src/), [typed runtime](../crates/anima-runtime/src/)
+and [case ledger](./rune-test-parity.jsonl). Inspect the actual view action and named
+assertion for each behavior. [Offscreen PNGs](./agents/hillclimb-runbook.md) help
+review layout but cannot close a manual platform gate.
+Flutter stays the default and regression reference during coexistence; Rune is a
+separately selected preview using an isolated profile, never an embedded Flutter
+fallback or a second writer to Flutter's profile. The preserved reference after
+this section keeps its dated Flutter/Vue claims and counts; those do not establish
+Rune coverage or override this destination.
+
+### Reading the matrix
+
+- **P — pending:** extraction, real Rune view action and required evidence are not
+  complete on that target. Existing Rust logic or a Flutter wrapper is not a Rune
+  port. Missing toolchains, signing, devices or evidence leave a target pending
+  (record its blocker), not unsupported or passed.
+- **U — unsupported:** the stated backend/platform constraint is intentional and
+  must be displayed honestly. This is not permission to drop a working legacy
+  capability: retain its last working build and block cutover unless the exact
+  exception is approved. An unavailable-state test is not functional proof.
+- **X — intentionally excluded transport/toolkit behavior:** no equivalent Rune
+  transport/control is to be built. Preserve the underlying application outcome
+  in a P row; retire only transport/toolkit assertions after the legacy consumer
+  is gone. X is a decision, not an executed deletion or a passed no-listener test.
+
+All five status columns describe **Rune**, never the old Flutter host. `RT::name`
+means intended `crates/anima-runtime/src/name.rs`; `UI/name` means intended
+`apps/anima/src/name/` (or the shell/theme module). Existing `anima-core`,
+`anima-store` and integration crates remain the domain owners; RT extracts portable
+orchestration from `CoreService` **and** gateway closures instead of copying it.
+`anima-types` is only the shared leaf for otherwise cyclic values. Views get
+sanitized projections, never provider secrets or a database handle.
+
+The route crosswalk accounts for **all 111 distinct registered names** frozen at
+`dd22d8a3a5464ece82f954a0d4b7d5b56bfcb70c`. The registered names are unchanged
+from `frozen-1.json`; the corrected caller index is `frozen-2b.json`, SHA-256
+`be9542dc6e819914a238bf54cb3bba17288bf7272991ecb0328d20e5d2f09302`.
+`G<number>` is the baseline line in
+[`Gateway::renderer_handlers`, gateway.rs](../crates/anima-daemon/src/gateway.rs);
+the exact route name remains the stable lookup if lines move. **†** marks the
+frozen `wrapper-only` classification: no production feature caller was established
+by that conservative index; this is **not proof of caller absence**. These six
+routes stay accounted for, but a wrapper is not UI coverage; the historical
+Flutter statements below are not silently promoted into evidence.
+`i18n.translate` is indexed with no caller and explicitly returns unavailable.
+These are legacy identities for traceability, **not** new internal API names.
+
+### Required evidence keys (requirements, not recorded passes)
+
+Every retained behavior needs a source-case → replacement-case mapping in the
+[case ledger](./rune-test-parity.jsonl), including qualified name, parameter/input,
+observable assertion and actual Rust package/test binary. Paths below are intended
+homes, not assertions that those tests exist. Each route row requires its keyed
+proofs **plus target-native build/package and hands-on evidence E9**.
+
+For example, [adaptive chat](../apps/anima/tests/adaptive.rs) checks that the
+composer actions fit the padded phone and resized tablet panes. This is evidence
+for layout, not system-wide text scaling. The [stage picker](../apps/anima/src/stage/mod.rs)
+shows a missing file and offers retry without a rendered character. It does not
+count backend calls, so cases requiring zero loads or disposals remain pending.
+
+| Key | Required observable proof |
+|---|---|
+| E1 — profile and durability | `anima-runtime/tests/profile.rs` plus store tests: isolated preview roots, exclusive owner and crash release; version-15/WAL fixture, old/future/corrupt/busy DB; consistent backup and scratch rollback; no reseed on error; paths/IDs, credentials, drafts and scenes survive reopen. Onboarding card + completion flags roll back together and retry creates exactly one card. |
+| E2 — typed settings and providers | `anima-runtime/tests/settings.rs` and owning provider/core tests: concurrent edits preserve siblings/unknown fields, paired writes are atomic, section whitelist stays fail-closed, masked reads/echo preservation/write-only credentials, selection precedence, validation/cache/discovery/model lifecycle and sanitized errors. No secret appears in UI trees, events or transfer. |
+| E3 — turns and conversation UI | `anima-runtime/tests/turns.rs`, `apps/anima/tests/chat.rs` and parser units: stable IDs, four-session concurrency and per-session ordering; early terminal, split ACT, lag/resnapshot and late Stop; exactly-once persistence/speech, no-provider persistence, cancellation and stale selection protection. Accept attachment-only turns and exact 4-image/128 KiB each/384 KiB total bounds, filename 256/URL 2048 UTF-8 bytes; reject each overflow/MIME error without losing the draft. |
+| E4 — library, memory, story and transfer | Owning core/store tests and runtime domain tests, including `anima-runtime/tests/transfer.rs`: pagination beyond 200, metadata/active selection and scoped CRUD, immutable journal plus explicit deletion, NULL/universe scope, stale search rejection, story progression/errors. JSON/PNG card import + JSON export, duplicate-safe JSONL/ZIP, exact bounds, archive inspection/confirmation and zero partial writes or provider-secret leakage. |
+| E5 — real Rune surfaces and stage | `apps/anima/tests/{shell,chat,stage,adaptive}.rs`, owning parser tests and existing native renderer/ABI tests: exercise production views headlessly with semantic input; loading/empty/error/ready, focus/Back/IME, a11y, selection races and real fixture pixels. Prove alpha, frame cadence and exactly-once handle release. Inspect fixed-data captures against Vue on each host, including phone/tablet, light/dark, scale, long text and reduced motion. |
+| E6 — external integrations and authority | MCP/ACP and runtime tests with deterministic external peers: opt-in startup, masked config, explicit tool allowlists and permission queue, approve/reject/expiry, stale handles, cancel/refusal and owned-process teardown. Test absent dependencies and denial without ambient programs, credentials or devices; generated content cannot authorize an action. |
+| E7 — voice and live sessions | `anima-runtime/tests/voice.rs` plus speech/STT/player tests: real bounded PCM/WAVE decode, one playback queue/output, VAD/interim/final-to-draft, timing/interrupt/replace/Stop receipts, playback-clock RMS, no duplicate terminals or stale sound. Permission refusal, unplug/interruption, missing model/tool, network failure, suspend and resume never auto-rearm mic or fabricate PCM. |
+| E8 — no internal transport | Dependency/artifact review plus in-process lifecycle/UI tests: no daemon/channel dependency, Anima listener/bus owner/child runtime, endpoint/pairing view or single-instance forwarding. Domain subscription/resume still reconciles authoritative state; second opener refuses without messaging the first; last close exits after flush/cancel/release. Outbound providers, enabled external MCP/ACP and ordinary OS connections remain permitted. |
+| E9 — five-target acceptance | Record actual native compile/link, complete package, original install identity and disposable local-upgrade/rollback proof for Linux Wayland, macOS, Windows, Android and iOS. Operator performs live stage/voice/permission/import/reopen/last-close checks by hand on each target; emulator or package creation is not hardware audio/GPU proof. Linux uses the user's compositor, without injected global input or an automated live E2E harness; measure process start to **both** first usable character presented and runtime subscription **<200 ms**, initial and repeat launches separately. |
+
+### Registered-route crosswalk
+
+Actions below are the intended real Rune controls or their named application
+consumer. Each operation needs an actionable loading/empty/error/ready state;
+status labels, dummy buttons, a generic RPC console and successful no-ops do not
+satisfy a row. Local actions replace remote action gates without globally enabling
+`allowActions`; keep the existing gateway trust gates while any legacy host lives.
+
+#### Runtime, providers and conversation
+
+| Legacy route identity and baseline anchor | Intended Rust owner | Real Rune action / consumer | Required evidence | Linux | macOS | Windows | Android | iOS |
+|---|---|---|---|---|---|---|---|---|
+| `core.status` G1069 | RT::events/profile; `anima-core` | About health and actionable opening/runtime errors, not a connection dashboard | E1, E5, E8: real state, unavailable ≠ healthy | P | P | P | P | P |
+| `settings.get` G1339; `settings.set` G1395 | RT::settings; `anima-core::settings` / `SettingsStore` | Settings/context editors read typed public sections and commit edits; secret sections have distinct redacted views/write operations | E2, E5; full section inventory below | P | P | P | P | P |
+| `providers.list` G1092; `providers.get_instance` G1151; `providers.save` G1102; `providers.delete` G1118 | RT::providers; existing provider/store repositories | Settings → Providers: list/open/add/edit, select primary, confirm delete; credentials are write-only | E2, E5: instance identity, selection and masked-field preservation | P | P | P | P | P |
+| `providers.validate` G1171; `providers.models` G3471 | RT::providers; provider clients | Provider editor → Validate / Refresh models, including unsaved probe; explicit outbound action | E2, E5: timeouts, stale result guards, disabled/missing credential and discovery errors | P | P | P | P | P |
+| `providers.capabilities` G1200; `providers.catalog` G1313; `providers.registry` G1323 | RT::providers; existing registries/catalog asset | Add-provider picker and capability-specific model/voice editors | E2, E5: catalog completeness, capability filtering and honest unavailable states | P | P | P | P | P |
+| `providers.load_model` G1215; `providers.dispose_instance` G1234 | RT::providers; owning local engine | Model editor → explicit Load / Unload, progress and retry | E2, E5: lazy loading, selection fencing, cancellation and resource disposal | P | P | P | P | P |
+| `providers.voices` G1185; `providers.voice_designs.list` G1253; `providers.voice_designs.save` G1268; `providers.voice_designs.delete` G1293 | RT::providers; speech providers / typed voice designs | Voice picker and saved-design create/edit/confirm-delete | E2, E5, E7: model-aware catalogs, validation and saved identity | P | P | P | P | P |
+| `chat.send` G1798; `chat.cancel` G2101; `chat.history` G2136 | RT::chat/events; `anima-core::ChatService` / store | Composer Send/Stop, reopen history and load older with retained scroll anchor | E3, E5: original text/attachments, prompt/grounding order and authoritative stream snapshot | P | P | P | P | P |
+| `llm.complete` G5253 | RT::chat/providers; existing LLM service | Composer Suggest / producer action uses resolved saved provider; no separate internal RPC | E2, E3, E5: suggest-before-send precedence, stale draft and error handling | P | P | P | P | P |
+| `vision.describe`† G5375 | RT::vision; existing vision provider/service | Explicit image description in composer/vision controls; attachment grounding invokes same service | E2, E3, E5: bounded bytes, provider selection, prompt/timeout bounds, fail-soft grounding | P | P | P | P | P |
+
+#### Characters, stage controls and sessions
+
+| Legacy route identity and baseline anchor | Intended Rust owner | Real Rune action / consumer | Required evidence | Linux | macOS | Windows | Android | iOS |
+|---|---|---|---|---|---|---|---|---|
+| `display-model.list` G1452; `display-model.resolve` G1438 | RT::assets; existing model catalog/core | Choose model / open model customizer and resolve selected catalog asset | E2, E5: inline/catalog/file resolution, invalid asset and selection races | P | P | P | P | P |
+| `control_strip.dispatch` G1486 | RT::settings; UI/stage | Stage/Caption controls persist visibility; unknown actions remain errors | E2, E5: actual stage/caption toggle, saved preference and two-view refresh | P | P | P | P | P |
+| `stickers.list` G1531; `stickers.get` G1558; `stickers.put` G1541; `stickers.delete` G1571 | RT::stickers; existing core/store | Stage sticker library → choose/import/edit/confirm-delete and place overlay | E4, E5: bytes/metadata, placement, deletion and reopen | P | P | P | P | P |
+| `cards.list` G3233; `cards.get` G3311 | `anima-core::cards` / store; RT card service | Character rail/manage library → page, search/select/open | E4, E5: more than 200 cards, current selection and stale loads | P | P | P | P | P |
+| `cards.create` G3357; `cards.update` G3388; `cards.delete` G3403 | `anima-core::cards` / store; RT card service | Character wizard/raw+typed editor → save or cancel draft; confirmed deletion | E4, E5: CCv2/CCv3/extensions, scoped dependents and selection repair | P | P | P | P | P |
+| `cards.import` G3342; `cards.export` G3326 | `anima-core::cards`; RT bounded document I/O | Manage characters → import JSON/PNG, export JSON to chosen document | E4, E5: collision suffixes, picker cancel, malformed input and document limits | P | P | P | P | P |
+| `cards.metadata` G3420; `cards.metadata.set` G3434; `cards.outfits.set` G3455 | `anima-core::cards` / store; RT settings coordination | Like/bookmark and edit/select outfit metadata in rail/card/model controls | E2, E4, E5: sibling extensions retained, saved metadata vs live mesh/cue application | P | P | P | P | P |
+| `onboarding.commit_starter` G3372 | RT::onboarding; existing core/store transaction | First-run wizard → Finish starter; retry preserves draft/step on failure | E1, E2, E5: atomic card+flags, one card on retry, no-vessel/skip/resume/pruning | P | P | P | P | P |
+| `sessions.list` G3484; `sessions.create`† G3826; `sessions.fork` G3636; `sessions.activate` G3670; `sessions.delete` G3615 | `anima-core::sessions` / store; RT::sessions | Chat session drawer → page/new/fork/open/confirm-delete; rail selection is window-local | E3, E4, E5: scope/metadata, active session, concurrent view and draft preservation | P | P | P | P | P |
+| `sessions.character.set`† G3735; `sessions.universe.set` G3703; `sessions.auto_title` G3767 | `anima-core::sessions` / store; RT::sessions | Session details → retag character/universe and title suggestion; automatic first-reply title uses same owner | E3, E4, E5: atomic scoped retag, NULL/global preservation, title input/fallback and stale selection | P | P | P | P | P |
+| `sessions.export` G3571; `sessions.import` G3595 | `anima-core::sessions`; RT::transfer | Session drawer/Data Management → export/import JSONL using chosen document | E4, E5: 8 MiB bound, schema and duplicate-safe import, no partial writes | P | P | P | P | P |
+| `sessions.media.scrub` G1764 | Existing session/store scrub; RT::transfer | Data Management → inspect and confirm media scrub with backup | E1, E4, E5: correct rows, rollback/recovery and secret-free report | P | P | P | P | P |
+
+#### Memory, story and manual transfer
+
+| Legacy route identity and baseline anchor | Intended Rust owner | Real Rune action / consumer | Required evidence | Linux | macOS | Windows | Android | iOS |
+|---|---|---|---|---|---|---|---|---|
+| `stmm.list` G2248; `stmm.upsert` G2264; `stmm.delete` G2737 | `anima-core::memory` / summary repository; RT::memory | Character memory → summaries, edit/save blocks and confirmed delete | E4, E5: scope, ordering, 100-block cap and stale-row authority | P | P | P | P | P |
+| `stmm.rebuild` G2304; `stmm.rebuild_today` G2769; `stmm.ensure_yesterday` G2822 | Existing short-term-memory service; RT::story | Story → explicit summary rebuild; verify day choices, progress and recoverable provider error separately from manual Memory edits | E2, E4, E5: dates, budget, scope, existing-row behavior and restart | P | P | P | P | P |
+| `journal.append` G2402; `journal.search` G2562; `journal.delete` G3135 | `anima-core::memory` / journal repository; RT::memory | Character journal → append/search and explicit confirmed deletion | E4, E5: append-only semantics, kind whitelist, legacy NULL and universe/character scope | P | P | P | P | P |
+| `echo.list` G3081; `echo.upsert` G3017; `echo.delete` G3110 | Existing echo/store service; RT::memory | Memory → manually create/edit/list/delete echo chips | E4, E5: opaque chip document, scope and opt-in grounding; no invented synthesis | P | P | P | P | P |
+| `retrieval.status` G3163; `retrieval.search` G3172 | Existing retrieval/embedding service; RT::memory | Memory → retrieval status/search with scoped results and unavailable reason | E4, E5: ranking, empty ≠ unavailable, generation guards on character switch | P | P | P | P | P |
+| `event_log.append`† G2474; `event_log.recent` G2530; `event_log.clear` G2545 | `anima-core::EventLogService`; RT::story | Explicit typed append; Story → recent event history / confirmed clear | E4, E5: category/ordering, 500-entry bound and honest in-memory lifetime | P | P | P | P | P |
+| `dating_sim.get` G2865; `dating_sim.set` G2885; `dating_sim.evaluate`† G2916; `dating_sim.generate_narrative` G2954 | Existing dating-sim service/evaluator/store; RT story service | Character story → state, choices/evaluation and Generate narrative | E2, E4, E5: settings/mood/intimacy/tension, character scope, saved provider and narrative errors | P | P | P | P | P |
+| `vault.status` G1588; `vault.secret_key_policy` G1602 | `anima-core::vault` / provider masker; RT::transfer | Data Management → status and clear secret-exclusion explanation/preview | E2, E4, E5: policy patterns and value-aware argv masking, no credential values | P | P | P | P | P |
+| `vault.archive.collect` G1675; `vault.archive.inspect` G1704; `vault.archive.apply` G1729 | `anima-core::vault`; RT::transfer | Data Management → select domains/export, inspect chosen ZIP, confirm restore and show not-applied report | E4, E5: 780,288-byte cap; only characters/chats/memory + sanitized settings companion; reject provider rows regardless of manifest; never `VaultSelection::all()` | P | P | P | P | P |
+
+#### External integrations, speech and explicit unavailability
+
+Only opt-in **third-party** processes/protocols remain; none may become a required
+Anima component or start merely because configuration was imported. ACP currently
+requires a spawned stdio agent: its execution/session actions are U on mobile,
+not a promise of a new remote ACP service. Saved metadata may still be displayed.
+MCP's enabled outbound/in-process paths remain pending there; desktop executable
+pickers are separately unsupported on mobile.
+
+| Legacy route identity and baseline anchor | Intended Rust owner | Real Rune action / consumer | Required evidence | Linux | macOS | Windows | Android | iOS |
+|---|---|---|---|---|---|---|---|---|
+| `mcp.config.get` G4018; `mcp.config.set` G4031; `mcp.status` G4047; `mcp.list_servers` G3882 | `anima-mcp`; RT integration/settings coordination | Settings → MCP: masked config, edit/save and inspect configured servers/status | E2, E5, E6: no start on import, preserved masked env/args/headers and unavailable transport | P | P | P | P | P |
+| `mcp.test` G4107; `mcp.tools_list` G3914; `mcp.tools_call` G3961 | `anima-mcp`; existing tool bridge; RT permissions | MCP editor → explicit Test / Discover / permitted Call; chat tools share registry and allowlist | E3, E5, E6: discovery, namespace, denial/expiry, cancellation and teardown | P | P | P | P | P |
+| `discord.status` G4060; `discord.start` G4070; `discord.stop` G4089 | Existing token-free settings/local lifecycle flag; RT integration service | Settings → Discord: inspect/change the existing local status flag, clearly labeled; **not a bot connection** | E2, E5: persisted flag and safe projection; no slash-command/voice claim | P | P | P | P | P |
+| `acp.list_agents` G4288 | `anima-acp` registry; RT integration service | Settings → Agents: read saved agent metadata; mobile explains why executable launch is unavailable | E2, E5, E6: no spawn, masked argv and no env disclosure | P | P | P | P | P |
+| `acp.list_sessions` G4294; `acp.create_session` G4448; `acp.load_session` G4483; `acp.resume_session` G4523; `acp.close_session` G4559; `acp.delete_session` G4601 | `anima-acp` registry; RT session lifecycle | Agent controls → list/new/load/resume/close/confirmed-delete with refusal/error states | E5, E6: spawn ownership, retained handles/replayed updates, no stale-handle respawn | P | P | P | U | U |
+| `acp.run` G4165; `acp.prompt` G4217; `acp.cancel` G4359 | `anima-acp`; RT integration service | Explicit Run / Prompt current agent session / Cancel | E5, E6: reuse vs new session, streamed updates, prompt-policy permissions and no accidental re-execution | P | P | P | U | U |
+| `acp.set_mode` G4639; `acp.set_config_option` G4680; `acp.answer_permission` G4393 | `anima-acp` registry/policy; RT permissions | Agent mode/config editor and Allow once / Allow session / Reject queue | E5, E6: typed values, exact offered single-use option, one response, expiry and shutdown denial | P | P | P | U | U |
+| `speech.synthesize` G4740 | `anima-speech::SpeechSynthesizer`; RT::speech | Character voice preview, Speech Playground and completed-turn speech preparation | E2, E5, E7: selection/voice profiles/UST/chunking, bounded real samples, no fabricated silence | P | P | P | P | P |
+| `stt.transcribe` G4927 | `anima-stt`; RT::speech | Speech Playground → explicitly transcribe selected audio | E5, E7: bounds/formats, cancellation, model/provider failure and no auto-capture | P | P | P | P | P |
+| `stt_session.connect` G5082; `stt_session.send` G5190; `stt_session.close` G5219 | RT STT session owner extracted from daemon; `anima-stt` | Composer/Playground mic Start/Stop; typed PCM chunks and interim/final-to-draft, not a local relay | E3, E5, E7: 16 kHz mono PCM16, VAD, session limits, stale final, close/background | P | P | P | P | P |
+| `live_session.connect` G4966; `live_session.send` G5012; `live_session.close` G5044 | RT live-session owner extracted from daemon; outbound provider adapter | Live surface → explicit Connect/Send/Close, transcript and audio controls | E2, E5, E7: provider-owned auth, TTL/limits, close-before-first-frame and no duplicate transcript/audio | P | P | P | P | P |
+| `gaming.ping`† G1462 | RT integration service; existing reachability behavior | Settings → Factorio → explicit Check reachability; only a bounded TCP connect, no game protocol/session | E2, E5, E6: host/port validation, 2 s timeout, reachable vs failed result; no ambient scan | P | P | P | P | P |
+| `i18n.translate` G1427 | No revived translation service; UI localization owner is separate | No translation RPC control; report unavailable if the retired capability is described | E5, E8: explicit unavailable, never key echo or fabricated translation; `anima-i18n` locale data retired | U | U | U | U | U |
+
+### Capabilities without a registered route
+
+Settings-backed/client-local behavior is not covered merely by listing
+`settings.get`/`settings.set`. Preserve all **27** retained
+[`settings_sections!` entries](../crates/anima-daemon/src/core.rs#L501): `general`,
+`chat`, `theme`, `control-strip`, `cards`, `stage-model`, `captions`, `stage-window`,
+`positioning`, `spine`, `mmd`, `live2d`, `audio-device`, `user-profile`,
+`consciousness`, `chat-provider`, `speech`, `hearing`, `vision`, `mcp`, `discord`,
+`onboarding`, `dating-sim`, `voices`, `model-favorites`, `factorio`, `twitter`.
+Include keybindings, accessibility, advanced fields, permissions, favorite
+tombstones and unknown-field preservation within their owning section. Secret
+MCP/Discord/Twitter sections keep their separate projections. `local-llm` is not a
+registered section in the baseline daemon's feature-disabled build; do not invent
+one or silently expose that build's absent engine.
+
+| Nonverb capability / baseline behavior | Intended Rust owner | Real Rune action / consumer | Required evidence | Linux | macOS | Windows | Android | iOS |
+|---|---|---|---|---|---|---|---|---|
+| Profile ownership, startup, DB migrations and local rollback | RT::profile; `anima-store`; native host paths/lifecycle | Opening/failed/retry/quit; contention says Profile already in use, never forwards to another process | E1, E8, E9: measured original paths/IDs, lock, future-schema refusal, verified WAL backup and scratch restore | P | P | P | P | P |
+| V3 first-run flow and independent device data | RT::onboarding; UI/onboarding | Local setup or manual import; archetypes, step/back/jump/resume/skip, provider/voice/pacing/no-vessel choices | E1, E2, E5: atomic starter row above; formerly paired mobile has no implicit desktop data | P | P | P | P | P |
+| Companion stage, chat styles and shared navigation | UI/shell, UI/stage, UI/chat; one RT handle | Companion More/context menu → character/voice/mic/Settings/Quit; fold/reopen attached Floating or Legacy chat; phone contacts/drawer/tablet layouts | E3, E5: one draft/session/runtime, single-flight mode change, timeout retains old view/focus/selection, 767/768 breakpoint | P | P | P | P | P |
+| Desktop secondary/free windows and independent close | UI/shell; native host window lifecycle | Attach/Detach, supported pin/bounds controls; close secondary without stopping shared work, last close/Quit flushes and exits | E1, E5, E8: no tray/daemon; failed draft flush offers retry/explicit discard; mobile uses in-app surfaces, not desktop windows | P | P | P | U | U |
+| Global window following/snapping where compositor geometry is unavailable | Native window adapter; UI/shell | On Wayland offer explicit Attach/Detach and a bounded in-window attached panel; never a pretend global pin/snap | E5, E9: honest unavailable controls and reachable fold; mobile has no desktop global geometry | U | P | P | U | U |
+| Theme, localization, settings search/deep links, About and accessibility | UI/theme/settings/about; RT typed settings | Sticky Settings search → exact provider/card/editor; Back restores scroll/focus; hue/chroma/dark/reduced motion, readable labels and bundled notices | E2, E5: full catalog pagination, ranking/dedupe, eight empty suggestions/12 nonempty cap, keyboard/touch/a11y; external docs only by explicit action | P | P | P | P | P |
+| Durable drafts, recall, attachments and transcript presentation | RT::drafts/chat; UI/chat; existing store messages | Edit/send/retry/reply; 50-entry deduped recall, suggest/send shortcuts, picker preview/remove, markdown/code/timestamps and anchored paging | E1, E3, E5: existing version-1 draft file and empty-session key, pre-load edits, 200 ms debounce/flush, IME/repeat/double Enter, wrong-session/stale-await protection | P | P | P | P | P |
+| Typed event delivery, turn snapshots, ACT/captions/presence/VFX | RT::events/chat; core `CoreEvent`/`ChatEvent`; UI/stage/chat | Subscribe before snapshot, resnapshot on lag/resume; render only bound session cues/captions/status, never map VFX to a facial morph | E3, E5, E8: lossless text/terminal, bounded split markers, duplicate/late-frame rejection, latest-only meters, no fake health | P | P | P | P | P |
+| Inline generated A2UI presentation | Owning Rust parser; UI/chat Rune widget catalog | Render completed raw/fenced surfaces alongside ordinary text, readable malformed/unsupported fallback | E3, E5, E6: freeze actual locked non-asset allowlist minus `openUrlFunction`, root required/surface dedupe; no scripts/resources/navigation/tool authority | P | P | P | P | P |
+| Model resolution, real VRM/Spine/MMD frames and Tachie sprites | RT::assets; `anima-render` rlib/native worker; UI/stage | Choose/import/retry/change model; real progress and one persistent pixel surface, expression/motion/outfit/ambient/eye/mouth controls | E5, E9: active_state-before-modules, cache/inline/catalog/file selection, real fixture frame/cues, alpha/cadence, fenced loads and exactly-once release; no Flutter textures | P | P | P | P | P |
+| Live2D port with user-provided target-matching Cubism Core | `anima-render`; RT::assets; UI/stage | Load chosen licensed model/Core, or actionable Core-unavailable state; no auto-fetch or redistributed SDK | E5, E9: target-specific loader/ABI/link proof and real frame when supplied; missing native SDK/signing/licensing remains a blocker | P | P | P | P | P |
+| Live2D without matching user-provided Cubism Core | `anima-render` unavailable error; UI/stage | Explain missing Core and offer Change model / Retry, never invented output | E5: absent SDK/model does not become successful load; no revival of retired DSL VM | U | U | U | U | U |
+| Scenes, wardrobe/customizer, captions and sticker overlays | RT::scenes/assets/settings; UI/stage/models | Manage/remove/select backgrounds, per-card scene/outfit, mappings/favorites, caption layout/head tether and strip customization | E1, E2, E4, E5: existing scenes schema and both builtin IDs, explicit none, dangling selection repair, mirrored active_state writes, saved metadata vs applied playback | P | P | P | P | P |
+| Speech scheduling, PCM playback, mic/device and lip-sync | RT::speech; `anima-speech`/`anima-stt`; CPAL/native host | Mic/mute/device picker/voice preview, Speech Playground and Live; shared priority/interrupt/replace queue and fillers | E3, E5, E7, E9: actual output-clock RMS/visemes, no second output or speech from a duplicate terminal; permission/unplug/pause/route handling | P | P | P | P | P |
+| Optional local inference variants | Existing `anima-local-llm`, `anima-stt`, `anima-speech`; RT providers | Explicit model setup/load and capability-unavailable explanation when feature/model/target is absent | E2, E7, E9: target-native ORT/Whisper, local-LLM vs Whisper ggml alternatives built separately, lazy approved assets, no helper runtime/network fallback | P | P | P | P | P |
+| Desktop external executable adapters | Existing Piper/eSpeak adapters, `anima-mcp`, `anima-acp`; RT ownership | Explicit enabled desktop engine/peer setup; missing tool is actionable and normal startup/chat still work | E6, E7, E9: `PIPER_MODEL`/optional `PIPER_PATH`, bounded stdin/WAVE and cancel/teardown; mobile offers in-process/enabled outbound engines, not executable pickers | P | P | P | U | U |
+| Linux read-only awareness, screen metadata and sleep/lock facts | Target-gated RT observers moved from daemon observe/screen/state/ring/wake/audit/redact modules | Opt-in awareness/vision settings, exclusions and honest presence state; OS services are optional capabilities, not startup dependencies | E2, E5, E6: no implicit screen/mic access, exclusion/redaction, suspend/lock re-arm; no cross-platform observer implementation promised | P | U | U | U | U |
+| Lifecycle, permission boundaries and durable resume | Native host; RT shutdown/permissions/events | Deny/allow only on user action, pause/background stops mic/render work; resume refreshes state; mobile Back unwinds topmost surface/focus | E1, E3, E5, E6, E7, E8: no exit-callback-only durability, no auto-listen, rotation/surface loss/memory warning without duplicate runtime/draft/send | P | P | P | P | P |
+| Manual document/media I/O and secret-free local transfer | RT::transfer; core sessions/vault/cards; native document adapter | Chosen open/save handles, inspect/confirm import and explicit export; retain original schemas, sanitized companion settings and not-applied reports | E1, E4, E5, E9: picker cancellation, bounded/partial read failure, security-scoped/SAF access and durable referenced mobile assets; no automatic cross-device merge | P | P | P | P | P |
+| Existing unsupported media/cloud-only gaps | UI honest unavailable states; no invented service owner | Explain unsupported non-image chat attachments, cloud OAuth/community catalog, remote manifest/background lanes; retain working local choices | E5: no fake successful upload/translation/import and no new cloud/sync service. These are constraints/gaps, not transport-only retirements or delivered Rune features | U | U | U | U | U |
+| Native host/package, licensed assets and build identity | `anima-app` shared Rust app; thin native hosts/build packaging | Same production views and runtime on desktop, Android activity and iOS scene; About shows real build metadata/licenses | E5, E9: Linux Wayland, macOS 12+, Windows MSVC x64, Android API 26+ APK/AAB, iOS 15+ app/package; retained IDs/signing and complete target libraries; no installs/publish implied | P | P | P | P | P |
+| Internal WS/JSON-RPC/D-Bus server, discovery/pairing/tokens/CA, heartbeat and service distribution | **None in new app**; legacy adapters retained until cutover | No connection/pairing route, listener, bus ownership, service install, daemon fallback or instance forwarding; outbound provider TLS stays | E8; retire only internal endpoint/auth/heartbeat assertions, not permissions, outbound TLS or application error states | X | X | X | X | X |
+| Transport event envelopes/reconnect and remote action gating | RT typed subscription/snapshots and explicit local permissions replace only application outcomes | No internal event RPC or protocol cursor requirement; resubscribe/resume/history reconciliation and safe local authority remain in P rows above | E3, E6, E8: no replay of commands, no duplicate terminal, no blanket `allowActions=true` | X | X | X | X | X |
+| Flutter MethodChannels/textures, Dart/GenUI toolkit-only plumbing and wire codecs | **None in new app**; direct renderer, Rune controls and typed values own retained behavior | Remove only toolkit/transport adapters after replacement; no Flutter/browser embedding, internal base64 media or generated wire type copy | E5, E8: native pixels/typed bytes, observable widget behavior and saved file-format compatibility remain required | X | X | X | X | X |
+
+Already-retired features (for example the Live2D DSL VM, currency verbalization
+and remote sync) remain dated history below, not newly authorized Rune work or
+new X exemptions. Do not resurrect them, cloud account services or automatic
+sync to fill a matrix cell. Unsupported upstream controls must state their actual
+constraint; a working retained application outcome cannot be reclassified as
+transport/toolkit-only.
+
+### Cutover rules
+
+1. **Port behavior and authority together.** One typed owner, real production
+   Rune action and its loading/empty/error/ready states land with the source-case
+   mappings and tests. Extract validation, scopes, transactions, ordering,
+   cancellation, secret projection and permission semantics from gateway closures
+   too. Keep authorization before legacy invocation, all legacy trust gates and
+   its three wire-golden checks while any legacy consumer lives. No internal
+   JSON-RPC shim, duplicate domain state/type or successful fallback placeholder.
+2. **Freeze the denominator before marking coverage.** Reconcile the 463 Flutter
+   app test files, four plugin test files, all three native C++ test files,
+   fixtures and daemon/channel domain cases by qualified behavior, not file count;
+   the two empty Apple test templates are not coverage. In the planned inventory,
+   `pending`, `ported`, `existing`, `changed` and `retired` need per-case evidence.
+   Only transport/toolkit-only assertions may retire; changed application
+   contracts need replacement assertions. Preserve original IDs and classify
+   coexistence additions; no missing/duplicate rows, unexplained skip, empty filter
+   or test listing alone can pass the planned checker.
+3. **A feature switches only with zero pending behavior in that feature.** Record
+   actual matched green replacement cases and target-native evidence, not a count
+   of wrappers or mapped files. U needs a stated constraint/approved exception and
+   honest UI; it cannot waive a previously working target feature. Failed or
+   absent evidence keeps the preview and last working build available. Legacy
+   Flutter tests/floors (96% line / 90.5% branch and 90/80 diff gates), native tests
+   and wire CI stay active until their replacements run; establish Rust's own
+   measured coverage baseline rather than equating Dart and Rust counts.
+4. **The default changes only after all five targets pass.** Require the real
+   native package, disposable local upgrade and scratch rollback, visual/a11y,
+   actual stage/GPU and voice/permission proof, lifecycle and no-internal-transport
+   checks, plus Linux's measured startup gate. Manual live checks are by the
+   operator on each target; headless/component tests use the same production
+   views, not an automated live E2E harness or a mock companion image. No platform
+   minimum increase, new process or embedded old toolkit may hide a failing gate.
+5. **Retire only after zero overall pending behaviors and no legacy-only
+   production capability.** Move durable tests/assets/fixtures first; retain file
+   formats, domain/native tests, profile guard, OS observers and manual transfers.
+   Then remove old Flutter/plugin/daemon/channel/service and wire-only CI paths,
+   close transitive production references, and prove one host/profile owner with
+   no internal listener/service/shim or old runtime dependency. Preserve dated
+   records and rollback artifacts; never modify installed services or real user
+   profiles as a development shortcut, silently merge preview data, or perform
+   an automatic downgrade.
+
+## Flutter/daemon reference — preserved baseline and historical record
+
+The remainder retains the pre-Rune reference wording. Its “sole renderer,”
+source-of-truth and usage statements describe the legacy stack while it remains
+the default, not a competing architecture requirement for Rune. Historical
+retirement approvals remain historical and do not authorize new removals.
+
 Maps each daemon capability to its implementation status in the **Flutter renderer**
 (`apps/flutter`) — the primary and sole active renderer on desktop and mobile.
 
@@ -83,7 +347,7 @@ live column. Git history is the sole behaviour reference now.
 
 > The 2026-11-26 drift corrections in this sheet (auto-title ref, likes/bookmarks refs, stale session-sync claim, channel event lane, memory-settings copy) are tracked in `airi-xvw1`.
 
-## Client-local TTS/PCM capability status
+### Client-local TTS/PCM capability status
 
 Per `docs/decision-client-local-tts-pcm.md` (ratified Option B: on-device Piper-class TTS exposing PCM; Option C: real WAVE decode as fallback/test harness):
 
@@ -91,7 +355,7 @@ Per `docs/decision-client-local-tts-pcm.md` (ratified Option B: on-device Piper-
 - Neither client-side path commits binaries/models; reproducible downloads, env/config names (`PIPER_PATH`, `PIPER_MODEL`), and license verification steps are in [`docs/guide-client-local-tts-runtime.md`](./guide-client-local-tts-runtime.md). Missing assets must fail loudly, not yield fake PCM.
 - Parity is client-local: Flutter has text → PCM → RMS → generic/native renderer path with local assets, PCM playback of completed turns wired (`PcmPlayer`), and live mic capture wired in chat and playground (`RecordMicInput` lazily, `record_mic_input.dart:57`; chat `chat_screen.dart:235`) with VAD gating in chat and playground (`VadGate`). `NoopMicInput` (`speech/mic_input.dart:41`) remains a test/unavailable seam, not the production default. Genuine remainders: real-mic/Deepgram device smokes unverified. Do not claim daemon-published `lip_sync.rms`, committed model assets, or a functional mouth mesh.
 
-## Remaining gaps after web-death (formerly "Remaining TS business logic")
+### Remaining gaps after web-death (formerly "Remaining TS business logic")
 
 The Vue web/Electrobun trees were deleted (web-death C1–C3, 2026-12-13; see
 banner). The bullets below are retained as historical evidence: paths they
@@ -107,7 +371,7 @@ gap tracked in the Flutter column above, not a live TypeScript store.
 - **Native model rendering** — Flutter has the client-local resolver/backend/runtime/overlay foundation in `apps/flutter/lib/features/stage/`, but only the **Linux** host is implemented: `packages/flutter_anima_render/linux/` registers the VRM, Spine, MMD and Live2D MethodChannels (`org.moeru.airi/anima/model/{vrm,spine,mmd,live2d}`) and links the frozen C ABI (`libanima_render.a` plus the backend archives, built from the repository root with `cargo build --locked -p anima-render --lib`, optionally adding `--release`). Desktop-side gates landed 2026-11-25 (`crates/anima-render/tests/vrm_desktop_integration.rs`, 8 tests; `apps/flutter/test/vrm_desktop_integration_test.dart`, 3 tests), proving real RGBA frame output through platform-minted textures. Spine now rasterizes on the CPU (`crates/anima-render/src/spine_native/raster.rs`) under `settings/spine`; MMD honors `mmdRenderScale`, companion-`.vmd` discovery/loop and `mmdIdleAnimationEnabled`; Live2D is wired behind a user-fetched Cubism Core (`AIRI_CUBISM_NATIVE_DIR` build link / `AIRI_CUBISM_CORE_LIB` runtime `dlopen`, loud "Cubism Core not present" when absent) with headless proof via the clean-room mock-Core test (`crates/anima-render/tests/live2d_native_test.rs`) — no GPU device-smoke is claimed for any kind from headless tests, and real-asset smokes still require user-supplied Spine/MMD/Live2D assets (plus the user-fetched Core for Live2D). No macOS/Windows/mobile host is implemented. The Vue stage renderers are the behaviour reference; this remains a parity gap, not a retired capability. Headless CI cannot prove GPU/`Texture` paint (needs human `flutter run -d linux`).
 - **Vue/Electrobun server channel store (TS-core-remaining)** — `packages/stage-ui/src/stores/mods/api/channel-server.ts` (`useModsServerChannelStore`); initialised in `apps/stage-tamagotchi/src/renderer/App.vue:483` with ~20 store calls still in TypeScript. The store opens a daemon WebSocket (`resolveWebSocketUrl` at `channel-server.ts:49-75` derives the gateway URL/token from daemon-mirrored keys; `Client` construction at `:200-239`, `onEvent` subscriptions at `:243,334-343`, and `module:announce`/`module:configure`/`module:authenticated` in `basePossibleEvents` at `:131-147`). **The event lane is NOT implemented by the Rust daemon**: `crates/anima-channel/src/session.rs:265-323` mirrors `module:authenticate` only (plus `auth`, ping/heartbeat and `rpc`); every other message type is rejected with `unsupported_type` (`session.rs:396-399`), and there is no superjson handling in Rust (no `superjson` reference under `crates/`). The store can reach `connected` on `module:authenticated` while receiving no module events. Peer-registry / `module:announce` routing is a **gated trust surface, not a port target**. **TS-core-remaining**.
 
-## Opt-in TS remote-sync retirement gate
+### Opt-in TS remote-sync retirement gate
 
 Evidence rows below are dated re-verifications against
 [`plan-ts-remote-sync-retirement.md`](./plan-ts-remote-sync-retirement.md) exit criteria 1–8.
@@ -123,7 +387,7 @@ Final removal was executed under explicit dated maintainer approval (2026-11-25)
 | 7 | User-visible docs | **PARTIAL** | 2026-11-26 (`airi-jb4q`/`airi-sl85`): handler inventory corrected to 42 `m.insert` insertions (40 distinct verbs) in `docs/design-daemon-gateway.md` and `docs/rosetta-stone.md`, including the gated `vault.archive.apply`, `sessions.media.scrub`, `stmm.upsert`, `cards.create`/`.update`/`.delete`, `sessions.delete` and MCP/ACP verbs; renderer-overclaim removed from `docs/feature-parity-checklist.md`; plan/test doc line refs, counts and `libanima_render.so` reference corrected. 2026-11-26 round 3 re-count: 47 `m.insert` insertions / 45 distinct action names after `sessions.fork`/`.activate` and `vault.secret_key_policy` landed; the design/rosetta handler inventories were updated the same day. HEAD current (wave58 re-count): 103 `m.insert` insertions (100 literal names + `mcp.tools_call` loop). 2026-11-25: the docs state the Flutter-first target (Flutter is the sole active renderer, Godot purged) in `docs/README.md`, `docs/rosetta-stone.md`, `docs/feature-parity-checklist.md` and the root `README.md`; `docs/decision-server-endpoints.md:47-50` still labels endpoint groups "Cutover in progress — approved 2026-11-25" (outside this update's scope); client/server code was removed under `airi-3cp`/`airi-h8du` (commits `d1b56c81`, `73495d98`, `2f9718d3`); Chinese deployment guide `docs/delivery/AIRI-customer-deployment-guide.zh-CN.md` was deleted in commit `5addaaee`; no current deployment doc advertises `VITE_SERVER_URL`. |
 | 8 | Explicit approval | **APPROVED 2026-11-25** | 2026-11-25: maintainer replied "approved!" after the NO-GO gate evidence was explained and `airi-gfas` closed (`bd show airi-3cp --include-comments`); `airi-3cp`/`airi-h8du` executed the cutover (commits `d1b56c81`, `73495d98`, `2f9718d3`). |
 **Gate outcome (2026-11-25):** the recorded audit was FAIL/NO-GO (criterion 3 PASS, 1/2/4/5/6 FAIL, 7 PARTIAL); the maintainer then explicitly approved the cutover despite that evidence (criteria 1/2/4/7 were factually unmet at approval). The cutover was executed under `airi-3cp`/`airi-h8du` (commits `d1b56c81`, `73495d98`, `2f9718d3`); criteria 5/6 are now source-verified PASS, while 1/2/4/7 retain their original FAIL/PARTIAL gate evidence and are not retroactively green.
-## How to use
+### How to use the Flutter reference
 
 When a new daemon capability lands, add a row here and mark whether Flutter implements it.
 A PR that adds a daemon capability without updating this checklist is incomplete.
@@ -144,7 +408,7 @@ Flutter generates envelopes locally, feeds a generic renderer (scale/tint) in th
 and drives `ModelBackend.setLipSync` on the native model stage; the per-format mouth/morph
 implementation inside each native backend remains outstanding.
 
-## Source of truth
+### Flutter reference sources
 
 The Rust daemon/backend in `crates/anima-daemon/src/core.rs`
 (`CoreService`) and `crates/anima-daemon/src/gateway.rs`

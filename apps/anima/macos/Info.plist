@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: MIT -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Anima</string>
+    <key>CFBundleExecutable</key>
+    <string>anima</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.example.animaControl</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Anima</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Anima uses the microphone only when you start voice input or a live conversation. Audio is processed by the speech provider you choose.</string>
+    <key>AnimaBuildMetadata</key>
+    <dict>
+        <key>VERSION</key>
+        <string>unstamped</string>
+        <key>BRANCH</key>
+        <string>unstamped</string>
+        <key>COMMIT</key>
+        <string>unstamped</string>
+        <key>BUILT_ON</key>
+        <string>unstamped</string>
+    </dict>
+</dict>
+</plist>

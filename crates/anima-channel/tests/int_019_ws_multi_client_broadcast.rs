@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use anima_channel::ws::{encode_frame, FrameDecoder, MAX_WS_PAYLOAD_BYTES, OP_CLOSE, OP_TEXT};
 use anima_channel::{
-    ChannelConfig, ChannelServer, CueKind, EmotionTagData, EventBus, EventPayload, EventTopic,
-    Frame, GatewayEvent, LipSyncRmsData,
+    ChannelConfig, ChannelServer, EmotionTagData, EventBus, EventPayload, EventTopic, Frame,
+    GatewayEvent, LipSyncRmsData,
 };
+use anima_types::CueKind;
 
 const TOKEN: &str = "int-019-multi-client-test-token";
 const WRONG_TOKEN: &str = "definitely-wrong-token";
@@ -81,7 +82,11 @@ fn http_upgrade(stream: &mut TcpStream, port: u16) -> String {
 /// Send a masked client text frame (RFC 6455 requires masking client->server).
 fn send_masked_text(stream: &mut TcpStream, text: &str) {
     stream
-        .write_all(&encode_frame(OP_TEXT, text.as_bytes(), Some([0x11, 0x22, 0x33, 0x44])))
+        .write_all(&encode_frame(
+            OP_TEXT,
+            text.as_bytes(),
+            Some([0x11, 0x22, 0x33, 0x44]),
+        ))
         .expect("send masked text frame");
 }
 
@@ -102,8 +107,7 @@ fn read_frame(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> Frame {
 fn read_text_json(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> serde_json::Value {
     let frame = read_frame(stream, decoder);
     assert_ne!(
-        frame.opcode,
-        OP_CLOSE,
+        frame.opcode, OP_CLOSE,
         "server closed connection unexpectedly"
     );
     serde_json::from_slice(&frame.payload).expect("json frame payload")
@@ -147,7 +151,10 @@ fn send_rpc(stream: &mut TcpStream, action: &str, id: &str) {
 fn read_rpc_reply(stream: &mut TcpStream, decoder: &mut FrameDecoder, expected_id: &str) {
     let reply = read_text_json(stream, decoder);
     assert_eq!(reply["type"], "rpc");
-    assert_eq!(reply["id"], expected_id, "rpc id correlation crossed clients");
+    assert_eq!(
+        reply["id"], expected_id,
+        "rpc id correlation crossed clients"
+    );
 }
 
 /// Subscribe the client to `lip_sync.rms` with the given request id.
@@ -159,7 +166,8 @@ fn subscribe_lip_sync(stream: &mut TcpStream, decoder: &mut FrameDecoder, id: &s
             "action":"event.subscribe",
             "payload":{"topics":["lip_sync.rms"]},
             "id":id
-        }).to_string(),
+        })
+        .to_string(),
     );
     let reply = read_text_json(stream, decoder);
     assert_eq!(reply["type"], "rpc");
@@ -183,7 +191,11 @@ fn publish_lip_sync(bus: &EventBus, actor_id: &str) {
 /// Send a masked close frame (code 1000) from the client.
 fn stream_write_close(stream: &mut TcpStream) {
     stream
-        .write_all(&encode_frame(OP_CLOSE, &1000u16.to_be_bytes(), Some([1, 2, 3, 4])))
+        .write_all(&encode_frame(
+            OP_CLOSE,
+            &1000u16.to_be_bytes(),
+            Some([1, 2, 3, 4]),
+        ))
         .expect("send close frame");
 }
 
@@ -338,7 +350,10 @@ fn event_broadcast_fan_out_to_three_subscribers() {
         assert_eq!(event["type"], "event", "{label} should receive an event");
         assert_eq!(event["topic"], "lip_sync.rms", "{label} topic");
         assert_eq!(event["data"]["actor_id"], "fanout-actor", "{label} actor");
-        assert!(event["data"]["seq"].as_u64().is_some(), "{label} seq stamped");
+        assert!(
+            event["data"]["seq"].as_u64().is_some(),
+            "{label} seq stamped"
+        );
     }
 
     handle.stop();
@@ -415,7 +430,8 @@ fn subscription_isolation_per_topic() {
         &serde_json::json!({
             "type":"rpc","action":"event.subscribe",
             "payload":{"topics":["emotion.tag"]},"id":"a-sub-emotion"
-        }).to_string(),
+        })
+        .to_string(),
     );
     let reply = read_text_json(&mut a, &mut a_dec);
     assert_eq!(reply["ok"], true);

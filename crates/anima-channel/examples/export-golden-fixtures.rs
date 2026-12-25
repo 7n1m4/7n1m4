@@ -15,7 +15,6 @@
 
 use std::path::{Path, PathBuf};
 
-use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
 use anima_channel::wire::{
     AcpEventData, AcpEventKind, AcpPermissionOption, CardCreateReply, CardCreateRequest,
     CardDeleteReply, CardDeleteRequest, CardGetReply, CardImportReply, CardImportRequest, CardInfo,
@@ -24,11 +23,14 @@ use anima_channel::wire::{
     EmotionTagData, EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply,
     GatewayConfigReply, GatewayEvent, GatewayServerFrame, HeartbeatData, HeartbeatKind,
     LipSyncRmsData, MemoryStatsData, OnboardingCommitStarterReply, OnboardingCommitStarterRequest,
-    PersonaPrompt, ProviderInfo, ProviderModelInfo, ProviderStatsData, ProvidersListReply,
-    ProvidersModelsReply, RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionDeleteReply,
+    ProviderStatsData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionDeleteReply,
     SessionDeleteRequest, SessionImportReply, SessionImportStatus, SettingsChangedData,
     SettingsGetReply, SettingsSetReply, StatusChangedData, TokenDeltaData, VaultStatsData,
     VaultStatusReply,
+};
+use anima_types::{
+    PersonaPrompt, ProviderInfo, ProviderModelInfo, ProviderValidationHash,
+    ProviderValidationState, ProvidersListReply, ProvidersModelsReply,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -75,7 +77,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 session_id: None,
                 actor_id: "character-7".into(),
                 tag: "happy".into(),
-                kind: anima_channel::wire::CueKind::Emotion,
+                kind: anima_types::CueKind::Emotion,
                 intensity: 0.8,
                 duration_ms: Some(3000),
                 seq: 42,
@@ -88,7 +90,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 session_id: None,
                 actor_id: "character-7".into(),
                 tag: "wave".into(),
-                kind: anima_channel::wire::CueKind::Motion,
+                kind: anima_types::CueKind::Motion,
                 intensity: 0.6,
                 duration_ms: None,
                 seq: 43,
@@ -101,7 +103,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 session_id: None,
                 actor_id: "character-7".into(),
                 tag: "sparkle".into(),
-                kind: anima_channel::wire::CueKind::Vfx,
+                kind: anima_types::CueKind::Vfx,
                 intensity: 1.0,
                 duration_ms: Some(1500),
                 seq: 44,
@@ -116,7 +118,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 session_id: Some("sess-abc".into()),
                 actor_id: "character-7".into(),
                 tag: "curious".into(),
-                kind: anima_channel::wire::CueKind::Emotion,
+                kind: anima_types::CueKind::Emotion,
                 intensity: 0.7,
                 duration_ms: None,
                 seq: 45,

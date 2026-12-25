@@ -1,72 +1,133 @@
 ---
 name: airi-stage-ui-surfaces
 description: >-
-  Build/debug Flutter stage shells: NavigationShell seven destinations, StageScreen overlays, StageControlStrip dispatch, ModelStage routing, sticker/presence/resource chips. Platform sensors use airi-proactivity-sensory-telemetry; strip catalog editing uses airi-controlstrip-customizer.
+  Build and debug the in-process Rune stage: shell navigation, stage composition, native model and portrait display, cues, control dock, local scenes, pause lifecycle, and deterministic semantic or PNG capture. Legacy Flutter surfaces are comparison evidence only.
 ---
 
-# AIRI Stage UI Surfaces
+# Rune stage UI surfaces
 
-Flutter is the sole UI; the Rust daemon owns cards, sessions, settings, and platform telemetry. This skill owns shell layout and client-local render state only.
+The stage is one Rune view backed by one profile-owned runtime. The shell owns
+navigation and event subscription; `Stage` owns view-local display state; the
+runtime owns cards, typed settings, scenes and voice services. No daemon,
+listener, wire event, Flutter renderer or plugin fallback belongs in this path.
 
 ## Surface map
 
-| Surface | Live path | Role |
-|---|---|---|
-| Shell | `apps/flutter/lib/navigation/navigation_shell.dart` (`NavigationShell`, `settingsDestinationIndex`) | Seven-destination `IndexedStack` + `NavigationBar`; selects stage card/scenes; gates settings search shortcut to index 2 |
-| Stage page | `apps/flutter/lib/features/stage/stage_screen.dart` (`StageScreen`) | Builds `StageOverlays` + `ModelStage`, stickers, atmosphere picker, presence chip, resource island; owns strip-action handling |
-| Model routing | `apps/flutter/lib/ui/model_stage.dart` (`ModelStage`, `DisplayModel`, `ModelStageError`) | Sole entry: `cards.get`, kind check, asset check, then `NativeModelSurface`; placeholder only when card names no model; loud error otherwise |
-| Overlays | `apps/flutter/lib/features/stage/stage_overlays.dart` (`StageOverlays`, `StageBackgroundLayer`, `StageAtmosphereLayer`, `StageCueBadge`) | Back-to-front: background, atmosphere, model, captions, control strip. Pure client render state; no daemon reads/writes |
-| Control strip | `apps/flutter/lib/features/stage/stage_control_strip.dart` (`StageControlStrip`) + `stage_control_strip_state.dart` (`StageControlStripState`, `kStageStripCatalog`) | Dumb pill: renders state, reports `StageStripAction(buttonId)`; never mutates daemon state itself |
+| Surface | Current owner | Behavior |
+| --- | --- | --- |
+| Shell/navigation | [`apps/anima/src/shell.rs`](../../../apps/anima/src/shell.rs) | Screens, runtime subscription, card refresh, pause/resume and typed event routing |
+| Stage composition | [`apps/anima/src/stage/mod.rs`](../../../apps/anima/src/stage/mod.rs) | Backdrop, model/portrait, cue badge or aura, control dock and scene panel |
+| Native media | [`apps/anima/src/stage/worker.rs`](../../../apps/anima/src/stage/worker.rs) | Lazy `anima-render` worker, latest RGBA frame, texture callbacks and disposal |
+| Durable scenes | [`crates/anima-runtime/src/scenes.rs`](../../../crates/anima-runtime/src/scenes.rs) | Built-ins, local image/tint entries and global/card selection |
+| Typed settings | [`crates/anima-runtime/src/settings.rs`](../../../crates/anima-runtime/src/settings.rs) | Control strip, stage model, placement, captions and renderer options |
 
-## Navigation invariants
+`Stage::backdrop` paints background, model/portrait, VFX aura and non-emotion
+cue status. A missing model is `stage-no-model`; a selected broken model is
+`stage-model-error`; a real native frame is `stage-model-frame`. Never replace a
+selected failure with a fabricated character or gradient.
 
-- Page order in `build()`: Home (Control), Chat, Settings (`settingsDestinationIndex = 2`), Connections, About, `_buildStage()` (Stage, index 5), SpeechPlayground (Speech). Bottom-bar labels must stay parallel to this list.
-- Hidden `IndexedStack` pages stay alive. Selecting a non-stage destination sets `_stageVisible = false`, calls `_stageRender.setPaused(true)`, and wraps the stage in `TickerMode(enabled: _stageVisible)` — that is the only pause this shell performs; do not assume OS suspend/lock handling here.
-- Selecting Chat (1) or Stage (5) reloads cards and caption settings; Chat also reloads its feed. `_loadCards` drains all `cards.list` pages (`cardsListPage(limit: 200, cursor: nextCursor)` while `truncated && nextCursor != null && items.isNotEmpty`, `_cardReadGeneration` checked after every page), so persisted `activeCardId`/selection resolves against the full library rather than the default-50 first page; a page failure surfaces `_cardError`. Shell surfaces `_cardError`/`_sceneError`/`_writeError` above the stage; `StageScreen` receives `cardId` and does not re-read cards.
-- `SettingsSearchShortcut` is reachable only when `activeDestinationIndex == settingsDestinationIndex`; "Ctrl/Cmd+K does nothing on stage" is by design.
+## Lifecycle and event rules
 
-## Control strip dispatch
+- `shell::open` subscribes before reading the initial snapshot. A lagged event
+  causes a reread rather than replaying stale commands.
+- `AppEvent::Cue` is filtered to the selected session/card before
+  `stage::cue`. `AppEvent::Voice` levels go only to `stage::spoken_level`.
+  `TurnFinished` starts shared voice playback, not an independent stage audio
+  owner.
+- Settings, card and scene invalidations call `Stage::refresh`. Refresh bumps a
+  generation, performs blocking decode/native preparation off the Rune frame,
+  and rejects superseded results.
+- Navigation to Stage or Chat resumes the renderer. Other screens, window
+  invisibility, explicit hidden state and reduced motion pause cadence and
+  clear transient cue/mouth effects while retaining selected card and scene.
+- `character_visible` is true only for actual mounted native pixels or a loaded
+  portrait, with no errors, while Stage/Chat is visible and unpaused. Loading
+  and placeholders do not count as a character.
 
-Daemon (`crates/anima-daemon/src/gateway.rs`, verb `control_strip.dispatch`, gated): `stage` flips bool `stage-window.visible`, `caption` flips bool `control-strip.captionOpen` (explicit `visible` wins, otherwise toggle), any other id returns typed error `control_strip.dispatch: unknown action: …`. Reply carries persisted `visible`. Wire types: `ControlStripDispatchRequest`/`Reply` in `crates/anima-channel/src/wire.rs`.
+## Controls and scenes
 
-Flutter (`stage_screen.dart` `_onStripAction`):
+The control dock is rendered by `controls`; it filters typed
+`ControlStripSettings`, keeps supported action order, and uses direct Rune
+navigation or runtime updates. The background panel calls `SceneLibrary`
+operations and refreshes after successful writes. See
+[`airi-controlstrip-customizer`](../airi-controlstrip-customizer/SKILL.md) and
+[`airi-scenes-backgrounds`](../airi-scenes-backgrounds/SKILL.md) for the detailed
+contracts.
 
-1. `__expand` — local only: `_strip.setCollapsed(false)`.
-2. `caption` — does **not** call the verb: persists `settings.set('captions', {docking, enabled?})`, applies locally, rolls back `_render.captionStyle` on failure. Hiding sets `docking: 'none'`; showing sends `enabled: true` and restores non-`none` docking (default `bottom`).
-3. `stage` — optimistic `_strip.togglePanel('stage')`, then `client.controlStripDispatch('stage')`; rolls back `openPanel` on rejection, snackbar via `userSafeConnectionError`.
-4. `chat`/`actor`/`mic`/`atmosphere` — routed through `control_strip.dispatch` anyway; daemon rejects them, so symptom is error snackbar, not silent no-op. Catalog: `kStageStripCatalog = [stage, caption, chat, actor, mic, atmosphere]`, defaults `{stage, caption}`. Catalog editing: `airi-controlstrip-customizer`.
+The stage currently has no caption overlay or model catalog editor. It reads
+caption settings only as part of the registered typed settings surface, and it
+uses catalog metadata for cue capability resolution. These are explicit
+migration gaps; do not copy Flutter widgets or add a string action bus to hide
+them.
 
-## Two chips, two sources — do not conflate
+## Cues and media invariants
 
-- `ResourceStatusIsland` (`resource_status_island.dart`): **backend load progress only**, client-local. Keyed to `ModelStageStatus` (only `loading`/`resolving` count): the **first** loading transition shows the pill immediately (no timers scheduled), **later** transitions delay 5s (pill) / 10s (detail); "Ready!" inherits the previous timing and hides after its 5s timer. `progress` (`Stream<ModelLoadProgress>` from `_backends.loadProgress`) appends detail rows only and never drives pill timing. No daemon events involved. Test: `apps/flutter/test/resource_status_island_test.dart` (`first loading transition is immediate, later ones delay`).
-- `PresenceStatusChip` (`presence_status_chip.dart`): **daemon events only**. Owns `PresenceEventStateBinding` consuming `presence.changed`/`status.changed` via `presence_event_state.dart`; renders only payloads the daemon sent, drops stale seqs, and clears values when the client leaves the connected state. Null = no valid frame yet, never "offline"/"unhealthy". Sensors themselves live daemon-side (`crates/anima-daemon/src/observe/`, `screen.rs`, `wake_facts.rs`) — see `airi-proactivity-sensory-telemetry`.
-- Empty/stale chip diagnosis forks here: resource island empty = no backend load started; presence chip empty = no daemon frame consumed.
+`Stage::accept_cue` rejects wrong actors, empty tags, non-finite intensity and
+paused/hidden state, then maps a usable catalog label to its raw key. Emotion
+reaches the native worker; Motion remains a status label and VFX can add an
+aura. Cue expiry is generation-fenced. The worker owns native handles and
+recycles only the latest complete frame. Late loads are disposed and cannot
+mount after a newer selection or clear.
 
-## Overlays and model invariants
+Preserve native and model licenses. Live2D remains unavailable without the
+user-fetched Cubism Core. Do not bundle, download, mirror or infer proprietary
+model data.
 
-- `StageOverlays.model` is required: never substitute a placeholder/gradient for an unavailable renderer; missing background file is a loud failure (`_BackgroundFailure`).
-- Atmosphere particles are deterministic (`kAtmosphereParticleCount = 18`, per-index hash, no RNG), driven by `StageRenderState.tickAmbient` under the shell's `TickerMode`.
-- `StageCueBadge`: native backend already blended the cue; `motion`/`vfx` are labelled as such, never facial expressions (`CueKind`, `crates/anima-channel/src/wire.rs`).
-- Stickers are transient client-local state above model/captions, below chips; `StickerOverlay` does not persist placements.
+## Deterministic evidence and capture
 
-## Troubleshooting
+Rune's pinned revision exposes `Tx::capture_frame` and
+`Tx::capture_frame_rect` in its `rune-el` frame capture module. They capture the
+next rendered frame asynchronously and deliver straight sRGB RGBA8
+`FramePixels`; `FramePixels::to_png()` returns PNG bytes or `None` for invalid
+pixel dimensions. `CaptureError` reports closed windows, unsupported surfaces
+or formats, device loss and other readback failures. A headless `--snap` plus
+`App::settle_ready` waits on an app-owned predicate, but times out explicitly.
+Check `settle.ready` and `settle.timedOut` in the paired tree when using a
+predicate. `RUNE_CPU_FIRST=only` requests CPU rasterization for eligible scenes,
+including CPU-capable compositors. GPU-only compositors, GPU sinks, HDR or
+unsupported effects can require a different path. Inspect the render log.
 
-| Symptom | Check first |
-|---|---|
-| Strip tap errors, no effect | Daemon rejected `control_strip.dispatch:<id>` — only `stage`/`caption` accepted, and Flutter `caption` never calls it |
-| Caption toggle looks dead | Persisted `captions.enabled:false`; showing must send `enabled:true` + non-`none` docking |
-| Loud error card on stage | Card names an asset `DisplayModel`/`model_asset_resolver` cannot resolve — intended, not fallback bug |
-| Presence chip empty/stale | No daemon frame consumed; inspect `PresenceEventStateBinding` and daemon `events.rs` |
-| Resource pill never shows | No `loading`/`resolving` transition yet, or backend load never started (first load shows immediately; only later transitions wait 5s) |
-| Animation runs while stage hidden | `_stageVisible`/`TickerMode` gate in `_selectStageDestination` lost |
+For stage capture, a readiness predicate must wait until resolution and native
+loading finish, then require either a terminal error or a mounted portrait/frame:
 
-## Verification
+```text
+!state.stage.resolving
+&& !state.stage.player.loading()
+&& (state.stage.error.is_some()
+    || state.stage.player.error().is_some()
+    || state.stage.player.pixels().is_some()
+    || state.stage.portrait.as_ref().is_some_and(|p| p.base.is_some()))
+```
 
-**Red→Green TDD:** any stage-shell bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/stage_control_strip_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w241_stage_screen_tdd_test.dart`, `apps/flutter/test/tdd/w249_stage_control_strip_tdd_test.dart`, `apps/flutter/test/tdd/w253_resource_status_island_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+For visual model evidence, additionally require
+`stage::character_visible(state)`. Capture failure or a timeout is reported as
+failure; do not call a semantic `Runtime::frame` or accessibility tree a PNG or
+GPU proof. Actual native visual acceptance remains manual on the operator's
+Wayland compositor.
 
-From `apps/flutter`: `flutter test test/stage_control_strip_test.dart test/resource_status_island_test.dart test/presence_ui_consumer_test.dart test/navigation_tab_activation_refresh_test.dart test/stage_parity_test.dart` — expected: defaults `{stage, caption}` pinned, taps report without mutating, collapsed strip reports only `__expand`, presence chip renders only daemon-published state, resource pill first-immediate/later-5s-10s.
-From repo root, separately: `cargo test -p anima-daemon control_strip_dispatch` — expected: `control_strip_dispatch_stage_toggles_stage_window_visible`, `control_strip_dispatch_explicit_visible_sets_caption_open`, `control_strip_dispatch_unknown_action_is_typed_error`, gated-blocks test all pass (`crates/anima-daemon/src/gateway.rs`).
+## Historical comparison
 
-## Related
+The former Flutter paths under
+[`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage),
+[`apps/flutter/lib/features/models`](../../../apps/flutter/lib/features/models),
+[`apps/flutter/lib/features/stickers`](../../../apps/flutter/lib/features/stickers),
+[`crates/anima-render`](../../../crates/anima-render),
+[`crates/anima-mmd`](../../../crates/anima-mmd), and
+[`packages/flutter_anima_render`](../../../packages/flutter_anima_render) are
+read-only references until behavior is deliberately relocated. They do not
+authorize a plugin, gateway, transport event or second state owner in Rune.
 
-`airi-controlstrip-customizer` (catalog editing) · `airi-proactivity-sensory-telemetry` (sensor sources) · `airi-caption-subsystem` · `airi-scenes-backgrounds` · `airi-app-entry-wiring`
+Read [`../../../AGENTS.md`](../../../AGENTS.md) and
+[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing stage
+ownership, persisted keys, lifecycle or licensing.
+
+## Focused checks for the coordinator
+
+- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-runtime --test app-stage-legacy`
+- `cargo test --locked -p anima-runtime --test rendering-legacy`
+- `cargo test --locked -p anima-runtime --test scenes`
+
+The [offscreen PNG runbook](../../../docs/agents/hillclimb-runbook.md) uses
+`--snap` and `--tree` without a live surface or a `FramePixels` callback.
+Inspect both the visible result and its corresponding stage state.

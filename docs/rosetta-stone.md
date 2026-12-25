@@ -1,27 +1,25 @@
 # AIRI Rosetta Stone
 
-Concept-to-file-path index for rapid context retrieval. Use this to find where anything lives — UI, data, providers, modules, audio, memory, or the integration plumbing between them.
+Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust architecture. The table below routes to the native preview. The numbered reference that follows preserves prior Flutter, daemon and web paths for recovering behavior, **not instructions to build those layers**.
 
-> **Architecture in one line (user-directed 2026-11-25, updated 2026-12-13):** the Rust daemon/backend is the single source of truth; **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, including native character/model rendering. "Thin client" means no competing state writer, never a reduced UI surface. The Godot renderer was purged from the active architecture (historical files only); the Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1 `c331e8ed`, C2 `f5d2d3a2`, C3 `f40c2d277`, C4 `ba26e1d8b`) and survive only in git history. **RETIRED entries:** any row below whose path points into `apps/stage-web`, `apps/stage-tamagotchi`, `packages/stage-ui*`, `packages/stage-pages`, `packages/stage-layouts`, or `packages/stage-shared` describes deleted code — treat it as historical evidence, not a live home. Live homes today are the Rust daemon (`crates/anima-daemon/src/gateway.rs` handlers, `crates/anima-core`, `crates/anima-channel`) and the Flutter client (`apps/flutter/lib/`). TS business-logic retirement (`airi-3cp`/`airi-h8du` remote-sync cutover) is a logic slice only; gateway trust gates remain in force. Canonical overview: [`docs/README.md`](./README.md); per-capability status: [`docs/feature-parity-checklist.md`](./feature-parity-checklist.md).
->
-## Live Rust and Flutter skill map
+## Rune and runtime skill map
 
-Start with the [current skill catalog](./project-specialized-skills.md) for implementation procedures. The Rust daemon owns application state and business logic. Flutter provides the desktop and mobile UI.
+Start at the [57 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
 
-| Task | Start here |
-| --- | --- |
-| Trace startup and the Flutter connection | [App entry wiring](../.agents/skills/airi-app-entry-wiring/SKILL.md) and [WebSocket gateway](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) |
-| Follow a request from Flutter to the Rust handler and back | [Daemon RPC](../.agents/skills/airi-daemon-rpc/SKILL.md) |
-| Follow a daemon event into chat or stage presence | [Daemon events](../.agents/skills/airi-daemon-events/SKILL.md) |
-| Trace agent connections and permission decisions | [ACP integration](../.agents/skills/airi-acp-integration/SKILL.md) |
-| Find a setting in the Flutter catalog and trace its update | [Settings](../.agents/skills/airi-settings/SKILL.md) |
-| Export or restore local data | [Vault backup](../.agents/skills/airi-vault-backup/SKILL.md) |
+| Behavior | Rune view or host | Typed runtime |
+| --- | --- | --- |
+| Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
+| Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `theme.rs` | `settings.rs` |
+| Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
+| First run, cards and story | `onboarding.rs`, `library.rs`, `story.rs` | `onboarding.rs`, `cards.rs`, `story.rs` |
+| Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
+| Providers and integrations | `providers.rs`, `integrations.rs` | `providers.rs`, `provider_tools.rs`, `integrations.rs` |
+| Audio and Live | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs`, `live.rs` |
+| Memory and local transfer | `memory.rs`, `data.rs` | `memory.rs`, `transfer.rs` |
 
-**Historical sections.** The numbered index below mixes current paths with migration history. Treat TypeScript stores, Eventa IPC, the §13 BroadcastChannel registry and browser storage as historical references. Use the [retired topics index](./project-specialized-skills.md#retired-topics) to check which features have a current counterpart.
+Use the [coordinator runbook](./agents/hillclimb-runbook.md) for Rune PNGs and scoped checks, and the [feature checklist](./feature-parity-checklist.md) for cutover status. Names and files do not prove feature parity.
 
----
-
-## 0. Reading Order & Index (Read This First)
+## 0. Reading Order & Index (legacy reference)
 
 > **Stop head-sampling.** This document is long by design. Do **not** read only the first ~200 lines. Find the § you need below, jump straight to it, and read that section in full. Each section is self-contained.
 >

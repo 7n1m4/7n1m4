@@ -7,6 +7,10 @@ edition = "2021"
 license = "MIT"
 description = "Anima text-to-speech synthesis providers (synthesis only; playback is Flutter-side)"
 
+[features]
+default = ["kokoro"]
+kokoro = ["dep:ort"]
+
 [dependencies]
 anima-llm = { path = "../anima-llm" }
 async-trait = { workspace = true }
@@ -22,8 +26,8 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-ort = { workspace = true }
-# ONNX Runtime for Kokoro-82M local inference (P9 lane 3). Same pinned version as anima-stt.
+# ONNX Runtime is linked only when the local Kokoro engine is enabled.
+ort = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

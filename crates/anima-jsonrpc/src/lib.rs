@@ -10,6 +10,8 @@
 //! `jsonrpc_error_from` stay typed per-crate while the envelope, id
 //! normalisation and `-32601` semantics live in exactly one place.
 
+pub mod stdio;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -350,15 +352,20 @@ mod tdd_w088_tests {
         }
         fn is_method_not_found(&self) -> bool {
             matches!(self, Self::Unsupported(_))
-                || matches!(self, Self::Rpc { code: METHOD_NOT_FOUND, .. })
+                || matches!(
+                    self,
+                    Self::Rpc {
+                        code: METHOD_NOT_FOUND,
+                        ..
+                    }
+                )
         }
     }
 
     #[test]
     fn encode_line_notification_roundtrips_and_stays_one_line() {
         let line =
-            encode_line::<Err2>(&JsonRpcNotification::new("ping", json!({"n": [1, 2]})))
-                .unwrap();
+            encode_line::<Err2>(&JsonRpcNotification::new("ping", json!({"n": [1, 2]}))).unwrap();
         assert!(line.ends_with('\n'));
         assert_eq!(line.matches('\n').count(), 1);
         let parsed: Value = serde_json::from_str(line.trim_end()).unwrap();
@@ -372,10 +379,7 @@ mod tdd_w088_tests {
     fn encode_line_serialize_failure_maps_to_protocol_error() {
         struct Failing;
         impl serde::Serialize for Failing {
-            fn serialize<S: serde::Serializer>(
-                &self,
-                _serializer: S,
-            ) -> Result<S::Ok, S::Error> {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
                 Err(serde::ser::Error::custom("boom-encode"))
             }
         }
