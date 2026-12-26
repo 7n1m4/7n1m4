@@ -9,6 +9,7 @@ use super::{Target, attention_needed, go_back, handles_back, open_stage, route_r
 use crate::{Screen, State, theme};
 
 const SEARCH: &str = "settings-search";
+pub(super) const EXTERNAL_TOOLS_RESULT: &str = "settings-search-result-external-tools";
 const SEARCH_CHORD: Chord = Chord::new(ChordKey::Char('k')).with(ChordMod::Primary);
 const FIND_CHORD: Chord = Chord::new(ChordKey::Char('f')).with(ChordMod::Primary);
 
@@ -43,10 +44,15 @@ impl SearchItem {
             category: category.into(),
             description: description.into(),
             route: route.into(),
-            target,
             title_folded: title.to_lowercase(),
             category_folded: category.to_lowercase(),
-            description_folded: description.to_lowercase(),
+            // Account help joins several public fields with prose. Match the
+            // explicit fields, not the prose or a phrase spanning two values.
+            description_folded: match target {
+                Target::Provider { .. } => String::new(),
+                _ => description.to_lowercase(),
+            },
+            target,
             id_folded: id.to_lowercase(),
             route_folded: route.to_lowercase(),
             keywords: keywords.iter().map(|value| value.to_lowercase()).collect(),
@@ -67,7 +73,10 @@ impl SearchItem {
         Some(
             if self.id_folded.contains(query) || self.route_folded.contains(query) {
                 1
-            } else if keyword {
+            } else if keyword
+                || (self.category_folded == query && matches!(self.target, Target::Provider { .. }))
+            {
+                // Enter on a provider category should still open the saved account first.
                 2
             } else {
                 3
@@ -119,8 +128,22 @@ impl SearchIndex {
 }
 
 pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
-    // Returning to a text input on a phone also summons the software keyboard.
-    let key = if key == SEARCH && s.mobile {
+    if matches!(target, Target::ChatProvider) && !s.providers.list_active() {
+        // Preserve search and any open provider draft if the list changed since indexing.
+        super::refresh(s);
+        return;
+    }
+    let tools = matches!(target, Target::ExternalTools);
+    if tools && !crate::integrations::show_mcp(s) {
+        s.notice =
+            Some("Open Integrations & Permissions to finish the current action first.".into());
+        super::refresh(s);
+        return;
+    }
+    // Restore the tool query to its hit, not a text input that summons a phone keyboard.
+    let key = if tools {
+        EXTERNAL_TOOLS_RESULT.into()
+    } else if key == SEARCH && s.mobile {
         "settings-back".into()
     } else {
         key
@@ -133,8 +156,11 @@ pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
         }
         _ => Some((key, tx.by_keys())),
     };
-    s.settings.dismiss_search();
+    if !tools {
+        s.settings.dismiss_search();
+    }
     match target {
+        Target::ExternalTools => s.navigate(Screen::Integrations),
         Target::Screen(Screen::Story) => {
             s.navigate(Screen::Story);
             crate::story::open_scene(s);
@@ -144,6 +170,18 @@ pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
             crate::story::open_preferences(s);
         }
         Target::Screen(screen) => s.navigate(screen),
+        Target::ChatProvider => {
+            s.navigate(Screen::Providers);
+            tx.scroll_into_view(if crate::providers::accounts(s).is_empty() {
+                "providers-new"
+            } else {
+                "provider-chat-picker"
+            });
+        }
+        Target::Voice(panel) => {
+            s.navigate(Screen::Voice);
+            s.voice.open_provider(panel);
+        }
         Target::Stage(page) => open_stage(s, page),
         Target::General => s.settings.reveal_preferences("general-language"),
         Target::ReduceMotion => s.settings.reveal_preferences("general-reduce-motion"),
@@ -288,7 +326,7 @@ pub(super) fn search_row(s: &State) -> El {
     search_row
 }
 
-pub(super) fn results(s: &State) -> El {
+pub(super) fn results(s: &State, results: Vec<&SearchItem>) -> El {
     let t = &s.theme;
     let mut content = col().w_full().gap(16.0).child(theme::title(
         t,
@@ -298,7 +336,6 @@ pub(super) fn results(s: &State) -> El {
             "Search results"
         },
     ));
-    let results = s.settings.index.search(&s.settings.search.text);
     if results.is_empty() {
         content = content.child(
             theme::hint(t, "No results")
@@ -315,7 +352,7 @@ pub(super) fn results(s: &State) -> El {
                 &format!("settings-search-result-{}", item.id),
                 &item.title,
                 &help,
-                target.icon_screen(),
+                super::icon(t, target.icon_screen()),
                 false,
                 move |s, tx| pick(s, tx, target.clone(), SEARCH.into()),
             )

@@ -33,6 +33,10 @@ base64 relay, remote sync, automatic discovery or a second profile writer.
    and `save_vault` protect live profile roots and atomically replace the chosen
    file. Pathless handles require a complete write and flush; failure may leave
    an incomplete document. A cancelled picker or failed write isn't a backup.
+   In the conversation library keep the chosen session ID, not its title or
+   the active session. Sanitize the suggested filename, not that ID. Distinguish
+   a valid header with no messages from an invalid record; the latter must
+   not open a writer or damage an existing destination.
 
 A Rune picker belongs to the window runtime, not the Data page. A positive
 answer may already be queued when the user leaves. Invalidate unconfirmed

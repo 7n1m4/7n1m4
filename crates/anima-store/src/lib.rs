@@ -933,16 +933,56 @@ impl ProviderRepo {
 
     /// Upsert a provider keyed by `(id, instance_id)`.
     pub fn upsert(&self, provider: &StoredProvider) -> Result<()> {
-        let kind = serde_json::to_string(&provider.kind)?;
-        // serde_json::to_string on string-enum yields quoted string; store plain for readability.
-        let kind_plain = kind.trim_matches('"').to_string();
-        let config = serde_json::to_string(&provider.config)?;
         let ts = if provider.updated_at > 0 {
             provider.updated_at
         } else {
             now_ms()
         };
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        self.db
+            .with_connection(|conn| Self::upsert_on(conn, provider, ts))
+    }
+
+    /// Save an account and demote its former primary in one transaction. `observed`
+    /// is the revision used to merge private fields, or `None` for a new account.
+    /// Return a revision newer than all changed rows and the caller's deletion floor.
+    pub fn save_instance_if_unchanged(
+        &self,
+        provider: &StoredProvider,
+        observed: Option<i64>,
+        floor: i64,
+    ) -> Result<i64> {
+        self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let (current, newest): (Option<i64>, Option<i64>) = tx.query_row(
+                "select max(case when instance_id = ?2 then updated_at end), max(updated_at)
+                 from providers where id = ?1 and (instance_id = ?2 or (?3 and is_primary <> 0))",
+                params![provider.id, provider.instance_id, provider.is_primary],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            anyhow::ensure!(current == observed, "provider account changed");
+            let next = floor
+                .max(newest.unwrap_or_default())
+                .checked_add(1)
+                .context("provider revision exhausted")?;
+            let stamp = now_ms().max(next);
+            if provider.is_primary {
+                tx.execute(
+                    "update providers set is_primary = 0, updated_at = ?3
+                     where id = ?1 and instance_id <> ?2 and is_primary <> 0",
+                    params![provider.id, provider.instance_id, stamp],
+                )?;
+            }
+            Self::upsert_on(&tx, provider, stamp)?;
+            tx.commit()?;
+            Ok(stamp)
+        })
+    }
+
+    fn upsert_on(conn: &Connection, provider: &StoredProvider, ts: i64) -> Result<()> {
+        let kind = serde_json::to_string(&provider.kind)?;
+        // serde_json::to_string on string-enum yields quoted string; store plain for readability.
+        let kind_plain = kind.trim_matches('"');
+        let config = serde_json::to_string(&provider.config)?;
         conn.execute(
             "insert into providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              on conflict(id, instance_id) do update set kind = excluded.kind, config = excluded.config,

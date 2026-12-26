@@ -557,6 +557,36 @@ async fn changed_removed_duplicated_and_deleted_targets_never_write_or_recreate_
 }
 
 #[tokio::test]
+async fn unsupported_siblings_cannot_be_browsed_or_issue_an_edit_target() {
+    let (_dir, _paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let mut other = model("other");
+    other["format"] = json!("fbx");
+    for default in [
+        json!(""),
+        json!("known"),
+        json!("other"),
+        json!({"private":"invalid"}),
+    ] {
+        let section = json!({"modelId":default,"catalog":[model("known"), &other]});
+        repo.set(StageModelSettings::KEY, &section).unwrap();
+        let before = raw(&repo);
+        for requested in [None, Some("known".into()), Some(String::new())] {
+            assert!(matches!(
+                h.model_catalog(requested).await,
+                Err(ModelEditError::Unsupported)
+            ));
+        }
+        assert!(matches!(
+            h.model_inventory().await,
+            Err(ModelEditError::Unsupported)
+        ));
+        assert_eq!(raw(&repo), before);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_unreadable_default_after_review_cannot_be_overwritten_or_issue_a_new_target() {
     let (_dir, _paths, runtime, repo) = profile();
     let h = runtime.handle();

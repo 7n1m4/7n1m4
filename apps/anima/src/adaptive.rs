@@ -127,7 +127,7 @@ fn page_back(s: &mut State, tx: &mut Tx) -> bool {
         tx.blur();
         true
     } else if s.screen == Screen::Chat {
-        s.navigate(Screen::Stage);
+        s.back();
         true
     } else {
         false
@@ -296,7 +296,7 @@ fn contacts(s: &State) -> El {
         .scroll(ScrollSpec::default())
         .child(theme::title(t, "Conversations"));
     let mut any = false;
-    for session in &s.sessions {
+    for session in s.chat_sessions() {
         if session
             .metadata
             .get("characterId")
@@ -646,7 +646,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     if s.chat.input.focused || s.screen == Screen::Chat {
         root = root.on_escape(|s: &mut State, tx: &mut Tx| {
-            page_back(s, tx);
+            if !tx.key_repeat() {
+                page_back(s, tx);
+            }
         });
     }
     if let Some(kind) = s.adaptive.overlay {

@@ -554,6 +554,16 @@ impl crate::RuntimeHandle {
         .await
     }
 
+    /// Check the latest projected favorites under the write gate before editing.
+    /// Rejecting a stale removal leaves the row, timestamp and subscribers untouched.
+    pub async fn update_favorites_checked(
+        &self,
+        change: impl FnOnce(&mut ModelFavoritesSettings) -> Result<(), SettingsError> + Send + 'static,
+    ) -> Result<ModelFavoritesSettings, SettingsError> {
+        self.update_checked(StripPolicy::Unchanged, move |section, _, _| change(section))
+            .await
+    }
+
     /// Merge only the setup fields the user touched into the latest V3 draft.
     /// A null removes an override. Explicit defaults (including a cleared
     /// prompt) are edits even when they match the normalized form exactly.
@@ -1037,6 +1047,7 @@ pub(crate) fn merged_section<S: PublicSection>(
             | AudioDeviceSettings::KEY
             | ChatProviderSettings::KEY
             | ConsciousnessSettings::KEY
+            | ModelFavoritesSettings::KEY
     ) && crate::models::ambiguous_number(&saved)
     {
         return Err(SettingsError::Invalid.into());

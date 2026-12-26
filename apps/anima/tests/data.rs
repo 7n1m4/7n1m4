@@ -3,20 +3,23 @@
 
 use std::io::{self, Cursor, Read, Write};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
+    mpsc,
 };
+use std::time::{Duration, Instant};
 
 use anima_app::data::{
     Data, DocumentError, DocumentKind, ExportSource, ImportOperation, apply_import, prepare_import,
     read_document, save_export,
 };
+use anima_app::{Screen, State};
 use anima_core::vault;
 use anima_runtime::transfer::{
     ArchiveDomain, ArchiveSelection, ImportDecision, JSONL_MAX_BYTES, VAULT_MAX_BYTES,
 };
 use anima_runtime::{ProfilePaths, Runtime};
-use rune::{FileHandle, FileHandleProvider};
+use rune::{FileHandle, FileHandleProvider, Key, KeyEvent};
 use serde_json::json;
 
 fn profile() -> (tempfile::TempDir, Runtime) {
@@ -26,16 +29,20 @@ fn profile() -> (tempfile::TempDir, Runtime) {
 }
 
 fn snapshot(revision: i64, content: &str) -> Vec<u8> {
+    session_snapshot("session-1", "Tea at dusk", "message-1", revision, content)
+}
+
+fn session_snapshot(id: &str, title: &str, key: &str, revision: i64, content: &str) -> Vec<u8> {
     let session = anima_store::StoredSession {
-        id: "session-1".into(),
-        title: "Tea at dusk".into(),
+        id: id.into(),
+        title: title.into(),
         created_at: 1,
         updated_at: revision,
         metadata: json!({}),
     };
     let message = anima_store::StoredMessage {
-        id: "message-1".into(),
-        session_id: "session-1".into(),
+        id: key.into(),
+        session_id: id.into(),
         role: "user".into(),
         content: content.into(),
         created_at: 2,
@@ -186,32 +193,30 @@ fn data_page_shows_local_session_and_memory_totals_without_provider_details() {
     }
 }
 
+fn wait_for(ui: &mut rune::Runtime<State>, marker: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui.frame(1. / 60.);
+        let tree = ui.accessibility_json().to_string();
+        if tree.contains(marker) {
+            return tree;
+        }
+        assert!(Instant::now() < deadline, "Data did not show {marker}");
+        std::thread::yield_now();
+    }
+}
+
+fn revisit(ui: &mut rune::Runtime<State>) {
+    ui.update(|s, _| s.navigate(Screen::About));
+    ui.frame(1. / 60.);
+    assert_eq!(ui.state.screen, Screen::About);
+    ui.update(|s, _| s.navigate(Screen::Data));
+    ui.frame(1. / 60.);
+    assert_eq!(ui.state.screen, Screen::Data);
+}
+
 #[test]
 fn leaving_data_discards_late_picker_and_review_but_keeps_confirmed_import() {
-    use anima_app::{Screen, State};
-    use std::time::{Duration, Instant};
-
-    fn wait_for(ui: &mut rune::Runtime<State>, marker: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            ui.frame(1. / 60.);
-            if ui.accessibility_json().to_string().contains(marker) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "Data did not show {marker}");
-            std::thread::yield_now();
-        }
-    }
-
-    fn revisit(ui: &mut rune::Runtime<State>) {
-        ui.update(|s, _| s.navigate(Screen::About));
-        ui.frame(1. / 60.);
-        assert_eq!(ui.state.screen, Screen::About);
-        ui.update(|s, _| s.navigate(Screen::Data));
-        ui.frame(1. / 60.);
-        assert_eq!(ui.state.screen, Screen::Data);
-    }
-
     let (_root, runtime) = profile();
     let handle = runtime.handle();
     let executor = tokio::runtime::Runtime::new().unwrap();
@@ -263,6 +268,382 @@ fn leaving_data_discards_late_picker_and_review_but_keeps_confirmed_import() {
             .unwrap(),
         confirmed
     );
+}
+
+fn export_page(runtime: Runtime) -> rune::Runtime<State> {
+    let size = (960., 1200.);
+    let mut ui = anima_app::test_app_with_runtime("data", size, runtime)
+        .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+    wait_for(&mut ui, "data-import-session");
+    ui
+}
+
+fn press_export(ui: &mut rune::Runtime<State>, key: &str) {
+    ui.update(|_, tx| {
+        tx.scroll_into_view(key.to_owned());
+        tx.focus(key.to_owned(), true);
+    });
+    ui.frame(1. / 60.);
+    ui.key(KeyEvent::from(Key::Enter));
+}
+
+fn choose_export(ui: &mut rune::Runtime<State>, id: &str, suggested: &str) {
+    let key = format!("data-export-session-{id}");
+    let tree = wait_for(ui, &key);
+    assert!(tree.contains(&format!("Session ID: {id}")));
+    press_export(ui, &key);
+    let busy = wait_for(ui, "data-cancel-read");
+    assert!(!busy.contains(&key));
+    assert!(!busy.contains("data-status"));
+    assert!(!busy.contains("data-error"));
+    assert!(ui.file_dialog_handles());
+    let options = ui.file_dialog().unwrap().1;
+    assert_eq!(options.file_name.as_deref(), Some(suggested));
+    assert!(!options.add_to_recent);
+}
+
+#[test]
+fn export_writes_the_chosen_turn_not_the_active_same_title_session() {
+    let (_root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let chosen = session_snapshot("s1", "To export", "turn", 7, "Exportable turn");
+    executor.block_on(h.import_session(chosen.clone())).unwrap();
+    let other = session_snapshot("vault", "To export", "other", 8, "Not the chosen turn");
+    executor.block_on(h.import_session(other.clone())).unwrap();
+    executor
+        .block_on(h.activate_session(Some("vault")))
+        .unwrap();
+    let mut ui = export_page(runtime);
+    let destination = tempfile::tempdir().unwrap();
+    let file = destination.path().join("anima-session-s1.jsonl");
+    choose_export(&mut ui, "s1", "anima-session-s1.jsonl");
+    assert!(!file.exists());
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_path(&file)))
+        .unwrap();
+    let tree = wait_for(&mut ui, "Exported session s1 to anima-session-s1.jsonl.");
+    assert_eq!(std::fs::read(&file).unwrap(), chosen);
+    assert!(!tree.contains("data-busy"));
+    assert!(tree.contains("data-export-session-vault"));
+    assert!(tree.contains("data-export-vault"));
+    assert!(!tree.contains(destination.path().to_str().unwrap()));
+    assert_eq!(
+        executor.block_on(h.active_session()).unwrap().unwrap().id,
+        "vault"
+    );
+    assert_eq!(executor.block_on(h.export_session("vault")).unwrap(), other);
+}
+
+#[test]
+fn valid_header_only_session_saves_once_with_the_suggested_name() {
+    let (_root, runtime) = profile();
+    let header = anima_store::StoredSession {
+        id: "s1".into(),
+        title: "First session".into(),
+        created_at: 1,
+        updated_at: 3,
+        metadata: json!({}),
+    };
+    let bytes = format!(
+        "{{\"type\":\"session\",\"session\":{}}}\n",
+        serde_json::to_string(&header).unwrap()
+    )
+    .into_bytes();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    executor
+        .block_on(runtime.handle().import_session(bytes.clone()))
+        .unwrap();
+    let mut ui = export_page(runtime);
+    let name = "anima-session-s1.jsonl";
+    choose_export(&mut ui, "s1", name);
+    let target = gated_save(name);
+    target.release.send(true).unwrap();
+    ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+    let tree = wait_for(&mut ui, "Exported session s1 to anima-session-s1.jsonl.");
+    assert!(tree.contains("First session"));
+    assert!(!tree.contains("data-busy"));
+    assert_eq!(target.opens.try_iter().count(), 1);
+    assert_eq!(target.output.read_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn only_the_suggested_filename_changes_for_unsafe_session_ids() {
+    let (_root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let rows = [
+        (
+            "a/b c:d*e",
+            "Slashy session",
+            "anima-session-a-b-c-d-e.jsonl",
+        ),
+        ("s.1_2-3", "Dotted session", "anima-session-s.1_2-3.jsonl"),
+        ("///", "Slashes session", "anima-session--.jsonl"),
+        ("vault", "Not an archive", "anima-session-vault.jsonl"),
+    ];
+    for (id, title, _) in rows {
+        executor
+            .block_on(h.import_session(session_snapshot(id, title, id, 7, title)))
+            .unwrap();
+    }
+    let mut ui = export_page(runtime);
+    for (id, title, suggested) in rows {
+        choose_export(&mut ui, id, suggested);
+        let destination = FileHandle::from_bytes("saved.jsonl", vec![]);
+        ui.resolve_file_dialog_handle(Some(destination.clone()))
+            .unwrap();
+        let tree = wait_for(&mut ui, &format!("Exported session {id} to saved.jsonl."));
+        assert!(!tree.contains("data-busy"));
+        assert_eq!(
+            destination.read_bytes().unwrap(),
+            session_snapshot(id, title, id, 7, title)
+        );
+    }
+}
+
+#[test]
+fn blank_session_id_cannot_export_the_active_conversation() {
+    let (_root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    executor
+        .block_on(h.import_session(session_snapshot(
+            "",
+            "Id-less session",
+            "empty",
+            6,
+            "bad id",
+        )))
+        .unwrap();
+    let active = snapshot(7, "Do not export by default");
+    executor.block_on(h.import_session(active.clone())).unwrap();
+    executor
+        .block_on(h.activate_session(Some("session-1")))
+        .unwrap();
+    let mut ui = export_page(runtime);
+    press_export(&mut ui, "data-export-session-");
+    let tree = wait_for(&mut ui, "Choose an existing session to export.");
+    assert!(ui.file_dialog().is_none());
+    assert!(tree.contains("Id-less session"));
+    assert!(!tree.contains("data-status"));
+    assert!(!tree.contains("data-busy"));
+    assert_eq!(
+        executor.block_on(h.export_session("session-1")).unwrap(),
+        active
+    );
+}
+
+fn first_session() -> (tempfile::TempDir, rune::Runtime<State>, Vec<u8>) {
+    let (root, runtime) = profile();
+    let bytes = session_snapshot("s1", "First session", "m1", 7, "private turn");
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(runtime.handle().import_session(bytes.clone()))
+        .unwrap();
+    (root, export_page(runtime), bytes)
+}
+
+#[test]
+fn picker_cancellation_and_late_answers_cannot_save_or_replace_new_feedback() {
+    let (_root, mut ui, bytes) = first_session();
+    let suggestion = "anima-session-s1.jsonl";
+    let cancelled = "Export cancelled: session s1 was not saved.";
+    choose_export(&mut ui, "s1", suggestion);
+    ui.resolve_file_dialog_handle(None).unwrap();
+    let tree = wait_for(&mut ui, cancelled);
+    assert!(tree.contains("First session"));
+    assert!(!tree.contains("Exported session"));
+    assert!(!tree.contains("data-busy"));
+
+    choose_export(&mut ui, "s1", suggestion);
+    let late = FileHandle::from_bytes("abandoned.jsonl", b"untouched".to_vec());
+    ui.resolve_file_dialog_handle(Some(late.clone())).unwrap();
+    revisit(&mut ui);
+    assert_eq!(ui.state.data.feedback(), Some(cancelled));
+
+    // A still-open host picker refuses a second request. Its eventual callback
+    // may neither start a write nor clear the newer refusal.
+    choose_export(&mut ui, "s1", suggestion);
+    revisit(&mut ui);
+    press_export(&mut ui, "data-export-session-s1");
+    let refused = "The save picker could not open. Nothing was exported.";
+    wait_for(&mut ui, refused);
+    ui.resolve_file_dialog_handle(Some(late.clone())).unwrap();
+    assert!(wait_for(&mut ui, refused).contains("First session"));
+    assert_eq!(ui.state.data.error(), Some(refused));
+
+    choose_export(&mut ui, "s1", suggestion);
+    let saved = FileHandle::from_bytes("content://private/dir?token=secret", vec![]);
+    ui.resolve_file_dialog_handle(Some(saved.clone())).unwrap();
+    let tree = wait_for(&mut ui, "Exported session s1.");
+    assert!(!tree.contains("secret"));
+    assert!(!tree.contains("data-error"));
+    assert_eq!(saved.read_bytes().unwrap(), bytes);
+    assert_eq!(late.read_bytes().unwrap(), b"untouched");
+}
+
+struct GatedDestination {
+    destination: FileHandle,
+    opened: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<bool>>,
+}
+
+impl FileHandleProvider for GatedDestination {
+    fn reader(&self) -> io::Result<Box<dyn Read + Send>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn writer(&self) -> io::Result<Box<dyn Write + Send>> {
+        self.opened.send(()).map_err(io::Error::other)?;
+        if !self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "disk full: private provider detail",
+            ));
+        }
+        self.destination.writer()
+    }
+}
+
+struct SaveProbe {
+    handle: FileHandle,
+    output: FileHandle,
+    opens: mpsc::Receiver<()>,
+    release: mpsc::Sender<bool>,
+}
+
+fn gated_save(name: &str) -> SaveProbe {
+    let output = FileHandle::from_bytes(name, b"original".to_vec());
+    let (opened, opens) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let handle = FileHandle::from_provider(
+        name,
+        GatedDestination {
+            destination: output.clone(),
+            opened,
+            release: Mutex::new(gate),
+        },
+    );
+    SaveProbe {
+        handle,
+        output,
+        opens,
+        release,
+    }
+}
+
+#[test]
+fn pending_export_recovers_from_full_disk_and_reports_only_a_completed_retry() {
+    let (_root, mut ui, bytes) = first_session();
+    for success in [false, true] {
+        let target = gated_save("saved.jsonl");
+        choose_export(&mut ui, "s1", "anima-session-s1.jsonl");
+        ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+        let tree = wait_for(&mut ui, "Finishing your confirmed transfer");
+        target.opens.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(tree.contains("data-busy"));
+        assert!(!tree.contains("First session"));
+        assert!(!tree.contains("data-status"));
+        assert_eq!(target.output.read_bytes().unwrap(), b"original");
+        target.release.send(success).unwrap();
+        let tree = wait_for(&mut ui, "First session");
+        assert!(target.opens.try_recv().is_err());
+        assert!(!tree.contains("data-busy"));
+        assert!(!tree.contains("private provider detail"));
+        if success {
+            assert!(tree.contains("Exported session s1 to saved.jsonl."));
+            assert!(!tree.contains("data-error"));
+            assert_eq!(target.output.read_bytes().unwrap(), bytes);
+        } else {
+            assert!(tree.contains("Could not save the export"));
+            assert!(!tree.contains("Exported session"));
+            assert_eq!(target.output.read_bytes().unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn confirmed_export_drains_once_across_navigation_and_quit() {
+    let (_root, mut ui, bytes) = first_session();
+    let target = gated_save("saved.jsonl");
+    choose_export(&mut ui, "s1", "anima-session-s1.jsonl");
+    ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+    ui.frame(1. / 60.);
+    target.opens.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.update(|s, _| s.navigate(Screen::About));
+    ui.request_quit(rune::QuitReason::User);
+    ui.frame(1. / 60.);
+    assert!(ui.state.runtime_handle().is_some());
+    assert_eq!(target.output.read_bytes().unwrap(), b"original");
+    target.release.send(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.state.runtime_handle().is_some() {
+        ui.frame(1. / 60.);
+        assert!(
+            Instant::now() < deadline,
+            "quit did not drain the chosen export"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(target.output.read_bytes().unwrap(), bytes);
+    assert!(target.opens.try_recv().is_err());
+}
+
+#[test]
+fn unusable_session_rows_never_open_a_writer_and_a_repaired_retry_saves_once() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    // The typed exporter always emits a header or fails. Exercise empty,
+    // whitespace-only and malformed stored JSON before it can return a prefix.
+    for (metadata, invalid_text) in [("", false), ("  \n\t ", false), ("{", false), ("{}", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let db = anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch("insert into sessions(id,title,created_at,updated_at) values('s1','First session',1,3)")?;
+            conn.execute(
+                "insert into messages(id,session_id,role,content,created_at,metadata)
+                 values('m1','s1','user',case when ?1 then cast(x'ff' as text) else 'private turn' end,2,?2)",
+                anima_store::params![invalid_text, metadata],
+            )?;
+            Ok(())
+        }).unwrap();
+        drop(db);
+        let runtime = Runtime::open(paths).unwrap();
+        let handle = runtime.handle();
+        let mut ui = export_page(runtime);
+        let target = gated_save("saved.jsonl");
+        choose_export(&mut ui, "s1", "anima-session-s1.jsonl");
+        ui.resolve_file_dialog_handle(Some(target.handle.clone()))
+            .unwrap();
+        let tree = wait_for(
+            &mut ui,
+            "Could not read the selected session. Nothing was saved.",
+        );
+        assert!(tree.contains("First session"));
+        assert!(!tree.contains("data-busy"));
+        assert!(!tree.contains("data-status"));
+        assert!(!tree.contains("private turn"));
+        assert!(target.opens.try_recv().is_err());
+        assert_eq!(target.output.read_bytes().unwrap(), b"original");
+
+        let bytes = session_snapshot("s1", "First session", "m1", 4, "restored turn");
+        executor
+            .block_on(handle.import_session(bytes.clone()))
+            .unwrap();
+        choose_export(&mut ui, "s1", "anima-session-s1.jsonl");
+        target.release.send(true).unwrap();
+        ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+        let tree = wait_for(&mut ui, "Exported session s1 to saved.jsonl.");
+        assert!(!tree.contains("data-error"));
+        assert_eq!(target.opens.try_iter().count(), 1);
+        assert_eq!(target.output.read_bytes().unwrap(), bytes);
+    }
 }
 
 fn choose_scrub(ui: &mut rune::Runtime<anima_app::State>, choice: &str) -> rune::ElementInfo {

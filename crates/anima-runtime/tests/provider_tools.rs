@@ -9,7 +9,7 @@ use anima_runtime::provider_tools::{
     Availability, EngineState, ProviderCategory, ProviderToolsError, ValidationFailure,
 };
 use anima_runtime::providers::{config_hash, ProviderEdit};
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::{OpenError, ProfilePaths, Runtime};
 use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -18,6 +18,7 @@ const SECRET: &str = "sk-provider-tools-private-canary";
 const NESTED_SECRET: &str = "nested-provider-tools-private-canary";
 const URL_SECRET: &str = "url-provider-tools-private-canary";
 const URL_TOKEN: &str = "query-provider-tools-private-canary";
+const VALIDATION: &str = "settings/provider-validation";
 
 struct Reply {
     models: Result<Vec<ModelInfo>, String>,
@@ -128,6 +129,15 @@ fn row(id: &str, instance: &str, config: Value) -> StoredProvider {
 fn config() -> Value {
     json!({"apiKey":SECRET,"model":"saved-model","baseUrl":"https://invalid.test/v1",
         "extra":{"authorization":NESTED_SECRET,"temperature":0.2}})
+}
+
+fn successful_entry(key: &str, config: &Value) -> Value {
+    json!({
+        "instanceId": key,
+        "validated": true,
+        "validationBypassed": false,
+        "hash": config_hash(config),
+    })
 }
 
 fn edit(id: &str, instance: &str) -> ProviderEdit {
@@ -342,6 +352,9 @@ async fn discovery_never_returns_credentials_echoed_as_models_owners_or_errors()
     saved["baseUrl"] = json!(format!(
         "https://account:{URL_SECRET}@invalid.test/v1?token={URL_TOKEN}"
     ));
+    saved["apiKey"] = json!(format!("  {SECRET}  "));
+    saved["extra"]["alternate"] =
+        json!("//user:relative-password@invalid.test?api_key=relative-token");
     ProviderRepo::new(db)
         .upsert_instance(&row("openai", "", saved))
         .unwrap();
@@ -352,17 +365,26 @@ async fn discovery_never_returns_credentials_echoed_as_models_owners_or_errors()
         owner,
         models(URL_SECRET),
         models(URL_TOKEN),
+        models("contains-relative-password"),
+        models("contains-relative-token"),
         failure(),
         models("safe-model"),
     ]);
     let runtime =
         Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
     let handle = runtime.handle();
-    for _ in 0..5 {
+    for _ in 0..7 {
         let error = handle.provider_models("openai", "").await.unwrap_err();
         assert!(matches!(error, ProviderToolsError::DiscoveryFailed));
         let display = format!("{error:?}: {error}");
-        for secret in [SECRET, NESTED_SECRET, URL_SECRET, URL_TOKEN] {
+        for secret in [
+            SECRET,
+            NESTED_SECRET,
+            URL_SECRET,
+            URL_TOKEN,
+            "relative-password",
+            "relative-token",
+        ] {
             assert!(!display.contains(secret));
         }
         assert!(!display.contains("private/path") && !display.contains("invalid.test"));
@@ -370,7 +392,7 @@ async fn discovery_never_returns_credentials_echoed_as_models_owners_or_errors()
     let public = handle.provider_models("openai", "").await.unwrap();
     assert_eq!(public[0].id, "safe-model");
     assert_eq!(public[0].owned_by.as_deref(), Some("owner"));
-    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
     runtime.shutdown().await.unwrap();
 }
 
@@ -508,6 +530,17 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
     assert_eq!(missing.reason, Some(ValidationFailure::MissingCredentials));
     let local = handle.validate_provider("ollama", "", false).await.unwrap();
     assert!(local.valid && local.bypassed && !local.validated);
+    assert!(!local.has_credentials && !local.cached && local.reason.is_none());
+    assert_eq!(
+        handle
+            .provider_validation("ollama", "")
+            .await
+            .unwrap()
+            .validation
+            .unwrap()
+            .instance_id,
+        "ollama:*"
+    );
     assert!(
         handle
             .validate_provider("ollama", "", false)
@@ -522,6 +555,99 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
     assert!(!unsupported.valid && !unsupported.bypassed);
     assert_eq!(unsupported.reason, Some(ValidationFailure::Unavailable));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn partial_credentials_replace_a_stale_positive_and_retain_the_cached_missing_key_reason() {
+    let (_directory, paths, db) = profile();
+    let mut saved = row(
+        "amazon-bedrock",
+        "work",
+        json!({
+            "aws_access_key_id":SECRET, "region":"us-east-1", "model":"bedrock"
+        }),
+    );
+    saved.kind = ProviderKind::AwsBedrock;
+    ProviderRepo::new(db.clone())
+        .upsert_instance(&saved)
+        .unwrap();
+    let key = "amazon-bedrock:work";
+    SettingsRepo::new(db)
+        .set(
+            VALIDATION,
+            &json!({(key): successful_entry(key, &saved.config)}),
+        )
+        .unwrap();
+    let (provider, calls) = client(vec![]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([(key.into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    let prior = handle
+        .provider_validation("amazon-bedrock", "work")
+        .await
+        .unwrap();
+    assert!(prior.has_credentials && prior.validation.is_none());
+    for cached in [false, true] {
+        let verdict = handle
+            .validate_provider("amazon-bedrock", "work", false)
+            .await
+            .unwrap();
+        assert!(
+            verdict.has_credentials && !verdict.valid && !verdict.bypassed && !verdict.validated
+        );
+        assert_eq!(verdict.reason, Some(ValidationFailure::MissingCredentials));
+        assert_eq!(verdict.cached, cached);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn empty_instance_checks_the_default_and_forcing_work_replaces_only_its_bypass() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db);
+    repo.upsert_instance(&row("openai", "", config())).unwrap();
+    let mut work = row("openai", "work", config());
+    work.is_primary = true;
+    repo.upsert_instance(&work).unwrap();
+    let reviewed = repo
+        .get_instance("openai", "work")
+        .unwrap()
+        .unwrap()
+        .updated_at;
+    let (family, family_calls) = client(vec![]);
+    let (default, default_calls) = client(vec![failure()]);
+    let (named, named_calls) = client(vec![models("work-model")]);
+    let runtime = Runtime::open_with_providers(
+        paths,
+        HashMap::from([
+            ("openai".into(), family),
+            ("openai:*".into(), default),
+            ("openai:work".into(), named),
+        ]),
+    )
+    .unwrap();
+    let handle = runtime.handle();
+    let bypass = handle
+        .set_provider_validation_bypass_if_current("openai", "work", true, reviewed)
+        .await
+        .unwrap();
+    assert!(bypass.valid && bypass.bypassed && !bypass.validated);
+    let rejected = handle.validate_provider("openai", "", false).await.unwrap();
+    assert!(!rejected.valid && !rejected.cached);
+    assert_eq!(rejected.reason, Some(ValidationFailure::ProbeFailed));
+    let checked = handle
+        .validate_provider_if_current("openai", "work", true, reviewed)
+        .await
+        .unwrap();
+    assert!(checked.valid && checked.validated && !checked.bypassed && !checked.cached);
+    assert_eq!(checked.reason, None);
+    let prior = handle.validate_provider("openai", "", false).await.unwrap();
+    assert!(prior.cached && !prior.valid);
+    assert_eq!(family_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(default_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(named_calls.load(Ordering::SeqCst), 1);
     runtime.shutdown().await.unwrap();
 }
 
@@ -715,6 +841,181 @@ async fn concurrent_instance_verdicts_preserve_siblings_and_malformed_cache_entr
 }
 
 #[tokio::test]
+async fn late_instance_a_failure_preserves_instance_b_success_and_both_fingerprints() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db);
+    let a = json!({"api_key":SECRET, "model":"a"});
+    let b = json!({"api_key":SECRET, "model":"b"});
+    repo.upsert_instance(&row("openai", "instance-a", a.clone()))
+        .unwrap();
+    repo.upsert_instance(&row("openai", "instance-b", b.clone()))
+        .unwrap();
+    let (reply, entered, release) = held(failure());
+    let (first, _) = client(vec![reply]);
+    let (second, _) = client(vec![models("b")]);
+    let runtime = Runtime::open_with_providers(
+        paths,
+        HashMap::from([
+            ("openai:instance-a".into(), first),
+            ("openai:instance-b".into(), second),
+        ]),
+    )
+    .unwrap();
+    let handle = runtime.handle();
+    let pending = handle.clone();
+    let late = tokio::spawn(async move {
+        pending
+            .validate_provider("openai", "instance-a", true)
+            .await
+    });
+    entered.await.unwrap();
+    assert!(
+        handle
+            .validate_provider("openai", "instance-b", true)
+            .await
+            .unwrap()
+            .validated
+    );
+    release.send(()).unwrap();
+    assert_eq!(
+        late.await.unwrap().unwrap().reason,
+        Some(ValidationFailure::ProbeFailed)
+    );
+    for (instance, expected, valid) in [("instance-a", a, false), ("instance-b", b, true)] {
+        let state = handle
+            .provider_validation("openai", instance)
+            .await
+            .unwrap()
+            .validation
+            .unwrap();
+        assert_eq!(state.validated, valid);
+        assert!(!state.validation_bypassed);
+        assert_eq!(state.hash, config_hash(&expected));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn checks_discovery_and_bypass_require_the_reviewed_revision_even_after_model_undo() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db);
+    let (reply, entered, release) = held(models("old-model"));
+    let (provider, calls) = client(vec![reply, models("after-undo")]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai:work".into(), provider)]))
+            .unwrap();
+    let handle = runtime.handle();
+    let mut initial = edit("openai", "work");
+    initial.api_key = Some(SECRET.into());
+    handle.save_provider(initial).await.unwrap();
+    let saved = repo.get_instance("openai", "work").unwrap().unwrap();
+    let old = saved.updated_at;
+    let pending = handle.clone();
+    let late = tokio::spawn(async move {
+        pending
+            .validate_provider_if_current("openai", "work", true, old)
+            .await
+    });
+    entered.await.unwrap();
+    let mut change = edit("openai", "work");
+    change.model = "temporary-model".into();
+    handle.save_provider(change).await.unwrap();
+    handle.save_provider(edit("openai", "work")).await.unwrap();
+    let current = repo.get_instance("openai", "work").unwrap().unwrap();
+    assert!(saved.config == current.config && old != current.updated_at);
+    release.send(()).unwrap();
+    assert!(matches!(
+        late.await.unwrap(),
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert!(matches!(
+        handle
+            .provider_models_if_current("openai", "work", old)
+            .await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert!(matches!(
+        handle
+            .validate_provider_if_current("openai", "work", true, old)
+            .await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert!(matches!(
+        handle
+            .set_provider_validation_bypass_if_current("openai", "work", true, old)
+            .await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert!(handle
+        .provider_validation("openai", "work")
+        .await
+        .unwrap()
+        .validation
+        .is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let models = handle
+        .provider_models_if_current("openai", "work", current.updated_at)
+        .await
+        .unwrap();
+    assert_eq!(models[0].id, "after-undo");
+    let mut disabled = edit("openai", "work");
+    disabled.enabled = false;
+    handle.save_provider(disabled).await.unwrap();
+    assert!(matches!(
+        handle.validate_provider("openai", "work", true).await,
+        Err(ProviderToolsError::Disabled)
+    ));
+    assert!(matches!(
+        handle
+            .set_provider_validation_bypass("openai", "work", true)
+            .await,
+        Err(ProviderToolsError::Disabled)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_bypass_and_revocation_supersede_a_pending_check_even_if_the_slot_ends_empty() {
+    let (_directory, paths, db) = profile();
+    ProviderRepo::new(db)
+        .upsert_instance(&row("openai", "", config()))
+        .unwrap();
+    let (reply, entered, release) = held(models("stale-success"));
+    let (provider, _) = client(vec![reply]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    let pending = handle.clone();
+    let late = tokio::spawn(async move { pending.validate_provider("openai", "", true).await });
+    entered.await.unwrap();
+    assert!(
+        handle
+            .set_provider_validation_bypass("openai", "", true)
+            .await
+            .unwrap()
+            .bypassed
+    );
+    let revoke = handle
+        .set_provider_validation_bypass("openai", "", false)
+        .await
+        .unwrap();
+    assert_eq!(revoke.reason, Some(ValidationFailure::NotValidated));
+    release.send(()).unwrap();
+    assert!(matches!(
+        late.await.unwrap(),
+        Err(ProviderToolsError::Superseded)
+    ));
+    assert!(handle
+        .provider_validation("openai", "")
+        .await
+        .unwrap()
+        .validation
+        .is_none());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_probe_for_an_edited_or_deleted_account_cannot_record_a_current_validation() {
     for delete in [false, true] {
         let (_directory, paths, db) = profile();
@@ -782,6 +1083,43 @@ async fn a_slow_old_probe_cannot_overwrite_a_new_forced_verdict() {
 }
 
 #[tokio::test]
+async fn a_slot_replaced_during_discovery_cannot_be_reverted_by_the_pending_result() {
+    let (_directory, paths, db) = profile();
+    ProviderRepo::new(db.clone())
+        .upsert_instance(&row("openai", "", config()))
+        .unwrap();
+    let settings = SettingsRepo::new(db);
+    let (reply, entered, release) = held(failure());
+    let (provider, _) = client(vec![reply]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    let pending = handle.clone();
+    let late = tokio::spawn(async move { pending.validate_provider("openai", "", true).await });
+    entered.await.unwrap();
+    // A restored profile slot has no in-memory attempt number or decision time.
+    let replacement = json!({"openai:*":successful_entry("openai:*", &config())});
+    settings.set(VALIDATION, &replacement).unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        late.await.unwrap(),
+        Err(ProviderToolsError::Superseded)
+    ));
+    assert_eq!(
+        settings.get::<Value>(VALIDATION).unwrap().unwrap(),
+        replacement
+    );
+    assert!(
+        handle
+            .validate_provider("openai", "", false)
+            .await
+            .unwrap()
+            .validated
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_malformed_keyless_account_cannot_be_marked_valid_by_bypass() {
     let (_directory, paths, db) = profile();
     ProviderRepo::new(db.clone())
@@ -807,8 +1145,333 @@ async fn a_malformed_keyless_account_cannot_be_marked_valid_by_bypass() {
 }
 
 #[tokio::test]
+async fn invalid_database_path_denies_validation_before_an_account_or_probe_can_be_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let database = paths.data.join("airi.sqlite");
+    std::fs::create_dir_all(&database).unwrap();
+    let (provider, calls) = client(vec![]);
+    assert!(matches!(
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])),
+        Err(OpenError::InvalidPath)
+    ));
+    assert!(database.is_dir());
+    assert!(std::fs::read_dir(database).unwrap().next().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn stale_validation_blob_writes_cannot_undo_the_default_or_drop_a_new_sibling() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    repo.upsert_instance(&row("openai", "", config())).unwrap();
+    repo.upsert_instance(&row("ollama", "local", json!({"model":"m"})))
+        .unwrap();
+    let first = SettingsRepo::new(db);
+    let second = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    let (provider, _) = client(vec![models("m")]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    assert!(
+        handle
+            .validate_provider("openai", "", true)
+            .await
+            .unwrap()
+            .validated
+    );
+    let snapshot = |repo: &SettingsRepo| {
+        repo.get_with_updated_at::<Value>(VALIDATION)
+            .unwrap()
+            .unwrap()
+    };
+    let (mut stale, stamp) = snapshot(&first);
+    let (other, other_stamp) = snapshot(&second);
+    assert_eq!(stamp, other_stamp);
+    assert_eq!(stale, other);
+    assert!(
+        handle
+            .set_provider_validation_bypass("ollama", "local", true)
+            .await
+            .unwrap()
+            .bypassed
+    );
+    stale["openai:*"]["validated"] = json!(false);
+    for repo in [&first, &second] {
+        let error = repo
+            .set_if_unchanged(VALIDATION, &stale, stamp)
+            .unwrap_err();
+        assert!(error.to_string().contains("stale snapshot"));
+        let (stored, current) = snapshot(repo);
+        assert!(current > stamp);
+        assert_eq!(stored.as_object().unwrap().len(), 2);
+        assert_eq!(stored["openai:*"]["validated"], true);
+        assert_eq!(stored["ollama:local"]["validationBypassed"], true);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn replacing_primary_validation_keeps_the_other_adapters_bypass_and_fingerprint() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let settings = SettingsRepo::new(db);
+    let original = config();
+    repo.upsert_instance(&row("openai", "primary", original.clone()))
+        .unwrap();
+    repo.upsert_instance(&row("ollama", "local", original.clone()))
+        .unwrap();
+    let (provider, _) = client(vec![models("m"), failure()]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai:primary".into(), provider)]))
+            .unwrap();
+    let handle = runtime.handle();
+    assert!(
+        handle
+            .validate_provider("openai", "primary", false)
+            .await
+            .unwrap()
+            .validated
+    );
+    let bypass = handle
+        .set_provider_validation_bypass("ollama", "local", true)
+        .await
+        .unwrap();
+    assert!(!bypass.validated && bypass.bypassed);
+    let before: Value = settings.get(VALIDATION).unwrap().unwrap();
+    assert_eq!(before.as_object().unwrap().len(), 2);
+    assert_eq!(before["openai:primary"]["validated"], true);
+    assert_eq!(before["ollama:local"]["validated"], false);
+    assert_eq!(before["ollama:local"]["validationBypassed"], true);
+    let mut update = edit("openai", "primary");
+    update.model = "changed".into();
+    handle.save_provider(update).await.unwrap();
+    let changed = repo.get_instance("openai", "primary").unwrap().unwrap();
+    let rejected = handle
+        .validate_provider("openai", "primary", false)
+        .await
+        .unwrap();
+    assert!(!rejected.valid && !rejected.cached);
+    let after: Value = settings.get(VALIDATION).unwrap().unwrap();
+    assert_eq!(after.as_object().unwrap().len(), 2);
+    assert_eq!(after["openai:primary"]["validated"], false);
+    assert_eq!(
+        after["openai:primary"]["hash"],
+        json!(config_hash(&changed.config))
+    );
+    assert_eq!(after["ollama:local"], before["ollama:local"]);
+    assert_eq!(after["ollama:local"]["hash"], json!(config_hash(&original)));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mismatched_inner_identity_cannot_redirect_a_saved_decision_or_its_cache_hit() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    repo.upsert_instance(&row("openai", "", config())).unwrap();
+    repo.upsert_instance(&row("inner", "other", config()))
+        .unwrap();
+    let settings = SettingsRepo::new(db);
+    let planted = json!({"openai:*": successful_entry("inner:other", &config())});
+    settings.set(VALIDATION, &planted).unwrap();
+    let (provider, calls) = client(vec![]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    let saved = handle
+        .provider_validation("openai", "")
+        .await
+        .unwrap()
+        .validation
+        .unwrap();
+    assert!(saved.validated);
+    assert_eq!(saved.instance_id, "openai:*");
+    assert!(handle
+        .provider_validation("inner", "other")
+        .await
+        .unwrap()
+        .validation
+        .is_none());
+    let verdict = handle.validate_provider("openai", "", false).await.unwrap();
+    assert!(verdict.valid && verdict.cached && verdict.validated);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(settings.get::<Value>(VALIDATION).unwrap().unwrap(), planted);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn validation_reuse_respects_json_types_shape_order_and_equivalent_decoding() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let settings = SettingsRepo::new(db);
+    let pairs = [
+        (json!(true), json!(1), false),
+        (json!(true), json!("true"), false),
+        (json!(false), Value::Null, false),
+        (json!(false), json!(0), false),
+        (json!(""), Value::Null, false),
+        (json!(1), json!(1.0), false),
+        (json!(["a", "b"]), json!(["b", "a"]), false),
+        (json!([1, 2]), json!({"0":1,"1":2}), false),
+        (json!({}), json!([]), false),
+        (json!({"a":1}), json!({"a":1, "b":null}), false),
+        (
+            serde_json::from_str(
+                r#"{ "nested": {"b": 2, "a": "caf\u00e9"}, "apiKey": "sk-\u0065" }"#,
+            )
+            .unwrap(),
+            json!({"apiKey":"sk-e", "nested":{"a":"café","b":2}}),
+            true,
+        ),
+        (
+            serde_json::from_str(r#"{"model":"a","model":"b"}"#).unwrap(),
+            json!({"model":"b"}),
+            true,
+        ),
+    ];
+    let mut saved = json!({});
+    for (index, (left, right, equivalent)) in pairs.iter().enumerate() {
+        assert_eq!(config_hash(left) == config_hash(right), *equivalent);
+        let instance = index.to_string();
+        let key = format!("ollama:{instance}");
+        let local = |extra: &Value| json!({"model":"local","extra":extra});
+        repo.upsert_instance(&row("ollama", &instance, local(right)))
+            .unwrap();
+        saved[&key] = successful_entry(&key, &local(left));
+    }
+    settings.set(VALIDATION, &saved).unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    for (index, (_, _, equivalent)) in pairs.into_iter().enumerate() {
+        let instance = index.to_string();
+        let prior = handle
+            .provider_validation("ollama", &instance)
+            .await
+            .unwrap();
+        assert_eq!(prior.validation.is_some(), equivalent);
+        let verdict = handle
+            .validate_provider("ollama", &instance, false)
+            .await
+            .unwrap();
+        assert_eq!(verdict.cached, equivalent);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn future_dated_decision_survives_a_failed_attempt_and_sibling_write_but_not_revocation() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let old = config();
+    let mut new = old.clone();
+    new["model"] = json!("different");
+    repo.upsert_instance(&row("openai", "", new)).unwrap();
+    repo.upsert_instance(&row("ollama", "local", json!({"model":"m"})))
+        .unwrap();
+    let settings = SettingsRepo::new(db);
+    let mut planted = successful_entry("openai:*", &old);
+    planted["lastValidated"] = json!(9_999_999_999_999_i64);
+    settings
+        .set(VALIDATION, &json!({"openai:*":planted}))
+        .unwrap();
+    let (provider, calls) = client(vec![failure()]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.validate_provider("openai", "", true).await,
+        Err(ProviderToolsError::Superseded)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(handle
+        .provider_validation("openai", "")
+        .await
+        .unwrap()
+        .validation
+        .is_none());
+    assert!(
+        handle
+            .set_provider_validation_bypass("ollama", "local", true)
+            .await
+            .unwrap()
+            .bypassed
+    );
+    let after: Value = settings.get(VALIDATION).unwrap().unwrap();
+    assert_eq!(after.as_object().unwrap().len(), 2);
+    assert_eq!(after["openai:*"], planted);
+    assert_eq!(after["openai:*"]["hash"], json!(config_hash(&old)));
+    handle
+        .set_provider_validation_bypass("openai", "", false)
+        .await
+        .unwrap();
+    let revoked: Value = settings.get(VALIDATION).unwrap().unwrap();
+    assert!(revoked.get("openai:*").is_none());
+    assert_eq!(revoked["ollama:local"], after["ollama:local"]);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_sibling_numbers_prevent_probes_and_writes_without_rounding_opaque_values() {
+    let (_directory, paths, db) = profile();
+    ProviderRepo::new(db)
+        .upsert_instance(&row("openai", "", config()))
+        .unwrap();
+    let writer = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let raw = r#"{"sibling":{"opaque":[18446744073709551617]}}"#;
+    writer
+        .execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?1,?2,1)",
+            [VALIDATION, raw],
+        )
+        .unwrap();
+    let (provider, calls) = client(vec![models("recovered")]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.validate_provider("openai", "", true).await,
+        Err(ProviderToolsError::InvalidConfiguration)
+    ));
+    assert!(matches!(
+        handle
+            .set_provider_validation_bypass("openai", "", true)
+            .await,
+        Err(ProviderToolsError::InvalidConfiguration)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let stored = || {
+        writer
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [VALIDATION],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(stored(), raw);
+    let exact = r#"{"sibling":{"opaque":[18446744073709551615]}}"#;
+    writer
+        .execute(
+            "UPDATE settings SET value=?2,updated_at=2 WHERE key=?1",
+            [VALIDATION, exact],
+        )
+        .unwrap();
+    assert!(
+        handle
+            .validate_provider("openai", "", true)
+            .await
+            .unwrap()
+            .validated
+    );
+    let recovered: Value = serde_json::from_str(&stored()).unwrap();
+    assert_eq!(recovered["sibling"]["opaque"][0], u64::MAX);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn malformed_validation_storage_is_an_error_and_is_never_replaced() {
     for malformed in [
+        json!([]),
         json!(["not-an-object"]),
         json!("not-an-object"),
         json!(false),
@@ -852,6 +1515,27 @@ async fn malformed_validation_storage_is_an_error_and_is_never_replaced() {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         runtime.shutdown().await.unwrap();
     }
+    let (_directory, paths, db) = profile();
+    ProviderRepo::new(db.clone())
+        .upsert_instance(&row("openai", "", config()))
+        .unwrap();
+    let settings = SettingsRepo::new(db);
+    settings
+        .set(VALIDATION, &json!({"openai:*":{"lastValidated":"9999"}}))
+        .unwrap();
+    let (provider, _) = client(vec![models("m")]);
+    let runtime =
+        Runtime::open_with_providers(paths, HashMap::from([("openai".into(), provider)])).unwrap();
+    let result = runtime
+        .handle()
+        .validate_provider("openai", "", true)
+        .await
+        .unwrap();
+    assert!(result.validated && !result.cached);
+    let after: Value = settings.get(VALIDATION).unwrap().unwrap();
+    assert_eq!(after["openai:*"]["validated"], true);
+    assert!(after["openai:*"]["lastValidated"].is_i64());
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -954,6 +1638,84 @@ async fn saved_voice_metadata_is_typed_and_never_echoes_nested_credentials() {
     let error = handle.provider_voices("ming3-local").await.unwrap_err();
     assert!(matches!(error, ProviderToolsError::InvalidConfiguration));
     assert!(!format!("{error:?}: {error}").contains(NESTED_SECRET));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reviewed_engine_actions_reject_replacement_and_deletion_before_native_access() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db);
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let id = "kokoro-local";
+    let instance = "reader";
+    let revision = || repo.get_instance(id, instance).unwrap().unwrap().updated_at;
+    handle.save_provider(edit(id, instance)).await.unwrap();
+    let first = revision();
+    handle
+        .delete_provider_if_current(id, instance, first)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .load_provider_engine_if_current(id, instance, first)
+            .await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    // Reusing the label, model and key must not transfer authority to the new row.
+    handle.save_provider(edit(id, instance)).await.unwrap();
+    let current = revision();
+    for stale in [
+        handle
+            .provider_engine_status_if_current(id, instance, first)
+            .await,
+        handle
+            .load_provider_engine_if_current(id, instance, first)
+            .await,
+        handle
+            .dispose_provider_engine_if_current(id, instance, first)
+            .await,
+    ] {
+        assert!(matches!(
+            stale,
+            Err(ProviderToolsError::ConfigurationChanged)
+        ));
+    }
+    let status = handle
+        .provider_engine_status_if_current(id, instance, current)
+        .await
+        .unwrap();
+    assert_eq!(status.instance_id, instance);
+    assert_eq!(
+        status.state,
+        if cfg!(feature = "kokoro") {
+            EngineState::Unloaded
+        } else {
+            EngineState::FeatureDisabled
+        }
+    );
+    let mut disabled = edit(id, instance);
+    disabled.enabled = false;
+    handle.save_provider(disabled).await.unwrap();
+    let disabled = revision();
+    assert!(matches!(
+        handle
+            .load_provider_engine_if_current(id, instance, disabled)
+            .await,
+        Err(ProviderToolsError::Disabled)
+    ));
+    assert!(matches!(
+        handle
+            .dispose_provider_engine_if_current(id, instance, current)
+            .await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    let release = handle
+        .dispose_provider_engine_if_current(id, instance, disabled)
+        .await
+        .unwrap();
+    assert_eq!(release.state, status.state);
+    assert!(!release.disposed);
     runtime.shutdown().await.unwrap();
 }
 

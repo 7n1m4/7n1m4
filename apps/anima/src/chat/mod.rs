@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+pub(crate) mod provider_hint;
 mod surfaces;
 
 use crate::{Screen, State, stage, theme};
 use anima_core::settings::{ChatSendMode, ChatSuggestMode, SpeechSettings};
 use anima_runtime::{
-    chat::{TurnError, TurnOutcome, TurnSnapshot},
+    chat::{TurnAdmission, TurnError, TurnOutcome, TurnSnapshot},
     composer::{EnterAction, EnterPolicy, Recall, Suggestion},
     display,
     sessions::{ForkPoint, HistoryCursor, PageSize},
@@ -33,9 +34,21 @@ pub(crate) struct SavedDraft {
     recall: Recall,
     reading: usize,
     restored: bool,
-    submitting: Option<u64>,
-    cancel_requested: bool,
+    submitting: Option<PendingSend>,
+    stopped_before_send: bool,
     error: Option<&'static str>,
+}
+
+struct PendingSend {
+    serial: u64,
+    admission: TurnAdmission,
+    stop: Option<Stop>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    BeforeCommit,
+    AfterCommit,
 }
 
 impl SavedDraft {
@@ -43,6 +56,7 @@ impl SavedDraft {
         if self.observed == self.input.text {
             return false;
         }
+        self.stopped_before_send = false;
         self.observed.clone_from(&self.input.text);
         self.version = self.version.wrapping_add(1);
         true
@@ -50,7 +64,6 @@ impl SavedDraft {
 
     fn accept(&mut self, sent: &Submission) {
         self.submitting = None;
-        self.cancel_requested = false;
         if sent.trigger_only {
             return;
         }
@@ -120,6 +133,11 @@ pub(crate) struct Chat {
     refresh_again: bool,
     loading: bool,
     paging: bool,
+    page_epoch: u64,
+    page_error: bool,
+    history_error: bool,
+    stream_loaded: bool,
+    provider_hint: provider_hint::Hint,
     creating: bool,
     created: Option<&'static str>,
     history: Vec<StoredMessage>,
@@ -165,6 +183,11 @@ impl Default for Chat {
             refresh_again: false,
             loading: false,
             paging: false,
+            page_epoch: 0,
+            page_error: false,
+            history_error: false,
+            stream_loaded: false,
+            provider_hint: provider_hint::Hint::default(),
             creating: false,
             created: None,
             history: Vec::new(),
@@ -223,7 +246,11 @@ impl Chat {
     pub(crate) fn accepts_effects(&self) -> bool {
         // Stop can precede reservation. Until the receipt supplies an ID to
         // retire, even the first cue from an otherwise current turn is stale.
-        !self.cancel_requested && !self.stopping
+        !self.stopping()
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping || self.submitting.as_ref().is_some_and(|p| p.stop.is_some())
     }
 
     pub(crate) fn automatic_speech(&self) -> Option<bool> {
@@ -255,6 +282,9 @@ impl Chat {
         self.caption_invalidated = false;
         self.stopping = false;
         self.paging = false;
+        self.page_error = false;
+        self.history_error = false;
+        self.stream_loaded = false;
         self.creating = false;
         self.created = None;
         self.loading = true;
@@ -282,25 +312,36 @@ impl Chat {
         }) {
             return false;
         }
-        self.stopping = false;
+        let changed = self
+            .turn
+            .as_ref()
+            .is_none_or(|old| old.message_id != turn.message_id);
+        if changed || turn.outcome.is_some() {
+            self.stopping = false;
+            self.stream_loaded = false;
+        }
         self.turn = Some(turn);
         true
     }
 
-    fn merge_latest(&mut self, latest: Vec<StoredMessage>) {
-        let mut rows = latest.into_iter();
-        let Some(first) = rows.next() else {
-            return;
-        };
-        let overlap = self.history.iter().position(|row| row.id == first.id);
+    // Preserve a paged prefix only when the new suffix has a known seam.
+    // With no overlap we cannot know how many rows lie in the gap: rebase
+    // onto the new cursor and retire both successful and failed older reads.
+    fn merge_latest(&mut self, latest: Vec<StoredMessage>, next: Option<HistoryCursor>) {
+        let overlap = latest.first().and_then(|first| {
+            self.history
+                .iter()
+                .position(|row| row.id == first.id && row.created_at == first.created_at)
+        });
         if let Some(index) = overlap {
             self.history.truncate(index);
-        }
-        let mut seen: HashSet<String> = self.history.iter().map(|row| row.id.clone()).collect();
-        for row in std::iter::once(first).chain(rows) {
-            if seen.insert(row.id.clone()) {
-                self.history.push(row);
-            }
+            self.history.extend(latest);
+        } else {
+            self.history = latest;
+            self.before = next;
+            self.page_epoch = self.page_epoch.wrapping_add(1);
+            self.paging = false;
+            self.page_error = false;
         }
     }
 
@@ -473,6 +514,17 @@ pub(crate) fn switch_session(s: &mut State, id: String) {
 pub(crate) fn poll(s: &mut State) -> bool {
     let edited = s.chat.draft.observe();
     if edited {
+        // An existing conversation can immediately admit a replacement after
+        // cancellation. A first Send may already have allocated its session:
+        // wait for the ID so retry cannot create another empty conversation.
+        if !s.chat.session.is_empty()
+            && s.chat
+                .submitting
+                .as_ref()
+                .is_some_and(|p| p.stop == Some(Stop::BeforeCommit))
+        {
+            s.chat.submitting = None;
+        }
         let id = s.chat.session.clone();
         let value = s.chat.input.text.clone();
         s.chat.queue_save(id, value);
@@ -584,6 +636,7 @@ pub(crate) fn refresh(s: &mut State) {
         switch_session(s, s.session_id.clone());
         return;
     }
+    provider_hint::refresh(s);
     let Some(revision) = history_revision(s) else {
         return;
     };
@@ -604,6 +657,14 @@ pub(crate) fn refresh(s: &mut State) {
     let request = s.chat.request;
     let id = s.chat.session.clone();
     let version = s.chat.version;
+    // Read the admitted user's row once. While the same answer is streaming,
+    // its snapshot is authoritative; replay durable history again at terminal.
+    let loaded = s
+        .chat
+        .turn
+        .as_ref()
+        .filter(|t| s.chat.stream_loaded && t.outcome.is_none())
+        .map(|t| t.message_id.clone());
     // Restore from the runtime only into a pristine composer: a session that
     // was switched back to already carries its in-memory draft, and a late
     // read of the persisted value must never replace what the user has typed.
@@ -633,15 +694,12 @@ pub(crate) fn refresh(s: &mut State) {
                 } else {
                     None
                 };
-                let history = if id.is_empty() {
+                let skip = matches!(&turn, Ok(Some(t)) if t.outcome.is_none()
+                    && loaded.as_ref() == Some(&t.message_id));
+                let history = if id.is_empty() || skip {
                     None
                 } else {
-                    Some(
-                        runtime
-                            .history_page(&id, PageSize::default(), None)
-                            .await
-                            .map_err(|_| ())?,
-                    )
+                    Some(runtime.history_page(&id, PageSize::default(), None).await)
                 };
                 Ok::<_, ()>((speech, draft, history))
             }
@@ -649,7 +707,7 @@ pub(crate) fn refresh(s: &mut State) {
             (turn, shortcuts, data)
         },
         move |s, (turn, shortcuts, result)| {
-            if s.chat.generation != generation {
+            if !s.interactive() || s.chat.generation != generation {
                 return;
             }
             s.chat.refresh_busy = false;
@@ -687,10 +745,12 @@ pub(crate) fn refresh(s: &mut State) {
                         s.chat.restored = true;
                     }
                     if let Some(page) = page {
-                        if s.chat.history.is_empty() {
-                            s.chat.before = page.next;
+                        s.chat.history_error = page.is_err();
+                        if let Ok(page) = page {
+                            s.chat.merge_latest(page.messages, page.next);
+                            s.chat.stream_loaded =
+                                s.chat.turn.as_ref().is_some_and(|t| t.outcome.is_none());
                         }
-                        s.chat.merge_latest(page.messages);
                     }
                     s.admit_completed_speech();
                 }
@@ -711,7 +771,7 @@ pub(crate) fn refresh(s: &mut State) {
 }
 
 fn older(s: &mut State) {
-    if !s.ready() || s.chat.paging {
+    if !s.interactive() || s.selecting_chat() || s.chat.paging {
         return;
     }
     let Some(before) = s.chat.before.clone() else {
@@ -719,7 +779,9 @@ fn older(s: &mut State) {
     };
     let id = s.chat.session.clone();
     let generation = s.chat.generation;
+    let page_epoch = s.chat.page_epoch;
     s.chat.paging = true;
+    s.chat.page_error = false;
     s.task(
         move |runtime| async move {
             runtime
@@ -727,7 +789,10 @@ fn older(s: &mut State) {
                 .await
         },
         move |s, result| {
-            if s.chat.generation != generation {
+            if !s.interactive()
+                || s.chat.generation != generation
+                || s.chat.page_epoch != page_epoch
+            {
                 return;
             }
             s.chat.paging = false;
@@ -740,34 +805,39 @@ fn older(s: &mut State) {
                     s.chat.before = page.next;
                     s.chat.prepend(page.messages);
                 }
-                Err(_) => {
-                    s.chat.error = Some("Earlier messages could not be loaded. Please try again.")
-                }
+                Err(_) => s.chat.page_error = true,
             }
         },
     );
 }
 
+// A saved conversation can outlive its character. Never substitute the
+// stage character or carry an orphaned scope into a new conversation.
+pub(crate) fn new_chat_character(s: &State) -> Option<&str> {
+    let id = s.chat_card_id.as_str();
+    (!id.trim().is_empty() && s.cards.iter().any(|card| card.id == id)).then_some(id)
+}
+
 fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
-    if !s.interactive() || s.selecting_chat() || s.chat.creating || s.chat.loading {
+    if !s.interactive() || s.selecting_chat() || s.chat.creating {
         return;
     }
     let branching = fork.is_some();
     let source = if branching {
-        if s.chat.session.is_empty() || s.chat.busy() {
+        if s.chat.session.is_empty() || s.chat.busy() || s.chat.loading {
             return;
         }
         s.chat.session.clone()
     } else {
-        if s.chat_card_id.is_empty() {
+        let Some(character) = new_chat_character(s) else {
             s.navigate(Screen::Cards);
             return;
-        }
-        s.chat_card_id.clone()
+        };
+        character.to_owned()
     };
     let generation = s.chat.generation;
     let request = s.chat.request;
-    let screen = s.screen;
+    let navigation = s.chat_navigation();
     s.chat.creating = true;
     s.chat.created = None;
     s.task(
@@ -791,7 +861,7 @@ fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
             s.chat.creating = false;
             if !s.interactive()
                 || s.selecting_chat()
-                || s.screen != screen
+                || s.chat_navigation() != navigation
                 || s.chat.request != request
             {
                 return;
@@ -826,8 +896,15 @@ fn recipient_ready(s: &State) -> bool {
         && s.session_id == s.chat.session
 }
 
+fn can_submit(s: &State) -> bool {
+    recipient_ready(s)
+        && !s.chat.busy()
+        && s.chat.reading == 0
+        && !s.chat.pickers.contains(&s.chat.session)
+}
+
 fn send(s: &mut State, trigger_only: bool) {
-    if !recipient_ready(s) || s.chat.busy() || s.chat.reading != 0 {
+    if !can_submit(s) {
         return;
     }
     let revision = s.chat.history_revision;
@@ -880,14 +957,20 @@ fn send(s: &mut State, trigger_only: bool) {
         files: request.attachments.clone(),
         trigger_only,
     };
-    s.chat.draft.submitting = Some(sent.serial);
-    s.chat.draft.cancel_requested = false;
+    let admission = TurnAdmission::default();
+    s.chat.draft.submitting = Some(PendingSend {
+        serial: sent.serial,
+        admission: admission.clone(),
+        stop: None,
+    });
+    s.chat.draft.stopped_before_send = false;
     s.chat.error = None;
     s.chat.draft.error = None;
     s.chat.clear_suggestions();
     s.chat.enter.reset();
     let character = s.chat_card_id.clone();
     let speech_generation = s.speech_generation();
+    let navigation = s.chat_navigation();
     s.task(
         move |runtime| async move {
             let mut request = request;
@@ -895,17 +978,19 @@ fn send(s: &mut State, trigger_only: bool) {
             let result = async {
                 if request.session_id.is_empty() {
                     request.session_id = runtime
-                        .create_session_with_metadata(
+                        .create_session_for_admission(
                             "New conversation",
                             serde_json::json!({"characterId":character}),
+                            &admission,
                         )
                         .await
                         .map_err(|_| false)?
+                        .ok_or(false)?
                         .id;
                     target_session.clone_from(&request.session_id);
                 }
                 let reply = runtime
-                    .send_for_character(request, &character, revision, retry_of.as_deref())
+                    .send_for_character(request, &character, revision, retry_of.as_deref(), &admission)
                     .await
                     .map_err(|error| matches!(error, TurnError::Stale))?;
                 let turn = runtime.turn(&reply.session_id).await.ok().flatten();
@@ -915,19 +1000,29 @@ fn send(s: &mut State, trigger_only: bool) {
             (sent, target_session, result)
         },
         move |s, (sent, target_session, result)| {
-            let owns = s.chat.session == sent.session && s.chat.submitting == Some(sent.serial);
+            let owns = s.chat.session == sent.session;
+            let draft = s.chat.draft_for(&sent.session);
+            let Some(pending) = draft.submitting.as_ref().filter(|p| p.serial == sent.serial) else {
+                return;
+            };
+            let cancel = pending.stop;
+            if cancel == Some(Stop::BeforeCommit) {
+                draft.submitting = None;
+                draft.stopped_before_send = true;
+                if sent.session.is_empty() && !target_session.is_empty() {
+                    keep_created_draft(s, target_session, navigation, owns);
+                }
+                poll(s);
+                return;
+            }
             match result {
                 Ok((reply, turn)) => {
-                    let cancel = s.chat.draft_for(&sent.session).cancel_requested;
                     let stop_session = reply.session_id.clone();
                     let stop_message = reply.message_id.clone();
                     if owns {
-                        s.chat.submitting = None;
                         let first = s.chat.session.is_empty();
                         if first {
-                            s.chat.session.clone_from(&reply.session_id);
-                            s.session_id.clone_from(&reply.session_id);
-                            stage::stickers::scope_changed(s);
+                            bind_created(s, &reply.session_id, navigation);
                         }
                         s.chat.draft.accept(&sent);
                         if !sent.trigger_only {
@@ -941,7 +1036,7 @@ fn send(s: &mut State, trigger_only: bool) {
                             if let Some(turn) = turn {
                                 accept_turn(s, turn, false);
                             }
-                            if first && !cancel {
+                            if first && cancel.is_none() {
                                 // The original boundary could not retire this ID:
                                 // the composer did not know its session yet.
                                 if speech_generation == s.speech_generation() {
@@ -954,18 +1049,18 @@ fn send(s: &mut State, trigger_only: bool) {
                             }
                             s.chat.reply = None;
                         }
-                        refresh(s);
                     } else if let Some(draft) = s.chat.drafts.get_mut(&sent.session) {
                         draft.accept(&sent);
                         if !sent.trigger_only {
-                            let value = draft.input.text.clone();
-                            s.chat.queue_save(reply.session_id, value);
                             if sent.session.is_empty() {
-                                s.chat.queue_save(sent.session, String::new());
+                                park_created_draft(s, reply.session_id);
+                            } else {
+                                let value = draft.input.text.clone();
+                                s.chat.queue_save(reply.session_id, value);
                             }
                         }
                     }
-                    if cancel {
+                    if cancel.is_some() {
                         if owns {
                             s.chat.stopping = false;
                             if s.runtime_handle().is_some_and(|h| h.is_current_turn(&stop_session, &stop_message, &s.chat_card_id)) {
@@ -985,29 +1080,20 @@ fn send(s: &mut State, trigger_only: bool) {
                 Err(stale) => {
                     let message = if stale {
                         s.refresh();
-                        refresh(s);
                         "The conversation changed. Review it before sending again. Your draft is still here."
                     } else {
                         "Your message was not sent. The draft and images are ready to retry."
                     };
                     if owns {
                         s.chat.submitting = None;
-                        s.chat.draft.cancel_requested = false;
                         s.chat.stopping = false;
-                        if !target_session.is_empty() && s.chat.session.is_empty() {
-                            s.chat.session.clone_from(&target_session);
-                            s.session_id.clone_from(&target_session);
-                            stage::stickers::scope_changed(s);
-                            s.chat.queue_save(sent.session, String::new());
-                            let value = s.chat.input.text.clone();
-                            s.chat.queue_save(target_session, value);
-                            poll(s);
-                        }
                         s.chat.draft.error = Some(message);
                     } else if let Some(draft) = s.chat.drafts.get_mut(&sent.session) {
                         draft.submitting = None;
-                        draft.cancel_requested = false;
                         draft.error = Some(message);
+                    }
+                    if sent.session.is_empty() && !target_session.is_empty() {
+                        keep_created_draft(s, target_session, navigation, owns);
                     }
                     poll(s);
                 }
@@ -1016,15 +1102,64 @@ fn send(s: &mut State, trigger_only: bool) {
     );
 }
 
+// Creation may commit just before a cancelled or rejected admission. Keep
+// the draft on that ID for retry, but never reopen a parked conversation.
+fn keep_created_draft(s: &mut State, session: String, navigation: u64, owns: bool) {
+    if owns {
+        bind_created(s, &session, navigation);
+        let value = s.chat.input.text.clone();
+        s.chat.queue_save(String::new(), String::new());
+        s.chat.queue_save(session, value);
+    } else {
+        park_created_draft(s, session);
+    }
+    s.refresh();
+}
+
+fn park_created_draft(s: &mut State, session: String) {
+    let parked = s.chat.drafts.remove("").unwrap();
+    let value = parked.input.text.clone();
+    let picking = s.chat.pickers.contains(&session);
+    let destination = s.chat.draft_for(&session);
+    if !picking
+        && destination.reading == 0
+        && destination.version == 0
+        && destination.input.text.is_empty()
+    {
+        *destination = parked;
+        s.chat.queue_save(session, value);
+        s.chat.queue_save(String::new(), String::new());
+    } else {
+        // The session appeared in the picker before the receipt. Its new
+        // draft wins; the edited or cleared original still needs flushing.
+        s.chat.queue_save(String::new(), value);
+        s.chat.drafts.insert(String::new(), parked);
+    }
+}
+
+fn bind_created(s: &mut State, session: &str, navigation: u64) {
+    session.clone_into(&mut s.chat.session);
+    session.clone_into(&mut s.session_id);
+    let revision = history_revision(s).unwrap_or_default();
+    s.chat.reset_history(revision);
+    stage::stickers::scope_changed(s);
+    if s.chat_navigation() == navigation {
+        s.remember_session();
+    }
+}
+
 fn stop(s: &mut State) {
-    if !s.ready() || s.chat.stopping {
+    if !s.ready() || s.chat.stopping() {
         return;
     }
     s.chat.enter.reset();
-    if s.chat.submitting.is_some() {
+    if let Some(pending) = s.chat.draft.submitting.as_mut() {
+        pending.stop = Some(if pending.admission.cancel() {
+            Stop::BeforeCommit
+        } else {
+            Stop::AfterCommit
+        });
         s.cancel_pending_speech();
-        s.chat.draft.cancel_requested = true;
-        s.chat.stopping = true;
         return;
     }
     let Some(turn) = s.chat.turn.as_ref().filter(|turn| turn.outcome.is_none()) else {
@@ -1036,9 +1171,14 @@ fn stop(s: &mut State) {
     s.cancel_pending_speech();
     s.chat.stopping = true;
     s.task(
-        move |runtime| async move { runtime.stop(&session, &message).await },
-        move |s, result| {
-            if s.chat.generation != generation {
+        move |runtime| async move { (runtime.stop(&session, &message).await, message) },
+        move |s, (result, message)| {
+            if s.chat.generation != generation
+                || s.chat
+                    .turn
+                    .as_ref()
+                    .is_none_or(|turn| turn.message_id != message)
+            {
                 return;
             }
             s.chat.stopping = false;
@@ -1232,6 +1372,7 @@ fn pick_images(s: &mut State, tx: &mut Tx) {
         return;
     }
     let session = s.chat.session.clone();
+    let navigation = s.chat_navigation();
     s.chat.pickers.insert(session.clone());
     let options = rune::FileDialogOptions {
         title: "Add images".into(),
@@ -1240,7 +1381,9 @@ fn pick_images(s: &mut State, tx: &mut Tx) {
     .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
     tx.pick_files(options, move |s: &mut State, result, tx| {
         s.chat.pickers.remove(&session);
-        tx.focus("composer", true);
+        if s.chat_navigation() == navigation && s.chat.session == session && recipient_ready(s) {
+            tx.focus("composer", true);
+        }
         let handles = match result {
             Ok(Some(handles)) if !handles.is_empty() => handles,
             Ok(_) => return,
@@ -1637,7 +1780,7 @@ fn history(s: &State) -> El {
             s.chat.follows = !away;
             changed
         });
-    if s.chat.before.is_some() {
+    if s.chat.before.is_some() && !s.selecting_chat() {
         panel = panel.child(
             theme::button(
                 t,
@@ -1658,7 +1801,7 @@ fn history(s: &State) -> El {
                 .key("chat-loading")
                 .role("status"),
         );
-    } else if row_count(s) == 0 {
+    } else if row_count(s) == 0 && !s.chat.history_error {
         panel = panel.child(
             col()
                 .key("chat-empty")
@@ -1707,9 +1850,12 @@ fn suggestion_panel(s: &State) -> El {
                 |s| suggest(s, true),
             ));
     }
+    let mut choices = col()
+        .key(format!("chat-choices-{}", s.chat.suggestion_generation))
+        .gap(8.0);
     for (index, choice) in s.chat.suggestions.iter().enumerate() {
         let value = choice.message.clone();
-        panel = panel.child(
+        choices = choices.child(
             theme::button(
                 t,
                 &format!("chat-suggestion-{index}"),
@@ -1729,6 +1875,9 @@ fn suggestion_panel(s: &State) -> El {
                 }
             }),
         );
+    }
+    if !s.chat.suggestions.is_empty() {
+        panel = panel.child(choices);
     }
     panel.child(
         theme::button(t, "chat-suggestion-dismiss", "Dismiss suggestions", |s| {
@@ -1869,7 +2018,17 @@ fn composer(s: &State) -> El {
         .on_edit(|s: &mut State| &mut s.chat.input)
         .on_key_preview(composer_key)
         .disabled(!recipient_ready(s));
+    // A held press belongs to the draft or turn that was visible on Down.
+    // Key only the actions: refreshing history must never remount the editor.
+    let action = if let Some(pending) = &s.chat.submitting {
+        format!("pending-{}", pending.serial)
+    } else if let Some(turn) = s.chat.turn.as_ref().filter(|t| t.outcome.is_none()) {
+        format!("turn-{}", turn.message_id)
+    } else {
+        format!("draft-{}-{}", s.chat.request, s.chat.version)
+    };
     let mut controls = row()
+        .key(format!("chat-actions-{}-{action}", s.chat.generation))
         .w_full()
         .min_w(0.0)
         .flex_wrap()
@@ -1878,7 +2037,12 @@ fn composer(s: &State) -> El {
         .justify_end()
         .child(
             theme::tx_button(t, "chat-add-image", "Add images", pick_images)
-                .disabled(!recipient_ready(s) || s.chat.busy() || s.chat.reading > 0)
+                .disabled(
+                    !recipient_ready(s)
+                        || s.chat.busy()
+                        || s.chat.reading > 0
+                        || !s.chat.pickers.is_empty(),
+                )
                 .preserve_focus_on_press(true),
         )
         .child(
@@ -1915,7 +2079,7 @@ fn composer(s: &State) -> El {
             theme::primary(
                 t,
                 "stop",
-                if s.chat.stopping {
+                if s.chat.stopping() {
                     "Stopping…"
                 } else {
                     "Stop"
@@ -1923,7 +2087,7 @@ fn composer(s: &State) -> El {
                 stop,
             )
             .disabled(
-                s.chat.stopping
+                s.chat.stopping()
                     || (s.chat.submitting.is_none()
                         && s.chat
                             .turn
@@ -1936,8 +2100,7 @@ fn composer(s: &State) -> El {
         controls = controls.child(
             theme::primary(t, "send", "Send", |s| send(s, false))
                 .disabled(
-                    !recipient_ready(s)
-                        || s.chat.reading > 0
+                    !can_submit(s)
                         || (s.chat.input.text.trim().is_empty() && s.chat.files.is_empty()),
                 )
                 .preserve_focus_on_press(true),
@@ -1977,15 +2140,39 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
             .child(error(t, "chat-error", message))
             .child(theme::button(t, "chat-retry", "Try again", retry_saves));
     }
-    if let Some(turn) = &s.chat.turn {
+    if s.chat.history_error {
+        body = body
+            .child(error(
+                t,
+                "chat-history-error",
+                "Chat history unavailable for this session.",
+            ))
+            .child(theme::button(
+                t,
+                "chat-history-retry",
+                "Reload messages",
+                refresh,
+            ));
+    }
+    if s.chat.page_error {
+        body = body.child(error(
+            t,
+            "chat-older-error",
+            "Earlier messages could not be loaded. Please try again.",
+        ));
+    }
+    if let Some(hint) = provider_hint::view(s) {
+        body = body.child(hint);
+    }
+    if s.chat.stopped_before_send {
+        body = body.child(
+            theme::hint(t, "Stopped before sending. Your draft is still here.")
+                .key("chat-stopped")
+                .role("status"),
+        );
+    } else if let Some(turn) = &s.chat.turn {
         match turn.outcome {
-            Some(TurnOutcome::MissingProvider) => {
-                body = body.child(col().key("chat-provider-setup").role("status").padding(12.0).gap(8.0).radius(16.0).fill(t.surface)
-                    .child(theme::hint(t, "Your message is saved. Choose a chat provider so your companion can reply."))
-                    .child(theme::primary(t, "chat-open-providers", "Set up a provider", |s| s.navigate(Screen::Providers)))
-                    .child(theme::button(t, "chat-retry-reply", "Try reply again", |s| send(s, true))
-                        .disabled(!recipient_ready(s) || s.chat.busy())));
-            }
+            Some(TurnOutcome::MissingProvider) => {}
             Some(TurnOutcome::Failed) => {
                 body = body
                     .child(error(
@@ -1995,7 +2182,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
                     ))
                     .child(
                         theme::button(t, "chat-retry-reply", "Try reply again", |s| send(s, true))
-                            .disabled(!recipient_ready(s) || s.chat.busy()),
+                            .disabled(!can_submit(s)),
                     );
             }
             Some(TurnOutcome::Cancelled) => {
@@ -2038,7 +2225,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
 
 fn rail(s: &State) -> El {
     let t = &s.theme;
-    let mut rail = col()
+    let rail = col()
         .key("character-rail")
         .role("navigation")
         .label("Characters")
@@ -2048,37 +2235,54 @@ fn rail(s: &State) -> El {
         .py(8.0)
         .items_center()
         .fill(t.surface);
-    for card in &s.cards {
-        let id = card.id.clone();
-        let initial = card
-            .name
-            .chars()
-            .next()
-            .map(|letter| letter.to_string())
-            .unwrap_or_else(|| "?".into());
-        rail = rail.child(
-            theme::button(
-                t,
-                &format!("chat-character-{}", card.id),
-                &initial,
-                move |s| s.start_chat(id.clone()),
-            )
-            .label(&card.name)
-            .help(&card.name)
-            .size(48.0, 48.0)
-            .radius(24.0)
-            .border(if card.id == s.chat_card_id { 2.0 } else { 0.0 }, t.accent),
+    let characters = col()
+        .key("chat-characters")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .key("chat-character-rows")
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    s.cards.len(),
+                    48.0,
+                    |s: &State, i| format!("chat-character-{}", s.cards[i].id).into(),
+                    |s: &State, i| {
+                        let card = &s.cards[i];
+                        let id = card.id.clone();
+                        let initial = card.name.chars().next().unwrap_or('?').to_string();
+                        theme::button(
+                            &s.theme,
+                            &format!("chat-character-{}", card.id),
+                            &initial,
+                            move |s| s.start_chat(id.clone()),
+                        )
+                        .label(&card.name)
+                        .help(&card.name)
+                        .size(48.0, 48.0)
+                        .radius(24.0)
+                        .border(
+                            if card.id == s.chat_card_id { 2.0 } else { 0.0 },
+                            s.theme.accent,
+                        )
+                    },
+                ),
         );
-    }
-    rail.child(
-        theme::button(t, "chat-cards", "Cards", |s| s.navigate(Screen::Cards)).size(48.0, 48.0),
-    )
-    .child(
-        theme::button(t, "chat-sessions", "Chats", |s| {
-            s.navigate(Screen::Sessions)
-        })
-        .size(48.0, 48.0),
-    )
+    rail.child(characters)
+        .child(
+            theme::button(t, "chat-cards", "Cards", |s| s.navigate(Screen::Cards)).size(48.0, 48.0),
+        )
+        .child(
+            theme::button(t, "chat-sessions", "Chats", |s| {
+                s.navigate(Screen::Sessions)
+            })
+            .size(48.0, 48.0),
+        )
 }
 
 fn session_column(s: &State) -> El {
@@ -2098,9 +2302,9 @@ fn session_column(s: &State) -> El {
             theme::button(t, "chat-new", "New conversation", |s| {
                 create_conversation(s, None)
             })
-            .disabled(s.selecting_chat() || s.chat.creating || s.chat.loading),
+            .disabled(s.selecting_chat() || s.chat.creating),
         );
-    for session in &s.sessions {
+    for session in s.chat_sessions() {
         let character = session
             .metadata
             .get("characterId")
@@ -2208,8 +2412,7 @@ fn style_menu(s: &State) -> El {
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.theme;
     let name = s
-        .sessions
-        .iter()
+        .chat_sessions()
         .find(|session| session.id == s.session_id)
         .map(|session| session.title.as_str())
         .filter(|title| !title.is_empty())
@@ -2233,6 +2436,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }))
         .child(
             text(name)
+                .key("chat-title")
                 .role("heading")
                 .level(1)
                 .color(t.text)
@@ -2370,6 +2574,807 @@ mod tests {
             text: text.into(),
             outcome,
         }
+    }
+
+    #[cfg(feature = "ui-test")]
+    struct Conversations {
+        ui: rune::Runtime<State>,
+        db: rusqlite::Connection,
+        first: String,
+        second: String,
+        other_card: String,
+        _root: tempfile::TempDir,
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn conversations(
+        provider: Option<std::sync::Arc<dyn anima_llm::ChatProvider>>,
+    ) -> Conversations {
+        use anima_core::settings::CardsSettings;
+        use anima_runtime::{ProfilePaths, Runtime};
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let path = paths.data.join("airi.sqlite");
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (profile, first, second, other_card) = executor.block_on(async {
+            let selected = provider.is_some();
+            let profile = match provider {
+                Some(provider) => Runtime::open_with_providers(
+                    paths,
+                    std::collections::HashMap::from([("openai-compatible".into(), provider)]),
+                )
+                .unwrap(),
+                None => Runtime::open(paths).unwrap(),
+            };
+            let h = profile.handle();
+            h.skip_onboarding().await.unwrap();
+            let a = h
+                .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                .await
+                .unwrap();
+            let b = h
+                .create_card("June", r#"{"name":"June"}"#.into())
+                .await
+                .unwrap();
+            let first = h
+                .create_session_with_metadata(
+                    "First conversation",
+                    serde_json::json!({"characterId":a.id}),
+                )
+                .await
+                .unwrap();
+            let second = h
+                .create_session_with_metadata(
+                    "Other conversation",
+                    serde_json::json!({"characterId":b.id}),
+                )
+                .await
+                .unwrap();
+            h.update::<CardsSettings>(move |s| s.active_card_id = a.id)
+                .await
+                .unwrap();
+            h.activate_session(Some(&first.id)).await.unwrap();
+            if selected {
+                h.select_provider("openai-compatible", "controlled")
+                    .await
+                    .unwrap();
+            }
+            (profile, first.id, second.id, b.id)
+        });
+        // The first operation after provisioning rebinds the profile's event
+        // relay. Let the app own it, never a parked one-operation executor.
+        drop(executor);
+        let size = (1080., 840.);
+        let mut ui = crate::test_app_with_runtime("legacy", size, profile)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        until_chat(&mut ui, |ui| {
+            ui.state.chat.session == first && settled(&ui.state)
+        });
+        let db = rusqlite::Connection::open(path).unwrap();
+        Conversations {
+            ui,
+            db,
+            first,
+            second,
+            other_card,
+            _root: root,
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn settled(s: &State) -> bool {
+        recipient_ready(s)
+            && !s.chat.refresh_busy
+            && !s.chat.refresh_again
+            && !s.activating_session()
+            && !pending_saves(s)
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[track_caller]
+    fn until_chat(
+        ui: &mut rune::Runtime<State>,
+        condition: impl Fn(&rune::Runtime<State>) -> bool,
+    ) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            ui.frame(1. / 60.);
+            if condition(ui) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "chat did not settle");
+            std::thread::yield_now();
+        }
+    }
+
+    // Park only work dispatched by this user action. Once released, the real
+    // typed operation posts its result through the normal Rune callback queue.
+    #[cfg(feature = "ui-test")]
+    fn park(
+        ui: &mut rune::Runtime<State>,
+        action: impl FnOnce(&mut rune::Runtime<State>),
+    ) -> tokio::runtime::Runtime {
+        let gate = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active = std::mem::replace(&mut ui.state.executor, gate.handle().clone());
+        action(ui);
+        ui.state.executor = active;
+        assert!(gate.metrics().num_alive_tasks() > 0);
+        gate
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn release(gate: tokio::runtime::Runtime) {
+        gate.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while gate.metrics().num_alive_tasks() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("parked chat operation did not finish");
+        });
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn replace_draft(ui: &mut rune::Runtime<State>, value: &str) {
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: rune::Mods {
+                ctrl: true,
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        ui.key(Key::Text(value.to_owned()).into());
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.input.text, value);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn cancelled_admission_cannot_release_the_replacement_turn() {
+        use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+        use futures_util::StreamExt;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct HeldReply {
+            calls: AtomicUsize,
+            finish: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait::async_trait]
+        impl ChatProvider for HeldReply {
+            fn id(&self) -> &str {
+                "openai-compatible"
+            }
+            async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+                Ok(Vec::new())
+            }
+            async fn stream(&self, _: ChatRequest) -> Result<ChatStream, LlmError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                let finish = self.finish.clone();
+                Ok(Box::pin(
+                    futures_util::stream::once(async { Ok(ChatChunk::text("Only B is live")) })
+                        .chain(futures_util::stream::once(async move {
+                            finish.notified().await;
+                            Ok(ChatChunk::finish("stop"))
+                        })),
+                ))
+            }
+        }
+        let provider = Arc::new(HeldReply {
+            calls: AtomicUsize::new(0),
+            finish: Arc::default(),
+        });
+        let mut fixture = conversations(Some(provider.clone()));
+        let ui = &mut fixture.ui;
+        replace_draft(ui, "first");
+        until_chat(ui, |ui| settled(&ui.state));
+        let a = park(ui, |ui| ui.click("send"));
+        ui.click("stop");
+        assert_eq!(ui.state.chat.input.text, "first");
+        replace_draft(ui, "second");
+        assert!(ui.find("send").is_some() && ui.find("stop").is_none());
+        ui.click("send");
+        until_chat(ui, |ui| {
+            ui.state.chat.input.text.is_empty()
+                && ui
+                    .accessibility_json()
+                    .to_string()
+                    .contains("Only B is live")
+        });
+        let live = ui.state.chat.turn.as_ref().unwrap().message_id.clone();
+        assert!(ui.find("stop").is_some() && ui.find("send").is_none());
+        release(a);
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.turn.as_ref().unwrap().message_id, live);
+        assert!(ui.find("stop").is_some() && ui.find("send").is_none());
+        assert!(ui.find("chat-stopped").is_none() && ui.find("chat-draft-error").is_none());
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Only B is live")
+        );
+        provider.finish.notify_one();
+        until_chat(ui, |ui| {
+            ui.find("send").is_some() && ui.find("stop").is_none() && settled(&ui.state)
+        });
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+        assert!(ui.state.chat.input.text.is_empty());
+        let h = ui.state.runtime_handle().unwrap();
+        let rows = ui
+            .state
+            .executor
+            .block_on(h.history(&fixture.first))
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.content.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "Only B is live"]
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn seed_page(db: &rusqlite::Connection, id: &str, stamp: i64, label: &str) {
+        db.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50)
+            INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+            SELECT ?3||i,?1,'user',?3||i,?2,'{}' FROM n",
+            rusqlite::params![id, stamp, label],
+        )
+        .unwrap();
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn park_earlier(ui: &mut rune::Runtime<State>) -> tokio::runtime::Runtime {
+        ui.update(|_, tx| tx.scroll_into_view("chat-older"));
+        ui.frame(0.);
+        let gate = park(ui, |ui| ui.click("chat-older"));
+        ui.frame(0.);
+        assert!(ui.state.chat.paging);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Loading earlier messages")
+        );
+        gate
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn reload_with_pending_page(fixture: &mut Conversations) -> tokio::runtime::Runtime {
+        let ui = &mut fixture.ui;
+        // The old query still has a full extra page and a continuation below
+        // stamp 2. Only the head changes; the session and revision are stable.
+        seed_page(&fixture.db, &fixture.first, 1, "STALE OLDER TEXT ");
+        seed_page(&fixture.db, &fixture.first, 2, "Fresh newest ");
+        ui.update(|s, _| refresh(s));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.find("chat-older").is_some()
+        });
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Fresh newest ")
+        );
+        let old = park_earlier(ui);
+        fixture
+            .db
+            .execute("DELETE FROM messages WHERE created_at=2", [])
+            .unwrap();
+        seed_page(&fixture.db, &fixture.first, 4, "Reloaded newest ");
+        ui.update(|s, _| refresh(s));
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui
+                    .accessibility_json()
+                    .to_string()
+                    .contains("Reloaded newest ")
+        });
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("Fresh newest ")
+        );
+        assert!(ui.find("chat-older").is_some());
+        old
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn finish_current_page(fixture: &mut Conversations, gate: tokio::runtime::Runtime) {
+        let ui = &mut fixture.ui;
+        // Only the new keyset can see this row before the refreshed head.
+        fixture
+            .db
+            .execute("DELETE FROM messages WHERE created_at=1", [])
+            .unwrap();
+        fixture
+            .db
+            .execute(
+                "UPDATE messages SET content='NEW OLDER TEXT' WHERE id='Reloaded newest 0'",
+                [],
+            )
+            .unwrap();
+        release(gate);
+        ui.frame(0.);
+        assert!(!ui.state.chat.paging && ui.find("chat-older").is_none());
+        let rows = &ui.state.chat.history;
+        assert_eq!(rows[0].content, "NEW OLDER TEXT");
+        assert_eq!(rows[1].content, "Reloaded newest 1");
+        assert_eq!(rows.last().unwrap().content, "Reloaded newest 50");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.content == "NEW OLDER TEXT")
+                .count(),
+            1
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.content.starts_with("STALE OLDER TEXT"))
+        );
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("NEW OLDER TEXT") && tree.contains("Reloaded newest 1"));
+        assert!(!tree.contains("Earlier messages could not be loaded"));
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn late_older_page_cannot_restore_an_obsolete_continuation() {
+        let mut fixture = conversations(None);
+        let old = reload_with_pending_page(&mut fixture);
+        release(old);
+        let ui = &mut fixture.ui;
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.history[0].content, "Reloaded newest 1");
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("STALE OLDER TEXT")
+        );
+        let current = park_earlier(ui);
+        finish_current_page(&mut fixture, current);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn failed_old_page_cannot_unlock_or_report_against_the_current_page() {
+        let mut fixture = conversations(None);
+        let old = reload_with_pending_page(&mut fixture);
+        let ui = &mut fixture.ui;
+        let current = park_earlier(ui);
+        fixture
+            .db
+            .execute(
+                "UPDATE messages SET metadata='not-json' WHERE id='STALE OLDER TEXT 50'",
+                [],
+            )
+            .unwrap();
+        release(old);
+        ui.frame(0.);
+        assert!(ui.state.chat.paging);
+        let tree = ui.accessibility_json();
+        fn older_disabled(element: &rune::rune_json::Value) -> bool {
+            use rune::rune_json::Value;
+            if element.get("key").and_then(Value::as_str) == Some("chat-older") {
+                element
+                    .get("states")
+                    .and_then(Value::as_array)
+                    .is_some_and(|states| {
+                        states
+                            .iter()
+                            .any(|state| state.as_str() == Some("disabled"))
+                    })
+            } else {
+                element
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .is_some_and(|children| children.iter().any(older_disabled))
+            }
+        }
+        assert!(older_disabled(&tree));
+        assert!(tree.to_string().contains("Loading earlier messages"));
+        assert!(
+            !tree
+                .to_string()
+                .contains("Earlier messages could not be loaded")
+        );
+        finish_current_page(&mut fixture, current);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn first_send_parks_only_the_created_draft_after_switching_conversations() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        ui.update(|s, _| s.open_session(String::new()));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat.session.is_empty()
+        });
+        replace_draft(ui, "Sent from blank");
+        until_chat(ui, |ui| settled(&ui.state));
+        let original = ui.state.chat_card_id.clone();
+        let request = park(ui, |ui| ui.click("send"));
+        replace_draft(ui, "Follow-up for created chat");
+        ui.click(&format!("chat-character-{}", fixture.other_card));
+        until_chat(ui, |ui| {
+            recipient_ready(&ui.state)
+                && ui.state.chat_card_id == fixture.other_card
+                && ui.state.chat.session == fixture.second
+        });
+        replace_draft(ui, "Keep this other draft");
+        release(request);
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|row| row.id != fixture.first && row.id != fixture.second)
+        });
+        let new = ui
+            .state
+            .sessions
+            .iter()
+            .find(|row| row.id != fixture.first && row.id != fixture.second)
+            .unwrap()
+            .id
+            .clone();
+        let h = ui.state.runtime_handle().unwrap();
+        assert_eq!(ui.state.chat.session, fixture.second);
+        assert_eq!(ui.state.chat.input.text, "Keep this other draft");
+        assert_eq!(
+            ui.state
+                .executor
+                .block_on(h.active_session())
+                .unwrap()
+                .unwrap()
+                .id,
+            fixture.second
+        );
+        assert!(
+            ui.find(&format!("chat-history-{}", fixture.second))
+                .is_some()
+        );
+        assert!(ui.find("send").is_some() && ui.find("stop").is_none());
+        let history = ui.state.executor.block_on(h.history(&new)).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|row| row.content.as_str())
+                .collect::<Vec<_>>(),
+            ["Sent from blank"]
+        );
+        // Classic only shows the selected character's conversations.
+        ui.click(&format!("chat-character-{original}"));
+        let created = format!("chat-session-{new}");
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat_card_id == original && ui.find(&created).is_some()
+        });
+        ui.click(&created);
+        until_chat(ui, |ui| settled(&ui.state) && ui.state.chat.session == new);
+        assert_eq!(ui.state.chat.input.text, "Follow-up for created chat");
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Sent from blank")
+        );
+        ui.update(|s, _| s.open_session(String::new()));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat.session.is_empty()
+        });
+        assert!(ui.state.chat.input.text.is_empty());
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn stopped_first_send_keeps_the_edited_draft_until_creation_is_resolved() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        ui.update(|s, _| s.open_session(String::new()));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat.session.is_empty()
+        });
+        replace_draft(ui, "Unsent first draft");
+        until_chat(ui, |ui| settled(&ui.state));
+        let request = park(ui, |ui| ui.click("send"));
+        ui.click("stop");
+        replace_draft(ui, "Corrected before creation");
+        assert!(ui.find("send").is_none());
+        release(request);
+        until_chat(ui, |ui| settled(&ui.state) && ui.find("send").is_some());
+        assert!(ui.state.chat.session.is_empty());
+        assert_eq!(ui.state.chat.input.text, "Corrected before creation");
+        let count: i64 = fixture
+            .db
+            .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn character_switch_retires_the_old_cursor_before_the_new_history_arrives() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        seed_page(&fixture.db, &fixture.first, 20, "Previous row ");
+        fixture
+            .db
+            .execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+            VALUES ('other',?1,'user','Other character history',30,'{}')",
+                [&fixture.second],
+            )
+            .unwrap();
+        ui.update(|s, _| refresh(s));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.find("chat-older").is_some()
+        });
+        let gate = park(ui, |ui| {
+            ui.click(&format!("chat-character-{}", fixture.other_card))
+        });
+        ui.frame(0.);
+        assert!(ui.find("chat-loading").is_some());
+        assert!(ui.find("chat-older").is_none());
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("Previous row ")
+        );
+        release(gate);
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui
+                    .accessibility_json()
+                    .to_string()
+                    .contains("Other character history")
+        });
+        assert_eq!(ui.state.chat.session, fixture.second);
+        assert!(ui.find("chat-older").is_none() && ui.find("chat-history-error").is_none());
+        let h = ui.state.runtime_handle().unwrap();
+        assert_eq!(
+            ui.state
+                .executor
+                .block_on(h.active_session())
+                .unwrap()
+                .unwrap()
+                .id,
+            fixture.second
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn a_late_character_read_cannot_replace_the_returned_conversation() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        fixture.db.execute("INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES
+             ('first',?1,'user','Chosen conversation',1,'{}'), ('old',?2,'user','Late character reply',2,'{}')",
+             [&fixture.first, &fixture.second]).unwrap();
+        let original = ui.state.chat_card_id.clone();
+        let gate = park(ui, |ui| {
+            ui.click(&format!("chat-character-{}", fixture.other_card))
+        });
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.session, fixture.second);
+        ui.click(&format!("chat-character-{original}"));
+        // The first switch also parked the outgoing draft save and activation.
+        // The new recipient must be usable before those writes can drain.
+        until_chat(ui, |ui| {
+            recipient_ready(&ui.state)
+                && ui.state.chat.session == fixture.first
+                && ui
+                    .accessibility_json()
+                    .to_string()
+                    .contains("Chosen conversation")
+        });
+        release(gate);
+        until_chat(ui, |ui| settled(&ui.state));
+        assert_eq!(ui.state.chat.session, fixture.first);
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("Chosen conversation") && !tree.contains("Late character reply"));
+        assert!(
+            ui.find(&format!("chat-history-{}", fixture.first))
+                .is_some()
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn classic_new_with_a_missing_speaker_opens_cards_without_replacing_the_chat() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        let h = ui.state.runtime_handle().unwrap();
+        let row = ui
+            .state
+            .executor
+            .block_on(h.create_session_with_metadata(
+                "Imported conversation",
+                serde_json::json!({"characterId": "retired-card"}),
+            ))
+            .unwrap();
+        let id = row.id.clone();
+        ui.update(|s, _| s.open_created_session(row));
+        until_chat(ui, |ui| settled(&ui.state) && ui.state.chat.session == id);
+        assert_eq!(ui.state.chat_card_id, "retired-card");
+        assert!(
+            ui.state
+                .cards
+                .iter()
+                .any(|card| card.id == ui.state.card_id && card.name == "Mira")
+        );
+        replace_draft(ui, "Keep the imported draft");
+        until_chat(ui, |ui| settled(&ui.state));
+        let ids = |s: &State| {
+            s.executor
+                .block_on(h.sessions())
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        let before = ids(&ui.state);
+
+        ui.click("chat-new");
+        until_chat(ui, |ui| {
+            ui.find("card-new").is_some() && ui.find("library-loading").is_none()
+        });
+        assert_eq!(ui.state.chat.session, id);
+        assert_eq!(ui.state.chat.input.text, "Keep the imported draft");
+        ui.key(Key::BrowserBack.into());
+        until_chat(ui, |ui| settled(&ui.state) && ui.find("composer").is_some());
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("Imported conversation") && tree.contains("Keep the imported draft"));
+        assert_eq!(ui.state.chat_card_id, "retired-card");
+        assert_eq!(ui.state.chat.session, id);
+        assert_eq!(
+            ui.state
+                .executor
+                .block_on(h.active_session())
+                .unwrap()
+                .unwrap()
+                .id,
+            id
+        );
+        assert_eq!(ids(&ui.state), before);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn new_conversation_during_loading_ignores_the_late_history() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        fixture
+            .db
+            .execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+            VALUES ('late',?1,'user','Old text after New',2,'{}')",
+                [&fixture.second],
+            )
+            .unwrap();
+        let gate = park(ui, |ui| {
+            ui.click(&format!("chat-character-{}", fixture.other_card))
+        });
+        ui.frame(0.);
+        assert!(ui.find("chat-loading").is_some());
+        ui.click("chat-new");
+        until_chat(ui, |ui| {
+            recipient_ready(&ui.state)
+                && ui.state.chat_card_id == fixture.other_card
+                && ui.find("chat-created").is_some()
+                && ui.find("chat-empty").is_some()
+        });
+        let fresh = ui.state.chat.session.clone();
+        assert!(fresh != fixture.first && fresh != fixture.second && !fresh.is_empty());
+        replace_draft(ui, "My fresh draft");
+        release(gate);
+        until_chat(ui, |ui| settled(&ui.state));
+        assert_eq!(ui.state.chat.session, fresh);
+        assert_eq!(ui.state.chat.input.text, "My fresh draft");
+        assert!(
+            ui.find("chat-empty").is_some()
+                && !ui
+                    .accessibility_json()
+                    .to_string()
+                    .contains("Old text after New")
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn closing_chat_rejects_queued_history_even_while_writes_drain() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        fixture
+            .db
+            .execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+            VALUES ('late',?1,'user','Late text during close',2,'{}')",
+                [&fixture.first],
+            )
+            .unwrap();
+        let read = park(ui, |ui| refresh(&mut ui.state));
+        let write = park(ui, |ui| dictated(&mut ui.state, "Preserve on quit".into()));
+        release(read);
+        assert!(!ui.state.begin_shutdown());
+        assert!(!ui.state.interactive() && ui.state.ready());
+        ui.frame(0.);
+        assert!(ui.state.chat.history.is_empty());
+        assert_eq!(ui.state.chat.input.text, "Preserve on quit");
+        release(write);
+        until_chat(ui, |ui| !ui.state.ready());
+        assert!(ui.state.chat.history.is_empty());
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn first_send_binds_the_created_session_before_late_previous_history() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        fixture
+            .db
+            .execute(
+                "INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+            VALUES ('late',?1,'user','STALE OLD MESSAGE',1,'{}')",
+                [&fixture.first],
+            )
+            .unwrap();
+        let old = park(ui, |ui| refresh(&mut ui.state));
+        ui.update(|s, _| s.open_session(String::new()));
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat.session.is_empty()
+        });
+        replace_draft(ui, "live message");
+        ui.click("send");
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui.find("chat-provider-setup").is_some()
+                && ui
+                    .state
+                    .chat
+                    .history
+                    .iter()
+                    .any(|row| row.content == "live message")
+        });
+        let fresh = ui.state.chat.session.clone();
+        let h = ui.state.runtime_handle().unwrap();
+        until_chat(ui, |ui| {
+            ui.state
+                .executor
+                .block_on(h.active_session())
+                .unwrap()
+                .is_some_and(|r| r.id == fresh)
+        });
+        release(old);
+        ui.frame(0.);
+        assert!(!fresh.is_empty() && fresh != fixture.first && fresh != fixture.second);
+        assert_eq!(ui.state.chat.session, fresh);
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("live message") && !tree.contains("STALE OLD MESSAGE"));
+        assert!(ui.find(&format!("chat-history-{fresh}")).is_some());
+        let title = ui
+            .state
+            .executor
+            .block_on(h.session(&fresh))
+            .unwrap()
+            .unwrap()
+            .title;
+        let elements = ui.elements();
+        let heading = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("chat-title"))
+            .unwrap();
+        assert!(elements.iter().any(
+            |e| e.path.starts_with(&heading.path) && e.text.as_deref() == Some(title.as_str())
+        ));
     }
 
     #[cfg(feature = "ui-test")]
@@ -2654,7 +3659,10 @@ mod tests {
         };
         let mut chat = Chat::default();
         chat.history = vec![message("old", "Older"), message("reply", "Hel")];
-        chat.merge_latest(vec![message("reply", "Hello"), message("new", "Next")]);
+        chat.merge_latest(
+            vec![message("reply", "Hello"), message("new", "Next")],
+            None,
+        );
         assert_eq!(
             chat.history
                 .iter()
@@ -2662,7 +3670,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("old", "Older"), ("reply", "Hello"), ("new", "Next")]
         );
-        chat.merge_latest(vec![message("reply", "Hello"), message("new", "Next")]);
+        chat.merge_latest(
+            vec![message("reply", "Hello"), message("new", "Next")],
+            None,
+        );
         assert_eq!(chat.history.len(), 3);
         chat.prepend(vec![message("earlier", "Earlier"), message("old", "Older")]);
         assert_eq!(

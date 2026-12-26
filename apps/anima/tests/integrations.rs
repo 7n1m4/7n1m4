@@ -886,6 +886,13 @@ fn discord_a_stale_save_requires_review_and_discard_returns_to_the_new_snapshot(
     assert!(discord_row(&db) == imported);
 }
 
+fn assert_local_discord_notice(tree: &Value) {
+    let notice = node(tree, "discord-unavailable").unwrap().to_string();
+    assert!(notice.contains("messaging and voice are not available"));
+    assert!(notice.contains("stored locally; saving does not sign in or connect"));
+    assert!(node(tree, "discord-start").is_none() && node(tree, "discord-stop").is_none());
+}
+
 #[test]
 fn discord_unavailable_start_refreshes_stopped_status_and_stop_revokes_consent() {
     let (_root, _, mut rt) = seeded_discord(&json!({"enabled": true, "token": "fixture-token"}));
@@ -902,8 +909,7 @@ fn discord_unavailable_start_refreshes_stopped_status_and_stop_revokes_consent()
     ));
     reload(&mut rt);
     let tree = rt.accessibility_json();
-    assert!(node(&tree, "discord-unavailable").is_some());
-    assert!(node(&tree, "discord-start").is_none() && node(&tree, "discord-stop").is_none());
+    assert_local_discord_notice(&tree);
     assert!(!tree.to_string().contains("Discord flag on"));
     assert!(!run(handle.discord_status()).unwrap().running);
     let pending = handle
@@ -1232,12 +1238,15 @@ fn discord_credentials_are_write_only_blank_keeps_them_and_unavailable_is_not_co
     let saved = run(handle.discord_settings()).unwrap();
     assert_eq!(saved.owner_username, "alice");
     assert_eq!(saved.owner_user_id, "123456");
-    assert!(saved.has_token);
-    assert!(
-        rt.accessibility_json()
-            .to_string()
-            .contains("Bot token configured.")
-    );
+    assert!(saved.enabled && saved.has_token);
+    let status = run(handle.discord_status()).unwrap();
+    assert!(status.has_token && !status.available && !status.running);
+    let tree = rt.accessibility_json();
+    assert!(discord_flag(&tree, "discord-enabled", "checked"));
+    assert_local_discord_notice(&tree);
+    let visible = tree.to_string();
+    assert!(visible.contains("Bot token configured."));
+    assert!(!visible.contains("MT-private-discord-canary"));
     assert_eq!(value(&rt, "discord-token"), "");
     rt.click("discord-save");
     until(&mut rt, |rt| {

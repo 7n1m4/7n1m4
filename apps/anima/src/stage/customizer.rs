@@ -8,6 +8,7 @@ use anima_runtime::models::{
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Field, TextInput};
 
+use crate::settings::discover;
 use crate::theme::Selected;
 use crate::{State, theme};
 
@@ -829,10 +830,12 @@ fn editor_body(s: &State) -> El {
             .role("status"),
         );
     } else if let Some(error) = editor.error {
-        let message = if error == ModelEditError::Storage && editor.catalog.is_some() {
-            "Model settings were not saved. Please retry.".to_owned()
-        } else {
-            error.to_string()
+        let message = match (error, editor.catalog.is_some()) {
+            (ModelEditError::Storage, true) => {
+                "Model settings were not saved. Please retry.".to_owned()
+            }
+            (_, false) => discover::catalog_error(error),
+            _ => error.to_string(),
         };
         body = body.child(if error == ModelEditError::Unsupported {
             theme::hint(t, &message)
@@ -846,10 +849,7 @@ fn editor_body(s: &State) -> El {
         });
         if editor.reviewed.is_none()
             && editor.catalog.is_none()
-            && matches!(
-                error,
-                ModelEditError::Mappings | ModelEditError::Unsupported | ModelEditError::Conflict
-            )
+            && matches!(error, ModelEditError::Mappings | ModelEditError::Conflict)
         {
             body = body.child(theme::button(t, "model-browse", "Browse catalog", |s| {
                 load(s, Some(String::new()), None)
@@ -909,15 +909,19 @@ fn editor_body(s: &State) -> El {
             .key("model-customizer-choice-hint"),
         );
     }
-    for (index, (id, name)) in catalog.choices.iter().enumerate() {
+    for (index, (id, name, format)) in catalog.choices.iter().enumerate() {
         let selected = id == &catalog.selected_id;
         let target = id.clone();
-        let mut choice = panel(t).key(format!("model-choice-{id}")).child(
-            text(format!("{name} · {id}"))
-                .color(t.text)
-                .font(t.kit.ty.ui_medium)
-                .wrap(),
-        );
+        let label = discover::format_label(format);
+        let mut choice =
+            panel(t)
+                .key(format!("model-choice-{id}"))
+                .child(discover::format_caption(
+                    discover::format_icon(t, format),
+                    text(format!("{name} · {label} · {id}"))
+                        .color(t.text)
+                        .font(t.kit.ty.ui_medium),
+                ));
         if catalog.default_id.as_ref() == Some(id) {
             choice = choice.child(
                 theme::hint(t, "Stage default").key(format!("model-default-indicator-{index}")),
@@ -931,7 +935,7 @@ fn editor_body(s: &State) -> El {
                     "Model settings",
                     move |s| load(s, Some(target.clone()), None),
                 )
-                .label(format!("Open {name}, model ID {id}"))
+                .label(format!("Open {name}, {label}, model ID {id}"))
                 .selected(selected)
                 .disabled(editor.busy || catalog.default_id.is_none()),
             ),

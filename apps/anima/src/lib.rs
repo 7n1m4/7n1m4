@@ -174,12 +174,35 @@ fn launch() -> Result<App<State>, &'static str> {
         let ready: Option<fn(&State, &str) -> bool> = match scene {
             "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error"
             | "model-ready" => Some(stage::capture_ready),
-            "caption-stage" | "caption-settings" | "strip-settings" | "model-customizer"
-            | "stickers" | "sticker-stage" | "user-profile" | "voice-profiles"
-            | "about-notices" | "settings-search" | "story-rooftop" | "chat-markdown"
-            | "display-settings" | "discover-avatars" | "emotion-settings" | "signal-settings"
-            | "vision-settings" | "local-health" | "chat-preferences" | "local-inference"
-            | "render-options" | "discord" | "voice-devices" => Some(State::studio_ready),
+            "caption-stage"
+            | "caption-settings"
+            | "strip-settings"
+            | "model-customizer"
+            | "stickers"
+            | "sticker-stage"
+            | "user-profile"
+            | "voice-profiles"
+            | "about-notices"
+            | "settings-search"
+            | "story-rooftop"
+            | "chat-markdown"
+            | "display-settings"
+            | "discover-avatars"
+            | "emotion-settings"
+            | "signal-settings"
+            | "vision-settings"
+            | "local-health"
+            | "chat-preferences"
+            | "local-inference"
+            | "render-options"
+            | "discord"
+            | "voice-devices"
+            | "providers"
+            | "provider-accounts"
+            | "provider-hint"
+            | "provider-hint-phone"
+            | "session-library"
+            | "session-export" => Some(State::studio_ready),
             name if stage_fixtures::setup_step(name).is_some() => Some(State::studio_ready),
             _ => None,
         };
@@ -263,7 +286,87 @@ pub use scene::{test_app, test_app_with_runtime};
 mod scene {
     use super::*;
     use anima_core::settings::CardsSettings;
-    use anima_runtime::Runtime;
+    use anima_runtime::{Runtime, RuntimeHandle};
+    use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
+
+    const DRAFT: &str = "What can we see tonight?";
+    const WORK_MODEL: &str = "gpt-4o-mini";
+    const ACCOUNTS: [(&str, &str, &str, i64); 2] = [
+        ("home", "Home", "gpt-4o", 1_736_942_400_000),
+        ("work", "Work", WORK_MODEL, 1_737_028_800_000),
+    ];
+
+    // Both the displayed edit dates and the row order depend on updated_at.
+    // Seed only the fresh temporary database, before the runtime takes ownership.
+    fn accounts(paths: &ProfilePaths) {
+        let repo = ProviderRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+        for (instance, label, model, updated_at) in ACCOUNTS {
+            repo.upsert(&StoredProvider {
+                id: "openai".into(),
+                kind: ProviderKind::OpenAiCompatible,
+                instance_id: instance.into(),
+                label: label.into(),
+                config: serde_json::json!({"model": model}),
+                enabled: true,
+                is_primary: instance == "home",
+                updated_at,
+            })
+            .unwrap();
+        }
+    }
+
+    // Import through the production JSONL reader for a stable row key and a
+    // nonempty history to export, independent of the temporary profile path.
+    async fn conversation(h: &RuntimeHandle) {
+        let header = serde_json::json!({"type":"session", "session":{
+            "id":"observatory", "title":"Observatory", "created_at":1, "updated_at":2,
+            "metadata":{}
+        }});
+        let message = serde_json::json!({"type":"message", "message":{
+            "id":"stargazing", "session_id":"observatory", "role":"user",
+            "content":"Let's look for Orion.", "created_at":2, "metadata":{}
+        }});
+        h.import_session(format!("{header}\n{message}\n").into_bytes())
+            .await
+            .unwrap();
+    }
+
+    pub(super) fn selection_ready(s: &State, scene: &str) -> bool {
+        match scene {
+            "providers" | "provider-accounts" => {
+                let rows = providers::accounts(s);
+                s.screen == Screen::Providers
+                    && s.providers.capture_ready()
+                    && if scene == "providers" {
+                        rows.is_empty()
+                    } else {
+                        ACCOUNTS.into_iter().all(|(instance, _, model, _)| {
+                            rows.iter().any(|row| {
+                                row.id == "openai"
+                                    && row.instance_id.as_deref() == Some(instance)
+                                    && row.model == model
+                                    && row.enabled
+                            })
+                        })
+                    }
+            }
+            "provider-hint" | "provider-hint-phone" => {
+                s.screen == Screen::Chat
+                    && s.mobile == (scene == "provider-hint-phone")
+                    && !s.chat_card_id.is_empty()
+                    && s.chat.input.text == DRAFT
+                    && chat::provider_hint::capture_ready(s)
+                    && stage::capture_ready(s, scene)
+            }
+            "session-library" => s.screen == Screen::Sessions && s.library.capture_ready(),
+            "session-export" => {
+                s.screen == Screen::Data
+                    && s.data.capture_ready()
+                    && s.sessions.iter().any(|row| row.id == "observatory")
+            }
+            _ => false,
+        }
+    }
 
     pub(super) struct Fixture {
         scene: String,
@@ -298,6 +401,9 @@ mod scene {
                 } else {
                     let root = tempfile::tempdir().unwrap();
                     let paths = ProfilePaths::preview(root.path()).unwrap();
+                    if scene == "provider-accounts" {
+                        accounts(&paths);
+                    }
                     let runtime = Runtime::open(paths).unwrap();
                     let h = runtime.handle();
                     if stage_fixtures::setup_step(&scene).is_none() {
@@ -314,6 +420,8 @@ mod scene {
                             | "model-error"
                             | "model-ready"
                             | "missing-provider"
+                            | "provider-hint"
+                            | "provider-hint-phone"
                             | "chat-markdown"
                             | "legacy"
                             | "floating"
@@ -352,11 +460,20 @@ mod scene {
                             .await
                             .unwrap();
                         h.activate_session(Some(&session.id)).await.unwrap();
+                        if matches!(scene.as_str(), "provider-hint" | "provider-hint-phone") {
+                            h.set_draft(&session.id, DRAFT.into()).await.unwrap();
+                        }
                         h.update::<CardsSettings>(move |s| s.active_card_id = first.id)
                             .await
                             .unwrap();
                     } else {
-                        stage_fixtures::seed(&h, &scene).await;
+                        match scene.as_str() {
+                            "provider-accounts" => {
+                                h.select_provider("openai:work", WORK_MODEL).await.unwrap();
+                            }
+                            "session-library" | "session-export" => conversation(&h).await,
+                            _ => stage_fixtures::seed(&h, &scene).await,
+                        }
                     }
                     (Some(root), runtime)
                 };
@@ -442,10 +559,15 @@ mod scene {
         "drawer",
         "tablet",
         "missing-provider",
+        "provider-hint",
+        "provider-hint-phone",
         "model-error",
         "providers",
+        "provider-accounts",
         "cards",
         "sessions",
+        "session-library",
+        "session-export",
         "appearance",
         "about",
         "about-notices",

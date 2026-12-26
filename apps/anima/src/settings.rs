@@ -64,6 +64,9 @@ enum Target {
     General,
     ReduceMotion,
     StoryPreferences,
+    ExternalTools,
+    Voice(crate::voice::Panel),
+    ChatProvider,
     Card(String),
     Provider { id: String, instance: String },
 }
@@ -129,8 +132,11 @@ impl Target {
             Self::Screen(Screen::Memory) | Self::Stage(StagePage::Signals) => Area::Memory,
             Self::Screen(Screen::Voice | Screen::Story | Screen::Integrations)
             | Self::Stage(StagePage::ChatPreferences)
+            | Self::ExternalTools
+            | Self::Voice(_)
             | Self::StoryPreferences => Area::Modules,
             Self::Screen(Screen::Providers)
+            | Self::ChatProvider
             | Self::Stage(StagePage::LocalInference)
             | Self::Provider { .. } => Area::Providers,
             Self::Screen(Screen::Sessions | Screen::Chat) => Area::Sessions,
@@ -156,7 +162,9 @@ impl Target {
             Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion => Screen::Settings,
             Self::Stage(_) => Screen::Stage,
             Self::StoryPreferences => Screen::Story,
-            Self::Provider { .. } => Screen::Providers,
+            Self::ExternalTools => Screen::Integrations,
+            Self::Voice(_) => Screen::Voice,
+            Self::ChatProvider | Self::Provider { .. } => Screen::Providers,
         }
     }
 }
@@ -252,6 +260,7 @@ enum GeneralError {
 struct GeneralEditor {
     baseline: Option<GeneralSettings>,
     unavailable: bool,
+    refreshing: bool,
     locale: String,
     language: TextEdit,
     reduced_motion: bool,
@@ -266,7 +275,7 @@ impl GeneralEditor {
     }
 
     fn can_save(&self) -> bool {
-        self.editable() && (self.language_changed() || self.motion_changed())
+        !self.refreshing && self.editable() && (self.language_changed() || self.motion_changed())
     }
 
     fn language_changed(&self) -> bool {
@@ -334,6 +343,13 @@ fn valid_locale(raw: &str) -> bool {
                 && LOCALE_TAG.is_match(value)))
 }
 
+fn retry_general(s: &mut State) {
+    if s.interactive() && !s.settings.general.refreshing {
+        s.settings.general.refreshing = true;
+        s.retry_general();
+    }
+}
+
 fn save_general(s: &mut State) {
     if !s.interactive() || !s.settings.general.can_save() {
         return;
@@ -396,6 +412,13 @@ enum AboutPage {
     Reading(&'static Notice),
 }
 
+enum RuntimeStatus {
+    Checking,
+    Ready,
+    Unavailable,
+    Recovering,
+}
+
 pub(crate) struct Settings {
     search: TextEdit,
     search_open: bool,
@@ -409,7 +432,7 @@ pub(crate) struct Settings {
     area_open: bool,
     scroll: f32,
     index: SearchIndex,
-    provider_categories: Option<HashMap<String, ProviderCategory>>,
+    provider_categories: Option<HashMap<String, (ProviderCategory, String)>>,
     stage_route: Option<StageRoute>,
     discover: discover::Editor,
     display: display::Editor,
@@ -420,7 +443,7 @@ pub(crate) struct Settings {
     local_inference: local_inference::Editor,
     render_options: render_options::Editor,
     runtime_check: u64,
-    runtime_readable: Option<bool>,
+    runtime_status: RuntimeStatus,
     health: health::Editor,
     profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
@@ -455,7 +478,7 @@ impl Default for Settings {
             local_inference: local_inference::Editor::default(),
             render_options: render_options::Editor::default(),
             runtime_check: 0,
-            runtime_readable: None,
+            runtime_status: RuntimeStatus::Checking,
             health: health::Editor::default(),
             profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
@@ -503,11 +526,21 @@ impl Settings {
         self.reveal_general = Some(key);
     }
 
-    fn dismiss_search(&mut self) {
+    fn returning_to_tools(&self) -> bool {
+        self.return_key
+            .as_ref()
+            .is_some_and(|(key, _)| key == search::EXTERNAL_TOOLS_RESULT)
+    }
+
+    fn close_search(&mut self) {
         self.search_open = false;
         self.reveal_general = None;
         self.search.focused = false;
         self.suppress_focus = false;
+    }
+
+    fn dismiss_search(&mut self) {
+        self.close_search();
         self.search.replace_text("");
     }
 }
@@ -529,6 +562,7 @@ pub(crate) fn open_stage(s: &mut State, page: StagePage) {
         reviewing_discovery: false,
     });
     if s.screen != Screen::Settings {
+        discard_tool_return(s);
         s.settings.return_key = None;
         s.navigate(Screen::Settings);
     } else if origin == Screen::Settings {
@@ -598,7 +632,19 @@ pub(crate) fn leave(s: &mut State) {
         s.settings.return_key = None;
     }
     s.settings.area_open = false;
-    s.settings.dismiss_search();
+    if s.settings.returning_to_tools() {
+        s.settings.close_search();
+    } else {
+        s.settings.dismiss_search();
+    }
+}
+
+/// Navigating away from Integrations is not Back to the selected search hit.
+pub(crate) fn discard_tool_return(s: &mut State) {
+    if s.settings.returning_to_tools() {
+        s.settings.return_key = None;
+        s.settings.dismiss_search();
+    }
 }
 
 /// Remember which editors had an accepted write when Quit started draining.
@@ -650,8 +696,8 @@ pub(crate) fn failed_preference(s: &State, interrupted: PreferenceSaves) -> Opti
 
 pub(crate) fn recover_preference(s: &mut State, target: Screen) {
     if target == Screen::Settings {
-        leave(s);
         s.settings.return_key = None;
+        leave(s);
         s.settings.reveal_preferences("general-save");
     }
 }
@@ -801,7 +847,7 @@ pub(crate) fn refresh(s: &mut State) {
             Target::Card(card.id.clone()),
         ));
     }
-    entries.extend(catalog());
+    entries.extend(catalog(s));
     for provider in providers {
         let instance = provider.instance_id.as_deref().unwrap_or("");
         let title = provider
@@ -809,14 +855,14 @@ pub(crate) fn refresh(s: &mut State) {
             .as_deref()
             .filter(|label| !label.trim().is_empty())
             .unwrap_or(&provider.id);
-        // The account's kind is a protocol, not its task. Only use the compiled
-        // registry for categories, never endpoint strings or opaque config.
-        let (category, task) = match s
+        // Public names and roles come from the compiled registry. A saved
+        // protocol, endpoint or arbitrary option is not a search term.
+        let definition = s
             .settings
             .provider_categories
             .as_ref()
-            .and_then(|map| map.get(&provider.id))
-        {
+            .and_then(|map| map.get(&provider.id));
+        let (category, task) = match definition.map(|(category, _)| *category) {
             Some(ProviderCategory::Chat) => ("Providers (Chat)", "conversation"),
             Some(ProviderCategory::Speech) => ("Providers (Speech)", "synthesis"),
             Some(ProviderCategory::Transcription) => ("Providers (Hearing)", "transcription"),
@@ -827,6 +873,20 @@ pub(crate) fn refresh(s: &mut State) {
             help.push(' ');
             help.push_str(&provider.id);
         }
+        let registry_name = definition
+            .map(|(_, name)| name.as_str())
+            .filter(|name| {
+                !name.eq_ignore_ascii_case(title) && !name.eq_ignore_ascii_case(&provider.id)
+            })
+            .unwrap_or_default();
+        if !registry_name.is_empty() {
+            help.push_str(" · ");
+            help.push_str(registry_name);
+        }
+        if !instance.is_empty() {
+            help.push_str(" · ");
+            help.push_str(instance);
+        }
         if !provider.model.is_empty() {
             help.push_str(" · ");
             help.push_str(&provider.model);
@@ -836,7 +896,7 @@ pub(crate) fn refresh(s: &mut State) {
             title,
             category,
             &help,
-            &[&provider.id, &provider.kind, &provider.model, task],
+            &[&provider.id, registry_name, &provider.model, instance, task],
             &format!("provider:{}:{}{instance}", provider.id.len(), provider.id),
             Target::Provider {
                 id: provider.id.clone(),
@@ -851,10 +911,11 @@ pub(crate) fn refresh(s: &mut State) {
         s.settings.provider_categories = Some(HashMap::new());
         s.task(
             |handle| async move {
-                handle
-                    .provider_definitions()
-                    .await
-                    .map(|rows| rows.into_iter().map(|row| (row.id, row.category)).collect())
+                handle.provider_definitions().await.map(|rows| {
+                    rows.into_iter()
+                        .map(|row| (row.id, (row.category, row.label)))
+                        .collect()
+                })
             },
             |s, result| {
                 s.settings.provider_categories = result.ok();
@@ -870,6 +931,7 @@ pub(crate) fn refresh(s: &mut State) {
 /// Preserve both the last good baseline and any draft when a read fails.
 pub(crate) fn apply_general(s: &mut State, general: Option<GeneralSettings>) {
     let editor = &mut s.settings.general;
+    editor.refreshing = false;
     if let Some(general) = general {
         editor.loaded(general);
     } else {
@@ -923,6 +985,9 @@ pub(crate) fn activate(s: &mut State, target: Screen) {
         s.settings.search_open = false;
     }
     if target == Screen::Settings {
+        if s.settings.returning_to_tools() {
+            s.settings.search_open = true;
+        }
         refresh_runtime_status(s);
         refresh(s);
     } else if target == Screen::About {
@@ -1028,6 +1093,10 @@ fn icon(t: &theme::Theme, screen: Screen) -> El {
         Screen::About => "M12 11v7M12 7v1M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0",
         _ => "M4 4h16v13H9l-5 4zM8 8h8M8 12h5",
     };
+    route_icon(t, path)
+}
+
+fn route_icon(t: &theme::Theme, path: &str) -> El {
     canvas(
         Shape::new()
             .view_box(24.0, 24.0)
@@ -1042,7 +1111,7 @@ fn route_row(
     key: &str,
     title: &str,
     help: &str,
-    screen: Screen,
+    icon: El,
     selected: bool,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
@@ -1079,7 +1148,7 @@ fn route_row(
         .press_scale(if t.reduced_motion { 1.0 } else { 0.95 })
         .selected(selected)
         .on_press(press)
-        .child(icon(t, screen))
+        .child(icon)
         .child(
             col()
                 .grow(1.0)
@@ -1197,12 +1266,15 @@ fn general_preferences(s: &State) -> El {
                 .role("alert")
                 .color(t.danger),
             )
-            .child(theme::button(
-                t,
-                "general-retry",
-                "Retry general preferences",
-                State::refresh,
-            ));
+            .child(
+                theme::button(
+                    t,
+                    "general-retry",
+                    "Retry general preferences",
+                    retry_general,
+                )
+                .disabled(!s.interactive() || editor.refreshing),
+            );
     } else if editor.baseline.is_none() {
         body = body.child(theme::hint(t, "Loading general preferences…").role("status"));
     } else if let Some(error) = editor.error {
@@ -1233,6 +1305,8 @@ fn general_preferences(s: &State) -> El {
             "general-save",
             if editor.saving {
                 "Saving…"
+            } else if editor.refreshing {
+                "Refreshing…"
             } else {
                 "Save general"
             },
@@ -1260,22 +1334,44 @@ pub(crate) fn refresh_runtime_status(s: &mut State) {
     }
     s.settings.runtime_check = s.settings.runtime_check.wrapping_add(1);
     let request = s.settings.runtime_check;
-    s.settings.runtime_readable = None;
+    // A superseded probe must not forget the last completed failure. A failed
+    // health check alone doesn't mean the General row is unreadable.
+    let recovering = matches!(
+        s.settings.runtime_status,
+        RuntimeStatus::Unavailable | RuntimeStatus::Recovering
+    );
+    s.settings.runtime_status = if recovering {
+        RuntimeStatus::Recovering
+    } else {
+        RuntimeStatus::Checking
+    };
     s.task(
         |handle| async move { handle.profile_health().await.is_ok() },
         move |s, readable| {
-            if s.screen == Screen::Settings && s.settings.runtime_check == request {
-                s.settings.runtime_readable = Some(readable);
+            if !s.interactive()
+                || s.screen != Screen::Settings
+                || s.settings.stage_route.is_some()
+                || s.settings.runtime_check != request
+            {
+                return;
+            }
+            s.settings.runtime_status = if readable {
+                RuntimeStatus::Ready
+            } else {
+                RuntimeStatus::Unavailable
+            };
+            if readable && recovering {
+                retry_general(s);
             }
         },
     );
 }
 
 fn status_summary(s: &State, wide: bool) -> El {
-    let runtime = match s.settings.runtime_readable {
-        None => "Runtime: checking…",
-        Some(false) => "Runtime: unavailable",
-        Some(true) => concat!("Runtime: Anima ", env!("CARGO_PKG_VERSION")),
+    let runtime = match s.settings.runtime_status {
+        RuntimeStatus::Checking | RuntimeStatus::Recovering => "Runtime: checking…",
+        RuntimeStatus::Unavailable => "Runtime: unavailable",
+        RuntimeStatus::Ready => concat!("Runtime: Anima ", env!("CARGO_PKG_VERSION")),
     };
     let count;
     let providers = match s.providers.account_status {
@@ -1408,8 +1504,14 @@ fn hub(s: &State, wide: bool) -> El {
     if !s.settings.search_open {
         title = title.child(area_button(s));
     }
+    let mut tools_visible = false;
     let content = if s.settings.search_open {
-        search::results(s)
+        let results = s.settings.index.search(&s.settings.search.text);
+        tools_visible = s.settings.returning_to_tools()
+            && results
+                .iter()
+                .any(|item| matches!(item.target, Target::ExternalTools));
+        search::results(s, results)
     } else if s.settings.area_open {
         areas(s)
     } else if let Some(area) = s.settings.area {
@@ -1454,7 +1556,7 @@ fn hub(s: &State, wide: bool) -> El {
                         key,
                         title,
                         help,
-                        screen,
+                        icon(t, screen),
                         false,
                         move |s, tx| pick(s, tx, Target::Screen(screen), key.into()),
                     )));
@@ -1514,8 +1616,20 @@ fn hub(s: &State, wide: bool) -> El {
         .key("settings-page")
         // Restore once on the actual hub mount, never via a queued update that
         // could later steal focus from a different editor on the same Screen.
-        .on_mount(|s: &mut State, tx| {
+        .on_mount(move |s: &mut State, tx| {
             if let Some((key, by_keys)) = s.settings.return_key.take() {
+                if key == search::EXTERNAL_TOOLS_RESULT {
+                    // Re-ranking or a blocked editor can remove the hit. Never
+                    // fall back to the input and summon the phone keyboard.
+                    let target = if tools_visible {
+                        search::EXTERNAL_TOOLS_RESULT
+                    } else {
+                        "settings-back"
+                    };
+                    tx.scroll_into_view(target);
+                    tx.return_focus(target, by_keys);
+                    return;
+                }
                 s.settings.suppress_focus = key == "settings-search";
                 tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
                 tx.return_focus(search::focus_target(s, &key).to_owned(), by_keys);
@@ -1707,7 +1821,7 @@ fn notice_row(t: &theme::Theme, notice: &'static Notice) -> El {
         notice.key,
         notice.title,
         notice.covers.unwrap_or(notice.source),
-        Screen::About,
+        icon(t, Screen::About),
         false,
         move |s, tx| {
             s.settings.about = AboutPage::Reading(notice);
@@ -1760,21 +1874,30 @@ fn about(s: &State) -> El {
                 ("about-github", "GitHub", "https://github.com/7n1m4/7n1m4"),
             ] {
                 body = body.child(
-                    route_row(t, key, label, url, Screen::About, false, move |s, tx| {
-                        if tx
-                            .open_url_then(url, |s: &mut State, result, _| {
-                                if result.is_err() {
-                                    s.notice = Some(
-                                        "The link could not be opened. Please try again.".into(),
-                                    );
-                                }
-                            })
-                            .is_err()
-                        {
-                            s.notice =
-                                Some("The link could not be opened. Please try again.".into());
-                        }
-                    })
+                    route_row(
+                        t,
+                        key,
+                        label,
+                        url,
+                        icon(t, Screen::About),
+                        false,
+                        move |s, tx| {
+                            if tx
+                                .open_url_then(url, |s: &mut State, result, _| {
+                                    if result.is_err() {
+                                        s.notice = Some(
+                                            "The link could not be opened. Please try again."
+                                                .into(),
+                                        );
+                                    }
+                                })
+                                .is_err()
+                            {
+                                s.notice =
+                                    Some("The link could not be opened. Please try again.".into());
+                            }
+                        },
+                    )
                     .role("link"),
                 );
             }
@@ -1783,7 +1906,7 @@ fn about(s: &State) -> El {
                 "about-notices",
                 "Third-party notices",
                 "Bundled license texts and distribution notices",
-                Screen::About,
+                icon(t, Screen::About),
                 false,
                 |s, tx| {
                     open_notices(s);

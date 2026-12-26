@@ -84,7 +84,7 @@ async fn chat_prompt(
         scene_hint: None,
     };
     handle
-        .send_for_character(request, character, revision, None)
+        .send_for_character(request, character, revision, None, &Default::default())
         .await
         .unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(3), async {

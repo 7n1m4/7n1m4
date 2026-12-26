@@ -363,7 +363,7 @@ pub(super) fn view(s: &State) -> El {
         );
     }
     let error = if let Some(error) = editor.load_error {
-        Some(error.to_string())
+        Some(discover::catalog_error(error))
     } else if editor.stale() {
         Some("The model or saved default changed. Discard this choice and review the current catalog.".into())
     } else if let Submission::Failed(error) = editor.submission {
@@ -511,12 +511,11 @@ pub(super) fn view(s: &State) -> El {
                 .padding(12.)
                 .fill(t.surface)
                 .radius(12.)
-                .child(
-                    text(&label)
-                        .font(t.kit.ty.ui_medium)
-                        .color(t.text)
-                        .wrap_anywhere(),
-                )
+                .child(discover::format_caption(
+                    discover::format_icon(t, &entry.format)
+                        .key(format!("display-model-icon-{index}")),
+                    text(&label).font(t.kit.ty.ui_medium).color(t.text),
+                ))
                 .child(theme::hint(t, availability_label(entry)))
                 .child(
                     row()
@@ -527,6 +526,7 @@ pub(super) fn view(s: &State) -> El {
                         .child(
                             button
                                 .label(format!("Choose {label}"))
+                                .description(availability_label(entry))
                                 .role("radio")
                                 .checked(selected)
                                 .selected(selected)

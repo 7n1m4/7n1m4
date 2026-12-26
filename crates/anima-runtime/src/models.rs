@@ -449,8 +449,8 @@ pub fn resolve_asset(value: &str, source: &str, cache: &Path) -> Result<PathBuf,
 /// The saved stage default and editable metadata, without paths or opaque
 /// descriptor extensions. Browsing a row does not change the default.
 pub struct ModelCatalog {
-    /// Unique (stable ID, display name) pairs in catalog order.
-    pub choices: Vec<(String, String)>,
+    /// Unique (stable ID, display name, supported format) choices in catalog order.
+    pub choices: Vec<(String, String, CatalogFormat)>,
     /// Empty when unset. An unreadable ID leaves only the read-only choices.
     pub default_id: Option<String>,
     /// Requested or saved ID, retained even when missing; empty means no selection.
@@ -819,13 +819,15 @@ fn outfits(rows: Option<Vec<Value>>) -> Result<Vec<AiriOutfit>, ModelEditError> 
         .collect()
 }
 
-fn mappings(row: &Value, observed_default: &str) -> Result<ModelMappings, ModelEditError> {
-    if row
-        .get("format")
-        .is_some_and(|format| format.is_string() && CatalogFormat::deserialize(format).is_err())
-    {
-        return Err(ModelEditError::Unsupported);
+fn choice_format(row: &Value) -> Result<CatalogFormat, ModelEditError> {
+    let format = &row["format"];
+    if !format.is_string() {
+        return Err(ModelEditError::Catalog);
     }
+    CatalogFormat::deserialize(format).map_err(|_| ModelEditError::Unsupported)
+}
+
+fn mappings(row: &Value, observed_default: &str) -> Result<ModelMappings, ModelEditError> {
     let model = CatalogDescriptor::deserialize(row).map_err(|_| ModelEditError::Mappings)?;
     let target = ModelTarget {
         id: model.id,
@@ -989,7 +991,16 @@ fn inventory_snapshot(
         return Ok((json!({}), StageModelSettings::default()));
     };
     let section = serde_json::from_str(&raw).map_err(|_| ModelEditError::Storage)?;
-    Ok((section, stage_settings(&raw)?))
+    match stage_settings(&raw) {
+        Ok(settings) => Ok((section, settings)),
+        Err(error) => {
+            // Report an unsupported format without exposing the row or relaxing typed parsing.
+            for row in catalog_rows(&section)? {
+                choice_format(row)?;
+            }
+            Err(error)
+        }
+    }
 }
 
 fn visit_inventory(
@@ -1088,7 +1099,8 @@ fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, M
     let mut selected = None;
     for row in rows {
         let id = row["id"].as_str().ok_or(ModelEditError::Catalog)?;
-        choices.push((id.to_owned(), display_name(row, id).to_owned()));
+        let format = choice_format(row)?;
+        choices.push((id.to_owned(), display_name(row, id).to_owned(), format));
         if id == selected_id {
             selected = Some(mappings(row, saved.ok_or(ModelEditError::Catalog)?)?);
         }

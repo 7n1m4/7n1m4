@@ -415,6 +415,25 @@ fn failed_cancelled_and_stale_picker_answers_do_not_replace_an_existing_choice()
         "Selected model: Amber · VRM (first)",
     );
     press(&mut ui, "setup-vessel-import");
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-actor.FbX", vec![1])))
+        .unwrap();
+    wait(&mut ui, "setup-vessel-import-error");
+    let rejected = ui.accessibility_json();
+    let error = find(&rejected, "key", "setup-vessel-import-error").unwrap();
+    assert_eq!(error.get("role").and_then(Node::as_str), Some("alert"));
+    let message = error.get("name").and_then(Node::as_str).unwrap();
+    assert!(message.contains("FBX is not supported") && message.contains("VRM"));
+    assert!(message.contains("Live2D, Spine or MMD ZIP"));
+    assert!(!rejected.to_string().contains("PRIVATE-"));
+    choice(&rejected, "Selected Amber · VRM (first)", true);
+    named(
+        &rejected,
+        "setup-selected-model",
+        "Selected model: Amber · VRM (first)",
+    );
+    assert_eq!(saved(&settings, StageModelSettings::KEY), before);
+
+    press(&mut ui, "setup-vessel-import");
     ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-empty.vrm", vec![])))
         .unwrap();
     wait(&mut ui, "setup-vessel-import-error");

@@ -4,8 +4,9 @@
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
-    CaptionLayoutMode, CaptionsSettings, ControlStripDockedEdge, ControlStripSettings,
-    GeneralSettings, HeadTetheredCaptionOffset, SettingsSection, StageModelSettings, ThemeSettings,
+    CaptionLayoutMode, CaptionsSettings, CardsSettings, ControlStripDockedEdge,
+    ControlStripSettings, GeneralSettings, HeadTetheredCaptionOffset, SettingsSection,
+    StageModelSettings, ThemeSettings,
 };
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime as AppRuntime};
@@ -131,14 +132,18 @@ fn press(ui: &mut Runtime<State>, key: &str) {
 }
 
 fn wait_for(ui: &mut Runtime<State>, key: &str) -> Node {
+    wait_for_tree(ui, key, |tree| node(tree, key).is_some())
+}
+
+fn wait_for_tree(ui: &mut Runtime<State>, expected: &str, ready: impl Fn(&Node) -> bool) -> Node {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         ui.frame(DT);
         let tree = ui.accessibility_json();
-        if node(&tree, key).is_some() {
+        if ready(&tree) {
             return tree;
         }
-        assert!(Instant::now() < deadline, "missing {key}");
+        assert!(Instant::now() < deadline, "missing {expected}");
         std::thread::yield_now();
     }
 }
@@ -399,6 +404,145 @@ fn general_updates_preserve_retired_keys_and_emit_committed_changes() {
         );
     });
     workers.block_on(runtime.shutdown()).unwrap();
+}
+
+#[test]
+fn general_reload_after_local_recovery_rebases_only_clean_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    seed(
+        &paths,
+        GeneralSettings::KEY,
+        r#"{"language":"en","disableTransitions":true}"#,
+    );
+    let mut ui = preferences(&paths);
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let ready = concat!("Runtime: Anima ", env!("CARGO_PKG_VERSION"));
+    let status = |tree: &Node, label: &str| {
+        node(tree, "settings-runtime-status")
+            .and_then(|row| row.get("name"))
+            .and_then(Node::as_str)
+            == Some(label)
+    };
+    let language = |tree: &Node, code: &str| {
+        node(tree, "general-language")
+            .and_then(|field| node(field, "input"))
+            .and_then(|input| input.get("value"))
+            .and_then(Node::as_str)
+            == Some(code)
+    };
+    let revisit = |ui: &mut Runtime<State>| {
+        press(ui, "settings-route-area-about");
+        assert_eq!(ui.state.screen, Screen::About);
+        press(ui, "settings-back");
+        assert_eq!(ui.state.screen, Screen::Settings);
+    };
+    wait_for_tree(&mut ui, ready, |tree| status(tree, ready));
+    press(&mut ui, "general-reduce-motion");
+    // Change storage without publishing an invalidation. Repeating a healthy
+    // status is not a reason to reload General or replace an in-progress edit.
+    seed(
+        &paths,
+        GeneralSettings::KEY,
+        r#"{"language":"de","disableTransitions":true}"#,
+    );
+    revisit(&mut ui);
+    let tree = wait_for_tree(&mut ui, ready, |tree| status(tree, ready));
+    assert!(language(&tree, "en"));
+    assert!(!state(&tree, "general-reduce-motion", "checked"));
+    assert!(!state(&tree, "general-save", "disabled"));
+
+    db.execute_batch("ALTER TABLE messages RENAME TO offline_messages")
+        .unwrap();
+    revisit(&mut ui);
+    let tree = wait_for_tree(&mut ui, "failed health check", |tree| {
+        status(tree, "Runtime: unavailable")
+    });
+    assert!(!state(&tree, "general-save", "disabled"));
+    assert!(node(&tree, "general-load-error").is_none());
+    db.execute_batch("ALTER TABLE offline_messages RENAME TO messages")
+        .unwrap();
+    revisit(&mut ui);
+    let tree = wait_for_tree(&mut ui, "recovered German preference", |tree| {
+        status(tree, ready) && language(tree, "de")
+    });
+    assert!(!state(&tree, "general-reduce-motion", "checked"));
+    assert!(!state(&tree, "general-save", "disabled"));
+
+    seed(&paths, GeneralSettings::KEY, r#"{"language":false}"#);
+    ui.update(|s, _| s.refresh());
+    let tree = wait_for(&mut ui, "general-load-error");
+    assert!(language(&tree, "de"));
+    assert!(state(&tree, "general-save", "disabled"));
+    assert!(!state(&tree, "general-reduce-motion", "checked"));
+    // Retry just this row. An unrelated broken card preference must not
+    // prevent recovery, trigger a profile error, or get overwritten.
+    let broken_cards = r#""private-card-data""#;
+    seed(&paths, CardsSettings::KEY, broken_cards);
+    seed(
+        &paths,
+        GeneralSettings::KEY,
+        r#"{"language":"ja","disableTransitions":true,"autostart":false,"usePageSpecificTransitions":true,"websocketSecureEnabled":false,"remoteSyncEnabled":true}"#,
+    );
+    press(&mut ui, "general-retry");
+    let tree = wait_for_tree(&mut ui, "corrected Japanese preference", |tree| {
+        language(tree, "ja") && node(tree, "general-load-error").is_none()
+    });
+    assert_eq!(
+        node(&tree, "general-locale")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Requested: ja. Interface: English only.")
+    );
+    assert!(!tree.to_string().contains("Could not refresh the profile"));
+    assert!(!state(&tree, "general-reduce-motion", "checked"));
+    assert!(!state(&tree, "general-save", "disabled"));
+    press(&mut ui, "general-save");
+    wait_for(&mut ui, "general-saved");
+    let saved = stored(&paths, GeneralSettings::KEY);
+    assert_eq!(saved["language"], "ja");
+    assert_eq!(saved["disableTransitions"], false);
+    assert_eq!(saved["autostart"], false);
+    assert_eq!(saved["usePageSpecificTransitions"], true);
+    assert_eq!(saved["websocketSecureEnabled"], false);
+    assert_eq!(saved["remoteSyncEnabled"], true);
+    assert_eq!(raw_stored(&paths, CardsSettings::KEY), broken_cards);
+}
+
+#[test]
+fn general_read_error_hides_private_values_and_offers_local_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let broken = r#"{"language":"secret","disableTransitions":"abc123"}"#;
+    seed(&paths, GeneralSettings::KEY, broken);
+    let mut ui = preferences(&paths);
+    let tree = wait_for(&mut ui, "general-load-error");
+    let alert = node(&tree, "general-load-error").unwrap();
+    assert_eq!(alert.get("role").and_then(Node::as_str), Some("alert"));
+    assert_eq!(
+        alert.get("name").and_then(Node::as_str),
+        Some("Could not read general preferences. Retry before saving changes.")
+    );
+    assert!(!state(&tree, "general-retry", "disabled"));
+    assert!(state(&tree, "general-save", "disabled"));
+    assert!(node(&tree, "general-language").is_none());
+    let visible = tree.to_string();
+    assert!(!visible.contains("secret"));
+    assert!(!visible.contains("abc123"));
+    assert_eq!(raw_stored(&paths, GeneralSettings::KEY), broken);
+    seed(&paths, GeneralSettings::KEY, r#"{"language":"it"}"#);
+    press(&mut ui, "general-retry");
+    let tree = wait_for(&mut ui, "general-language");
+    assert!(node(&tree, "general-load-error").is_none());
+    assert_eq!(
+        node(&tree, "general-locale")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Requested: it. Interface: English only.")
+    );
+    assert!(state(&tree, "general-save", "disabled"));
 }
 
 #[test]

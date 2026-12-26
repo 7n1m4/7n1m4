@@ -220,7 +220,7 @@ impl ProfileSnapshot {
 pub(crate) struct Snapshot {
     theme: Option<Result<ThemeRead, SettingsError>>,
     general: Option<Result<GeneralSettings, SettingsError>>,
-    profile: Option<ProfileSnapshot>,
+    profile: Result<Option<ProfileSnapshot>, OpenError>,
 }
 
 impl Snapshot {
@@ -265,10 +265,16 @@ impl Snapshot {
         {
             return Err(OpenError::Storage);
         }
+        // Startup requires a complete owner. Later section retries must not
+        // lose a good preference read to an unrelated library read failure.
+        let profile = profile.transpose();
+        if initial && let Err(error) = profile {
+            return Err(error);
+        }
         Ok(Self {
             theme,
             general,
-            profile: profile.transpose()?,
+            profile,
         })
     }
 }
@@ -292,6 +298,20 @@ enum ReplySpeech {
         mode: CaptionMode,
         position: Option<(usize, usize)>,
     },
+}
+
+#[derive(Default)]
+struct SessionActivation {
+    writing: bool,
+    queued: Option<String>,
+    failure: Option<ActivationFailure>,
+    receipt: u64,
+}
+
+#[derive(Clone, Copy)]
+enum ActivationFailure {
+    Unavailable,
+    NotSaved,
 }
 
 /// One shared state across the primary companion and optional chat window.
@@ -350,6 +370,8 @@ pub struct State {
     color_sample: Option<i64>,
     activation: u64,
     selecting_chat: bool,
+    session_activation: SessionActivation,
+    return_focus: Option<&'static str>,
     cue_message: Option<String>,
     speech_generation: u64,
     spoken_message: Option<String>,
@@ -435,6 +457,8 @@ impl State {
             color_sample: None,
             activation: 0,
             selecting_chat: false,
+            session_activation: SessionActivation::default(),
+            return_focus: None,
             cue_message: None,
             speech_generation: 0,
             spoken_message: None,
@@ -556,6 +580,11 @@ impl State {
 
     pub(crate) fn selecting_chat(&self) -> bool {
         self.selecting_chat
+    }
+
+    /// Distinguish returning to the same chat from staying on the original visit.
+    pub(crate) fn chat_navigation(&self) -> u64 {
+        self.activation
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -1141,6 +1170,9 @@ impl State {
         {
             settings::apply_snapshot(self);
         }
+        if providers || inference_editor {
+            chat::provider_hint::invalidate(self);
+        }
         if providers && self.screen == Screen::Onboarding {
             onboarding::provider_changed(self);
         }
@@ -1188,8 +1220,20 @@ impl State {
 
     /// Re-read the current profile and preferences without replacing local drafts.
     pub fn refresh(&mut self) {
+        if !self.interactive() {
+            return;
+        }
         settings::refresh_editor(self);
+        chat::provider_hint::invalidate(self);
+        chat::refresh(self);
         self.reload(Reload::ALL);
+    }
+
+    pub(crate) fn retry_general(&mut self) {
+        self.reload(Reload {
+            general: true,
+            ..Reload::default()
+        });
     }
 
     /// A pre-save read can be delivered after the writer's receipt but before
@@ -1246,17 +1290,7 @@ impl State {
         }
         match result {
             Ok(snapshot) => self.apply(snapshot, requested.stage),
-            Err(_) if self.first_run == FirstRun::Refreshing => {
-                self.first_run = FirstRun::RetryRead
-            }
-            Err(_) => {
-                self.cancel_pending_speech();
-                self.notice =
-                    Some("Could not refresh the profile. Your last view is still here.".into());
-                if requested.stage {
-                    stage::refresh(self);
-                }
-            }
+            Err(_) => self.profile_failed(requested.stage),
         }
         if self.refresh_again.pending() {
             self.dispatch_reload();
@@ -1297,11 +1331,21 @@ impl State {
         true
     }
 
+    fn profile_failed(&mut self, refresh_stage: bool) {
+        if self.first_run == FirstRun::Refreshing {
+            self.first_run = FirstRun::RetryRead;
+        } else {
+            self.cancel_pending_speech();
+            self.notice =
+                Some("Could not refresh the profile. Your last view is still here.".into());
+            if refresh_stage {
+                stage::refresh(self);
+            }
+        }
+    }
+
     fn apply(&mut self, snapshot: Snapshot, refresh_stage: bool) {
-        let initial = snapshot
-            .profile
-            .as_ref()
-            .is_some_and(|p| p.startup.is_some());
+        let initial = matches!(&snapshot.profile, Ok(Some(p)) if p.startup.is_some());
         let mut repaint = false;
         let mut warn = false;
         if let Some(general) = snapshot.general {
@@ -1332,8 +1376,13 @@ impl State {
         if repaint {
             self.repaint_theme();
         }
-        if let Some(profile) = snapshot.profile {
-            self.apply_profile(profile, refresh_stage);
+        match snapshot.profile {
+            Ok(Some(profile)) => self.apply_profile(profile, refresh_stage),
+            Ok(None) => {}
+            Err(_) => {
+                self.profile_failed(refresh_stage);
+                return;
+            }
         }
         if warn && self.notice.is_none() {
             self.notice = Some(PREFERENCE_NOTICE.into());
@@ -1394,6 +1443,9 @@ impl State {
                 && !self.sessions.iter().any(|r| r.id == self.session_id))
         {
             let selected = snapshot.session.map(|r| r.id).unwrap_or_default();
+            if !initial && self.activating_session() {
+                self.activation_failed(ActivationFailure::Unavailable);
+            }
             self.choose_session(selected);
         } else {
             self.bind_speaker(previous_card != self.card_id);
@@ -1415,20 +1467,28 @@ impl State {
             .unwrap_or_default()
     }
 
+    // Data and the paged library still need the full snapshot, including
+    // imports that cannot be opened. The empty ID belongs to a new composer.
+    pub(crate) fn chat_sessions(&self) -> impl Iterator<Item = &StoredSession> {
+        self.sessions.iter().filter(|row| !row.id.trim().is_empty())
+    }
+
     fn bind_speaker(&mut self, scope_changed: bool) {
         // Match runtime admission: only unscoped conversations inherit the stage.
         let card = self
-            .sessions
-            .iter()
+            .chat_sessions()
             .find(|row| row.id == self.session_id)
             .and_then(|row| row.metadata.get("characterId"))
             .and_then(|value| value.as_str())
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .unwrap_or(&self.card_id);
-        self.chat_name = self.name(card);
-        if scope_changed || self.chat_card_id != card {
-            card.clone_into(&mut self.chat_card_id);
+        let changed = self.chat_card_id != card;
+        if changed {
+            self.chat_card_id = card.to_owned();
+        }
+        self.chat_name = self.name(&self.chat_card_id);
+        if scope_changed || changed {
             stage::interrupt(self);
             stage::stickers::scope_changed(self);
             stage::captions::refresh(self);
@@ -1437,6 +1497,17 @@ impl State {
 
     fn choose_session(&mut self, id: String) {
         let changed = self.session_id != id;
+        if changed {
+            self.activation = self.activation.wrapping_add(1);
+            self.selecting_chat = false;
+            self.session_activation.queued = None;
+            if matches!(
+                self.session_activation.failure,
+                Some(ActivationFailure::NotSaved)
+            ) {
+                self.session_activation.failure = None;
+            }
+        }
         chat::switch_session(self, id);
         self.bind_speaker(changed);
     }
@@ -1448,7 +1519,11 @@ impl State {
         } else {
             self.sessions.insert(0, row);
         }
-        self.refresh();
+        // Retire a read that predates the new row before it can remove our selection.
+        self.reload(Reload {
+            profile: true,
+            ..Reload::default()
+        });
         self.open_session(id);
     }
 
@@ -1456,19 +1531,73 @@ impl State {
         if !self.interactive() || self.setup_blocks_navigation() {
             return;
         }
-        self.selecting_chat = false;
-        self.activation = self.activation.wrapping_add(1);
-        let generation = self.activation;
-        self.choose_session(id.clone());
+        if !id.is_empty() && id.trim().is_empty() {
+            self.activation_failed(ActivationFailure::Unavailable);
+            return;
+        }
+        self.choose_session(id);
         self.navigate(Screen::Chat);
+        self.remember_session();
+    }
+
+    pub(crate) fn activating_session(&self) -> bool {
+        self.session_activation.writing || self.session_activation.queued.is_some()
+    }
+
+    pub(crate) fn begin_library_activation(&mut self) {
+        self.activation = self.activation.wrapping_add(1);
+        self.selecting_chat = false;
+        self.session_activation.failure = None;
+    }
+
+    fn activation_failed(&mut self, failure: ActivationFailure) {
+        self.session_activation.receipt = self.session_activation.receipt.wrapping_add(1);
+        self.session_activation.failure = Some(failure);
+    }
+
+    /// A first message can create a session without opening a new page.
+    pub(crate) fn remember_session(&mut self) {
+        self.session_activation.failure = None;
+        if self.session_id.is_empty() {
+            // None means automatic recovery in the runtime, not a blank composer.
+            return;
+        }
+        self.session_activation.queued = Some(self.session_id.clone());
+        self.dispatch_activation();
+    }
+
+    /// Only one active-session writer may run, even across detached windows.
+    /// A later choice replaces a queued one, never an already admitted write.
+    pub(crate) fn dispatch_activation(&mut self) {
+        if self.session_activation.writing || library::activating_session(self) {
+            return;
+        }
+        let Some(id) = self.session_activation.queued.take() else {
+            return;
+        };
+        self.session_activation.writing = true;
         self.task(
             move |h| async move {
-                h.activate_session((!id.is_empty()).then_some(id.as_str()))
-                    .await
+                let result = h.activate_session(Some(&id)).await;
+                (id, result)
             },
-            move |s, result| {
-                if s.activation == generation && result.is_err() {
-                    s.notice = Some("Could not remember the selected conversation.".into());
+            |s, (id, result)| {
+                s.session_activation.writing = false;
+                if s.session_activation.queued.is_some() {
+                    s.dispatch_activation();
+                } else if s.session_id == id
+                    && let Err(error) = result
+                {
+                    use anima_runtime::sessions::SessionError;
+                    if matches!(error, SessionError::NotFound | SessionError::InvalidId) {
+                        s.activation_failed(ActivationFailure::Unavailable);
+                        s.reload(Reload {
+                            profile: true,
+                            ..Reload::default()
+                        });
+                    } else {
+                        s.activation_failed(ActivationFailure::NotSaved);
+                    }
                 }
             },
         );
@@ -1482,12 +1611,12 @@ impl State {
             self.navigate(Screen::Cards);
             return;
         }
-        if let Some(row) = self
-            .sessions
-            .iter()
+        let existing = self
+            .chat_sessions()
             .find(|row| row.metadata.get("characterId").and_then(|v| v.as_str()) == Some(&card_id))
-        {
-            self.open_session(row.id.clone());
+            .map(|row| row.id.clone());
+        if let Some(id) = existing {
+            self.open_session(id);
             return;
         }
         self.activation = self.activation.wrapping_add(1);
@@ -1535,6 +1664,9 @@ impl State {
         if self.screen != target {
             self.leave();
         }
+        self.activation = self.activation.wrapping_add(1);
+        self.selecting_chat = false;
+        self.return_focus = None;
         if target != Screen::Chat && std::mem::take(&mut self.primary_closed) {
             // A detached chat cannot display a settings or library route.
             self.cancel_pending_speech();
@@ -1590,13 +1722,20 @@ impl State {
             if self.setup_blocks_navigation() {
                 return;
             }
-            self.stack.clear();
+            if target == Screen::Chat && self.screen == Screen::Sessions {
+                self.stack.push(Screen::Sessions);
+            } else if target != Screen::Chat || self.screen != Screen::Chat {
+                self.stack.clear();
+            }
         } else if self.screen != target {
             self.stack.push(self.screen);
         }
         if target == Screen::Stage {
             self.cancel_window_change();
             self.close_detached();
+        }
+        if self.screen == Screen::Integrations && target != Screen::Integrations {
+            settings::discard_tool_return(self);
         }
         self.show(target);
         if matches!(target, Screen::Chat | Screen::Stage) && !self.mobile {
@@ -1623,6 +1762,9 @@ impl State {
         if self.screen == Screen::Voice && voice::back(self) {
             return;
         }
+        if self.screen == Screen::Providers && providers::back(self) {
+            return;
+        }
         if matches!(self.screen, Screen::Stage | Screen::Chat) && stage::back(self) {
             return;
         }
@@ -1630,7 +1772,17 @@ impl State {
             return;
         }
         if let Some(target) = self.stack.pop() {
+            let from_providers = self.screen == Screen::Providers;
             self.show(target);
+            if from_providers {
+                // A provider selection may remove the nudge that opened this page.
+                // Never summon the phone keyboard or steal detached-window focus.
+                self.return_focus = match target {
+                    Screen::Chat | Screen::Stage if self.mobile => Some("mobile-menu"),
+                    Screen::Chat if !self.free_chat() => Some("chat-providers"),
+                    _ => None,
+                };
+            }
         } else if self.screen != Screen::Stage && self.screen != Screen::Onboarding {
             self.navigate(Screen::Stage);
         }
@@ -1910,6 +2062,7 @@ impl State {
                 stage: true,
                 ..Reload::ALL
             });
+            chat::provider_hint::invalidate(self);
             chat::refresh(self);
             stage::stickers::invalidate(self);
             match self.screen {
@@ -1956,6 +2109,7 @@ impl State {
                 .is_some_and(|w| !w.is_closed() && w.failure().is_none())
         {
             library::cancel_picker(self);
+            self.data.cancel();
             self.primary_closed = true;
             if self.screen == Screen::Onboarding {
                 onboarding::interrupt(self);
@@ -2014,6 +2168,7 @@ impl State {
         // Confirmed writes may still be acquiring a runtime permit or flushing
         // an external document after their originating editor has closed.
         if chat::pending_saves(self)
+            || self.activating_session()
             || onboarding::committing(self)
             || self.data.committing()
             || self.library.committing()
@@ -2098,6 +2253,11 @@ impl State {
         } else if integrations::discord_failed(self) {
             integrations::recover_discord(self);
             Screen::Integrations
+        } else if matches!(
+            self.session_activation.failure,
+            Some(ActivationFailure::NotSaved)
+        ) {
+            self.screen
         } else {
             return false;
         };
@@ -2177,16 +2337,22 @@ impl State {
             return;
         }
         let screen = match scene {
-            "floating" | "legacy" | "missing-provider" | "chat-markdown" => Screen::Chat,
+            "floating" | "legacy" | "missing-provider" | "chat-markdown" | "provider-hint" => {
+                Screen::Chat
+            }
+            "provider-hint-phone" => {
+                self.mobile = true;
+                Screen::Chat
+            }
             "settings" | "settings-search" => Screen::Settings,
-            "providers" => Screen::Providers,
+            "providers" | "provider-accounts" => Screen::Providers,
             name if crate::stage_fixtures::setup_step(name).is_some() => Screen::Onboarding,
             "about" | "about-notices" | "local-health" => Screen::About,
             "appearance" => Screen::Appearance,
             "cards" => Screen::Cards,
-            "sessions" => Screen::Sessions,
+            "sessions" | "session-library" => Screen::Sessions,
             "memory" => Screen::Memory,
-            "data" => Screen::Data,
+            "data" | "session-export" => Screen::Data,
             "voice" | "voice-devices" => Screen::Voice,
             "voice-profiles" => {
                 voice::open_profiles(self);
@@ -2206,6 +2372,7 @@ impl State {
         chat::seed(self, scene);
         adaptive::seed(self, scene);
         match scene {
+            "provider-hint" | "provider-hint-phone" => stage::refresh(self),
             "sticker-stage" => stage::stickers::seed_stage(self),
             "about-notices" => settings::open_notices(self),
             "local-health" => settings::check_health(self),
@@ -2234,6 +2401,12 @@ impl State {
                 && self.setup.capture_ready(step, scene);
         }
         match scene {
+            "providers"
+            | "provider-accounts"
+            | "session-library"
+            | "session-export"
+            | "provider-hint"
+            | "provider-hint-phone" => crate::scene::selection_ready(self, scene),
             "settings-search" => self.screen == Screen::Settings && self.settings.search_ready(),
             "story-rooftop" => self.screen == Screen::Story && self.story.capture_ready(),
             "chat-markdown" => self.screen == Screen::Chat && chat::markdown_ready(self),
@@ -2262,6 +2435,9 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     if s.refresh_again.pending() {
         s.dispatch_reload();
     }
+    if let Some(key) = s.return_focus.take() {
+        tx.focus(key, tx.by_keys());
+    }
     let mut changed = chat::poll(s)
         | settings::poll(s, tx)
         | stage::poll(s)
@@ -2279,10 +2455,7 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // One held Back may blur a field, but must not also discard its draft.
-    if s.screen == Screen::Settings
-        && tx.key_repeat()
-        && matches!(event.key, Key::Escape | Key::BrowserBack)
-    {
+    if tx.key_repeat() && matches!(event.key, Key::Escape | Key::BrowserBack) {
         return true;
     }
     if settings::key(s, event, tx) {
@@ -2324,7 +2497,55 @@ fn chat_window(s: &State, cx: &mut Cx<State>) -> El {
     if s.phase != Phase::Ready {
         return status(s);
     }
-    chat::view(s, cx)
+    activation_alert(s, chat::view(s, cx))
+}
+
+fn activation_alert(s: &State, body: El) -> El {
+    let Some(failure) = s.session_activation.failure else {
+        return body;
+    };
+    let t = &s.theme;
+    let message = match failure {
+        ActivationFailure::Unavailable => "This conversation is no longer available.",
+        ActivationFailure::NotSaved => "Could not remember this conversation for next time.",
+    };
+    let mut alert = row()
+        .key(format!(
+            "session-activation-{}",
+            s.session_activation.receipt
+        ))
+        .w_full()
+        .flex_wrap()
+        .padding(12.)
+        .gap(8.)
+        .center_y()
+        .fill(t.surface)
+        .child(
+            text(message)
+                .key("session-activation-error")
+                .role("alert")
+                .color(t.danger)
+                .wrap()
+                .grow(1.)
+                .min_w(120.),
+        );
+    if matches!(failure, ActivationFailure::NotSaved) {
+        alert = alert.child(theme::button(
+            t,
+            "retry-activation",
+            "Retry",
+            State::remember_session,
+        ));
+    }
+    col()
+        .w_full()
+        .h_full()
+        .child(
+            alert.child(theme::button(t, "dismiss-activation", "Dismiss", |s| {
+                s.session_activation.failure = None;
+            })),
+        )
+        .child(el().grow(1.).min_h(0.).w_full().child(body))
 }
 
 fn status(s: &State) -> El {
@@ -2414,6 +2635,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Integrations => integrations::view(s, cx),
         Screen::Data => data::view(s, cx),
     };
+    let body = activation_alert(s, body);
     if let Some(message) = &s.notice {
         let t = s.page_theme();
         col()
@@ -2497,6 +2719,207 @@ mod tests {
         relay.abort();
         let _ = ui.state.executor.block_on(relay);
         until(ui, |s| !s.refresh_busy && !s.refresh_again.pending());
+    }
+
+    #[test]
+    fn blank_imports_cannot_claim_the_new_composer_or_shadow_a_real_conversation() {
+        for (scene, size, row_key, contact_key) in [
+            ("legacy", (1100., 900.), "chat-session-", "chat-character-"),
+            ("phone", (390., 844.), "mobile-session-", "mobile-contact-"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let profile = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+            let h = profile.handle();
+            let valid = " padded ";
+            let stage = crate::executor().unwrap().block_on(async {
+                h.skip_onboarding().await.unwrap();
+                let a = h
+                    .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                    .await
+                    .unwrap();
+                let b = h
+                    .create_card("June", r#"{"name":"June"}"#.into())
+                    .await
+                    .unwrap();
+                let selected = a.id.clone();
+                h.update::<CardsSettings>(move |s| s.active_card_id = selected)
+                    .await
+                    .unwrap();
+                h.set_draft("", "New draft".into()).await.unwrap();
+                for (id, title, speaker, at) in [
+                    ("", "Wrong speaker", &b.id, 3),
+                    ("  ", "Wrong session", &a.id, 2),
+                    (valid, "Real conversation", &a.id, 1),
+                ] {
+                    let header = serde_json::json!({"type":"session", "session":{
+                        "id":id, "title":title, "created_at":at, "updated_at":at,
+                        "metadata":{"characterId":speaker}
+                    }});
+                    h.import_session(serde_json::to_vec(&header).unwrap())
+                        .await
+                        .unwrap();
+                }
+                a.id
+            });
+            let mut ui = crate::test_app_with_runtime(scene, size, profile)
+                .headless_runtime(size, rune::Env::default());
+            until(&mut ui, |s| {
+                s.chat.input.text == "New draft" && s.chat.automatic_speech().is_some()
+            });
+            assert!(ui.state.session_id.is_empty());
+            assert_eq!(ui.state.chat_card_id, stage);
+            assert!(ui.find("composer").is_some());
+            ui.click("composer");
+            ui.key(KeyEvent::from(Key::Text("!".into())));
+            ui.frame(0.);
+            assert!(ui.state.chat.input.text.contains('!'), "{scene}");
+            if scene == "phone" {
+                ui.click("mobile-contacts-open");
+                ui.frame(0.);
+            }
+            assert!(ui.find(&format!("{row_key}{valid}")).is_some());
+            assert!(ui.find(&format!("{row_key}  ")).is_none());
+            assert!(
+                !ui.accessibility_json()
+                    .to_string()
+                    .contains("Wrong speaker")
+            );
+            ui.click(&format!("{contact_key}{stage}"));
+            until(&mut ui, |s| {
+                s.session_id == valid && !s.activating_session()
+            });
+            assert_eq!(
+                ui.state
+                    .executor
+                    .block_on(h.active_session())
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                valid
+            );
+        }
+    }
+
+    #[test]
+    fn superseded_profile_cannot_expose_a_stale_conversation_name() {
+        let size = (1100., 900.);
+        let mut ui = crate::test_app("legacy", size).headless_runtime(size, rune::Env::default());
+        pause_delivery(&mut ui);
+        let h = ui.state.runtime_handle().unwrap();
+        let id = ui.state.session_id.clone();
+        let row = format!("chat-session-{id}");
+        assert!(ui.find(&row).is_some());
+        assert!(ui.accessibility_json().to_string().contains("Observatory"));
+        ui.state
+            .executor
+            .block_on(h.rename_session(&id, "Stale session"))
+            .unwrap();
+        ui.state.refresh_again = Reload {
+            profile: true,
+            ..Reload::default()
+        };
+        let requested = ui.state.take_reload().unwrap();
+        let old = ui
+            .state
+            .executor
+            .block_on(Snapshot::load(&h, requested, false));
+        ui.state
+            .executor
+            .block_on(h.rename_session(&id, "Fresh session"))
+            .unwrap();
+        ui.update(|s, _| {
+            s.reload(requested);
+            s.finish_reload(requested, old);
+            // Check before the next read can repair an incorrectly applied name.
+            assert_eq!(
+                s.sessions.iter().find(|r| r.id == id).unwrap().title,
+                "Observatory"
+            );
+        });
+        until(&mut ui, |s| !s.refresh_busy && !s.refresh_again.pending());
+        let tree = ui.accessibility_json().to_string();
+        assert!(ui.find(&row).is_some() && ui.find("chat-title").is_some());
+        assert!(tree.contains("Fresh session"));
+        assert!(!tree.contains("Stale session") && !tree.contains("Observatory"));
+        assert_eq!(ui.state.session_id, id);
+    }
+
+    #[test]
+    fn activation_denial_retains_the_visible_chat_and_quit_drains_its_retry() {
+        let size = (1100., 900.);
+        let mut ui = crate::test_app("legacy", size).headless_runtime(size, rune::Env::default());
+        let h = ui.state.runtime_handle().unwrap();
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        let prior = ui.state.session_id.clone();
+        let row = ui
+            .state
+            .executor
+            .block_on(h.create_session("Afternoon walk"))
+            .unwrap();
+        let id = row.id.clone();
+        db.execute_batch(
+            "create trigger deny_open before update on settings when new.key = 'settings/chat'
+             begin select raise(abort, 'private denial'); end;",
+        )
+        .unwrap();
+        ui.update(|s, _| s.open_created_session(row));
+        until(&mut ui, |s| !s.activating_session());
+        assert_eq!(ui.state.session_id, id);
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("Afternoon walk"));
+        assert!(tree.contains("Could not remember this conversation for next time."));
+        assert!(!tree.contains("private denial"));
+        assert_eq!(
+            ui.state
+                .executor
+                .block_on(h.active_session())
+                .unwrap()
+                .unwrap()
+                .id,
+            prior
+        );
+        ui.request_quit(rune::QuitReason::User);
+        ui.frame(0.);
+        assert!(ui.find("retry-activation").is_some());
+        db.execute_batch("drop trigger deny_open;").unwrap();
+        ui.click("retry-activation");
+        ui.request_quit(rune::QuitReason::User);
+        until(&mut ui, |s| s.phase == Phase::Closed);
+        let saved: String = db.query_row(
+            "select json_extract(value, '$.activeSessionId') from settings where key='settings/chat'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(saved, id);
+    }
+
+    #[test]
+    fn quit_after_rapid_opens_remembers_the_last_conversation_not_the_first_writer() {
+        let size = (1100., 900.);
+        let mut ui = crate::test_app("legacy", size).headless_runtime(size, rune::Env::default());
+        let h = ui.state.runtime_handle().unwrap();
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        let (first, second, last) = ui.state.executor.block_on(async {
+            (
+                h.create_session("First").await.unwrap(),
+                h.create_session("Intermediate").await.unwrap(),
+                h.create_session("Last").await.unwrap(),
+            )
+        });
+        let last_id = last.id.clone();
+        ui.update(|s, _| {
+            s.open_created_session(first);
+            s.open_created_session(second);
+            s.open_created_session(last);
+        });
+        ui.request_quit(rune::QuitReason::User);
+        until(&mut ui, |s| s.phase == Phase::Closed);
+        let saved: String = db.query_row(
+            "select json_extract(value, '$.activeSessionId') from settings where key='settings/chat'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(saved, last_id);
     }
 
     #[test]
@@ -3531,8 +3954,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stop_before_reservation_rejects_cues_and_speech_before_the_submit_receipt() {
+    fn pending_send() -> (
+        rune::Runtime<State>,
+        tokio::runtime::Runtime,
+        broadcast::Receiver<AppEvent>,
+        impl FnOnce(),
+    ) {
         let size = (970., 640.);
         let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
         until(&mut ui, |s| stage::capture_ready(s, "stage"));
@@ -3540,34 +3967,92 @@ mod tests {
         until(&mut ui, |s| s.chat.automatic_speech().is_some());
         ui.click("composer");
         ui.key(KeyEvent::from(Key::Text("Hold this question".into())));
-        ui.frame(0.);
-        let handle = ui.state.runtime_handle().unwrap();
-        let mut events = handle.subscribe();
-        let session_id = ui.state.session_id.clone();
-        let writer = handle.clone();
+        until(&mut ui, |s| {
+            s.chat.input.text == "Hold this question" && !chat::pending_saves(s)
+        });
+        let writer = ui.state.runtime_handle().unwrap();
+        let events = writer.subscribe();
         let (entered, ready) = std::sync::mpsc::channel();
         let (release, resume) = std::sync::mpsc::channel();
         let timeout = Duration::from_secs(5);
         let write = ui.state.executor.spawn(async move {
             writer
-                .update::<anima_core::settings::ChatSettings>(move |_| {
+                .update::<ChatSettings>(move |_| {
                     entered.send(()).unwrap();
                     resume.recv_timeout(timeout).unwrap();
                 })
                 .await
         });
         ready.recv_timeout(timeout).unwrap();
+        // Dispatch Send up to its blocking writer. The writer can now commit
+        // independently; the receipt cannot run until we drive this executor.
+        let idle = Arc::new(tokio::sync::Notify::new());
+        let parked = idle.clone();
+        let gate = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_park(move || parked.notify_one())
+            .build()
+            .unwrap();
+        let active = std::mem::replace(&mut ui.state.executor, gate.handle().clone());
         ui.click("send");
         ui.frame(0.);
+        ui.state.executor = active.clone();
         assert!(ui.find("stop").is_some());
+        gate.block_on(idle.notified());
+        (ui, gate, events, move || {
+            release.send(()).unwrap();
+            active.block_on(write).unwrap().unwrap();
+        })
+    }
+
+    #[test]
+    fn stop_before_reservation_rejects_cues_and_speech_before_the_submit_receipt() {
+        let (mut ui, gate, mut events, release) = pending_send();
+        let handle = ui.state.runtime_handle().unwrap();
+        let session_id = ui.state.session_id.clone();
         ui.click("stop");
+        ui.frame(0.);
+        assert!(!ui.state.chat.accepts_effects());
         assert_eq!(handle.current_turn_id(&session_id), None);
-        release.send(()).unwrap();
-        // Do not pump Rune until the real reservation is observable. Its
-        // queued receipt must not be what prevents the cue or deferred speech.
+        release();
+        until(&mut ui, |s| {
+            gate.block_on(tokio::task::yield_now());
+            s.chat.automatic_speech().is_some()
+        });
+        assert!(ui.find("chat-stopped").is_some());
+        assert!(ui.find("stage-cue").is_none());
+        assert!(ui.state.speech.is_none());
+        assert_eq!(ui.state.chat.input.text, "Hold this question");
+        assert_eq!(handle.current_turn_id(&session_id), None);
+        ui.state.executor.block_on(async {
+            assert!(handle.history(&session_id).await.unwrap().is_empty());
+            assert_eq!(
+                handle.draft(&session_id).await.unwrap(),
+                "Hold this question"
+            );
+        });
+        loop {
+            match events.try_recv() {
+                Ok(
+                    AppEvent::Turn { .. } | AppEvent::Cue { .. } | AppEvent::TurnFinished { .. },
+                ) => {
+                    panic!("a cancelled submission produced a turn event")
+                }
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(error) => panic!("lost admission events: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn stop_after_reservation_rejects_cues_and_speech_before_the_submit_receipt() {
+        let (mut ui, gate, mut events, release) = pending_send();
+        let session_id = ui.state.session_id.clone();
+        let handle = ui.state.runtime_handle().unwrap();
+        release();
         let message_id = ui.state.executor.block_on(async {
-            write.await.unwrap().unwrap();
-            tokio::time::timeout(timeout, async {
+            tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     if let AppEvent::Turn {
                         session_id: id,
@@ -3583,6 +4068,9 @@ mod tests {
             .await
             .unwrap()
         });
+        ui.click("stop");
+        ui.frame(0.);
+        assert!(!ui.state.chat.accepts_effects());
         let admission = AppEvent::Turn {
             session_id: session_id.clone(),
             message_id: message_id.clone(),
@@ -3611,10 +4099,11 @@ mod tests {
             "Stop must not arm deferred speech"
         );
         until(&mut ui, |s| {
+            gate.block_on(tokio::task::yield_now());
             s.chat.automatic_speech().is_some()
-                && s.chat
-                    .caption_turn()
-                    .is_some_and(|t| t.message_id == message_id && t.outcome.is_some())
+                && s.chat.caption_turn().is_some_and(|t| {
+                    t.message_id == message_id && t.outcome == Some(TurnOutcome::Cancelled)
+                })
         });
         ui.update(|s, _| s.apply_events(vec![admission, cue, finish]));
         ui.frame(0.);

@@ -307,7 +307,8 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
         }
         "model-customizer" | "display-settings" | "discover-avatars" | "emotion-settings"
         | "onboarding-vessel" => {
-            h.update::<StageModelSettings>(|s| {
+            let missing = (scene == "display-settings").then(|| h.cache_directory().unwrap());
+            h.update::<StageModelSettings>(move |s| {
                 s.model_id = "aria".into();
                 s.catalog = vec![CatalogDescriptor {
                     expression_capabilities: Some(vec![
@@ -317,6 +318,20 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
                     motion_capabilities: Some(vec![json!({"rawKey":"Wave"})]),
                     ..vrm(&s.model_id, "Aria", SAMPLE_VRM.into())
                 }];
+                // Only Aria is installed. Keep the other formats visible as missing files.
+                if let Some(directory) = missing {
+                    for (id, name, format, file) in [
+                        ("nova", "Nova", CatalogFormat::Live2dZip, "nova.zip"),
+                        ("sol", "Sol", CatalogFormat::SpineZip, "sol.zip"),
+                        ("lyra", "Lyra", CatalogFormat::PmxZip, "lyra.zip"),
+                        ("vega", "Vega", CatalogFormat::Pmd, "vega.pmd"),
+                    ] {
+                        s.catalog.push(CatalogDescriptor {
+                            format,
+                            ..vrm(id, name, directory.join(file))
+                        });
+                    }
+                }
             })
             .await
             .unwrap();

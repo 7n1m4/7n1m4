@@ -39,6 +39,8 @@ Runtime behavior lives in `crates/anima-runtime/src/providers.rs` and
   `RuntimeHandle::select_provider`; only a successful typed result changes the
   saved selection. `delete` requires confirmation and removes one instance.
 - `stage_favorite` fills the picker without saving or contacting the provider.
+  A family favorite follows the saved primary; a named favorite must not hop
+  to a sibling. Confirm the exact account and model before Use for chat.
   `save_favorite` rejects missing accounts and wildcard models. `change_favorite`
   uses `RuntimeHandle::update::<ModelFavoritesSettings>` to edit the latest
   record, preserving its id, options and existing search preference. Confirm

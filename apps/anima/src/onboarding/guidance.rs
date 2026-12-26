@@ -245,7 +245,7 @@ pub(super) fn profile(s: &State) -> El {
     let t = &s.theme;
     let mut body = page(s, "Who are you?")
         .child(theme::hint(t, "Your profile can be sent to the conversation provider. Include only what you want to share."))
-        .child(guided(s, "setup-user-name", field(s, 0, "setup-user-name", "Your name"), "For example, Alex. Some starter greetings use this name. A blank name doesn't erase a saved profile name."))
+        .child(guided(s, "setup-user-name", field(s, 0, "setup-user-name", "Your name"), "For example, Alex. Some starter greetings use this name. Leave it blank to use “there” in those greetings without erasing your saved profile name."))
         .child(guided(s, "setup-user-bio", field(s, 1, "setup-user-bio", "About you"), "Optional. Share a few interests or how you like to spend your time."))
         .child(theme::hint(t, "Choose an example below to add a line to About you. You can edit or remove it there. Choosing another example replaces only that template line."))
         .child(profile_examples(s, "pronouns", "Pronouns", &[("he", "he/him"), ("she", "she/her"), ("they", "they/them")])

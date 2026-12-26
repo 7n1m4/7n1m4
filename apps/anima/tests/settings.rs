@@ -596,6 +596,68 @@ fn back_from_signals_restores_its_filtered_anchor_before_leaving_the_area() {
 }
 
 #[test]
+fn stage_filter_opens_captions_as_a_leaf_and_back_restores_its_siblings() {
+    let mut rt = settings();
+    press_control(&mut rt, "settings-areas");
+    press_control(&mut rt, "settings-filter-area-stage");
+    let captions = "settings-route-stage-captions";
+    let controls = "settings-route-stage-controls";
+    assert!(rt.find(controls).is_some());
+    press_control(&mut rt, captions);
+    wait_for_key(&mut rt, "caption-enabled");
+    assert!(rt.find("caption-save").is_some());
+    assert!(rt.find("settings-areas").is_none());
+    assert!(rt.find(controls).is_none());
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    until(&mut rt, |rt| rt.presented_focus_key() == Some(captions));
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "settings-areas")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Stage")
+    );
+    assert!(node(&tree, controls).is_some());
+    assert!(node(&tree, "settings-route-area-card").is_none());
+    assert!(node(&tree, "caption-enabled").is_none());
+}
+
+#[test]
+fn compact_sessions_filter_and_full_row_keep_the_same_name_after_back() {
+    let size = (320., 640.);
+    let mut ui =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.frame(DT);
+    press_control(&mut ui, "settings-areas");
+    let filter = "settings-filter-area-sessions";
+    let row = "settings-route-area-sessions";
+    for key in [filter, row] {
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            node(&tree, key)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some("Sessions")
+        );
+        press_control(&mut ui, key);
+    }
+    until(&mut ui, |ui| ui.find("session-new").is_some());
+    press_control(&mut ui, "back");
+    until(&mut ui, |ui| ui.presented_focus_key() == Some(row));
+    let tree = ui.accessibility_json();
+    assert_eq!(
+        node(&tree, "settings-areas")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Sessions")
+    );
+    assert!(node(&tree, "settings-route-area-card").is_none());
+}
+
+#[test]
 fn returning_from_a_global_result_does_not_relabel_the_filtered_area() {
     let mut ui = settings();
     press_control(&mut ui, "settings-areas");
@@ -1090,6 +1152,422 @@ fn saved_accounts_keep_literal_family_and_instance_through_search_and_back() {
 }
 
 #[test]
+fn releasing_a_removed_search_hit_cannot_open_its_replacement() {
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (instance, label, model) in [
+        ("gone", "Mystery Node", "former-model"),
+        ("kept", "Another Node", "mystery-model"),
+    ] {
+        executor
+            .block_on(handle.save_provider(ProviderEdit {
+                id: "openai".into(),
+                instance_id: instance.into(),
+                label: label.into(),
+                model: model.into(),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    let gone = "settings-search-result-prov-openai:gone";
+    let kept = "settings-search-result-prov-openai:kept";
+    search(&mut rt, "mystery");
+    until(&mut rt, |rt| results(rt) == [gone, kept]);
+    let (x, y) = rt.find(gone).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    assert!(
+        executor
+            .block_on(handle.delete_provider("openai", "gone"))
+            .unwrap()
+    );
+    until(&mut rt, |rt| results(rt) == [kept]);
+    assert_eq!(rt.find(kept), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(rt.find("provider-editor").is_none());
+    assert_eq!(results(&rt), [kept]);
+    for query in ["Mystery Node", "absent"] {
+        search(&mut rt, query);
+        assert!(rt.find("settings-search-empty").is_some());
+        rt.key(Key::Enter.into());
+        rt.frame(DT);
+        assert_eq!(rt.state.screen, Screen::Settings);
+    }
+    search(&mut rt, "mystery");
+    rt.click(kept);
+    wait_for_key(&mut rt, "provider-editor");
+    let tree = rt.accessibility_json();
+    assert_eq!(field_value(&tree, "provider-label"), Some("Another Node"));
+    assert_eq!(field_value(&tree, "provider-model"), Some("mystery-model"));
+}
+
+#[test]
+fn tool_search_opens_mcp_settings_without_starting_and_back_restores_the_hit() {
+    use anima_runtime::integrations::{McpEdit, PeerState, SecretUpdate};
+
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor
+        .block_on(handle.save_mcp(McpEdit {
+            name: "files".into(),
+            enabled: true,
+            command: SecretUpdate::Set("private-program-canary".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    // A generic Integrations visit would resume ACP rather than open the tool settings.
+    search(&mut rt, "acp");
+    rt.click("settings-search-result-area-integrations");
+    rt.click("integrations-acp");
+    wait_for_key(&mut rt, "acp-add");
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+
+    search(&mut rt, "tool");
+    let hit = "settings-search-result-external-tools";
+    let original = results(&rt);
+    assert_eq!(original.first().map(String::as_str), Some(hit));
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, hit)
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("External Tools (MCP)")
+    );
+    rt.key(Key::Enter.into());
+    wait_for_key(&mut rt, "mcp-edit-files");
+    assert_eq!(rt.state.screen, Screen::Integrations);
+    assert!(has_state(
+        node(&rt.accessibility_json(), "integrations-mcp").unwrap(),
+        "selected"
+    ));
+    assert!(rt.find("integration-confirmation").is_none());
+    rt.click("mcp-edit-files");
+    let editor = rt.accessibility_json();
+    assert_eq!(field_value(&editor, "integration-name"), Some("files"));
+    assert!(node(&editor, "integration-stdio").is_some());
+    assert!(!editor.to_string().contains("private-program-canary"));
+    rt.click("back");
+    until(&mut rt, |rt| rt.presented_focus_key() == Some(hit));
+    assert_eq!(results(&rt), original);
+    let tree = rt.accessibility_json();
+    let field = node(&tree, "settings-search").unwrap();
+    assert_eq!(field.get("value").and_then(Value::as_str), Some("tool"));
+    assert!(!tree.to_string().contains("private-program-canary"));
+    rt.click(hit);
+    wait_for_key(&mut rt, "integration-editor");
+    assert_eq!(
+        field_value(&rt.accessibility_json(), "integration-name"),
+        Some("files")
+    );
+    rt.click("integration-editor-cancel");
+    let peers = executor.block_on(handle.mcp_peers()).unwrap();
+    assert_eq!(peers[0].name, "files");
+    assert!(matches!(peers[0].state, PeerState::Stopped));
+    assert_eq!(peers[0].discovered_tools, None);
+}
+
+#[test]
+fn phone_tool_back_keeps_the_query_without_refocusing_text_but_a_new_visit_drops_it() {
+    let size = (390.0, 844.0);
+    let mut rt = test_app("phone", size).headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(DT);
+    rt.update(|s, _| s.navigate(Screen::Settings));
+    wait_for_key(&mut rt, "settings-search");
+    rt.click("settings-search");
+    type_text(&mut rt, "tool");
+    let hit = "settings-search-result-external-tools";
+    let original = results(&rt);
+    rt.click(hit);
+    wait_for_key(&mut rt, "mcp-add");
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    wait_for_key(&mut rt, hit);
+    rt.frame(DT);
+    assert_eq!(results(&rt), original);
+    let tree = rt.accessibility_json();
+    let field = node(&tree, "settings-search").unwrap();
+    assert_eq!(field.get("value").and_then(Value::as_str), Some("tool"));
+    assert!(!has_state(field, "focused"));
+    assert_ne!(rt.presented_focus_key(), Some("settings-search"));
+
+    rt.click(hit);
+    wait_for_key(&mut rt, "mcp-add");
+    rt.update(|s, _| s.navigate(Screen::Stage));
+    wait_for_key(&mut rt, "mobile-menu");
+    rt.update(|s, _| s.navigate(Screen::Settings));
+    wait_for_key(&mut rt, "settings-search");
+    assert!(results(&rt).is_empty());
+    let tree = rt.accessibility_json();
+    let field = node(&tree, "settings-search").unwrap();
+    assert_eq!(field.get("value").and_then(Value::as_str), Some(""));
+}
+
+#[test]
+fn tool_shortcut_cannot_replace_an_unfinished_agent_draft() {
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let guide = executor
+        .block_on(handle.create_card("Tool guide", r#"{"name":"Tool guide"}"#.into()))
+        .unwrap();
+    let guide_key = format!("settings-search-result-card-{}", guide.id);
+    let card = guide_key.as_str();
+    let mcp = "settings-search-result-external-tools";
+    let integrations = "settings-search-result-area-integrations";
+    let controls = "settings-search-result-stage-controls";
+    let category = |rt: &Runtime<State>, key: &str, expected: &str| {
+        let tree = rt.accessibility_json();
+        let help = node(&tree, key)
+            .unwrap()
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert_eq!(help.split_once(" · ").unwrap().0, expected);
+    };
+    search(&mut rt, "providers (chat)");
+    category(
+        &rt,
+        "settings-search-result-provider-chat",
+        "Providers (Chat)",
+    );
+    search(&mut rt, "tool");
+    wait_for_key(&mut rt, card);
+    assert_eq!(results(&rt), [card, mcp, integrations, controls]);
+    category(&rt, mcp, "Developer Tools");
+    search(&mut rt, "acp");
+    rt.click(integrations);
+    rt.click("integrations-acp");
+    wait_for_key(&mut rt, "acp-empty");
+    rt.click("acp-add");
+    rt.update(|_, tx| tx.focus("integration-name", true));
+    rt.frame(DT);
+    type_text(&mut rt, "working draft");
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    search(&mut rt, "tool");
+    assert!(rt.find(mcp).is_none());
+    assert_eq!(results(&rt), [card, integrations, controls]);
+    rt.click(card);
+    wait_for_key(&mut rt, "card-detail");
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Tool guide")
+    );
+    rt.key(Key::BrowserBack.into());
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    search(&mut rt, "tool");
+    rt.click(controls);
+    wait_for_key(&mut rt, "strip-collapsed");
+    rt.click("settings-back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    search(&mut rt, "tool");
+    assert_eq!(results(&rt), [card, integrations, controls]);
+    rt.click(integrations);
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        field_value(&tree, "integration-name"),
+        Some("working draft")
+    );
+    assert!(node(&tree, "integration-stdio").is_none());
+}
+
+#[test]
+fn compact_hearing_search_reveals_the_account_below_audio_devices() {
+    let size = (360.0, 640.0);
+    let mut rt =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(DT);
+    search(&mut rt, "providers (hearing)");
+    rt.key(Key::Enter.into());
+    until(&mut rt, |rt| {
+        rt.find("voice-hearing-provider").is_some() && rt.find("voice-loading").is_none()
+    });
+    rt.frame(0.300);
+    let elements = rt.elements();
+    let rect = |key: &str| {
+        elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
+    let [_, top, _, height] = rect("voice-scroll");
+    let [_, y, _, h] = rect("voice-hearing-provider");
+    assert!(h > 0. && y >= top - 0.5 && y + h <= top + height + 0.5);
+    assert_ne!(rt.presented_focus_key(), Some("voice-hearing-provider"));
+    assert!(rt.find("voice-mic-consent").is_none());
+}
+
+#[test]
+fn provider_category_search_opens_the_matching_setup_without_an_account() {
+    let mut rt = settings();
+    for (category, id, label, control, back) in [
+        (
+            "Providers (Chat)",
+            "provider-chat",
+            "Chat provider",
+            "providers-new",
+            "back",
+        ),
+        (
+            "Providers (Speech)",
+            "provider-speech",
+            "Speech provider",
+            "voice-provider",
+            "voice-back",
+        ),
+        (
+            "Providers (Hearing)",
+            "provider-hearing",
+            "Hearing provider",
+            "voice-hearing-provider",
+            "voice-back",
+        ),
+    ] {
+        search(&mut rt, &category.to_lowercase());
+        let key = format!("settings-search-result-{id}");
+        assert_eq!(results(&rt), [key.as_str()]);
+        let tree = rt.accessibility_json();
+        let hit = node(&tree, &key).unwrap();
+        assert_eq!(hit.get("name").and_then(Value::as_str), Some(label));
+        let help = hit.get("description").and_then(Value::as_str).unwrap();
+        assert_eq!(help.split_once(" · ").unwrap().0, category);
+        rt.key(Key::Enter.into());
+        until(&mut rt, |rt| rt.find(control).is_some());
+        assert!(rt.find("settings-search").is_none());
+        assert!(rt.find("voice-mic-consent").is_none());
+        assert!(rt.find("voice-mic-opening").is_none());
+        assert!(rt.find("voice-mic-capturing").is_none());
+        if id == "provider-chat" {
+            rt.click(control);
+            wait_for_key(&mut rt, "provider-definition-search");
+            rt.click("provider-editor-back");
+        }
+        rt.click(back);
+        until(&mut rt, |rt| {
+            rt.presented_focus_key() == Some("settings-search")
+        });
+        assert!(results(&rt).is_empty());
+        assert!(rt.find("settings-search-clear").is_none());
+    }
+}
+
+#[test]
+fn taskless_chat_and_unlabelled_speech_keep_their_exact_accounts_in_search() {
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (id, instance, label, model, enabled) in [
+        ("openai", "勤務/大阪&?", "Local", "shared", true),
+        ("openai", "勤務/東京&?", "Local", "shared", false),
+        ("kokoro-local", "reader", "", "narrator", true),
+    ] {
+        executor
+            .block_on(handle.save_provider(ProviderEdit {
+                id: id.into(),
+                instance_id: instance.into(),
+                label: label.into(),
+                model: model.into(),
+                enabled,
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    let osaka = "settings-search-result-prov-openai:勤務/大阪&?";
+    let tokyo = "settings-search-result-prov-openai:勤務/東京&?";
+    search(&mut rt, "providers (chat)");
+    until(&mut rt, |rt| {
+        rt.find(osaka).is_some() && rt.find(tokyo).is_some()
+    });
+    for term in ["openai", "Local", "chat", "勤務"] {
+        search(&mut rt, term);
+        let tree = rt.accessibility_json();
+        for (key, instance) in [(osaka, "勤務/大阪&?"), (tokyo, "勤務/東京&?")] {
+            let row = node(&tree, key).unwrap_or_else(|| panic!("{term} lost {instance}"));
+            assert_eq!(row.get("name").and_then(Value::as_str), Some("Local"));
+            let help = row.get("description").and_then(Value::as_str).unwrap();
+            assert!(help.starts_with("Providers (Chat) · "));
+            assert!(help.contains(instance));
+        }
+    }
+    search(&mut rt, "勤務/東京&?");
+    assert_eq!(results(&rt), [tokyo]);
+    rt.key(Key::Enter.into());
+    wait_for_key(&mut rt, "provider-editor");
+    let tree = rt.accessibility_json();
+    assert_eq!(field_value(&tree, "provider-label"), Some("Local"));
+    assert_eq!(field_value(&tree, "provider-model"), Some("shared"));
+    assert_eq!(
+        node(&tree, "provider-enabled")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Account disabled")
+    );
+    rt.click("provider-editor-back");
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    assert!(results(&rt).is_empty());
+    search(&mut rt, "providers (speech)");
+    let speech = "settings-search-result-prov-kokoro-local:reader";
+    wait_for_key(&mut rt, speech);
+    assert_eq!(
+        results(&rt),
+        [speech, "settings-search-result-provider-speech"]
+    );
+    let tree = rt.accessibility_json();
+    let hit = node(&tree, speech).unwrap();
+    assert_eq!(
+        hit.get("name").and_then(Value::as_str),
+        Some("kokoro-local")
+    );
+    assert!(
+        hit.get("description")
+            .and_then(Value::as_str)
+            .unwrap()
+            .starts_with("Providers (Speech) · ")
+    );
+    rt.key(Key::Enter.into());
+    wait_for_key(&mut rt, "provider-editor");
+    let tree = rt.accessibility_json();
+    assert_eq!(field_value(&tree, "provider-label"), Some(""));
+    assert_eq!(field_value(&tree, "provider-model"), Some("narrator"));
+}
+
+#[test]
 fn account_categories_come_from_the_registry_not_endpoints_or_private_options() {
     use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
     let root = tempfile::tempdir().unwrap();
@@ -1141,7 +1619,17 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
     ] {
         search(&mut rt, query);
         let key = format!("settings-search-result-prov-{id}:");
-        assert_eq!(results(&rt), [key.as_str()], "{query}");
+        let shortcut = match query {
+            "providers (speech)" => Some("settings-search-result-provider-speech"),
+            "providers (hearing)" => Some("settings-search-result-provider-hearing"),
+            "providers (chat)" => Some("settings-search-result-provider-chat"),
+            _ => None,
+        };
+        if let Some(shortcut) = shortcut {
+            assert_eq!(results(&rt), [key.as_str(), shortcut], "{query}");
+        } else {
+            assert_eq!(results(&rt), [key.as_str()], "{query}");
+        }
         let tree = rt.accessibility_json();
         let row = node(&tree, &key).unwrap();
         assert!(
@@ -1171,6 +1659,18 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
         );
         assert!(rt.find("settings-search-empty").is_some());
     }
+    search(&mut rt, "providers (chat)");
+    rt.click("settings-search-result-provider-chat");
+    wait_for_key(&mut rt, "provider-chat-picker");
+    let tree = rt.accessibility_json();
+    let picker = node(&tree, "provider-chat-picker").unwrap();
+    assert!(node(picker, "provider-chat-model").is_some());
+    assert!(node(&tree, "provider-editor").is_none());
+    press_control(&mut rt, "back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    assert!(results(&rt).is_empty());
     search(&mut rt, "synthesis");
     rt.key(KeyEvent::from(Key::Enter));
     until(&mut rt, |rt| rt.find("provider-editor").is_some());
@@ -1179,6 +1679,148 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
     assert!(tree.to_string().contains("Account disabled"));
     assert!(!tree.to_string().contains("private-api-marker"));
     assert!(!tree.to_string().contains("private-token-marker"));
+}
+
+#[test]
+fn account_search_uses_public_names_models_and_roles_not_protocol_or_private_options() {
+    use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let repo = ProviderRepo::new(db.clone());
+    for (id, label, config) in [
+        (
+            "p1",
+            "Local",
+            json!({
+                "model":"custom-reader", "category":"quantum", "deployment":"gpt-prod",
+                "tasks":["chat", "embedding", 7], "secret-extension":"hidden-value"
+            }),
+        ),
+        (
+            "whisper-local",
+            "内存Memory设定",
+            json!({"model":"dictation-small", "deployment":"azure-eastus-deployment"}),
+        ),
+        ("openai", "設定", json!({"model":"gpt-prod"})),
+    ] {
+        repo.upsert_instance(&StoredProvider {
+            id: id.into(),
+            kind: ProviderKind::OpenAiCompatible,
+            label: label.into(),
+            config,
+            enabled: false,
+            updated_at: 0,
+            instance_id: String::new(),
+            is_primary: false,
+        })
+        .unwrap();
+    }
+    drop(repo);
+    anima_store::CardRepo::new(db)
+        .insert("card", r#"{"name":"Hana"}"#, "Hana")
+        .unwrap();
+    let profile = anima_runtime::Runtime::open(paths).unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor
+        .block_on(
+            profile
+                .handle()
+                .update::<GeneralSettings>(|s| s.language = "zh-Hant".into()),
+        )
+        .unwrap();
+    let mut rt = test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(DT);
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "general-locale")
+            .and_then(|n| n.get("name"))
+            .and_then(Value::as_str)
+            == Some("Requested: zh-Hant. Interface: English only.")
+    });
+    let local = "settings-search-result-prov-p1:";
+    let whisper = "settings-search-result-prov-whisper-local:";
+    let chat = "settings-search-result-prov-openai:";
+    search(&mut rt, "transcription");
+    wait_for_key(&mut rt, whisper);
+    assert_eq!(results(&rt), [whisper]);
+    for query in [
+        "azure-eastus-deployment",
+        "embedding",
+        "7",
+        "quantum",
+        "secret-extension",
+        "hidden-value",
+        "open-ai-compatible",
+        "Edit this provider account",
+        "Whisper (Local) · dictation-small",
+    ] {
+        search(&mut rt, query);
+        assert!(results(&rt).is_empty(), "unexpected match for {query}");
+        assert!(rt.find("settings-search-empty").is_some());
+    }
+    search(&mut rt, "chat");
+    assert!(rt.find(chat).is_some());
+    assert!(rt.find(local).is_none());
+    search(&mut rt, "内存MEMORY设定");
+    assert_eq!(results(&rt), [whisper]);
+    search(&mut rt, "dictation-small");
+    assert_eq!(results(&rt), [whisper]);
+    for (query, key, name, category, model) in [
+        (
+            "WHISPER (LOCAL)",
+            whisper,
+            "内存Memory设定",
+            "Providers (Hearing)",
+            "dictation-small",
+        ),
+        (
+            "custom-reader",
+            local,
+            "Local",
+            "Providers",
+            "custom-reader",
+        ),
+        ("GPT-PROD", chat, "設定", "Providers (Chat)", "gpt-prod"),
+    ] {
+        search(&mut rt, query);
+        assert_eq!(results(&rt), [key]);
+        let tree = rt.accessibility_json();
+        let row = node(&tree, key).unwrap();
+        assert_eq!(row.get("name").and_then(Value::as_str), Some(name));
+        let help = row.get("description").and_then(Value::as_str).unwrap();
+        assert_eq!(help.split_once(" · ").unwrap().0, category);
+        assert!(help.contains(model));
+        if key == whisper {
+            assert!(help.contains("Whisper (Local)"));
+        }
+        for private in [
+            "azure-eastus-deployment",
+            "quantum",
+            "embedding",
+            "hidden-value",
+            "open-ai-compatible",
+        ] {
+            assert!(!help.contains(private));
+        }
+        if key == local {
+            assert!(!help.contains("gpt-prod"));
+        }
+        rt.key(Key::Enter.into());
+        wait_for_key(&mut rt, "provider-editor");
+        let tree = rt.accessibility_json();
+        assert_eq!(field_value(&tree, "provider-label"), Some(name));
+        assert_eq!(field_value(&tree, "provider-model"), Some(model));
+        rt.click("provider-editor-back");
+        rt.click("back");
+        until(&mut rt, |rt| {
+            rt.presented_focus_key() == Some("settings-search")
+        });
+    }
 }
 
 #[test]

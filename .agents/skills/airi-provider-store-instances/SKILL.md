@@ -22,7 +22,9 @@ Identity is precise:
 - `stored_instance` applies `clean_instance_infix` and maps `*` to the default
   stored empty instance;
 - a named selection is serialized as `provider:instance`, while a bare family
-  selection addresses its primary/default row only;
+  selection follows its saved primary. An explicit empty instance or `*`
+  addresses the default row, not the named primary. Do not infer primary
+  status from a similarly named option inside the account configuration;
 - `select_provider` requires a usable chat adapter. Explicit selection mirrors
   `activeProvider`/`activeModel` to chat and consciousness, clears a stale
   custom model override and preserves unrelated settings. A custom account's
@@ -43,7 +45,9 @@ model, endpoint, option or credential invalidates the cached result. Probe and
 bypass APIs return typed `ValidationResult`/`ValidationFailure` without
 third-party text. Discovery addresses one enabled exact account, uses a bounded
 request, checks the row did not change in flight, and rejects model ids/owners
-that contain stored or URL-derived secrets.
+that contain stored or URL-derived secrets. Never treat validation bypass
+as a substitute for required credentials. A late result from another instance
+cannot overwrite this account’s validation.
 
 In guided setup, `onboarding/guidance.rs` checks a saved account only on an
 explicit request. Recheck the enabled account and current selection when

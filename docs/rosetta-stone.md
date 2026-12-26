@@ -14,7 +14,8 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
 | Local inference | `settings/local_inference.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs` |
 | Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
-| Chat shortcuts, send, drafts, streaming, sessions | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
+| Chat shortcuts, send, drafts, streaming, provider recovery | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs`, `chat/provider_hint.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs` |
+| Conversation selection, fork and JSONL export | `library.rs`, `chat/mod.rs`, `data.rs` | `sessions.rs`, `transfer.rs`, `chat.rs` |
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
 | Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
 | Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anima_core::settings::ChatProviderSettings;
 use anima_runtime::provider_tools::{
     Availability, EngineState, EngineStatus, ProviderCapabilities, ProviderCatalog,
-    ProviderCategory, ProviderDefinition, ProviderModel, ValidationResult,
+    ProviderCategory, ProviderDefinition, ProviderModel, ValidationResult, VoiceCatalog,
 };
 use anima_runtime::providers::{ProviderEdit, ProviderError, ProviderValidation};
 use anima_runtime::settings::{ModelFavoritesSettings, SettingsError};
@@ -71,7 +71,10 @@ pub struct Providers {
     saved: ChatProviderSettings,
     favorites: Option<ModelFavoritesSettings>,
     confirm_remove: Option<usize>,
+    favorites_generation: u64,
     chosen: String,
+    chosen_revision: Option<i64>,
+    selection_error: bool,
     model: TextEdit,
     selection_generation: u64,
     selection_dirty: bool,
@@ -87,7 +90,9 @@ pub struct Providers {
 }
 
 struct Editor {
-    existing: bool,
+    revision: Option<i64>,
+    stale: bool,
+    saved_enabled: bool,
     id: TextEdit,
     instance_id: String,
     label: TextEdit,
@@ -101,10 +106,11 @@ struct Editor {
     validation_generation: u64,
     validation_loading: bool,
     validation: Option<ProviderValidation>,
-    validation_error: bool,
+    validation_error: Option<&'static str>,
     probe: Option<ValidationResult>,
     capabilities: Option<ProviderCapabilities>,
     capabilities_error: bool,
+    voices: Option<Result<VoiceCatalog, ()>>,
     engine: Option<EngineStatus>,
     engine_generation: u64,
     engine_loading: bool,
@@ -121,12 +127,14 @@ struct LoadTicket {
 struct PendingEdit {
     operation: u64,
     editor: u64,
+    revision: Option<i64>,
     edit: ProviderEdit,
 }
 
 #[derive(Clone)]
 struct ModelTicket {
     generation: u64,
+    revision: i64,
     account: String,
     id: String,
     instance: String,
@@ -134,7 +142,7 @@ struct ModelTicket {
 
 struct Loaded {
     accounts: Option<(Vec<ProviderInfo>, HashSet<String>)>,
-    saved: ChatProviderSettings,
+    saved: Option<ChatProviderSettings>,
     favorites: Option<ModelFavoritesSettings>,
 }
 
@@ -160,8 +168,14 @@ pub(crate) fn find_selection<'a>(
     rows: &'a [ProviderInfo],
     selected: &str,
 ) -> Option<&'a ProviderInfo> {
-    if selected.contains(':') {
-        rows.iter().find(|row| identity(row) == selected)
+    if let Some((family, instance)) = selected.split_once(':') {
+        if instance.is_empty() {
+            return None;
+        }
+        let instance = if instance == "*" { "" } else { instance };
+        rows.iter().find(|row| {
+            row.id == family && row.instance_id.as_deref().unwrap_or_default() == instance
+        })
     } else {
         rows.iter()
             .filter(|row| {
@@ -188,7 +202,9 @@ fn editable_definition(definition: &ProviderDefinition) -> bool {
 impl Editor {
     fn new(id: &str, base_url: &str) -> Self {
         Self {
-            existing: false,
+            revision: None,
+            stale: false,
+            saved_enabled: false,
             id: TextEdit::new(id),
             instance_id: uuid::Uuid::new_v4().to_string(),
             label: TextEdit::new(""),
@@ -202,10 +218,11 @@ impl Editor {
             validation_generation: 0,
             validation_loading: false,
             validation: None,
-            validation_error: false,
+            validation_error: None,
             probe: None,
             capabilities: None,
             capabilities_error: false,
+            voices: None,
             engine: None,
             engine_generation: 0,
             engine_loading: false,
@@ -216,7 +233,8 @@ impl Editor {
     fn from_row(row: ProviderInfo) -> Self {
         let mut editor = Self::new(&row.id, &row.base_url);
         editor.original_base_url = Some(row.base_url);
-        editor.existing = true;
+        editor.revision = Some(row.updated_at);
+        editor.saved_enabled = row.enabled;
         editor.instance_id = row.instance_id.unwrap_or_default();
         editor.label.replace_text(row.label.unwrap_or_default());
         editor.model.replace_text(row.model);
@@ -239,7 +257,27 @@ impl Editor {
 }
 
 impl Providers {
+    pub(crate) fn list_active(&self) -> bool {
+        self.editor.is_none()
+            && !self.definitions
+            && !self.catalog_open
+            && self.pending_edit.is_none()
+            && self.busy.is_none()
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn capture_ready(&self) -> bool {
+        self.list_active()
+            && matches!(self.account_status, AccountStatus::Ready { .. })
+            && self.reload == Reload::Idle
+            && self.load_error.is_none()
+            && !self.selection_error
+            && self.favorites.is_some()
+    }
+
     fn open(&mut self, account: ProviderInfo) {
+        self.pending_edit = None;
+        self.confirm_remove = None;
         self.editor_generation += 1;
         self.editor = Some(Editor::from_row(account));
         self.definitions = false;
@@ -250,6 +288,7 @@ impl Providers {
     }
 
     fn create(&mut self, id: &str, base_url: &str) {
+        self.pending_edit = None;
         self.editor_generation += 1;
         self.editor = Some(Editor::new(id, base_url));
         self.definitions = false;
@@ -302,31 +341,53 @@ impl Providers {
                 if let Some((rows, chat_accounts)) = accounts {
                     self.rows = rows;
                     self.chat_accounts = chat_accounts;
-                    self.confirm_remove = None;
+                    self.invalidate_stale_editor();
+                    // A discovery started while the account refresh was in flight
+                    // still belongs to the revision the user saw before the read.
+                    if !self.models_account.is_empty() && self.chosen_account().is_none() {
+                        self.reset_models();
+                    }
                 }
-                if self.confirm_remove.is_some() && self.favorites != favorites {
+                if ticket.accounts || self.favorites != favorites {
+                    self.favorites_generation += 1;
                     self.confirm_remove = None;
                 }
                 self.favorites = favorites;
-                if ticket.selection == self.selection_generation && !self.selection_dirty {
-                    if self.saved != saved && self.status == Some(CHAT_SAVED) {
-                        self.status = None;
+                self.selection_error = saved.is_none();
+                if let Some(saved) = saved {
+                    if ticket.selection == self.selection_generation && !self.selection_dirty {
+                        if self.saved != saved && self.status == Some(CHAT_SAVED) {
+                            self.status = None;
+                        }
+                        // A bare legacy family is a lookup, not an editable identity.
+                        // Never rebind a draft to a newly promoted sibling.
+                        let row = find_selection(&self.rows, &saved.active_provider);
+                        let chosen = row
+                            .map(identity)
+                            .unwrap_or_else(|| saved.active_provider.clone());
+                        let revision = row.map(|row| row.updated_at);
+                        let model = if saved.active_model.is_empty() {
+                            row.map(|row| row.model.as_str()).unwrap_or("")
+                        } else {
+                            &saved.active_model
+                        };
+                        if self.chosen != chosen
+                            || self.chosen_revision != revision
+                            || self.model.text != model
+                        {
+                            self.selection_generation += 1;
+                            self.chosen = chosen;
+                            self.chosen_revision = revision;
+                            if self.model.text != model {
+                                self.model.replace_text(model);
+                            }
+                        }
                     }
-                    if self.chosen != saved.active_provider {
-                        self.chosen.clone_from(&saved.active_provider);
-                    }
-                    let model = if saved.active_model.is_empty() {
-                        find_selection(&self.rows, &self.chosen)
-                            .map(|row| row.model.as_str())
-                            .unwrap_or("")
-                    } else {
-                        &saved.active_model
-                    };
-                    if self.model.text != model {
-                        self.model.replace_text(model);
-                    }
+                    self.saved = saved;
+                } else {
+                    self.status = self.status.filter(|status| *status != CHAT_SAVED);
+                    self.reset_models();
                 }
-                self.saved = saved;
                 if !self.models_account.is_empty()
                     && (ticket.accounts || self.models_account != self.chosen)
                     && self
@@ -350,8 +411,42 @@ impl Providers {
                     }
                 }
             }
-            Err(message) => self.load_error = Some(message),
+            Err(message) => {
+                self.pending_edit = None;
+                self.load_error = Some(message);
+                self.confirm_delete = None;
+                self.confirm_remove = None;
+            }
         }
+    }
+
+    fn invalidate_stale_editor(&mut self) {
+        let Some(editor) = self.editor.as_mut().filter(|e| !e.stale) else {
+            return;
+        };
+        let Some(revision) = editor.revision else {
+            return;
+        };
+        if self.rows.iter().any(|row| {
+            row.id == editor.id.text
+                && row.instance_id.as_deref().unwrap_or_default() == editor.instance_id
+                && row.updated_at == revision
+        }) {
+            return;
+        }
+        self.editor_generation += 1;
+        self.confirm_delete = None;
+        editor.stale = true;
+        editor.key = TextEdit::new("").secure();
+        editor.advanced = false;
+    }
+
+    fn chosen_account(&self) -> Option<&ProviderInfo> {
+        let row = self.chat_account(&self.chosen)?;
+        (!self.selection_error
+            && self.load_error.is_none()
+            && self.chosen_revision == Some(row.updated_at))
+        .then_some(row)
     }
 
     fn chat_account(&self, selected: &str) -> Option<&ProviderInfo> {
@@ -366,7 +461,9 @@ impl Providers {
         let Some(account) = find_selection(&self.rows, &key).filter(|row| row.enabled) else {
             return;
         };
+        self.pending_edit = None;
         self.chosen = key;
+        self.chosen_revision = Some(account.updated_at);
         self.model.replace_text(&account.model);
         self.reset_models();
         self.selection_changed();
@@ -389,7 +486,8 @@ impl Providers {
     }
 
     fn begin_models(&mut self) -> Option<ModelTicket> {
-        let account = self.chat_account(&self.chosen)?;
+        let account = self.chosen_account()?;
+        let revision = account.updated_at;
         let identity = identity(account);
         let id = account.id.clone();
         let instance = account.instance_id.clone().unwrap_or_default();
@@ -397,12 +495,15 @@ impl Providers {
             self.models.clear();
             self.models_known = false;
         }
+        self.error = None;
+        self.status = None;
         self.models_generation += 1;
         self.models_account = identity.clone();
         self.models_loading = true;
         self.models_error = false;
         Some(ModelTicket {
             generation: self.models_generation,
+            revision,
             account: identity,
             id,
             instance,
@@ -410,7 +511,11 @@ impl Providers {
     }
 
     fn finish_models(&mut self, ticket: ModelTicket, result: Result<Vec<ProviderModel>, ()>) {
-        if ticket.generation != self.models_generation || ticket.account != self.models_account {
+        if ticket.generation != self.models_generation
+            || ticket.account != self.models_account
+            || ticket.account != self.chosen
+            || Some(ticket.revision) != self.chosen_revision
+        {
             return;
         }
         self.models_loading = false;
@@ -455,12 +560,12 @@ impl Providers {
         if self.busy.is_some() {
             return None;
         }
-        let editor = self.editor.as_ref()?;
+        let editor = self.editor.as_ref().filter(|editor| !editor.stale)?;
         if editor.id.text.trim().is_empty() || editor.id.text.contains(':') {
             self.error = Some("Enter a provider ID without a colon.");
             return None;
         }
-        if !editor.existing && editor.label.text.trim().is_empty() {
+        if editor.revision.is_none() && editor.label.text.trim().is_empty() {
             self.error = Some("Give this account a label so you can find it later.");
             return None;
         }
@@ -472,6 +577,7 @@ impl Providers {
         Some(PendingEdit {
             operation,
             editor: self.editor_generation,
+            revision: editor.revision,
             edit: ProviderEdit {
                 id: editor.id.text.trim().to_owned(),
                 instance_id: editor.instance_id.clone(),
@@ -517,6 +623,7 @@ impl Providers {
         self.finish_operation(operation, |p| {
             match result {
                 Ok(settings) => {
+                    p.favorites_generation += 1;
                     p.favorites = Some(settings);
                     p.status = Some(if remove {
                         "Favorite removed."
@@ -592,9 +699,7 @@ fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
             } else {
                 None
             };
-            let Ok(saved) = runtime.settings::<ChatProviderSettings>().await else {
-                return (status, Err("Could not load the saved chat provider."));
-            };
+            let saved = runtime.settings::<ChatProviderSettings>().await.ok();
             let favorites = runtime.settings::<ModelFavoritesSettings>().await.ok();
             (
                 status,
@@ -621,6 +726,16 @@ fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
 }
 
 pub(crate) fn edit_provider(s: &mut State, id: String, instance_id: String) {
+    if s.providers.busy.is_some() {
+        return;
+    }
+    s.providers.pending_edit = None;
+    if let Some(editor) = &s.providers.editor {
+        if editor.id.text != id || editor.instance_id != instance_id {
+            s.providers.error = Some("Save or cancel the open account before editing another one.");
+        }
+        return;
+    }
     if let Some(row) = s
         .providers
         .rows
@@ -645,13 +760,14 @@ fn save(s: &mut State) {
     let Some(PendingEdit {
         operation,
         editor,
+        revision,
         edit,
     }) = s.providers.prepare_save()
     else {
         return;
     };
     s.task(
-        move |runtime| async move { runtime.save_provider(edit).await },
+        move |runtime| async move { runtime.save_provider_if_current(edit, revision).await },
         move |s, result| {
             let ticket = s.providers.finish_save(operation, editor, result);
             dispatch_load(s, ticket);
@@ -659,7 +775,50 @@ fn save(s: &mut State) {
     );
 }
 
+fn toggle_enabled(s: &mut State, key: &str) {
+    if !s.ready() {
+        return;
+    }
+    let Some(row) = find_selection(&s.providers.rows, key) else {
+        return;
+    };
+    let revision = row.updated_at;
+    let enabled = !row.enabled;
+    let edit = ProviderEdit {
+        id: row.id.clone(),
+        instance_id: row.instance_id.clone().unwrap_or_default(),
+        label: row.label.clone().unwrap_or_default(),
+        model: row.model.clone(),
+        primary: row.is_primary,
+        enabled,
+        ..Default::default()
+    };
+    let Some(operation) = s.providers.begin_operation() else {
+        return;
+    };
+    s.task(
+        move |runtime| async move { runtime.save_provider_if_current(edit, Some(revision)).await },
+        move |s, result| {
+            let ticket = s.providers.finish_operation(operation, |p| {
+                if result.is_ok() {
+                    p.status = Some(if enabled {
+                        "Account enabled."
+                    } else {
+                        "Account disabled."
+                    });
+                } else {
+                    p.error = Some("Could not change this account. Refresh and try again.");
+                }
+                Reload::Accounts
+            });
+            dispatch_load(s, ticket);
+        },
+    );
+}
+
 fn new_account(s: &mut State) {
+    s.providers.pending_edit = None;
+    s.providers.confirm_remove = None;
     s.providers.definitions = true;
     s.providers.catalog_open = false;
     s.providers.search.clear();
@@ -667,6 +826,21 @@ fn new_account(s: &mut State) {
     s.providers.status = None;
     if s.providers.definition_rows.is_empty() {
         load_definitions(s);
+    }
+}
+
+fn finish_definitions(
+    providers: &mut Providers,
+    generation: u64,
+    result: Result<Vec<ProviderDefinition>, ()>,
+) {
+    if generation != providers.definitions_generation {
+        return;
+    }
+    providers.definitions_loading = false;
+    match result {
+        Ok(definitions) => providers.definition_rows = definitions,
+        Err(()) => providers.definitions_error = true,
     }
 }
 
@@ -680,20 +854,13 @@ fn load_definitions(s: &mut State) {
     let generation = s.providers.definitions_generation;
     s.task(
         |runtime| async move { runtime.provider_definitions().await.map_err(|_| ()) },
-        move |s, result| {
-            if generation != s.providers.definitions_generation {
-                return;
-            }
-            s.providers.definitions_loading = false;
-            match result {
-                Ok(definitions) => s.providers.definition_rows = definitions,
-                Err(()) => s.providers.definitions_error = true,
-            }
-        },
+        move |s, result| finish_definitions(&mut s.providers, generation, result),
     );
 }
 
 fn open_catalog(s: &mut State) {
+    s.providers.pending_edit = None;
+    s.providers.confirm_remove = None;
     s.providers.catalog_open = true;
     s.providers.definitions = false;
     s.providers.catalog_search.clear();
@@ -736,10 +903,11 @@ fn load_models(s: &mut State) {
     };
     let id = std::mem::take(&mut ticket.id);
     let instance = std::mem::take(&mut ticket.instance);
+    let revision = ticket.revision;
     s.task(
         move |runtime| async move {
             runtime
-                .provider_models(&id, &instance)
+                .provider_models_if_current(&id, &instance, revision)
                 .await
                 .map_err(|_| ())
         },
@@ -747,10 +915,22 @@ fn load_models(s: &mut State) {
     );
 }
 
+pub(crate) fn back(s: &mut State) -> bool {
+    if s.providers.confirm_delete.take().is_some() || s.providers.confirm_remove.take().is_some() {
+        return true;
+    }
+    if s.providers.list_active() {
+        return false;
+    }
+    close_editor(s);
+    true
+}
+
 fn close_editor(s: &mut State) {
     if s.providers.busy.is_some() {
         return;
     }
+    s.providers.pending_edit = None;
     s.providers.editor_generation += 1;
     s.providers.editor = None;
     s.providers.definitions = false;
@@ -763,7 +943,10 @@ fn delete(s: &mut State) {
     if !s.ready() || s.providers.confirm_delete != Some(s.providers.editor_generation) {
         return;
     }
-    let Some(editor) = s.providers.editor.as_ref().filter(|editor| editor.existing) else {
+    let Some(editor) = s.providers.editor.as_ref().filter(|editor| !editor.stale) else {
+        return;
+    };
+    let Some(revision) = editor.revision else {
         return;
     };
     let id = editor.id.text.clone();
@@ -774,10 +957,10 @@ fn delete(s: &mut State) {
     };
     s.providers.confirm_delete = None;
     if let Some(editor) = s.providers.editor.as_mut() {
-        editor.key.clear();
+        editor.key = TextEdit::new("").secure();
     }
     s.task(
-        move |runtime| async move { runtime.delete_provider(&id, &instance).await },
+        move |runtime| async move { runtime.delete_provider_if_current(&id, &instance, revision).await },
         move |s, result| {
             let ticket = s.providers.finish_operation(operation, |p| {
                 if generation == p.editor_generation {
@@ -802,11 +985,12 @@ fn select(s: &mut State) {
     if !s.ready() || s.providers.busy.is_some() {
         return;
     }
-    let Some(account) = s.providers.chat_account(&s.providers.chosen) else {
+    let Some(account) = s.providers.chosen_account() else {
         s.providers.error = Some("Choose an enabled account that supports chat first.");
         return;
     };
     let id = identity(account);
+    let revision = account.updated_at;
     let model = s.providers.model.text.trim().to_owned();
     if model.is_empty() {
         s.providers.error = Some("Enter the model you want to use for chat.");
@@ -818,12 +1002,12 @@ fn select(s: &mut State) {
     };
     s.task(
         move |runtime| async move {
-            let result = runtime.select_provider(&id, &model).await;
+            let result = runtime.select_provider_if_current(&id, &model, revision).await;
             (result, id, model)
         },
         move |s, (result, id, model)| {
             let ticket = s.providers.finish_operation(operation, |p| {
-                if generation == p.selection_generation {
+                if generation == p.selection_generation && p.chosen == id && p.chosen_revision == Some(revision) {
                     match result {
                         Ok(()) => {
                             p.saved = ChatProviderSettings { active_provider: id.clone(), active_model: model.clone() };
@@ -876,7 +1060,7 @@ fn save_favorite(s: &mut State) {
     let p = &mut s.providers;
     let model = p.model.text.trim();
     let Some(row) = p
-        .chat_account(&p.chosen)
+        .chosen_account()
         .filter(|_| !model.is_empty() && model != "*")
     else {
         p.error = Some("Choose an enabled account and a specific model first.");
@@ -885,6 +1069,9 @@ fn save_favorite(s: &mut State) {
     };
     // Retain a legacy family favorite only when it still resolves to this account.
     let mut provider = identity(row);
+    let mut alias = find_selection(&p.rows, &row.id)
+        .filter(|resolved| resolved.instance_id == row.instance_id)
+        .map(|_| row.id.clone());
     if let Some(settings) = &p.favorites {
         let has = |key: &str| {
             settings
@@ -892,16 +1079,15 @@ fn save_favorite(s: &mut State) {
                 .iter()
                 .any(|r| favorite_pair(r) == Some((key, model)))
         };
-        if !has(&provider)
-            && has(&row.id)
-            && find_selection(&p.rows, &row.id)
-                .is_some_and(|resolved| resolved.instance_id == row.instance_id)
+        if let Some(family) = &mut alias
+            && !has(&provider)
+            && has(family)
         {
-            provider.clone_from(&row.id);
+            std::mem::swap(&mut provider, family);
         }
     }
     let model = model.to_owned();
-    change_favorite(s, provider, model, None);
+    change_favorite(s, provider, model, alias, None);
 }
 
 fn remove_favorite(s: &mut State) {
@@ -919,20 +1105,21 @@ fn remove_favorite(s: &mut State) {
     let Some((provider, model)) = favorite_pair(record) else {
         return;
     };
-    let (provider, model, id) = (provider.to_owned(), model.to_owned(), record["id"].clone());
-    change_favorite(s, provider, model, Some(id));
+    let (provider, model, expected) = (provider.to_owned(), model.to_owned(), record.clone());
+    change_favorite(s, provider, model, None, Some((index, expected)));
 }
 
 fn change_favorite(
     s: &mut State,
     provider: String,
     model: String,
-    remove_id: Option<serde_json::Value>,
+    alias: Option<String>,
+    remove_record: Option<(usize, serde_json::Value)>,
 ) {
     if !s.ready() || s.providers.favorites.is_none() {
         return;
     }
-    let remove = remove_id.is_some();
+    let remove = remove_record.is_some();
     let Some(operation) = s.providers.begin_operation() else {
         return;
     };
@@ -940,40 +1127,50 @@ fn change_favorite(
     s.task(
         move |runtime| async move {
             runtime
-                .update::<ModelFavoritesSettings>(move |settings| {
-                    let keys = [
-                        format!("{provider}::{model}"),
-                        format!("{provider}:{model}"),
-                    ];
-                    let index = settings.favorites.iter().position(|r| {
-                        favorite_pair(r) == Some((provider.as_str(), model.as_str()))
-                            && remove_id.as_ref().is_none_or(|id| &r["id"] == id)
-                    });
-                    if remove {
-                        let Some(index) = index else {
-                            return;
-                        };
+                .update_favorites_checked(move |settings| {
+                    let keys = |provider: &str| {
+                        [
+                            format!("{provider}::{model}"),
+                            format!("{provider}:{model}"),
+                        ]
+                    };
+                    let alternate = alias.as_deref().map(keys);
+                    let keys = keys(&provider);
+                    if let Some((index, expected)) = remove_record {
+                        // A replacement may reuse the same id, provider and model before
+                        // invalidation arrives. Reject it without touching the settings row.
+                        if settings.favorites.get(index) != Some(&expected) {
+                            return Err(SettingsError::Invalid);
+                        }
                         settings.favorites.remove(index);
                         for key in keys {
                             if !settings.deleted_keys.contains(&key) {
                                 settings.deleted_keys.push(key);
                             }
                         }
-                    } else {
-                        settings.deleted_keys.retain(|key| !keys.contains(key));
-                        let name = format!(
-                            "{provider} ({})",
-                            model.rsplit('/').next().unwrap_or_default()
-                        );
-                        if let Some(index) = index {
-                            settings.favorites[index]["name"] = name.into();
-                        } else {
-                            settings.favorites.push(serde_json::json!({
-                                "id": uuid::Uuid::new_v4().to_string(), "name": name,
-                                "provider": provider, "model": model,
-                            }));
-                        }
+                        return Ok(());
                     }
+                    settings.deleted_keys.retain(|key| {
+                        !keys.contains(key)
+                            && !alternate.as_ref().is_some_and(|other| other.contains(key))
+                    });
+                    let name = format!(
+                        "{provider} ({})",
+                        model.rsplit('/').next().unwrap_or_default()
+                    );
+                    if let Some(record) = settings
+                        .favorites
+                        .iter_mut()
+                        .find(|r| favorite_pair(r) == Some((provider.as_str(), model.as_str())))
+                    {
+                        record["name"] = name.into();
+                    } else {
+                        settings.favorites.push(serde_json::json!({
+                            "id": uuid::Uuid::new_v4().to_string(), "name": name,
+                            "provider": provider, "model": model,
+                        }));
+                    }
+                    Ok(())
                 })
                 .await
         },
@@ -989,7 +1186,7 @@ fn advanced(s: &mut State) {
         return;
     };
     editor.advanced = !editor.advanced;
-    if !editor.advanced || !editor.existing || !s.ready() {
+    if !editor.advanced || editor.revision.is_none() || !s.ready() {
         return;
     }
     load_validation(s);
@@ -1004,15 +1201,22 @@ fn load_validation(s: &mut State) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
     };
+    let Some(revision) = editor.revision.filter(|_| !editor.stale) else {
+        return;
+    };
     editor.validation_generation += 1;
     editor.validation_loading = true;
-    editor.validation_error = false;
+    editor.validation_error = None;
     editor.probe = None;
     let request = editor.validation_generation;
     let id = editor.id.text.clone();
     let instance = editor.instance_id.clone();
     s.task(
-        move |runtime| async move { runtime.provider_validation(&id, &instance).await },
+        move |runtime| async move {
+            runtime
+                .provider_validation_if_current(&id, &instance, revision)
+                .await
+        },
         move |s, result| {
             if generation != s.providers.editor_generation {
                 return;
@@ -1026,7 +1230,10 @@ fn load_validation(s: &mut State) {
             editor.validation_loading = false;
             match result {
                 Ok(validation) => editor.validation = Some(validation),
-                Err(_) => editor.validation_error = true,
+                Err(_) => {
+                    editor.validation_error =
+                        Some("Could not read the saved credential status. Refresh and try again.")
+                }
             }
         },
     );
@@ -1040,9 +1247,15 @@ fn validate(s: &mut State, force: bool) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
     };
+    let Some(revision) = editor
+        .revision
+        .filter(|_| editor.saved_enabled && !editor.stale)
+    else {
+        return;
+    };
     editor.validation_generation += 1;
     editor.validation_loading = true;
-    editor.validation_error = false;
+    editor.validation_error = None;
     editor.probe = None;
     let request = editor.validation_generation;
     let id = editor.id.text.clone();
@@ -1050,7 +1263,7 @@ fn validate(s: &mut State, force: bool) {
     s.task(
         move |runtime| async move {
             runtime
-                .validate_provider(&id, &instance, force)
+                .validate_provider_if_current(&id, &instance, force, revision)
                 .await
                 .map_err(|_| ())
         },
@@ -1067,7 +1280,11 @@ fn validate(s: &mut State, force: bool) {
             editor.validation_loading = false;
             match result {
                 Ok(result) => editor.probe = Some(result),
-                Err(()) => editor.validation_error = true,
+                Err(()) => {
+                    editor.validation_error = Some(
+                        "Could not validate the saved account. Try again or refresh its status.",
+                    )
+                }
             }
         },
     );
@@ -1099,16 +1316,22 @@ fn bypass(s: &mut State) {
         return;
     }
     let enabled = !validation_bypassed(editor);
+    let Some(revision) = editor
+        .revision
+        .filter(|_| !editor.stale && (!enabled || editor.saved_enabled))
+    else {
+        return;
+    };
     editor.validation_generation += 1;
     editor.validation_loading = true;
-    editor.validation_error = false;
+    editor.validation_error = None;
     let request = editor.validation_generation;
     let id = editor.id.text.clone();
     let instance = editor.instance_id.clone();
     s.task(
         move |runtime| async move {
             runtime
-                .set_provider_validation_bypass(&id, &instance, enabled)
+                .set_provider_validation_bypass_if_current(&id, &instance, enabled, revision)
                 .await
                 .map_err(|_| ())
         },
@@ -1125,7 +1348,10 @@ fn bypass(s: &mut State) {
             editor.validation_loading = false;
             match result {
                 Ok(result) => editor.probe = Some(result),
-                Err(()) => editor.validation_error = true,
+                Err(()) => {
+                    editor.validation_error =
+                        Some("Could not change validation for this account. Refresh and try again.")
+                }
             }
         },
     );
@@ -1139,6 +1365,9 @@ fn load_details(s: &mut State) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
     };
+    let Some(revision) = editor.revision.filter(|_| !editor.stale) else {
+        return;
+    };
     editor.engine_generation += 1;
     editor.engine_loading = true;
     editor.engine_error = false;
@@ -1148,22 +1377,36 @@ fn load_details(s: &mut State) {
     let instance = editor.instance_id.clone();
     s.task(
         move |runtime| async move {
-            let capability_id = if instance.is_empty() {
-                id.clone()
-            } else {
-                format!("{id}:{instance}")
-            };
+            let capability_id =
+                format!("{id}:{}", if instance.is_empty() { "*" } else { &instance });
             let capabilities = runtime
                 .provider_capabilities(&capability_id)
                 .await
                 .map_err(|_| ());
             let engine = runtime
-                .provider_engine_status(&id, &instance)
+                .provider_engine_status_if_current(&id, &instance, revision)
                 .await
                 .map_err(|_| ());
-            (capabilities, engine)
+            // Stock metadata and saved designs can still be inspected when
+            // the adapter cannot synthesize in this build.
+            let voices = if capabilities
+                .as_ref()
+                .is_ok_and(|caps| caps.speech || caps.availability != Availability::Supported)
+            {
+                use anima_runtime::provider_tools::ProviderToolsError;
+                match runtime.provider_voices(&id).await {
+                    Ok(voices) => Some(Ok(voices)),
+                    Err(ProviderToolsError::Unavailable | ProviderToolsError::UnknownProvider) => {
+                        None
+                    }
+                    Err(_) => Some(Err(())),
+                }
+            } else {
+                None
+            };
+            (capabilities, engine, voices)
         },
-        move |s, (capabilities, engine)| {
+        move |s, (capabilities, engine, voices)| {
             if generation != s.providers.editor_generation {
                 return;
             }
@@ -1174,6 +1417,7 @@ fn load_details(s: &mut State) {
                 return;
             }
             editor.engine_loading = false;
+            editor.voices = voices;
             match capabilities {
                 Ok(capabilities) => editor.capabilities = Some(capabilities),
                 Err(()) => editor.capabilities_error = true,
@@ -1194,9 +1438,12 @@ fn engine_action(s: &mut State, prepare: bool) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
     };
-    if editor.engine_loading {
+    if editor.engine_loading || (prepare && !editor.saved_enabled) {
         return;
     }
+    let Some(revision) = editor.revision.filter(|_| !editor.stale) else {
+        return;
+    };
     editor.engine_generation += 1;
     editor.engine_loading = true;
     editor.engine_error = false;
@@ -1207,12 +1454,12 @@ fn engine_action(s: &mut State, prepare: bool) {
         move |runtime| async move {
             if prepare {
                 runtime
-                    .load_provider_engine(&id, &instance)
+                    .load_provider_engine_if_current(&id, &instance, revision)
                     .await
                     .map_err(|_| ())
             } else {
                 runtime
-                    .dispose_provider_engine(&id, &instance)
+                    .dispose_provider_engine_if_current(&id, &instance, revision)
                     .await
                     .map_err(|_| ())
             }
@@ -1243,7 +1490,11 @@ fn header(s: &State, title: &str, editor: bool) -> El {
             theme::button(
                 &s.theme,
                 "provider-editor-back",
-                "Back to accounts",
+                if s.providers.editor.is_some() {
+                    "Cancel edit"
+                } else {
+                    "Back to accounts"
+                },
                 close_editor,
             )
         } else {
@@ -1286,7 +1537,11 @@ fn definitions(s: &State) -> El {
     }
     if s.providers.definitions_error {
         body = body
-            .child(theme::hint(t, "Could not load provider choices."))
+            .child(
+                theme::hint(t, "Could not load provider choices.")
+                    .key("provider-definitions-error")
+                    .role("alert"),
+            )
             .child(theme::button(
                 t,
                 "provider-definitions-retry",
@@ -1448,7 +1703,10 @@ fn account_list(s: &State) -> El {
                 .role("status"),
         );
     }
-    if s.providers.rows.is_empty() && s.providers.reload != Reload::Accounts {
+    if s.providers.rows.is_empty()
+        && s.providers.reload != Reload::Accounts
+        && s.providers.load_error.is_none()
+    {
         body = body.child(theme::hint(
             t,
             "Add a provider account to start chatting. Your API key stays private on this device.",
@@ -1456,8 +1714,9 @@ fn account_list(s: &State) -> El {
     }
     for account in &s.providers.rows {
         let key = identity(account);
-        let chosen = find_selection(&s.providers.rows, &s.providers.chosen)
-            .is_some_and(|row| identity(row) == key);
+        let chosen = !s.providers.selection_error
+            && s.providers.chosen == key
+            && s.providers.chosen_revision == Some(account.updated_at);
         let mut card = col()
             .key(format!("provider-account-{key}"))
             .w_full()
@@ -1475,7 +1734,7 @@ fn account_list(s: &State) -> El {
                 t,
                 &format!(
                     "{} · {}{}{}",
-                    account.id,
+                    key,
                     if account.model.is_empty() {
                         "No default model"
                     } else {
@@ -1486,20 +1745,42 @@ fn account_list(s: &State) -> El {
                     } else {
                         ""
                     },
-                    if account.enabled { "" } else { " · Disabled" }
+                    if account.enabled {
+                        " · Enabled"
+                    } else {
+                        " · Disabled"
+                    }
                 ),
             ));
-        if !busy {
+        if let Some(updated) = crate::library::timestamp(account.updated_at) {
+            card = card.child(theme::hint(t, &format!("Updated {updated}")));
+        }
+        if !busy && s.providers.load_error.is_none() {
             let id = account.id.clone();
             let instance = account.instance_id.clone().unwrap_or_default();
             let choice = key.clone();
-            let mut actions = row().gap(16.0).child(theme::button(
+            let toggle = key.clone();
+            let mut actions = col()
+                .key(format!("account-actions-{}", account.updated_at))
+                .w_full()
+                .gap(8.0)
+                .child(theme::button(
+                    t,
+                    &format!("provider-edit-{key}"),
+                    "Edit account",
+                    move |s| edit_provider(s, id.clone(), instance.clone()),
+                ));
+            actions = actions.child(theme::button(
                 t,
-                &format!("provider-edit-{key}"),
-                "Edit account",
-                move |s| edit_provider(s, id.clone(), instance.clone()),
+                &format!("provider-toggle-{key}"),
+                if account.enabled {
+                    "Disable account"
+                } else {
+                    "Enable account"
+                },
+                move |s| toggle_enabled(s, &toggle),
             ));
-            if s.providers.chat_accounts.contains(&key) {
+            if !s.providers.selection_error && s.providers.chat_accounts.contains(&key) {
                 actions = actions.child(theme::button(
                     t,
                     &format!("provider-choose-{key}"),
@@ -1515,20 +1796,38 @@ fn account_list(s: &State) -> El {
         }
         body = body.child(card);
     }
-    if !s.providers.rows.is_empty() || !s.providers.saved.active_provider.is_empty() {
+    if s.providers.selection_error {
+        body = body.child(
+            theme::hint(
+                t,
+                "Could not load the saved chat provider. Refresh to try again.",
+            )
+            .key("providers-selection-error")
+            .role("alert"),
+        );
+    } else if s.providers.load_error.is_none()
+        && (!s.providers.rows.is_empty() || !s.providers.saved.active_provider.is_empty())
+    {
         let mut picker = col()
+            .key("provider-chat-picker")
             .w_full()
             .padding(16.0)
             .gap(16.0)
             .radius(16.0)
             .fill(t.surface)
-            .child(theme::title(t, "Chat provider"));
+            .child(theme::title(t, "Chat provider"))
+            .child(theme::hint(t, "Use for chat saves this account and model in your profile. It does not edit your character cards."));
         if let Some(account) = find_selection(&s.providers.rows, &s.providers.chosen) {
             picker = picker.child(theme::hint(
                 t,
                 &format!("Selected account: {}", account_name(account)),
             ));
-            if !account.enabled {
+            if s.providers.chosen_revision != Some(account.updated_at) {
+                picker = picker.child(
+                    theme::hint(t, "This account changed. Choose it again before using it.")
+                        .role("alert"),
+                );
+            } else if !account.enabled {
                 picker = picker.child(theme::hint(
                     t,
                     "This account is disabled. Enable it or choose another account.",
@@ -1559,14 +1858,21 @@ fn account_list(s: &State) -> El {
                     |s, _| s.providers.selection_changed(),
                 ))
                 .child(theme::hint(t, "Enter the model ID from your provider, or find its available models. Your saved model is kept even when it is not listed."));
+            let mut actions = col()
+                .key(format!(
+                    "selection-actions-{}-{}",
+                    s.providers.selection_generation, s.providers.models_generation
+                ))
+                .w_full()
+                .gap(16.0);
             if s.providers.models_loading {
-                picker = picker.child(
+                actions = actions.child(
                     theme::hint(t, "Finding models…")
                         .key("provider-models-loading")
                         .role("status"),
                 );
             } else {
-                picker = picker.child(theme::button(
+                actions = actions.child(theme::button(
                     t,
                     "provider-load-models",
                     "Find models",
@@ -1574,10 +1880,10 @@ fn account_list(s: &State) -> El {
                 ));
             }
             if s.providers.models_error {
-                picker = picker.child(theme::hint(t, "Could not find models for this account. Your saved model has not been changed.").key("provider-models-error").role("alert"));
+                actions = actions.child(theme::hint(t, "Could not find models for this account. Your saved model has not been changed.").key("provider-models-error").role("alert"));
             }
             if s.providers.models_known && s.providers.models.is_empty() {
-                picker = picker.child(theme::hint(
+                actions = actions.child(theme::hint(
                     t,
                     "This provider returned no models. You can enter a model ID above.",
                 ));
@@ -1601,27 +1907,36 @@ fn account_list(s: &State) -> El {
                         theme::hint(t, owner).key(format!("provider-model-owner-{}", model.id)),
                     );
                 }
-                picker = picker.child(choice);
+                actions = actions.child(choice);
             }
-            picker = picker.child(theme::primary(
+            actions = actions.child(theme::primary(
                 t,
                 "provider-use-chat",
                 "Use for chat",
                 select,
             ));
             if s.providers.favorites.is_some() {
-                picker = picker.child(theme::button(
+                actions = actions.child(theme::button(
                     t,
                     "provider-favorite-save",
                     "Save as favorite",
                     save_favorite,
                 ));
             }
+            picker = picker.child(actions);
         }
         body = body.child(picker);
     }
+    body = body.child(theme::title(t, "Favorite models"));
     if let Some(settings) = &s.providers.favorites {
         if !busy {
+            if !settings
+                .favorites
+                .iter()
+                .any(|record| favorite_pair(record).is_some())
+            {
+                body = body.child(theme::hint(t, "No favorite models yet."));
+            }
             for (index, record) in settings.favorites.iter().enumerate() {
                 let Some((provider, model)) = favorite_pair(record) else {
                     continue;
@@ -1630,12 +1945,26 @@ fn account_list(s: &State) -> El {
                     .map(account_name)
                     .unwrap_or(provider);
                 let mut favorite = col()
+                    .key(format!(
+                        "favorite-{}-{index}",
+                        s.providers.favorites_generation
+                    ))
                     .w_full()
                     .gap(8.0)
                     .padding(16.0)
                     .radius(16.0)
                     .fill(t.surface)
                     .child(theme::hint(t, &format!("Favorite · {label} · {model}")));
+                if let Some(name) = record
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    favorite = favorite.child(theme::hint(t, name));
+                }
+                if provider != label {
+                    favorite = favorite.child(theme::hint(t, &format!("{provider} · {model}")));
+                }
                 if s.providers.confirm_remove == Some(index) {
                     favorite = favorite
                         .child(theme::hint(
@@ -1655,7 +1984,10 @@ fn account_list(s: &State) -> El {
                             remove_favorite,
                         ));
                 } else {
-                    if s.providers.chat_account(provider).is_some() {
+                    if !s.providers.selection_error
+                        && s.providers.load_error.is_none()
+                        && s.providers.chat_account(provider).is_some()
+                    {
                         favorite = favorite.child(theme::button(
                             t,
                             &format!("provider-favorite-{index}"),
@@ -1679,8 +2011,11 @@ fn account_list(s: &State) -> El {
             }
         }
     } else if s.providers.reload != Reload::Accounts && s.providers.load_error.is_none() {
-        body = body
-            .child(theme::hint(t, "Could not load favorites. Refresh to try again.").role("alert"));
+        body = body.child(
+            theme::hint(t, "Could not load favorites. Refresh to try again.")
+                .key("providers-favorites-error")
+                .role("alert"),
+        );
     }
     body
 }
@@ -1730,7 +2065,7 @@ fn editor_view(s: &State, editor: &Editor) -> El {
         .gap(16.0)
         .child(header(
             s,
-            if editor.existing {
+            if editor.revision.is_some() {
                 "Edit provider account"
             } else {
                 "New provider account"
@@ -1744,8 +2079,16 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                 .role("status"),
         );
     }
-    if editor.existing {
-        body = body.child(theme::hint(t, &format!("Provider: {}", editor.id.text)));
+    if editor.revision.is_some() {
+        let instance = if editor.instance_id.is_empty() {
+            "*"
+        } else {
+            &editor.instance_id
+        };
+        body = body.child(
+            theme::hint(t, &format!("Provider: {}:{instance}", editor.id.text))
+                .key("provider-editor-account"),
+        );
     } else {
         body = body.child(theme::field(
             t,
@@ -1775,10 +2118,31 @@ fn editor_view(s: &State, editor: &Editor) -> El {
         }
     }
     body = body
-        .child(theme::field(t, "provider-label", "Account label", &editor.label, |s| &mut s.providers.editor.as_mut().unwrap().label))
-        .child(theme::field(t, "provider-model", "Default model", &editor.model, |s| &mut s.providers.editor.as_mut().unwrap().model))
-        .child(theme::field(t, "provider-base-url", "Base URL", &editor.base_url, |s| &mut s.providers.editor.as_mut().unwrap().base_url))
-        .child(col().w_full().gap(8.0)
+        .child(theme::field(
+            t,
+            "provider-label",
+            "Account label",
+            &editor.label,
+            |s| &mut s.providers.editor.as_mut().unwrap().label,
+        ))
+        .child(theme::field(
+            t,
+            "provider-model",
+            "Default model",
+            &editor.model,
+            |s| &mut s.providers.editor.as_mut().unwrap().model,
+        ))
+        .child(theme::field(
+            t,
+            "provider-base-url",
+            "Base URL",
+            &editor.base_url,
+            |s| &mut s.providers.editor.as_mut().unwrap().base_url,
+        ));
+    if editor.stale {
+        return body.child(theme::hint(t, "This saved account changed or was removed. Your draft has not been applied. Cancel this edit and reopen the account.").key("provider-stale").role("alert"));
+    }
+    body = body.child(col().w_full().gap(8.0)
             .child(theme::hint(t, "API key (write-only)"))
             .child(text_input(&editor.key, TextStyle::new(14.0, 400.0)).key("provider-key")
                 .label("API key (write-only)").secure().w_full().h(48.0).px(12.0)
@@ -1790,15 +2154,24 @@ fn editor_view(s: &State, editor: &Editor) -> El {
         }))
         .child(theme::button(t, "provider-primary", if editor.primary { "Primary account: on" } else { "Primary account: off" }, |s| {
             if let Some(editor) = s.providers.editor.as_mut() { editor.primary = !editor.primary; }
-        }))
-        .child(theme::button(t, "provider-advanced", if editor.advanced { "Hide advanced details" } else { "Advanced details" }, advanced));
+        }));
+    body = body.child(theme::button(
+        t,
+        "provider-advanced",
+        if editor.advanced {
+            "Hide advanced details"
+        } else {
+            "Advanced details"
+        },
+        advanced,
+    ));
     if editor.advanced {
         body = body.child(theme::hint(t, "Primary applies only to this provider family. Deleting a primary does not promote another account."));
         if let Some(capabilities) = &editor.capabilities {
             body = body.child(theme::hint(
                 t,
                 &format!(
-                    "Client supports: {}{}{}{}",
+                    "Client supports: {}{}{}{}{}{}",
                     if capabilities.chat {
                         "chat"
                     } else {
@@ -1816,6 +2189,12 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     },
                     if capabilities.models {
                         ", model discovery"
+                    } else {
+                        ""
+                    },
+                    if capabilities.speech { ", speech" } else { "" },
+                    if capabilities.transcription {
+                        ", transcription"
                     } else {
                         ""
                     }
@@ -1840,16 +2219,55 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                 "Could not read this provider's capabilities.",
             ));
         }
-        if editor.existing {
+        if let Some(voices) = &editor.voices {
+            match voices {
+                Ok(catalog) if catalog.voices.is_empty() => {
+                    body = body.child(theme::hint(t, "No local voice metadata is available."));
+                }
+                Ok(catalog) => {
+                    body = body.child(theme::hint(t, "Known voices and saved designs"));
+                    for voice in &catalog.voices {
+                        body =
+                            body.child(theme::hint(t, &format!("{} · {}", voice.name, voice.id)));
+                    }
+                }
+                Err(()) => {
+                    body = body.child(
+                        theme::hint(t, "Could not read voices and saved designs.").role("alert"),
+                    )
+                }
+            }
+        }
+        if editor.revision.is_some() {
+            if let Some(row) = s.providers.rows.iter().find(|row| {
+                row.id == editor.id.text
+                    && row.instance_id.as_deref().unwrap_or_default() == editor.instance_id
+            }) {
+                let keys = match (!row.base_url.is_empty(), !row.model.is_empty()) {
+                    (true, true) => "Base URL, model",
+                    (true, false) => "Base URL",
+                    (false, true) => "model",
+                    (false, false) => "none",
+                };
+                body = body.child(theme::hint(
+                    t,
+                    &format!(
+                        "{} · {} · Saved fields: {keys}",
+                        row.kind,
+                        if row.enabled { "Enabled" } else { "Disabled" }
+                    ),
+                ));
+            }
             body = body.child(theme::hint(t, "Validation and engine actions use the last saved configuration, not unsaved changes in this form."));
             if editor.validation_loading {
                 body = body.child(theme::hint(t, "Checking provider status…").role("status"));
             } else {
-                if editor.validation_error {
-                    body = body.child(theme::hint(
-                        t,
-                        "Could not read the saved credential status.",
-                    ));
+                if let Some(message) = editor.validation_error {
+                    body = body.child(
+                        theme::hint(t, message)
+                            .key("provider-validation-error")
+                            .role("alert"),
+                    );
                 } else if let Some(probe) = &editor.probe {
                     body = body.child(
                         validation_feedback(s, probe, false).key("provider-validation-result"),
@@ -1861,9 +2279,9 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     body = body.child(theme::hint(
                         t,
                         if validation.has_credentials {
-                            "An API key is stored for this account."
+                            "A credential is stored for this account."
                         } else {
-                            "No API key is stored for this account."
+                            "No stored credential was detected for this account."
                         },
                     ));
                     body = body.child(theme::hint(t, match &validation.validation {
@@ -1872,26 +2290,31 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                         _ => "There is no current successful validation. Saving an account does not test its credentials.",
                     }));
                 }
-                body = body
-                    .child(theme::button(
-                        t,
-                        "provider-validation-refresh",
-                        "Refresh saved credential status",
-                        load_validation,
-                    ))
-                    .child(theme::button(
-                        t,
-                        "provider-validate",
-                        "Validate saved account",
-                        |s| validate(s, false),
-                    ))
-                    .child(theme::button(
-                        t,
-                        "provider-validate-force",
-                        "Recheck saved account",
-                        |s| validate(s, true),
-                    ))
-                    .child(theme::button(
+                body = body.child(theme::button(
+                    t,
+                    "provider-validation-refresh",
+                    "Refresh saved credential status",
+                    load_validation,
+                ));
+                if editor.saved_enabled {
+                    body = body
+                        .child(theme::button(
+                            t,
+                            "provider-validate",
+                            "Validate saved account",
+                            |s| validate(s, false),
+                        ))
+                        .child(theme::button(
+                            t,
+                            "provider-validate-force",
+                            "Recheck saved account",
+                            |s| validate(s, true),
+                        ));
+                }
+                if editor.validation_error.is_none()
+                    && (editor.saved_enabled || validation_bypassed(editor))
+                {
+                    body = body.child(theme::button(
                         t,
                         "provider-validation-bypass",
                         if validation_bypassed(editor) {
@@ -1901,6 +2324,7 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                         },
                         bypass,
                     ));
+                }
             }
             if editor.engine_loading {
                 body = body.child(
@@ -1921,7 +2345,8 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     }
                     match &engine.state {
                         EngineState::Remote => body = body.child(theme::hint(t, "This account uses a remote provider; there is no local engine to prepare.")),
-                        EngineState::Unloaded if lifecycle => body = body.child(theme::button(t, "provider-engine-prepare", "Prepare engine", |s| engine_action(s, true))),
+                        EngineState::Unloaded if lifecycle && editor.saved_enabled => body = body.child(theme::button(t, "provider-engine-prepare", "Prepare engine", |s| engine_action(s, true))),
+                        EngineState::Unloaded if lifecycle => body = body.child(theme::hint(t, "Enable this account before preparing its engine.")),
                         EngineState::Unloaded => body = body.child(theme::hint(t, "This provider has no separately managed engine.")),
                         EngineState::Prepared => {
                             body = body.child(theme::hint(t, "Engine prepared. Model assets are loaded when inference needs them."));
@@ -1943,7 +2368,7 @@ fn editor_view(s: &State, editor: &Editor) -> El {
         }
     }
     body = body.child(theme::primary(t, "provider-save", "Save account", save));
-    if editor.existing {
+    if editor.revision.is_some() {
         body = body.child(theme::button(
             t,
             "provider-delete",
@@ -1958,18 +2383,13 @@ fn editor_view(s: &State, editor: &Editor) -> El {
 
 fn confirmation(s: &State) -> El {
     let t = &s.theme;
-    let name = s
-        .providers
-        .editor
-        .as_ref()
-        .map(|editor| {
-            if editor.label.text.trim().is_empty() {
-                editor.id.text.as_str()
-            } else {
-                editor.label.text.as_str()
-            }
-        })
-        .unwrap_or("");
+    let editor = s.providers.editor.as_ref().unwrap();
+    let instance = if editor.instance_id.is_empty() {
+        "*"
+    } else {
+        &editor.instance_id
+    };
+    let name = format!("{}:{instance}", editor.id.text);
     let dialog = col()
         .key("provider-delete-dialog")
         .role("dialog")
@@ -2010,12 +2430,16 @@ fn confirmation(s: &State) -> El {
             b: 0.0,
             a: 0.35,
         })
+        .key(format!("delete-account-{}", s.providers.editor_generation))
         .child(dialog)
 }
 
 pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
     let mut body = if let Some(editor) = &s.providers.editor {
-        editor_view(s, editor)
+        col()
+            .key(format!("account-editor-{}", s.providers.editor_generation))
+            .w_full()
+            .child(editor_view(s, editor))
     } else if s.providers.definitions {
         definitions(s)
     } else if s.providers.catalog_open {
@@ -2084,6 +2508,56 @@ mod tests {
             is_primary: false,
             config: json!({}),
         }
+    }
+
+    #[test]
+    fn unavailable_provider_list_explains_failure_and_retries_on_the_active_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+        let runtime = anima_runtime::Runtime::open(paths).unwrap();
+        let old = runtime.handle();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        executor.block_on(runtime.shutdown()).unwrap();
+        let result = executor
+            .block_on(old.provider_definitions())
+            .map_err(|_| ());
+        let size = (860.0, 1100.0);
+        let mut ui = crate::test_app("providers", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.state.runtime_handle().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            ui.frame(1.0 / 60.0);
+            std::thread::yield_now();
+        }
+        assert!(ui.state.providers.definition_rows.is_empty());
+        assert!(!ui.state.providers.definitions_loading);
+        assert_eq!(ui.state.providers.definitions_generation, 0);
+        ui.update(|s, _| {
+            s.providers.definitions = true;
+            let generation = s.providers.definitions_generation;
+            finish_definitions(&mut s.providers, generation, result);
+        });
+        ui.frame(0.0);
+        let failed = ui.accessibility_json().to_string();
+        assert!(failed.contains("Could not load provider choices."));
+        assert!(!failed.contains(directory.path().to_str().unwrap()));
+        assert!(!failed.contains("provider-definition-openai"));
+        assert!(ui.find("provider-definitions-loading").is_none());
+        ui.click("provider-definitions-retry");
+        while ui.state.providers.definitions_loading {
+            assert!(std::time::Instant::now() < deadline);
+            ui.frame(1.0 / 60.0);
+            std::thread::yield_now();
+        }
+        let restored = ui.accessibility_json().to_string();
+        assert!(restored.contains("provider-definition-openai"));
+        assert!(!restored.contains("provider-definitions-error"));
+        assert!(!restored.contains("provider-definitions-retry"));
     }
 
     #[test]
@@ -2191,6 +2665,37 @@ mod tests {
     }
 
     #[test]
+    fn late_openai_failure_does_not_replace_anthropic_choices_or_show_an_error() {
+        let mut anthropic = row("work", "");
+        anthropic.id = "anthropic".into();
+        anthropic.kind = "anthropic".into();
+        let rows = vec![row("work", "model-a"), anthropic];
+        let mut providers = Providers {
+            chat_accounts: rows.iter().map(identity).collect(),
+            rows,
+            ..Default::default()
+        };
+        providers.choose("openai:work".into());
+        let old = providers.begin_models().unwrap();
+        providers.choose("anthropic:work".into());
+        assert!(providers.model.text.is_empty());
+        let latest = providers.begin_models().unwrap();
+        providers.finish_models(
+            latest,
+            Ok(vec![ProviderModel {
+                id: "picked-model".into(),
+                owned_by: None,
+            }]),
+        );
+        providers.finish_models(old, Err(()));
+        assert_eq!(providers.chosen, "anthropic:work");
+        assert!(!providers.models_loading);
+        assert!(!providers.models_error);
+        assert_eq!(providers.models[0].id, "picked-model");
+        assert!(providers.model.text.is_empty());
+    }
+
+    #[test]
     fn discovering_models_keeps_an_unlisted_saved_choice_and_empty_refresh_clears_old_results() {
         let mut providers = Providers::default();
         providers.rows = vec![row("work", "work-default")];
@@ -2236,10 +2741,10 @@ mod tests {
                     let chat = rows.iter().map(identity).collect();
                     (rows, chat)
                 }),
-                saved: ChatProviderSettings {
+                saved: Some(ChatProviderSettings {
                     active_provider: "openai:home".into(),
                     active_model: "outside-choice".into(),
-                },
+                }),
                 favorites: Some(ModelFavoritesSettings::default()),
             }),
         );
@@ -2247,10 +2752,10 @@ mod tests {
             stale,
             Ok(Loaded {
                 accounts: None,
-                saved: ChatProviderSettings {
+                saved: Some(ChatProviderSettings {
                     active_provider: "openai:retired".into(),
                     active_model: "superseded".into(),
-                },
+                }),
                 favorites: None,
             }),
         );
@@ -2272,6 +2777,7 @@ mod tests {
         p.rows = vec![row("work", "work-model"), row("home", "home-model")];
         p.chat_accounts = p.rows.iter().map(identity).collect();
         p.chosen = "openai:work".into();
+        p.chosen_revision = Some(0);
         p.model.replace_text("work-model");
         let old_models = p.begin_models().unwrap();
         let operation = p.begin_operation().unwrap();
@@ -2287,10 +2793,10 @@ mod tests {
             resumed,
             Ok(Loaded {
                 accounts: None,
-                saved: ChatProviderSettings {
+                saved: Some(ChatProviderSettings {
                     active_provider: "openai:home".into(),
                     active_model: "outside-choice".into(),
-                },
+                }),
                 favorites: Some(favorites.clone()),
             }),
         );
@@ -2333,7 +2839,7 @@ mod tests {
             newer,
             Ok(Loaded {
                 accounts: Some((providers.rows.clone(), providers.chat_accounts.clone())),
-                saved,
+                saved: Some(saved),
                 favorites: None,
             }),
         );

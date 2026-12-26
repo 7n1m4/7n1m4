@@ -35,7 +35,9 @@ historical comparison material, not a client to invoke.
   from a Settings visit must not write another dismissal.
 - The `onboarding/starters.rs` catalog is ReLU (`default`), Dr. Aria (`aria`), Lupin
   (`lupin`). Legacy `relu` and unknown IDs resolve to ReLU. Blank names use
-  the starter name. An absent vessel follows the starter; an explicit empty
+  the starter name. Preview and Launch must use the same nonblank opening.
+  A whitespace-only template gets a neutral greeting, not a missing card.
+  An absent vessel follows the starter; an explicit empty
   selection or Quiet means no body. Picking a fixed starter model by name
   pins its ID even when changing persona; it does not install the model.
   Choosing a catalog row in `onboarding/vessel.rs` also pins its revision.
@@ -46,6 +48,8 @@ historical comparison material, not a client to invoke.
 - Import is a separate, explicit library write. Desktop paths stay local;
   provider documents are copied into the profile. An available file is not
   proof a renderer can load it. Resetting the draft does not delete the import.
+  An unsupported file such as FBX must leave the reviewed selection alone.
+  Distinguish a format icon from availability or permission to ship the file.
   Recheck routing, interests and the reviewed model on Launch.
 - Clearing a provider or model control removes its draft override. Match exact
   account IDs, never engine names embedded in custom IDs. `initial_provider`
@@ -68,6 +72,9 @@ historical comparison material, not a client to invoke.
   above that range. Nothing times a request or contacts a provider. The
   saved `pacingPreset` maps `deep` to `deep_cot`, `snappy` to itself and
   other presets to balanced. Thinking gates `acting.pacing.enabled`.
+- The hearing step explains the selected processing location. Use explicit
+  in-app microphone controls, not lock keys. A file or engine requirement is
+  not download progress. A changed screen analysis choice needs fresh review.
 - Interest in screen awareness isn’t a capture grant. Check `onboarding/tools.rs`
   for saved account and server status. Enabled servers are not running tools.
   A discovered count describes the current running sessions only. Refreshing

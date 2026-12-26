@@ -63,7 +63,7 @@ const OUTPUT: u8 = 1 << 1;
 const INPUT_ENABLED: u8 = 1 << 2;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Panel {
+pub(crate) enum Panel {
     #[default]
     Playground,
     Speech,
@@ -283,6 +283,7 @@ impl Default for Editor {
 #[derive(Default)]
 pub struct VoiceView {
     panel: Panel,
+    reveal_hearing_provider: bool,
     editor: Editor,
     profiles: profiles::Profiles,
     speech_ready: bool,
@@ -329,7 +330,13 @@ pub struct VoiceView {
 }
 
 impl VoiceView {
+    pub(crate) fn open_provider(&mut self, panel: Panel) {
+        self.select_panel(panel);
+        self.reveal_hearing_provider = panel == Panel::Listening;
+    }
+
     fn select_panel(&mut self, panel: Panel) {
+        self.reveal_hearing_provider = false;
         if self.panel != panel {
             self.device_visit = self.device_visit.wrapping_add(1);
             self.device_saved = false;
@@ -570,6 +577,7 @@ impl VoiceView {
     }
 
     fn cancel(&mut self) {
+        self.reveal_hearing_provider = false;
         self.playback = None;
         self.picking = None;
         self.stop_capture();
@@ -2203,14 +2211,22 @@ fn listening_view(s: &State) -> El {
         ));
     }
     listening = listening
-        .child(theme::field_changed(
-            t,
-            "voice-hearing-provider",
-            "Transcription provider / account ID",
-            &e.hearing_provider,
-            |s| &mut s.voice.editor.hearing_provider,
-            |s, _| s.voice.edit_hearing_route(HEARING_PROVIDER),
-        ))
+        .child(
+            theme::field_changed(
+                t,
+                "voice-hearing-provider",
+                "Transcription provider / account ID",
+                &e.hearing_provider,
+                |s| &mut s.voice.editor.hearing_provider,
+                |s, _| s.voice.edit_hearing_route(HEARING_PROVIDER),
+            )
+            .on_mount(|s: &mut State, tx| {
+                // Listening first mounts after the asynchronous settings read.
+                if std::mem::take(&mut s.voice.reveal_hearing_provider) {
+                    tx.scroll_into_view("voice-hearing-provider");
+                }
+            }),
+        )
         .child(theme::field_changed(
             t,
             "voice-hearing-model",

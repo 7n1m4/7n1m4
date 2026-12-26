@@ -1536,6 +1536,860 @@ fn library_refresh_recovers_changed_and_deleted_rows_when_the_shell_snapshot_is_
     assert!(!has(&rt, "library-error"));
 }
 
+fn session_library(seed: &str) -> (tempfile::TempDir, rusqlite::Connection, Runtime<State>) {
+    session_library_with_recipient(seed, None)
+}
+
+fn session_library_with_recipient(
+    seed: &str,
+    recipient: Option<(&str, &str)>,
+) -> (tempfile::TempDir, rusqlite::Connection, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch(seed).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let runtime = profile.handle();
+            runtime.skip_onboarding().await.unwrap();
+            if let Some((session, name)) = recipient {
+                let stage = runtime
+                    .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                    .await
+                    .unwrap();
+                runtime
+                    .update::<CardsSettings>(move |s| s.active_card_id = stage.id)
+                    .await
+                    .unwrap();
+                let speaker = runtime
+                    .create_card(name, json!({"name": name}).to_string())
+                    .await
+                    .unwrap();
+                runtime
+                    .set_session_character(session, &speaker.id)
+                    .await
+                    .unwrap();
+            }
+        });
+    let mut rt = anima_app::test_app_with_runtime("sessions", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-totals") && !has(rt, "library-loading")
+    });
+    (root, db, rt)
+}
+
+fn session_name(rt: &Runtime<State>, key: &str) -> String {
+    node(&rt.accessibility_json(), key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned()
+}
+
+fn select_session(rt: &mut Runtime<State>, id: &str) {
+    rt.activate(&format!("session-{id}"));
+    wait_for(rt, |rt| {
+        !has(rt, "library-working")
+            && node(&rt.accessibility_json(), "session-detail")
+                .is_some_and(|detail| has_name(detail, id))
+    });
+}
+
+fn session_receipt(rt: &mut Runtime<State>) -> String {
+    wait_for(rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-loading") && !has(rt, "library-working")
+    });
+    session_name(rt, "library-status")
+}
+
+#[test]
+fn empty_conversations_keep_search_and_first_creation_has_a_saved_identity() {
+    let (_root, _db, mut rt) = session_library("");
+    assert!(has(&rt, "library-search"));
+    assert!(session_name(&rt, "library-empty").starts_with("No conversations yet."));
+    assert!(!has(&rt, "library-no-matches"));
+    rt.activate("session-new");
+    replace(&mut rt, "session-title", "Brand New Session");
+    rt.activate("session-rename");
+    assert_eq!(session_receipt(&mut rt), "Saved \"Brand New Session\".");
+    let saved = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(handle(&rt).sessions())
+        .unwrap();
+    let [created] = saved.as_slice() else {
+        panic!("expected just the created conversation")
+    };
+    assert!(!created.id.is_empty());
+    assert_eq!(created.title, "Brand New Session");
+    assert_eq!(
+        session_name(&rt, &format!("session-{}", created.id)),
+        created.title
+    );
+    assert!(!has(&rt, "library-empty"));
+}
+
+#[test]
+fn saved_titles_and_counts_survive_filtering_by_name_or_exact_identifier() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('one','Alpha Session',1,3),('two','Beta Session',1,2);
+         insert into messages(id,session_id,role,content,created_at) values
+         ('m1','one','user','Hello',1),('m2','one','assistant','Hi',2),('m3','two','user','Hello',3);",
+    );
+    assert_eq!(session_name(&rt, "session-one"), "Alpha Session");
+    assert_eq!(session_name(&rt, "session-two"), "Beta Session");
+    replace(&mut rt, "library-search", "  bETa  ");
+    assert!(has(&rt, "session-two") && !has(&rt, "session-one"));
+    replace(&mut rt, "library-search", "one");
+    assert!(has(&rt, "session-one") && !has(&rt, "session-two"));
+    assert_eq!(
+        session_name(&rt, "session-totals"),
+        "Conversations: 2 · Messages: 3"
+    );
+}
+
+#[test]
+fn conversation_dates_show_creation_and_last_activity_or_the_specific_undated_id() {
+    let (_root, _db, rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('dated','Timed',1741944360000,1748801100000),
+         ('untimed','Missing',-9223372036854775808,3),
+         ('nonfinite','Out of range',9223372036854775807,9223372036854775807);",
+    );
+    let tree = rt.accessibility_json();
+    let dated = node(&tree, "library-session-row-dated").unwrap();
+    assert!(has_name(
+        dated,
+        "Mar 14, 2025 09:26 UTC\nLast active Jun 1, 2025 18:05 UTC"
+    ));
+    assert!(!has_name(dated, "dated"));
+    for id in ["untimed", "nonfinite"] {
+        assert!(has_name(
+            node(&tree, &format!("library-session-row-{id}")).unwrap(),
+            id
+        ));
+    }
+}
+
+#[test]
+fn activation_reports_the_exact_id_and_preserves_uncommitted_title_and_scope() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('s1','To activate',1,1),('s10','To activate',2,2);",
+    );
+    select_session(&mut rt, "s1");
+    replace(&mut rt, "session-title", "A draft");
+    replace(&mut rt, "session-universe", "draft-world");
+    rt.activate("session-activate");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Activated session s1 (\"To activate\")."
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let active = executor
+        .block_on(handle(&rt).active_session())
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.id, "s1");
+    assert_eq!(active.title, "To activate");
+    assert_eq!(active.metadata, json!({}));
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-session-row-s1").unwrap(),
+        "Active conversation"
+    ));
+    assert!(!has_name(
+        node(&tree, "library-session-row-s10").unwrap(),
+        "Active conversation"
+    ));
+    assert!(
+        node(&tree, "session-title")
+            .unwrap()
+            .to_string()
+            .contains("A draft")
+    );
+    assert!(
+        node(&tree, "session-universe")
+            .unwrap()
+            .to_string()
+            .contains("draft-world")
+    );
+    rt.activate("session-set-universe");
+    session_receipt(&mut rt);
+    assert!(
+        node(&rt.accessibility_json(), "session-title")
+            .unwrap()
+            .to_string()
+            .contains("A draft")
+    );
+    let saved = executor
+        .block_on(handle(&rt).session("s1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.title, "To activate");
+    assert_eq!(saved.metadata["universeId"], "draft-world");
+}
+
+#[test]
+fn held_activation_cannot_move_to_a_same_title_replacement() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('aa','Identical',1,2),('bb','Identical',1,3);",
+    );
+    select_session(&mut rt, "aa");
+    let (x, y) = rt.find("session-activate").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    select_session(&mut rt, "bb");
+    assert_eq!(rt.find("session-activate"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(!has(&rt, "library-working") && !has(&rt, "library-status"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .is_none()
+    );
+    rt.click("session-activate");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Activated session bb (\"Identical\")."
+    );
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "bb"
+    );
+}
+
+#[test]
+fn activation_denial_keeps_the_original_selection_and_allows_retry() {
+    let (_root, db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('s1','First session',1,2),('s2','Second session',1,1);",
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    executor
+        .block_on(handle(&rt).activate_session(Some("s2")))
+        .unwrap();
+    select_session(&mut rt, "s1");
+    db.execute_batch(
+        "create trigger deny_activation before insert on settings when new.key='settings/chat'
+         begin select raise(abort,'private activation denial'); end;
+         create trigger deny_update before update on settings when new.key='settings/chat'
+         begin select raise(abort,'private activation denial'); end;",
+    )
+    .unwrap();
+    rt.activate("session-activate");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    assert!(session_name(&rt, "library-error").contains("The conversation was not changed."));
+    assert_eq!(session_name(&rt, "session-s1"), "First session");
+    assert!(!has(&rt, "library-status"));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("private activation denial")
+    );
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "s2"
+    );
+    db.execute_batch("drop trigger deny_activation; drop trigger deny_update;")
+        .unwrap();
+    rt.activate("session-activate");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Activated session s1 (\"First session\")."
+    );
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "s1"
+    );
+    assert!(!has(&rt, "library-error"));
+}
+
+#[test]
+fn fork_receipt_identifies_source_and_copy_even_with_identical_titles() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('target','To fork',1,2),('another','To fork',1,3);
+         insert into messages(id,session_id,role,content,created_at) values
+         ('original','target','user','Only in the selected thread',1);",
+    );
+    select_session(&mut rt, "target");
+    rt.activate("session-fork");
+    let receipt = session_receipt(&mut rt);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let sessions = executor.block_on(handle(&rt).sessions()).unwrap();
+    let copy = sessions
+        .iter()
+        .find(|s| s.id != "target" && s.id != "another")
+        .unwrap();
+    assert_eq!(copy.title, "To fork");
+    assert_eq!(
+        receipt,
+        format!(
+            "Forked session target into {}. The original is unchanged.",
+            copy.id
+        )
+    );
+    assert_eq!(
+        session_name(&rt, &format!("session-{}", copy.id)),
+        "To fork"
+    );
+    assert_eq!(session_name(&rt, "session-target"), "To fork");
+    let history = executor.block_on(handle(&rt).history(&copy.id)).unwrap();
+    assert_eq!(history[0].content, "Only in the selected thread");
+    assert_ne!(history[0].id, "original");
+    assert_eq!(
+        executor.block_on(handle(&rt).history("target")).unwrap()[0].id,
+        "original"
+    );
+}
+
+#[test]
+fn blank_saved_ids_cannot_open_or_activate_a_different_conversation() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('','No ID',1,3),('  ','Spaces',1,2),('valid','Saved conversation',1,1);",
+    );
+    let tree = rt.accessibility_json();
+    for (id, title) in [("", "No ID"), ("  ", "Spaces")] {
+        let row = node(&tree, &format!("library-session-row-{id}")).unwrap();
+        assert!(has_name(row, title));
+        assert!(has_name(
+            row,
+            "Cannot open this conversation: missing identifier."
+        ));
+        assert!(!enabled(row, &format!("session-{id}")));
+        rt.activate(&format!("session-{id}"));
+        assert!(!has(&rt, "session-open") && !has(&rt, "session-activate"));
+        assert!(!has(&rt, "composer") && !has(&rt, "library-working"));
+    }
+    select_session(&mut rt, "valid");
+    let tree = rt.accessibility_json();
+    assert!(enabled(&tree, "session-open") && enabled(&tree, "session-activate"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn library_exports_selected_jsonl_not_the_active_thread_or_unsaved_fields() {
+    let (root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('selected','Saved thread',1,2),('other','Active thread',1,3);
+         insert into messages(id,session_id,role,content,created_at) values
+         ('source','selected','user','Keep this message',1);",
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    executor
+        .block_on(handle(&rt).activate_session(Some("other")))
+        .unwrap();
+    let expected = executor
+        .block_on(handle(&rt).export_session("selected"))
+        .unwrap();
+    select_session(&mut rt, "selected");
+    replace(&mut rt, "session-title", "Not saved");
+    rt.activate("session-export");
+    assert_eq!(
+        rt.file_dialog().unwrap().1.file_name.as_deref(),
+        Some("anima-session-selected.jsonl")
+    );
+    let destination = root.path().join("chosen.jsonl");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_path(destination.clone())))
+        .unwrap();
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Exported session selected to chosen.jsonl. Unsaved edits were not included."
+    );
+    assert_eq!(std::fs::read(destination).unwrap(), expected);
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "other"
+    );
+    assert!(
+        node(&rt.accessibility_json(), "session-title")
+            .unwrap()
+            .to_string()
+            .contains("Not saved")
+    );
+}
+
+const TWO_CONVERSATIONS: &str = "insert into sessions(id,title,created_at,updated_at) values
+    ('s1','first',1,3),('s2','second',1,2);";
+
+fn confirm_removal(rt: &mut Runtime<State>, id: &str) {
+    select_session(rt, id);
+    rt.activate("session-delete");
+    assert!(has(rt, "library-delete-confirmation"));
+    rt.activate("library-delete-confirm");
+}
+
+#[test]
+fn cancelled_confirmation_cannot_delete_a_reopened_conversation_on_release() {
+    let (_root, _db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values ('exact','To delete',1,2);",
+    );
+    select_session(&mut rt, "exact");
+    rt.activate("session-delete");
+    assert_eq!(
+        session_name(&rt, "library-delete-confirmation"),
+        "Delete \"To delete\"?"
+    );
+    let (x, y) = rt.find("library-delete-confirm").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    rt.activate("library-delete-cancel");
+    assert!(!has(&rt, "library-delete-confirmation"));
+    rt.activate("session-delete");
+    assert_eq!(rt.find("library-delete-confirm"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(has(&rt, "library-delete-confirmation") && !has(&rt, "library-working"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).session("exact"))
+            .unwrap()
+            .is_some()
+    );
+    rt.click("library-delete-confirm");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Deleted session exact (\"To delete\")."
+    );
+    assert!(!has_name(&rt.accessibility_json(), "To delete"));
+    assert!(!has(&rt, "session-exact"));
+    assert!(
+        executor
+            .block_on(handle(&rt).session("exact"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn cancelling_first_confirmation_then_deleting_second_targets_only_the_second_id() {
+    let (_root, _db, mut rt) = session_library(TWO_CONVERSATIONS);
+    select_session(&mut rt, "s1");
+    rt.activate("session-delete");
+    assert_eq!(
+        session_name(&rt, "library-delete-confirmation"),
+        "Delete \"first\"?"
+    );
+    rt.activate("library-delete-cancel");
+    assert!(!has(&rt, "library-delete-confirmation") && !has(&rt, "library-status"));
+    assert!(has(&rt, "session-s1") && has(&rt, "session-s2"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_eq!(executor.block_on(handle(&rt).sessions()).unwrap().len(), 2);
+    confirm_removal(&mut rt, "s2");
+    assert_eq!(session_receipt(&mut rt), "Deleted session s2 (\"second\").");
+    assert_eq!(session_name(&rt, "session-s1"), "first");
+    assert!(!has(&rt, "session-s2"));
+    let saved = executor.block_on(handle(&rt).sessions()).unwrap();
+    assert_eq!(
+        saved.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["s1"]
+    );
+}
+
+#[test]
+fn cancelling_and_retrying_a_denied_second_session_preserves_the_first() {
+    let (_root, db, mut rt) = session_library(
+        "insert into sessions(id,title,created_at,updated_at) values
+         ('s1','First session',1,3),('s2','Second session',1,2);",
+    );
+    select_session(&mut rt, "s2");
+    rt.activate("session-delete");
+    assert_eq!(
+        session_name(&rt, "library-delete-confirmation"),
+        "Delete \"Second session\"?"
+    );
+    rt.activate("library-delete-cancel");
+    assert!(!has(&rt, "library-delete-confirmation") && !has(&rt, "library-status"));
+    assert_eq!(session_name(&rt, "session-s1"), "First session");
+    assert_eq!(session_name(&rt, "session-s2"), "Second session");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_eq!(executor.block_on(handle(&rt).sessions()).unwrap().len(), 2);
+
+    db.execute_batch(
+        "create trigger deny_second before delete on sessions when old.id='s2'
+        begin select raise(abort,'private rejected deletion'); end;
+        update sessions set title='First session updated' where id='s1';",
+    )
+    .unwrap();
+    rt.activate("session-delete");
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    assert!(session_name(&rt, "library-error").contains("The conversation was not deleted."));
+    assert!(!has(&rt, "library-loading") && !has(&rt, "library-status"));
+    assert_eq!(session_name(&rt, "session-s1"), "First session");
+    assert_eq!(session_name(&rt, "session-s2"), "Second session");
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("private rejected deletion")
+    );
+    db.execute_batch("drop trigger deny_second;").unwrap();
+    rt.activate("session-delete");
+    rt.activate("library-delete-confirm");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Deleted session s2 (\"Second session\")."
+    );
+    assert_eq!(session_name(&rt, "session-s1"), "First session updated");
+    assert!(!has(&rt, "session-s2") && !has(&rt, "library-error"));
+}
+
+#[test]
+fn failed_refresh_after_removal_keeps_survivor_and_distinguishes_already_gone() {
+    for already_gone in [false, true] {
+        let (_root, db, mut rt) = session_library(TWO_CONVERSATIONS);
+        select_session(&mut rt, "s1");
+        rt.activate("session-delete");
+        if already_gone {
+            db.execute("delete from sessions where id='s1'", [])
+                .unwrap();
+        }
+        db.execute("update sessions set metadata='broken' where id='s2'", [])
+            .unwrap();
+        rt.activate("library-delete-confirm");
+        let receipt = session_receipt(&mut rt);
+        assert!(session_name(&rt, "library-error").contains("Could not refresh conversations."));
+        assert_eq!(session_name(&rt, "session-s2"), "second");
+        assert!(!has(&rt, "session-s1"));
+        assert!(!has_name(&rt.accessibility_json(), "first"));
+        if already_gone {
+            assert_eq!(receipt, "Session s1 was already gone.");
+            assert!(
+                !rt.accessibility_json()
+                    .to_string()
+                    .contains("Deleted session")
+            );
+        } else {
+            assert_eq!(receipt, "Deleted session s1 (\"first\").");
+        }
+        let remaining: String = db
+            .query_row("select id from sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, "s2");
+    }
+}
+
+#[test]
+fn rejected_delete_preserves_both_rows_without_reloading_and_never_claims_success() {
+    for target in ["s1", "s2"] {
+        let (_root, db, mut rt) = session_library(TWO_CONVERSATIONS);
+        // A silent out-of-band title change makes an unintended follow-up read observable.
+        db.execute_batch(&format!(
+            "create trigger reject_delete before delete on sessions when old.id='{target}'
+             begin select raise(abort,'private deletion denial'); end;
+             update sessions set title='Changed outside the page' where id != '{target}';"
+        ))
+        .unwrap();
+        confirm_removal(&mut rt, target);
+        wait_for(&mut rt, |rt| {
+            has(rt, "library-error") && !has(rt, "library-working")
+        });
+        assert!(session_name(&rt, "library-error").contains("The conversation was not deleted."));
+        assert!(!has(&rt, "library-loading") && !has(&rt, "library-status"));
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("private deletion denial")
+        );
+        assert_eq!(session_name(&rt, "session-s1"), "first");
+        assert_eq!(session_name(&rt, "session-s2"), "second");
+        assert_eq!(
+            db.query_row("select count(*) from sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        rt.activate("library-refresh");
+        wait_for(&mut rt, |rt| {
+            has_name(&rt.accessibility_json(), "Changed outside the page")
+        });
+    }
+}
+
+#[test]
+fn unavailable_listing_ends_loading_and_refresh_recovers_the_saved_conversation() {
+    let (_root, db, mut rt) = session_library("");
+    db.execute_batch(
+        "insert into sessions(id,title,created_at,updated_at,metadata)
+        values ('bad','Recoverable',1,2,'private damaged row');",
+    )
+    .unwrap();
+    rt.activate("library-refresh");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-loading")
+    });
+    assert!(
+        session_name(&rt, "library-error")
+            .contains("Could not refresh conversations. local operation failed")
+    );
+    assert!(!has(&rt, "library-empty"));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("private damaged row")
+    );
+    db.execute("update sessions set metadata='{}' where id='bad'", [])
+        .unwrap();
+    rt.activate("library-refresh");
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-bad") && !has(rt, "library-loading")
+    });
+    assert_eq!(session_name(&rt, "session-bad"), "Recoverable");
+    assert!(!has(&rt, "library-error"));
+}
+
+const ALPHA_HISTORY: &str = "insert into sessions(id,title,created_at,updated_at) values
+    ('alpha','Alpha session',1,2);
+    insert into messages(id,session_id,role,content,created_at) values
+    ('earlier','alpha','user','Preserved Alpha message',1);";
+
+fn enabled(tree: &Value, key: &str) -> bool {
+    node(tree, key).is_some_and(|button| {
+        !button
+            .get("states")
+            .and_then(Value::as_array)
+            .is_some_and(|states| {
+                states
+                    .iter()
+                    .any(|state| state.as_str() == Some("disabled"))
+            })
+    })
+}
+
+fn back_from_chat(rt: &mut Runtime<State>) {
+    rt.update(|_, tx| tx.focus("chat-fold", true));
+    rt.frame(DT);
+    rt.key(KeyEvent::from(Key::BrowserBack));
+    wait_for(rt, |rt| {
+        has(rt, "session-alpha") && !has(rt, "library-loading")
+    });
+}
+
+fn open_alpha(rt: &mut Runtime<State>) {
+    select_session(rt, "alpha");
+    rt.activate("session-open");
+    wait_for(rt, |rt| {
+        has(rt, "chat-history-alpha") && !has(rt, "chat-loading")
+    });
+    assert_eq!(session_name(rt, "chat-title"), "Alpha session");
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Preserved Alpha message")
+    );
+}
+
+#[test]
+fn new_chat_without_a_recipient_opens_characters_and_preserves_the_conversation_and_drafts() {
+    let (_root, _db, mut rt) = session_library(ALPHA_HISTORY);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    executor
+        .block_on(runtime.set_draft("alpha", "Unsent reply".into()))
+        .unwrap();
+    select_session(&mut rt, "alpha");
+    rt.activate("session-activate");
+    session_receipt(&mut rt);
+    replace(&mut rt, "session-title", "Unsaved title");
+    rt.activate("session-new-chat");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-new") && !has(rt, "library-loading")
+    });
+    assert!(!has(&rt, "composer"));
+    assert!(!has(&rt, "session-title"));
+    rt.activate("card-new");
+    assert!(has(&rt, "card-editor"));
+    rt.key(KeyEvent::from(Key::BrowserBack));
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-alpha") && !has(rt, "library-loading")
+    });
+    let tree = rt.accessibility_json();
+    assert!(enabled(&tree, "session-new"));
+    assert!(
+        node(&tree, "session-title")
+            .unwrap()
+            .to_string()
+            .contains("Unsaved title")
+    );
+    let saved = executor.block_on(runtime.sessions()).unwrap();
+    let [alpha] = saved.as_slice() else {
+        panic!("New chat without a recipient must not create an empty conversation")
+    };
+    assert_eq!(alpha.id, "alpha");
+    assert_eq!(alpha.title, "Alpha session");
+    assert_eq!(
+        executor
+            .block_on(runtime.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "alpha"
+    );
+    assert_eq!(
+        executor.block_on(runtime.draft("alpha")).unwrap(),
+        "Unsent reply"
+    );
+    assert_eq!(
+        executor.block_on(runtime.history("alpha")).unwrap()[0].content,
+        "Preserved Alpha message"
+    );
+}
+
+#[test]
+fn new_chat_opens_blank_and_back_shows_fresh_and_existing_sessions() {
+    let (_root, db, mut rt) =
+        session_library_with_recipient(ALPHA_HISTORY, Some(("alpha", "Oriel")));
+    open_alpha(&mut rt);
+    rt.activate("chat-sessions");
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-alpha")
+            && !has(rt, "library-loading")
+            && enabled(&rt.accessibility_json(), "session-new-chat")
+    });
+    assert!(!has_name(&rt.accessibility_json(), "Fresh session"));
+    rt.activate("session-new-chat");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "chat-empty").is_some()
+            && node(&tree, "chat-loading").is_none()
+            && enabled(&tree, "composer")
+            && executor
+                .block_on(runtime.active_session())
+                .unwrap()
+                .is_some_and(|row| row.id != "alpha")
+    });
+    let fresh = executor
+        .block_on(runtime.active_session())
+        .unwrap()
+        .unwrap();
+    assert!(!fresh.id.is_empty());
+    assert_ne!(fresh.id, "alpha");
+    let stage = executor
+        .block_on(runtime.settings::<CardsSettings>())
+        .unwrap();
+    let alpha = executor
+        .block_on(runtime.session("alpha"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.metadata["characterId"], alpha.metadata["characterId"]);
+    assert_ne!(fresh.metadata["characterId"], stage.active_card_id);
+    let tree = rt.accessibility_json();
+    let history = node(&tree, &format!("chat-history-{}", fresh.id)).unwrap();
+    assert!(has_name(node(history, "chat-empty").unwrap(), "Oriel"));
+    assert_eq!(session_name(&rt, "chat-title"), "New chat");
+    assert!(!tree.to_string().contains("Preserved Alpha message"));
+    assert!(enabled(&tree, "composer"));
+    assert!(
+        executor
+            .block_on(runtime.history(&fresh.id))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        executor.block_on(runtime.history("alpha")).unwrap()[0].content,
+        "Preserved Alpha message"
+    );
+    assert!(
+        executor
+            .block_on(runtime.draft(&fresh.id))
+            .unwrap()
+            .is_empty()
+    );
+    rt.click("composer");
+    rt.key(KeyEvent::from(Key::Text("Draft for Oriel".into())));
+    wait_for(&mut rt, |_| {
+        executor.block_on(runtime.draft(&fresh.id)).unwrap() == "Draft for Oriel"
+    });
+    assert!(
+        executor
+            .block_on(runtime.draft("alpha"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(enabled(&rt.accessibility_json(), "send"));
+    // No invalidation event: the return visit itself must reload the list.
+    db.execute(
+        "update sessions set title='Fresh session' where id=?1",
+        [&fresh.id],
+    )
+    .unwrap();
+    back_from_chat(&mut rt);
+    assert_eq!(session_name(&rt, "session-alpha"), "Alpha session");
+    assert_eq!(
+        session_name(&rt, &format!("session-{}", fresh.id)),
+        "Fresh session"
+    );
+    assert!(!has(&rt, "composer"));
+}
+
+#[test]
+fn opening_alpha_and_returning_after_rename_replaces_the_old_title() {
+    let (_root, db, mut rt) = session_library(ALPHA_HISTORY);
+    open_alpha(&mut rt);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        "alpha"
+    );
+    db.execute(
+        "update sessions set title='Renamed session' where id='alpha'",
+        [],
+    )
+    .unwrap();
+    back_from_chat(&mut rt);
+    assert_eq!(session_name(&rt, "session-alpha"), "Renamed session");
+    assert!(!has_name(&rt.accessibility_json(), "Alpha session"));
+    assert!(!has(&rt, "composer"));
+}
+
 #[test]
 fn cards_and_sessions_reach_records_beyond_the_first_page_without_losing_newer_rows() {
     let temp = tempfile::tempdir().unwrap();
@@ -1611,7 +2465,7 @@ fn cards_and_sessions_reach_records_beyond_the_first_page_without_losing_newer_r
     rt.activate("back");
     rt.activate("settings-route-area-data");
     assert!(
-        has(&rt, &format!("data-export-{}", sessions[0].id)),
+        has(&rt, &format!("data-export-session-{}", sessions[0].id)),
         "a paged library cannot hide an exportable session"
     );
     rt.activate("data-back");

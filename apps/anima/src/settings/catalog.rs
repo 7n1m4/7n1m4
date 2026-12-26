@@ -164,8 +164,12 @@ impl Destination {
             Target::General | Target::Screen(Screen::Appearance) => "System Preferences",
             Target::ReduceMotion => "Accessibility",
             Target::StoryPreferences => "Story & Dating Sim",
+            Target::ExternalTools => "Developer Tools",
             Target::Stage(StagePage::Signals) => "Memory Systems",
             Target::Stage(StagePage::LocalInference) => "Providers",
+            Target::ChatProvider => "Providers (Chat)",
+            Target::Voice(crate::voice::Panel::Speech) => "Providers (Speech)",
+            Target::Voice(crate::voice::Panel::Listening) => "Providers (Hearing)",
             Target::Stage(StagePage::RenderOptions) => "Models",
             Target::Stage(StagePage::ChatPreferences)
             | Target::Screen(
@@ -195,7 +199,7 @@ impl Destination {
             &format!("settings-route-{id}"),
             self.title,
             self.description,
-            target.icon_screen(),
+            super::icon(&s.theme, target.icon_screen()),
             s.settings.selected == Some(id),
             move |s, tx| {
                 s.settings.selected = Some(id);
@@ -342,6 +346,7 @@ pub(super) const DESTINATIONS: &[Destination] = &[
         description: "Manage configured tools, agents, connectors and their permissions.",
         keywords: &[
             "mcp",
+            "external tools (mcp)",
             "acp",
             "discord",
             "tool",
@@ -356,6 +361,34 @@ pub(super) const DESTINATIONS: &[Destination] = &[
 
 // These lead to controls inside existing pages, not duplicate hub buttons.
 pub(super) const SHORTCUTS: &[Destination] = &[
+    Destination {
+        id: "external-tools",
+        title: "External Tools (MCP)",
+        description: "Add or edit a server without starting it.",
+        keywords: &["tool servers", "model context protocol"],
+        target: Target::ExternalTools,
+    },
+    Destination {
+        id: "provider-chat",
+        title: "Chat provider",
+        description: "Add an account or choose a model for chat.",
+        keywords: &["chat account", "model for chat"],
+        target: Target::ChatProvider,
+    },
+    Destination {
+        id: "provider-speech",
+        title: "Speech provider",
+        description: "Choose the account, model and voice used to read replies aloud.",
+        keywords: &["text to speech", "text-to-speech"],
+        target: Target::Voice(crate::voice::Panel::Speech),
+    },
+    Destination {
+        id: "provider-hearing",
+        title: "Hearing provider",
+        description: "Choose the account and model used for dictation.",
+        keywords: &["speech to text", "speech-to-text"],
+        target: Target::Voice(crate::voice::Panel::Listening),
+    },
     Destination {
         id: "sys-general",
         title: "General Preferences",
@@ -385,10 +418,18 @@ pub(super) const SHORTCUTS: &[Destination] = &[
 
 pub(super) const CATALOG_LEN: usize = DESTINATIONS.len() + SHORTCUTS.len() + StagePage::ALL.len();
 
-pub(super) fn catalog() -> impl Iterator<Item = SearchItem> {
+pub(super) fn catalog(s: &State) -> impl Iterator<Item = SearchItem> {
+    let show_chat_picker = s.providers.list_active();
+    let show_tools = crate::integrations::can_show_mcp(s);
     DESTINATIONS
         .iter()
         .chain(SHORTCUTS)
+        // A retained editor takes precedence over a shortcut into the underlying list.
+        .filter(move |item| match item.target {
+            Target::ChatProvider => show_chat_picker,
+            Target::ExternalTools => show_tools,
+            _ => true,
+        })
         .map(Destination::search_item)
         .chain(
             StagePage::ALL

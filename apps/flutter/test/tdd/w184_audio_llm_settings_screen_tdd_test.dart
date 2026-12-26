@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/settings/audio_llm_settings_screen.dart';
+import 'package:anima_control/legacy/settings/audio_llm_settings_screen.dart';
 
 import '../support/fakes.dart';
 
@@ -205,6 +205,21 @@ void main() {
       await scrollToText(tester, 'Settings could not be loaded.');
       expect(find.text('Settings could not be loaded.'), findsWidgets);
       expect(find.text('Retry'), findsOneWidget);
+
+      client.getError = null;
+      client.sections['audio-device']!
+        ..['selectedInputDevice'] = 'private-mic'
+        ..['inputEnabled'] = 'false';
+      await tapSave(tester, 'Retry');
+      expect(find.text('Settings could not be loaded.'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(fieldText(tester, 'Input device ID'), isEmpty);
+      expect(fieldText(tester, 'GGUF model path'), '/models/a.gguf');
+      await tapSave(tester, 'Save audio device');
+      expect(find.text('Settings not loaded yet.'), findsOneWidget);
+      expect(client.setCalls, isEmpty);
+      await tapSave(tester, 'Save local LLM');
+      expect(client.setCalls.single.$1, 'local-llm');
     });
 
     testWidgets('partial load isolates failed section and fills siblings', (
@@ -440,6 +455,17 @@ void main() {
       expect(client.setCalls, isEmpty);
       await scrollToText(tester, 'Temperature must be a number.');
       expect(find.text('Temperature must be a number.'), findsWidgets);
+
+      for (final invalid in ['NaN', 'Infinity', '1e999']) {
+        await enter(tester, 'Temperature', invalid);
+        await tapSave(tester, 'Save local LLM');
+        expect(client.setCalls, isEmpty, reason: invalid);
+        expect(find.text('Temperature must be a number.'), findsOneWidget);
+      }
+      await enter(tester, 'Temperature', '0.5');
+      await tapSave(tester, 'Save local LLM');
+      expect(client.setCalls.single.$2['temperature'], 0.5);
+      expect(find.text('Temperature must be a number.'), findsNothing);
     });
 
     testWidgets('non-integer max tokens blocks save', (tester) async {

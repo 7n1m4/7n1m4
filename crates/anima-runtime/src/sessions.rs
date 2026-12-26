@@ -108,7 +108,7 @@ pub enum SessionError {
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     /// The requested session or source message does not exist in this profile.
-    #[error("session or source message not found")]
+    #[error("no such session or source message")]
     NotFound,
     /// A session identifier was empty.
     #[error("session identifier is required")]
@@ -122,6 +122,9 @@ pub enum SessionError {
     /// Metadata being edited is not an object.
     #[error("session metadata is not an object")]
     InvalidMetadata,
+    /// Re-encoding an existing row could silently change an opaque number.
+    #[error("Saved data contains a number that cannot be safely rewritten.")]
+    UnsafeRewrite,
     /// Deletion requested cancellation of an accepted turn; retry after terminal.
     #[error("conversation is stopping; retry deletion when the turn has finished")]
     Busy,
@@ -313,28 +316,40 @@ impl RuntimeHandle {
     ) -> Result<StoredSession, SessionError> {
         let title = session_title(title);
         self.write(move |services| {
-            let object = metadata.as_object().ok_or(SessionError::InvalidMetadata)?;
-            for key in ["characterId", "universeId"] {
-                if let Some(value) = object.get(key) {
-                    let value = value.as_str().ok_or(SessionError::InvalidScope)?;
-                    valid_scope(value)?;
-                }
-            }
-            let at = now_ms()?;
-            let session = StoredSession {
-                id: uuid::Uuid::new_v4().to_string(), title,
-                created_at: at, updated_at: at, metadata,
-            };
-            services.core.db.with_connection(|connection| {
-                connection.execute(
-                    "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
-                    anima_store::params![session.id, session.title, session.created_at, session.updated_at, serde_json::to_string(&session.metadata)?],
-                )?;
-                Ok(())
-            })?;
+            let session = services
+                .core
+                .db
+                .with_connection(|connection| insert_session(connection, title, metadata))?;
             services.publish(AppEvent::SessionsChanged);
             Ok(session)
-        }).await
+        })
+        .await
+    }
+
+    /// Prepare a first conversation for a pending send. If Stop won while
+    /// waiting for the writer or database, return `None` without creating it.
+    /// The same admission must accompany the subsequent send.
+    pub async fn create_session_for_admission(
+        &self,
+        title: &str,
+        metadata: Value,
+        admission: &crate::chat::TurnAdmission,
+    ) -> Result<Option<StoredSession>, SessionError> {
+        let title = session_title(title);
+        let admission = admission.clone();
+        self.write(move |services| {
+            let session = services.core.db.with_connection(|connection| {
+                if admission.cancelled() {
+                    return Ok(None);
+                }
+                insert_session(connection, title, metadata).map(Some)
+            })?;
+            if session.is_some() {
+                services.publish(AppEvent::SessionsChanged);
+            }
+            Ok(session)
+        })
+        .await
     }
 
     /// Rename one session without rewriting its metadata, ID, or creation time.
@@ -418,9 +433,12 @@ impl RuntimeHandle {
                     id: uuid::Uuid::new_v4().to_string(), title: source.title,
                     created_at: at, updated_at: at, metadata: source.metadata,
                 };
+                // Preserve the original metadata bytes, including integers that
+                // cannot be represented exactly in the returned JSON projection.
                 connection.execute(
-                    "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?4, ?5)",
-                    anima_store::params![fork.id, fork.title, fork.created_at, fork.updated_at, serde_json::to_string(&fork.metadata)?],
+                    "insert into sessions (id, title, created_at, updated_at, metadata)
+                     select ?1, title, ?2, ?2, metadata from sessions where id = ?3",
+                    anima_store::params![fork.id, at, session_id],
                 )?;
                 {
                     let mut select = connection.prepare(
@@ -453,7 +471,7 @@ impl RuntimeHandle {
         }).await
     }
 
-    /// Read the persisted active session, treating an orphaned choice as absent.
+    /// Read the persisted active session, treating a blank or orphaned choice as absent.
     pub async fn active_session(&self) -> Result<Option<StoredSession>, SessionError> {
         self.read(|services| {
             let settings: Option<Value> = services.core.settings().load_opt(CHAT_SETTINGS)?;
@@ -464,6 +482,7 @@ impl RuntimeHandle {
                 .as_ref()
                 .and_then(|value| value.get("activeSessionId"))
                 .and_then(Value::as_str)
+                .filter(|id| valid_id(id).is_ok())
             else {
                 return Ok(None);
             };
@@ -479,8 +498,8 @@ impl RuntimeHandle {
     /// Activate an existing session, or recover the stored/busiest choice.
     ///
     /// Explicit missing IDs fail before any setting changes. Recovery prefers
-    /// a valid stored choice; otherwise it selects the most populated session,
-    /// breaking ties by update time and insertion order. No sessions means None.
+    /// a valid stored choice; otherwise it selects the most populated session
+    /// with a usable ID, breaking ties by update time and insertion order.
     pub async fn activate_session(
         &self,
         session_id: Option<&str>,
@@ -490,7 +509,10 @@ impl RuntimeHandle {
             let settings = services.core.settings();
             let mut blob: Value = settings.load_opt(CHAT_SETTINGS)?.unwrap_or_else(|| json!({}));
             let map = blob.as_object_mut().ok_or(SessionError::InvalidMetadata)?;
-            let stored = map.get("activeSessionId").and_then(Value::as_str);
+            let stored = map
+                .get("activeSessionId")
+                .and_then(Value::as_str)
+                .filter(|id| valid_id(id).is_ok());
             let selected = services.core.db.with_connection(|connection| {
                 if let Some(id) = session_id.as_deref() {
                     valid_id(id)?;
@@ -501,15 +523,25 @@ impl RuntimeHandle {
                         return Ok(Some(session));
                     }
                 }
-                connection.query_row(
-                    "select s.id, s.title, s.created_at, s.updated_at, s.metadata from sessions s
+                // Imported rows may have blank IDs. SQLite's trim() does not
+                // share the Unicode whitespace rules of explicit activation.
+                let mut candidates = connection.prepare(
+                    "select s.id from sessions s
                      left join (select session_id, count(*) as total from messages group by session_id) m on m.session_id = s.id
-                     order by coalesce(m.total, 0) desc, s.updated_at desc, s.rowid desc limit 1",
-                    [], session_row,
-                ).optional().map_err(Into::into)
+                     order by coalesce(m.total, 0) desc, s.updated_at desc, s.rowid desc",
+                )?;
+                let mut rows = candidates.query([])?;
+                while let Some(row) = rows.next()? {
+                    let id = row.get_ref(0)?.as_str()?;
+                    if valid_id(id).is_ok() {
+                        return load_session(connection, id);
+                    }
+                }
+                Ok(None)
             })?;
             if let Some(session) = &selected {
                 if stored != Some(session.id.as_str()) {
+                    require_lossless_rewrite(map)?;
                     map.insert("activeSessionId".into(), json!(session.id));
                     settings.save(CHAT_SETTINGS, &blob)?;
                     services.publish(AppEvent::SessionsChanged);
@@ -566,6 +598,7 @@ impl RuntimeHandle {
                     transaction.commit()?;
                     return Ok((session, false, false));
                 }
+                require_lossless_rewrite(map)?;
                 let previous = map
                     .get(key)
                     .and_then(Value::as_str)
@@ -648,10 +681,43 @@ impl RuntimeHandle {
     }
 }
 
+fn insert_session(
+    connection: &Connection,
+    title: String,
+    metadata: Value,
+) -> anyhow::Result<StoredSession> {
+    let object = metadata.as_object().ok_or(SessionError::InvalidMetadata)?;
+    for key in ["characterId", "universeId"] {
+        if let Some(value) = object.get(key) {
+            valid_scope(value.as_str().ok_or(SessionError::InvalidScope)?)?;
+        }
+    }
+    let at = now_ms()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    connection.execute(
+        "insert into sessions (id, title, created_at, updated_at, metadata) values (?1, ?2, ?3, ?3, ?4)",
+        anima_store::params![id, title, at, serde_json::to_string(&metadata)?],
+    )?;
+    Ok(StoredSession {
+        id,
+        title,
+        created_at: at,
+        updated_at: at,
+        metadata,
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Scope {
     Character,
     Universe,
+}
+
+fn require_lossless_rewrite(object: &serde_json::Map<String, Value>) -> Result<(), SessionError> {
+    if object.values().any(crate::models::ambiguous_number) {
+        return Err(SessionError::UnsafeRewrite);
+    }
+    Ok(())
 }
 
 fn valid_id(id: &str) -> Result<(), SessionError> {

@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use anima_app::{Screen, State, preview_app, test_app};
+use anima_app::{Screen, State, preview_app, test_app, test_app_with_runtime};
 use anima_core::settings::{GeneralSettings, OnboardingSettings, SettingsSection, ThemeSettings};
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::{ProfilePaths, Runtime, providers::ProviderEdit};
 use anima_store::{Database, SettingsRepo};
-use rune::{BackGestureEvent, Env, Key, KeyEvent};
+use rune::{BackGestureEvent, Env, Key, KeyEvent, rune_json::Value};
 
 const SIZE: (f32, f32) = (450., 600.);
 
@@ -31,6 +31,200 @@ fn visible(ui: &rune::Runtime<State>, key: &str) -> bool {
     ui.elements()
         .iter()
         .any(|element| !element.exiting && element.key.as_deref() == Some(key))
+}
+
+fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+    if tree.get("key").and_then(Value::as_str) == Some(key) {
+        return Some(tree);
+    }
+    tree.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|child| node(child, key))
+}
+
+fn settings_search(ui: &mut rune::Runtime<State>, query: &str, result: &str) {
+    ui.key(KeyEvent::from(Key::Command('k')));
+    ui.frame(0.);
+    ui.key(KeyEvent::from(Key::Text(query.into())));
+    settle(ui, |ui| visible(ui, result));
+}
+
+fn open_provider_result(ui: &mut rune::Runtime<State>, id: &str, model: &str) {
+    let key = format!("settings-search-result-prov-{id}:");
+    let results = ui.accessibility_json();
+    let hit = node(&results, &key).unwrap();
+    assert_eq!(hit.get("name").and_then(Value::as_str), Some(id));
+    assert!(hit.to_string().contains(model));
+    ui.click(&key);
+    settle(ui, |ui| visible(ui, "provider-editor-account"));
+    assert_eq!(ui.state.screen, Screen::Providers);
+    let tree = ui.accessibility_json();
+    let editor = node(&tree, "provider-editor").unwrap();
+    assert_eq!(
+        node(editor, "provider-editor-account")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some(format!("Provider: {id}:*").as_str())
+    );
+    let input = node(node(editor, "provider-model").unwrap(), "input").unwrap();
+    assert_eq!(input.get("value").and_then(Value::as_str), Some(model));
+}
+
+#[test]
+fn live_settings_results_open_kira_and_the_saved_openai_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Runtime::open(paths.clone()).unwrap();
+    anima_store::CardRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap())
+        .insert("c1", r#"{"name":"Kira"}"#, "Kira")
+        .unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let size = (1200., 1400.);
+    let mut ui = test_app_with_runtime("settings", size, profile)
+        .headless_runtime_with_on_ready(size, Env::default());
+    ui.frame(0.);
+    let h = ui.state.runtime_handle().unwrap();
+    executor
+        .block_on(h.save_provider(ProviderEdit {
+            id: "openai".into(),
+            model: "gpt-test".into(),
+            enabled: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    settings_search(&mut ui, "kira", "settings-search-result-card-c1");
+    assert_eq!(
+        node(&ui.accessibility_json(), "settings-search-result-card-c1")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Kira")
+    );
+    ui.click("settings-search-result-card-c1");
+    settle(&mut ui, |ui| visible(ui, "card-detail"));
+    assert_eq!(ui.state.screen, Screen::Cards);
+    assert_eq!(
+        node(&ui.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Kira")
+    );
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    settle(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    settings_search(&mut ui, "openai", "settings-search-result-prov-openai:");
+    open_provider_result(&mut ui, "openai", "gpt-test");
+}
+
+#[test]
+fn settings_search_opens_the_character_after_the_two_hundredth_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Runtime::open(paths.clone()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    // All timestamps tie. Only the row identity separates the last two records.
+    db.execute_batch(
+        r#"
+        insert into cards(rowid,id,name,document,created_at,updated_at) values
+            (8,'c2','ZedBeyond','{"name":"ZedBeyond"}',1,100),
+            (9,'c1','Kira','{"name":"Kira"}',1,100);
+        with recursive ranks(n) as (values(10) union all select n+1 from ranks where n < 208)
+        insert into cards(rowid,id,name,document,created_at,updated_at)
+            select n, 'other-' || n, 'Other', '{"name":"Other"}', 1, 100 from ranks;
+    "#,
+    )
+    .unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let h = profile.handle();
+    executor.block_on(async {
+        let first = h.cards_page(200, None).await.unwrap();
+        assert_eq!(first.records.len(), 200);
+        assert_eq!(first.records.last().unwrap().id, "c1");
+        let cursor = first.next.unwrap();
+        assert_eq!((cursor.updated_at, cursor.row_id), (100, 9));
+        let last = h.cards_page(200, Some(cursor)).await.unwrap();
+        assert_eq!(last.records.len(), 1);
+        assert_eq!(last.records[0].id, "c2");
+        assert!(last.next.is_none());
+    });
+    let size = (1200., 1400.);
+    let mut ui = test_app_with_runtime("settings", size, profile)
+        .headless_runtime_with_on_ready(size, Env::default());
+    ui.frame(0.);
+    settings_search(&mut ui, "zedbeyond", "settings-search-result-card-c2");
+    ui.click("settings-search-result-card-c2");
+    settle(&mut ui, |ui| visible(ui, "card-detail"));
+    assert_eq!(ui.state.screen, Screen::Cards);
+    assert_eq!(
+        node(&ui.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("ZedBeyond")
+    );
+}
+
+#[test]
+fn provider_back_discards_the_decoy_edit_before_opening_the_literal_reserved_id() {
+    let size = (1200., 1400.);
+    let mut ui = test_app("settings", size).headless_runtime(size, Env::default());
+    ui.frame(0.);
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (id, model) in [("acme&", "decoy-model"), ("acme&?rival", "special-model")] {
+        executor
+            .block_on(h.save_provider(ProviderEdit {
+                id: id.into(),
+                model: model.into(),
+                enabled: true,
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    let target = "settings-search-result-prov-acme&?rival:";
+    settings_search(&mut ui, "acme", target);
+    open_provider_result(&mut ui, "acme&", "decoy-model");
+    ui.click("provider-model");
+    ui.key(KeyEvent::from(Key::Text("-unsaved".into())));
+    ui.frame(0.);
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    ui.frame(0.);
+    ui.repeat_key(Key::BrowserBack.into());
+    ui.frame(0.);
+    assert!(
+        node(&ui.accessibility_json(), "provider-model")
+            .unwrap()
+            .to_string()
+            .contains("-unsaved")
+    );
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    settle(&mut ui, |ui| {
+        visible(ui, "providers-new") && !visible(ui, "provider-editor")
+    });
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    settle(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    settings_search(&mut ui, "acme", target);
+    open_provider_result(&mut ui, "acme&?rival", "special-model");
+    let saved = executor.block_on(h.providers()).unwrap();
+    assert_eq!(
+        saved.iter().find(|p| p.id == "acme&").unwrap().model,
+        "decoy-model"
+    );
 }
 
 fn painted(ui: &rune::Runtime<State>, key: &str) -> rune::Color {
@@ -553,8 +747,7 @@ fn appearance_preview_never_recolors_a_detached_conversation_or_leaks_after_back
     assert_eq!(chat_color(&mut ui), original);
 }
 
-#[test]
-fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
+fn close_with_pending_export(ui: &mut rune::Runtime<State>, busy: &str, name: &str) {
     struct Destination(std::sync::mpsc::Sender<()>);
     impl rune::FileHandleProvider for Destination {
         fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
@@ -566,6 +759,48 @@ fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
             Ok(Box::new(Vec::new()))
         }
     }
+    settle(ui, |ui| ui.file_dialog().is_some());
+    let (opened, access) = std::sync::mpsc::channel();
+    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_provider(
+        name.to_owned(),
+        Destination(opened),
+    )))
+    .unwrap();
+    ui.request_close();
+    ui.frame(0.);
+    assert!(ui.shared_window_keys().contains(&"conversation"));
+    assert!(!visible(ui, busy));
+    assert_eq!(
+        access.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn closing_the_companion_cancels_a_queued_session_destination_while_chat_survives() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let h = ui.state.runtime_handle().unwrap();
+    let session = executor.block_on(h.active_session()).unwrap().unwrap();
+    ui.update(|s, _| s.navigate(Screen::Data));
+    let key = format!("data-export-session-{}", session.id);
+    settle(&mut ui, |ui| visible(ui, &key));
+    ui.update(|_, tx| tx.scroll_into_view(key.clone()));
+    ui.frame(0.);
+    ui.click(&key);
+    close_with_pending_export(&mut ui, "data-busy", "answer.jsonl");
+    assert_eq!(
+        executor.block_on(h.active_session()).unwrap().unwrap().id,
+        session.id
+    );
+}
+
+#[test]
+fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
     let directory = tempfile::tempdir().unwrap();
     let mut ui = detached_conversation(&directory);
     let executor = tokio::runtime::Builder::new_current_thread()
@@ -591,22 +826,76 @@ fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
         visible(ui, "card-detail") && !visible(ui, "library-working")
     });
     activate(&mut ui, "card-export".into());
-    settle(&mut ui, |ui| ui.file_dialog().is_some());
-    let (opened, access) = std::sync::mpsc::channel();
-    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_provider(
-        "answer.json",
-        Destination(opened),
-    )))
-    .unwrap();
-    ui.request_close();
-    ui.frame(0.);
-    assert!(ui.shared_window_keys().contains(&"conversation"));
-    assert!(!visible(&ui, "library-working"));
-    assert_eq!(
-        access.recv_timeout(Duration::from_secs(5)),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-    );
+    close_with_pending_export(&mut ui, "library-working", "answer.json");
     assert_eq!(executor.block_on(handle.cards()).unwrap(), [card]);
+}
+
+#[test]
+fn provider_setup_back_preserves_the_composer_and_the_phone_session_return_route() {
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (scene, size, focus) in [
+        ("provider-hint", (1100., 920.), "chat-providers"),
+        ("provider-hint-phone", (390., 844.), "mobile-menu"),
+    ] {
+        let mut ui = test_app(scene, size).headless_runtime(size, Env::default());
+        let h = ui.state.runtime_handle().unwrap();
+        let session = executor.block_on(h.active_session()).unwrap().unwrap();
+        let row = format!("session-{}", session.id);
+        ui.update(|s, _| s.navigate(Screen::Sessions));
+        settle(&mut ui, |ui| visible(ui, &row));
+        ui.click(&row);
+        settle(&mut ui, |ui| {
+            visible(ui, "session-open") && !visible(ui, "library-working")
+        });
+        ui.update(|_, tx| tx.scroll_into_view("session-open"));
+        ui.frame(0.);
+        ui.click("session-open");
+        let setup = "chat-provider-nudge-open-settings";
+        settle(&mut ui, |ui| {
+            visible(ui, setup)
+                && node(&ui.accessibility_json(), "composer").is_some_and(|input| {
+                    input.get("value").and_then(Value::as_str) == Some("What can we see tonight?")
+                })
+        });
+        ui.click("composer");
+        ui.key(KeyEvent::from(Key::Text("Unsent".into())));
+        ui.frame(0.);
+        let before = ui.accessibility_json();
+        let draft = node(&before, "composer")
+            .unwrap()
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(draft.contains("Unsent"));
+        ui.click(setup);
+        settle(&mut ui, |ui| visible(ui, "providers-new"));
+        assert!(ui.back_gesture(BackGestureEvent::Committed));
+        settle(&mut ui, |ui| ui.presented_focus_key() == Some(focus));
+        assert_eq!(ui.state.screen, Screen::Chat);
+        assert_eq!(
+            node(&ui.accessibility_json(), "composer")
+                .unwrap()
+                .get("value")
+                .and_then(Value::as_str),
+            Some(draft)
+        );
+        assert!(ui.back_gesture(BackGestureEvent::Committed));
+        settle(&mut ui, |ui| visible(ui, &row));
+        assert_eq!(ui.state.screen, Screen::Sessions);
+        assert_eq!(
+            executor.block_on(h.active_session()).unwrap().unwrap().id,
+            session.id
+        );
+        assert!(
+            executor
+                .block_on(h.history(&session.id))
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[test]
@@ -630,7 +919,7 @@ fn provider_action_in_detached_chat_restores_the_closed_companion_and_keeps_the_
     assert!(ui.request_close_window("conversation"));
     ui.frame(1. / 60.);
     assert!(visible(&ui, "providers-new"));
-    ui.update(|s, _| s.navigate(Screen::Chat));
+    ui.key(KeyEvent::from(Key::BrowserBack));
     settle(&mut ui, |ui| {
         ui.with_window("conversation", |chat| {
             chat.frame(1. / 60.);

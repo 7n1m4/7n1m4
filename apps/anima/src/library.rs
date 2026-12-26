@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use anima_core::cards::{AiriCompactionStrategy, AiriOutfit, CARD_IMPORT_MAX_BYTES, WrappedCard};
 use anima_core::settings::CardsSettings;
 use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome};
+use anima_runtime::profile::ProfileHealth;
 use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
 use anima_store::{CardMetadata, StoredCard, StoredSession};
 use rune::{
@@ -18,15 +19,97 @@ use crate::{Screen, State, theme};
 
 const PAGE: usize = 200;
 
+/// Profile timestamps are Unix milliseconds. Show the timezone explicitly,
+/// including for dates outside the user's current daylight-saving interval.
+pub(crate) fn timestamp(ms: i64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let date = time::OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)).ok()?;
+    Some(format!(
+        "{} {}, {:04} {:02}:{:02} UTC",
+        MONTHS[date.month() as usize - 1],
+        date.day(),
+        date.year(),
+        date.hour(),
+        date.minute()
+    ))
+}
+
+struct LibraryRow {
+    id: String,
+    label: String,
+    dates: Option<(i64, i64)>,
+    subtitle: Option<String>,
+}
+
+impl LibraryRow {
+    fn card(id: String, label: String) -> Self {
+        Self {
+            id,
+            label,
+            dates: None,
+            subtitle: None,
+        }
+    }
+
+    fn session(id: String, label: String, created: i64, updated: i64) -> Self {
+        let mut subtitle = timestamp(created);
+        if updated != created
+            && let Some(text) = &mut subtitle
+            && let Some(last) = timestamp(updated)
+        {
+            text.push_str("\nLast active ");
+            text.push_str(&last);
+        }
+        Self {
+            id,
+            label,
+            dates: Some((created, updated)),
+            subtitle,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LibraryPage {
+    rows: Vec<LibraryRow>,
+    next: Option<PageRequest>,
+    selected: Option<StoredSession>,
+    totals: Option<String>,
+    active: Option<String>,
+}
+
+fn totals(health: ProfileHealth) -> String {
+    let bound = |n| {
+        if n == ProfileHealth::COUNT_LIMIT {
+            "≥"
+        } else {
+            ""
+        }
+    };
+    format!(
+        "Conversations: {}{} · Messages: {}{}",
+        bound(health.sessions),
+        health.sessions,
+        bound(health.messages),
+        health.messages
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Library {
     route: Option<Screen>,
     search: TextEdit,
     card: Option<CardEditor>,
     session: Option<SessionEditor>,
-    // Only the visible labels belong to this list. The shell's complete
-    // snapshots supply Settings search, Story, chat and Data Management.
-    rows: Vec<(String, String)>,
+    // Keep only presentation data for the loaded prefix, not the metadata of
+    // every conversation. The editor loads its own authoritative record.
+    rows: Vec<LibraryRow>,
+    totals: Option<String>,
+    active: Option<String>,
+    writing_session: bool,
+    activating: bool,
     next: Option<PageRequest>,
     requested: usize,
     snapshot_during_read: bool,
@@ -53,8 +136,10 @@ impl PageRequest {
         mut self,
         handle: anima_runtime::RuntimeHandle,
         count: usize,
-    ) -> Result<(Vec<(String, String)>, Option<Self>), String> {
-        let mut rows = Vec::new();
+        selected: Option<String>,
+    ) -> Result<LibraryPage, String> {
+        let first_sessions = matches!(self, Self::Sessions(None));
+        let mut result = LibraryPage::default();
         loop {
             let next = match self {
                 Self::Cards(cursor) => {
@@ -62,7 +147,11 @@ impl PageRequest {
                         .cards_page(PAGE, cursor)
                         .await
                         .map_err(|e| e.to_string())?;
-                    rows.extend(page.records.into_iter().map(|row| (row.id, row.name)));
+                    result.rows.extend(
+                        page.records
+                            .into_iter()
+                            .map(|row| LibraryRow::card(row.id, row.name)),
+                    );
                     page.next.map(|after| Self::Cards(Some(after)))
                 }
                 Self::Sessions(cursor) => {
@@ -70,15 +159,40 @@ impl PageRequest {
                         .sessions_page(PageSize::new(PAGE).unwrap(), cursor)
                         .await
                         .map_err(|e| e.to_string())?;
-                    rows.extend(page.sessions.into_iter().map(|row| (row.id, row.title)));
+                    for row in page.sessions {
+                        if selected.as_ref() == Some(&row.id) {
+                            result.selected = Some(row.clone());
+                        }
+                        result.rows.push(LibraryRow::session(
+                            row.id,
+                            row.title,
+                            row.created_at,
+                            row.updated_at,
+                        ));
+                    }
                     page.next.map(|after| Self::Sessions(Some(after)))
                 }
             };
             match next {
-                Some(request) if rows.len() < count => self = request,
-                _ => return Ok((rows, next)),
+                Some(request) if result.rows.len() < count => self = request,
+                _ => {
+                    result.next = next;
+                    break;
+                }
             }
         }
+        if first_sessions {
+            // A missing diagnostic or unreadable preference must not hide
+            // conversations which were successfully read from this profile.
+            result.totals = handle.profile_health().await.ok().map(totals);
+            result.active = handle
+                .active_session()
+                .await
+                .ok()
+                .flatten()
+                .map(|row| row.id);
+        }
+        Ok(result)
     }
 }
 
@@ -91,34 +205,56 @@ impl Library {
     }
 
     fn current(&self, cards: &[StoredCard], sessions: &[StoredSession]) -> bool {
-        let visible = self.rows.iter().map(|(id, label)| (id, label));
+        let visible = self.rows.iter().map(|row| (&row.id, &row.label, row.dates));
         let count = self.rows.len();
         match self.route {
             Some(Screen::Cards) => {
                 (cards.len() > count) == self.next.is_some()
-                    && visible.eq(cards.iter().take(count).map(|row| (&row.id, &row.name)))
+                    && visible.eq(cards
+                        .iter()
+                        .take(count)
+                        .map(|row| (&row.id, &row.name, None)))
             }
             Some(Screen::Sessions) => {
                 (sessions.len() > count) == self.next.is_some()
-                    && visible.eq(sessions.iter().take(count).map(|row| (&row.id, &row.title)))
+                    && visible
+                        .eq(sessions.iter().take(count).map(|row| {
+                            (&row.id, &row.title, Some((row.created_at, row.updated_at)))
+                        }))
             }
             _ => true,
         }
     }
 
-    fn put(&mut self, id: &str, label: &str) {
-        if let Some((_, name)) = self.rows.iter_mut().find(|(key, _)| key == id) {
-            label.clone_into(name);
+    fn put(&mut self, row: LibraryRow) {
+        if let Some(current) = self.rows.iter_mut().find(|r| r.id == row.id) {
+            *current = row;
         } else {
-            self.rows.insert(0, (id.to_owned(), label.to_owned()));
+            self.rows.insert(0, row);
         }
     }
 
-    /// A confirmed transfer can still be reading before runtime admission or
-    /// flushing after it, even if another route or editor has since opened.
+    /// Confirmed writes can still be waiting for runtime admission, or flushing
+    /// to disk, even if another route or editor has since opened.
     pub(crate) fn committing(&self) -> bool {
-        self.pending_transfers != 0
+        self.pending_transfers != 0 || self.writing_session
     }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn capture_ready(&self) -> bool {
+        self.route == Some(Screen::Sessions)
+            && !self.rows.is_empty()
+            && !self.loading
+            && !self.more
+            && !self.busy
+            && !self.committing()
+            && self.error.is_none()
+    }
+}
+
+/// Shell Open requests must not race a previously accepted Make active.
+pub(crate) fn activating_session(s: &State) -> bool {
+    s.library.activating
 }
 
 #[derive(Clone)]
@@ -353,6 +489,50 @@ impl SessionEditor {
         editor.saved = Some(session);
         editor
     }
+
+    fn dirty(&self) -> bool {
+        self.saved
+            .as_ref()
+            .map_or(!self.title.text.is_empty(), |saved| {
+                self.title.text != saved.title
+                    || self.universe.text != scope(saved, "universeId")
+                    || self.character.text != scope(saved, "characterId")
+            })
+    }
+
+    // Update the committed field and all untouched fields. A successful action
+    // on one field is not consent to discard the other two drafts.
+    fn reconcile(&mut self, row: StoredSession, action: Option<SessionAction>) {
+        let Some(previous) = self.saved.as_ref().filter(|saved| saved.id == row.id) else {
+            *self = Self::open(row);
+            return;
+        };
+        if matches!(
+            action,
+            Some(SessionAction::Rename | SessionAction::AutoTitle)
+        ) || self.title.text == previous.title
+        {
+            self.title.replace_text(&row.title);
+        }
+        if matches!(action, Some(SessionAction::Universe))
+            || self.universe.text == scope(previous, "universeId")
+        {
+            self.universe.replace_text(scope(&row, "universeId"));
+        }
+        if matches!(action, Some(SessionAction::Character))
+            || self.character.text == scope(previous, "characterId")
+        {
+            self.character.replace_text(scope(&row, "characterId"));
+        }
+        self.saved = Some(row);
+    }
+}
+
+fn scope<'a>(row: &'a StoredSession, key: &str) -> &'a str {
+    row.metadata
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }
 
 fn identity(value: &Value) -> &Value {
@@ -403,7 +583,24 @@ pub(crate) fn leave(s: &mut State) {
     s.library.rows.clear();
     s.library.next = None;
     s.library.requested = 0;
+    s.library.totals = None;
+    s.library.active = None;
     cancel_picker(s);
+    if s.screen == Screen::Sessions {
+        // A delayed creation must not take over a later visit. Keep unsaved
+        // fields, but never carry an unanswered confirmation across routes.
+        s.library.request = s.library.request.wrapping_add(1);
+        s.library.busy = false;
+        s.library.deleting = None;
+        s.library.status = None;
+        if s.library
+            .session
+            .as_ref()
+            .is_some_and(|editor| !editor.dirty())
+        {
+            s.library.session = None;
+        }
+    }
 }
 
 /// An explicit primary-window close can leave another chat window running.
@@ -422,6 +619,30 @@ fn begin_write(s: &mut State) -> Option<u64> {
     Some(request)
 }
 
+fn begin_session_write(s: &mut State, activate: bool) -> Option<u64> {
+    if s.screen != Screen::Sessions
+        || s.library.writing_session
+        || (activate && s.activating_session())
+    {
+        return None;
+    }
+    let request = begin_write(s)?;
+    s.library.writing_session = true;
+    if activate {
+        s.library.activating = true;
+        s.begin_library_activation();
+    }
+    Some(request)
+}
+
+fn finish_session_write(s: &mut State, request: u64) -> bool {
+    s.library.writing_session = false;
+    if std::mem::take(&mut s.library.activating) {
+        s.dispatch_activation();
+    }
+    finish(s, request)
+}
+
 fn finish(s: &mut State, request: u64) -> bool {
     if s.library.request != request {
         return false;
@@ -430,15 +651,22 @@ fn finish(s: &mut State, request: u64) -> bool {
     true
 }
 
-fn reset_editor(s: &mut State) {
+fn reset_actions(s: &mut State) {
     s.library.request = s.library.request.wrapping_add(1);
     s.library.busy = false;
     s.library.pending_picker = None;
-    s.library.card = None;
-    s.library.session = None;
     s.library.deleting = None;
     s.library.error = None;
     s.library.status = None;
+}
+
+fn reset_editor(s: &mut State) {
+    reset_actions(s);
+    if s.screen == Screen::Sessions {
+        s.library.session = None;
+    } else {
+        s.library.card = None;
+    }
 }
 
 /// Entry and explicit refresh preserve the selected editor, including unsaved JSON.
@@ -447,7 +675,10 @@ pub(crate) fn refresh(s: &mut State) {
         return;
     }
     if s.library.route != Some(s.screen) {
-        reset_editor(s);
+        reset_actions(s);
+        // New chat can send the user to Characters first. An unsaved conversation
+        // editor kept by leave() belongs to Sessions, not to that detour.
+        s.library.card = None;
         s.library.search.replace_text("");
         s.library.route = Some(s.screen);
     }
@@ -473,7 +704,12 @@ pub(crate) fn apply_snapshot(s: &mut State, cards: &[StoredCard], sessions: &[St
 }
 
 fn load_more(s: &mut State) {
-    if !s.ready() || s.library.loading || s.library.more || s.library.next.is_none() {
+    if !s.ready()
+        || s.library.loading
+        || s.library.more
+        || s.library.next.is_none()
+        || (s.screen == Screen::Sessions && s.library.writing_session)
+    {
         return;
     }
     s.library.error = None;
@@ -481,65 +717,109 @@ fn load_more(s: &mut State) {
     request_page(s, requested, true);
 }
 
-fn request_page(s: &mut State, requested: usize, append: bool) {
-    let (first, subject) = if s.screen == Screen::Cards {
-        (PageRequest::Cards(None), "characters")
-    } else {
-        (PageRequest::Sessions(None), "conversations")
-    };
+fn begin_page(s: &mut State, requested: usize, append: bool) -> (u64, PageRequest) {
     let request = if append {
         s.library.next.clone().expect("a pending page")
+    } else if s.screen == Screen::Cards {
+        PageRequest::Cards(None)
     } else {
-        first
+        PageRequest::Sessions(None)
     };
     s.library.invalidate_list();
-    let revision = s.library.list_revision;
     s.library.requested = requested;
     s.library.more = append;
     s.library.loading = !append;
+    (s.library.list_revision, request)
+}
+
+fn request_page(s: &mut State, requested: usize, append: bool) {
+    let (revision, request) = begin_page(s, requested, append);
+    let selected = s
+        .library
+        .session
+        .as_ref()
+        .filter(|_| s.screen == Screen::Sessions)
+        .and_then(|editor| editor.saved.as_ref())
+        .map(|session| session.id.clone());
     s.task(
-        move |handle| request.read(handle, if append { PAGE } else { requested }),
-        move |s, result| {
-            let list = &mut s.library;
-            if revision != list.list_revision {
-                return;
-            }
-            list.loading = false;
-            list.more = false;
-            match result {
-                Ok((mut rows, next)) => {
-                    let previous_next = std::mem::replace(&mut list.next, next);
-                    let previous_count = list.rows.len();
-                    if append {
-                        let known: HashSet<_> = list.rows.iter().map(|(id, _)| id).collect();
-                        rows.retain(|(id, _)| !known.contains(id));
-                        list.rows.append(&mut rows);
-                    } else {
-                        std::mem::swap(&mut list.rows, &mut rows);
-                    }
-                    if list.snapshot_during_read && !list.current(&s.cards, &s.sessions) {
-                        // Preserve the last accepted rows on failure of the fresh read.
-                        list.next = previous_next;
-                        if append {
-                            list.rows.truncate(previous_count);
-                        } else {
-                            list.rows = rows;
-                        }
-                        request_page(s, requested, false);
-                    }
-                }
-                Err(error) => {
-                    list.error = Some(if append {
-                        format!("Could not load more {subject}. {error} Try again.")
-                    } else {
-                        format!(
-                            "Could not refresh {subject}. {error} Your existing list has been kept."
-                        )
-                    });
-                }
-            }
-        },
+        move |handle| request.read(handle, if append { PAGE } else { requested }, selected),
+        move |s, result| finish_page(s, revision, result),
     );
+}
+
+fn finish_page(s: &mut State, revision: u64, result: Result<LibraryPage, String>) {
+    let list = &mut s.library;
+    if revision != list.list_revision {
+        return;
+    }
+    let append = list.more;
+    let requested = list.requested;
+    list.loading = false;
+    list.more = false;
+    let mut page = match result {
+        Ok(page) => page,
+        Err(error) => {
+            let subject = if s.screen == Screen::Cards {
+                "characters"
+            } else {
+                "conversations"
+            };
+            list.error = Some(if append {
+                format!("Could not load more {subject}. {error} Try again.")
+            } else {
+                format!("Could not refresh {subject}. {error} Your existing list has been kept.")
+            });
+            return;
+        }
+    };
+    let previous_next = std::mem::replace(&mut list.next, page.next);
+    let previous_count = list.rows.len();
+    if append {
+        let known: HashSet<_> = list.rows.iter().map(|row| &row.id).collect();
+        page.rows.retain(|row| !known.contains(&row.id));
+        list.rows.append(&mut page.rows);
+    } else {
+        std::mem::swap(&mut list.rows, &mut page.rows);
+    }
+    if list.snapshot_during_read && !list.current(&s.cards, &s.sessions) {
+        // Preserve the last accepted rows on failure of the fresh read.
+        list.next = previous_next;
+        if append {
+            list.rows.truncate(previous_count);
+        } else {
+            list.rows = page.rows;
+        }
+        request_page(s, requested, false);
+        return;
+    }
+    if !append {
+        list.totals = page.totals;
+        list.active = page.active;
+    }
+    if s.screen == Screen::Sessions
+        && !list.busy
+        && list.deleting.is_none()
+        && let Some(editor) = &mut list.session
+        && let Some(saved) = &editor.saved
+    {
+        if let Some(row) = page.selected.filter(|row| row.id == saved.id) {
+            editor.reconcile(row, None);
+        } else if list.next.is_none()
+            && !list.rows.iter().any(|row| row.id == saved.id)
+            && !editor.dirty()
+        {
+            list.session = None;
+        }
+    }
+}
+
+fn refresh_sessions(s: &mut State) {
+    if s.screen == Screen::Sessions {
+        // Supersede even reads launched *during* the write. This also repairs
+        // an already-gone deletion, which publishes no SessionsChanged event.
+        s.library.totals = None;
+        request_page(s, s.library.requested.max(PAGE), false);
+    }
 }
 
 pub(crate) fn edit_card(s: &mut State, id: String) {
@@ -614,7 +894,8 @@ fn edit_session(s: &mut State, id: String) {
 
 fn put_card(s: &mut State, card: StoredCard) {
     if s.screen == Screen::Cards {
-        s.library.put(&card.id, &card.name);
+        s.library
+            .put(LibraryRow::card(card.id.clone(), card.name.clone()));
     }
     if let Some(existing) = s.cards.iter_mut().find(|saved| saved.id == card.id) {
         *existing = card;
@@ -625,7 +906,12 @@ fn put_card(s: &mut State, card: StoredCard) {
 
 fn put_session(s: &mut State, session: StoredSession) {
     if s.screen == Screen::Sessions {
-        s.library.put(&session.id, &session.title);
+        s.library.put(LibraryRow::session(
+            session.id.clone(),
+            session.title.clone(),
+            session.created_at,
+            session.updated_at,
+        ));
     }
     if let Some(existing) = s.sessions.iter_mut().find(|saved| saved.id == session.id) {
         *existing = session;
@@ -869,11 +1155,53 @@ enum SessionAction {
     AutoTitle,
 }
 
+fn new_chat(s: &mut State) {
+    if s.activating_session() {
+        return;
+    }
+    let Some(speaker) = crate::chat::new_chat_character(s) else {
+        s.navigate(Screen::Cards);
+        return;
+    };
+    // A scoped conversation can have a different speaker from the stage.
+    let metadata = json!({"characterId": speaker});
+    let Some(request) = begin_session_write(s, false) else {
+        return;
+    };
+    s.task(
+        move |runtime| async move {
+            runtime
+                .create_session_with_metadata("New chat", metadata)
+                .await
+        },
+        move |s, result| {
+            let current = finish_session_write(s, request);
+            match result {
+                Ok(row) if current && s.interactive() => s.open_created_session(row),
+                Ok(row) => {
+                    put_session(s, row);
+                    refresh_sessions(s);
+                }
+                Err(error) if current => {
+                    s.library.error = Some(format!("Could not create a conversation. {error}"));
+                }
+                Err(_) => {}
+            }
+        },
+    );
+}
+
 fn save_session(s: &mut State, action: SessionAction) {
     let Some(editor) = &s.library.session else {
         return;
     };
     let id = editor.saved.as_ref().map(|session| session.id.clone());
+    let fork_source = if matches!(action, SessionAction::Fork) {
+        id.clone()
+    } else {
+        None
+    };
+    s.library.status = None;
     let value = match action {
         SessionAction::Rename => editor.title.text.trim().to_owned(),
         SessionAction::Universe => editor.universe.text.trim().to_owned(),
@@ -895,7 +1223,7 @@ fn save_session(s: &mut State, action: SessionAction) {
         );
         return;
     }
-    let Some(request) = begin_write(s) else {
+    let Some(request) = begin_session_write(s, matches!(action, SessionAction::Activate)) else {
         return;
     };
     s.task(
@@ -923,29 +1251,36 @@ fn save_session(s: &mut State, action: SessionAction) {
             }
             .map_err(|error| error.to_string())
         },
-        move |s, result| match result {
-            Ok(session) => {
-                put_session(s, session.clone());
-                if !finish(s, request) {
-                    return;
-                }
-                s.library.status = Some(match action {
-                    SessionAction::Fork => format!(
-                        "Forked \"{}\". The original conversation is unchanged.",
-                        session.title
-                    ),
-                    SessionAction::Activate => {
-                        format!("\"{}\" is now the active conversation.", session.title)
+        move |s, result| {
+            let current = finish_session_write(s, request);
+            match result {
+                Ok(session) => {
+                    if current {
+                        let editor = s.library.session.as_mut().unwrap();
+                        s.library.status = Some(if let Some(source) = fork_source {
+                            format!(
+                                "Forked session {source} into {}. The original is unchanged.",
+                                session.id
+                            )
+                        } else if matches!(action, SessionAction::Activate) {
+                            s.library.active = Some(session.id.clone());
+                            format!("Activated session {} (\"{}\").", session.id, session.title)
+                        } else {
+                            format!("Saved \"{}\".", session.title)
+                        });
+                        // A fork copies stored data only. Keep a dirty source
+                        // open rather than moving its unsaved edits to the fork.
+                        if !matches!(action, SessionAction::Fork) || !editor.dirty() {
+                            editor.reconcile(session.clone(), Some(action));
+                        }
                     }
-                    _ => format!("Saved \"{}\".", session.title),
-                });
-                s.library.session = Some(SessionEditor::open(session));
-                refresh(s);
-            }
-            Err(error) => {
-                if finish(s, request) {
+                    put_session(s, session);
+                    refresh_sessions(s);
+                }
+                Err(error) if current => {
                     s.library.error = Some(format!("The conversation was not changed. {error}"));
                 }
+                Err(_) => {}
             }
         },
     );
@@ -955,7 +1290,10 @@ fn delete(s: &mut State) {
     let Some(target) = s.library.deleting.clone() else {
         return;
     };
-    let Some(request) = begin_write(s) else {
+    let Some(request) = (match target {
+        Delete::Card { .. } => begin_write(s),
+        Delete::Session { .. } => begin_session_write(s, false),
+    }) else {
         return;
     };
     match target {
@@ -972,7 +1310,7 @@ fn delete(s: &mut State) {
                     Ok((deleted, cleanup)) => {
                         s.cards.retain(|card| card.id != removed);
                         if s.screen == Screen::Cards {
-                            s.library.rows.retain(|(id, _)| *id != removed);
+                            s.library.rows.retain(|row| row.id != removed);
                         }
                         if !finish(s, request) { return; }
                         s.library.card = None;
@@ -989,29 +1327,42 @@ fn delete(s: &mut State) {
             let removed = id.clone();
             s.task(
                 move |runtime| async move { runtime.delete_session(&id).await },
-                move |s, result| match result {
-                    Ok(deleted) => {
-                        s.sessions.retain(|session| session.id != removed);
-                        if s.screen == Screen::Sessions {
-                            s.library.rows.retain(|(id, _)| *id != removed);
+                move |s, result| {
+                    let current = finish_session_write(s, request);
+                    match result {
+                        Ok(deleted) => {
+                            s.sessions.retain(|session| session.id != removed);
+                            if s.screen == Screen::Sessions {
+                                s.library.rows.retain(|row| row.id != removed);
+                                if s.library.active.as_ref() == Some(&removed) {
+                                    s.library.active = None;
+                                }
+                                if s.library
+                                    .session
+                                    .as_ref()
+                                    .and_then(|editor| editor.saved.as_ref())
+                                    .is_some_and(|row| row.id == removed)
+                                {
+                                    s.library.session = None;
+                                    s.library.deleting = None;
+                                }
+                            }
+                            if current {
+                                s.library.status = Some(if deleted {
+                                    format!("Deleted session {removed} (\"{name}\").")
+                                } else {
+                                    format!("Session {removed} was already gone.")
+                                });
+                            }
+                            refresh_sessions(s);
+                            s.refresh();
                         }
-                        if !finish(s, request) {
-                            return;
-                        }
-                        s.library.session = None;
-                        s.library.deleting = None;
-                        s.library.status = Some(if deleted {
-                            format!("Deleted \"{name}\".")
-                        } else {
-                            format!("\"{name}\" was already gone.")
-                        });
-                        s.refresh();
-                    }
-                    Err(error) => {
-                        if finish(s, request) {
+                        Err(error) if current => {
+                            s.library.deleting = None;
                             s.library.error =
                                 Some(format!("The conversation was not deleted. {error}"));
                         }
+                        Err(_) => {}
                     }
                 },
             );
@@ -1025,7 +1376,9 @@ fn file_button(
     label: &str,
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    theme::tx_button(&s.theme, key, label, action).disabled(s.library.busy || !s.ready())
+    theme::tx_button(&s.theme, key, label, action).disabled(
+        s.library.busy || !s.ready() || (s.screen == Screen::Sessions && s.library.writing_session),
+    )
 }
 
 fn pick_import(s: &mut State, tx: &mut Tx) {
@@ -1269,13 +1622,18 @@ fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
     let Some(id) = selected.cloned() else {
         return;
     };
+    if !cards && id.trim().is_empty() {
+        s.library.status = None;
+        s.library.error = Some("Choose a session before exporting.".into());
+        return;
+    }
     let Some(request) = begin_picker(s) else {
         return;
     };
     let mut options = FileDialogOptions::new().add_to_recent(false);
     options.title = "Export saved document".into();
     if !cards {
-        options.file_name = Some("conversation.jsonl".into());
+        options.file_name = Some(crate::data::session_export_filename(&id));
         pick_destination(
             tx,
             request,
@@ -1319,6 +1677,9 @@ fn pick_destination(tx: &mut Tx, request: u64, options: FileDialogOptions, sourc
         match result {
             Ok(None) => {
                 finish(s, request);
+                if let Export::Session(id) = source {
+                    s.library.status = Some(crate::data::session_export_cancelled(&id));
+                }
             }
             Err(_) => {
                 finish(s, request);
@@ -1351,22 +1712,24 @@ async fn save_export(
     source: Export,
     file: FileHandle,
 ) -> Result<String, String> {
-    let card = matches!(source, Export::Card(_));
-    let file = if let Some(path) = file.path() {
-        match source {
-            Export::Card(snapshot) => snapshot.save(path.to_owned()).await,
-            Export::Session(id) => runtime.save_session(&id, path.to_owned()).await,
+    let snapshot = match source {
+        Export::Session(id) => {
+            let mut receipt = crate::data::save_session_export(&runtime, file, id)
+                .await
+                .map_err(|error| error.to_string())?;
+            receipt.push_str(" Unsaved edits were not included.");
+            return Ok(receipt);
         }
-        .map_err(|error| error.to_string())?;
+        Export::Card(snapshot) => snapshot,
+    };
+    let file = if let Some(path) = file.path() {
+        snapshot
+            .save(path.to_owned())
+            .await
+            .map_err(|error| error.to_string())?;
         file
     } else {
-        let bytes = match source {
-            Export::Card(snapshot) => snapshot.into_bytes(),
-            Export::Session(id) => runtime
-                .export_session(&id)
-                .await
-                .map_err(|error| error.to_string())?,
-        };
+        let bytes = snapshot.into_bytes();
         tokio::task::spawn_blocking(move || file.write_bytes(&bytes).map(|()| file))
             .await
             .map_err(|_| "The export could not be saved.".to_owned())?
@@ -1376,7 +1739,7 @@ async fn save_export(
             })?
     };
     let mut receipt = String::from("Saved document exported. Unsaved edits were not included.");
-    if card {
+    {
         // Only a local success receipt may show the chosen path. Provider names
         // are display labels, never a source of directory or URI information.
         const MAX_LOCATION: usize = 160;
@@ -1507,7 +1870,10 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
                 .child(theme::button(&s.theme, "card-bookmarked", if editor.metadata.bookmarked { "Bookmarked" } else { "Bookmark" }, |s| set_metadata(s, false)).role("checkbox").label("Bookmarked").checked(editor.metadata.bookmarked).disabled(s.library.busy)))
             .child(actions(compact)
                 .child(file_button(s, "card-export", "Export saved JSON", |s, tx| pick_export(s, tx, true)))
-                .child(theme::button(&s.theme, "card-delete", "Delete character", move |s| s.library.deleting = Some(Delete::Card { id: delete_id.clone(), name: delete_name.clone() })).disabled(s.library.busy)));
+                .child(theme::button(&s.theme, "card-delete", "Delete character", move |s| {
+                    s.library.request = s.library.request.wrapping_add(1);
+                    s.library.deleting = Some(Delete::Card { id: delete_id.clone(), name: delete_name.clone() });
+                }).disabled(s.library.busy)));
     }
     form = form.child(multiline(s, "card-description", "Description", &editor.description, |s| &mut s.library.card.as_mut().unwrap().description, 96.0))
         .child(field(s, "card-personality", "Personality", &editor.personality, |s| &mut s.library.card.as_mut().unwrap().personality))
@@ -1568,6 +1934,7 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
 }
 
 fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
+    let busy = s.library.busy || s.library.writing_session;
     let saved = editor.saved.as_ref();
     let title = saved.map_or("New conversation", |session| session.title.as_str());
     let mut form = col()
@@ -1606,7 +1973,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 },
                 |s| save_session(s, SessionAction::Rename),
             )
-            .disabled(s.library.busy),
+            .disabled(busy),
         );
     if let Some(session) = saved {
         let id = session.id.clone();
@@ -1618,15 +1985,25 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 actions(compact)
                     .child(
                         theme::primary(&s.theme, "session-open", "Open chat", move |s| {
-                            s.open_session(id.clone())
+                            if s.sessions.iter().any(|row| row.id == id) {
+                                s.open_session(id.clone());
+                            } else if let Some(row) = s
+                                .library
+                                .session
+                                .as_ref()
+                                .and_then(|editor| editor.saved.as_ref())
+                                .filter(|row| row.id == id)
+                            {
+                                s.open_created_session(row.clone());
+                            }
                         })
-                        .disabled(s.library.busy),
+                        .disabled(busy || s.activating_session()),
                     )
                     .child(
                         theme::button(&s.theme, "session-activate", "Make active", |s| {
                             save_session(s, SessionAction::Activate)
                         })
-                        .disabled(s.library.busy),
+                        .disabled(busy || s.activating_session()),
                     ),
             )
             .child(
@@ -1635,7 +2012,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                         theme::button(&s.theme, "session-fork", "Fork conversation", |s| {
                             save_session(s, SessionAction::Fork)
                         })
-                        .disabled(s.library.busy),
+                        .disabled(busy),
                     )
                     .child(
                         theme::button(
@@ -1644,7 +2021,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                             "Use a title from messages",
                             |s| save_session(s, SessionAction::AutoTitle),
                         )
-                        .disabled(s.library.busy),
+                        .disabled(busy),
                     ),
             )
             .child(field(
@@ -1662,7 +2039,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 theme::button(&s.theme, "session-set-universe", "Save universe", |s| {
                     save_session(s, SessionAction::Universe)
                 })
-                .disabled(s.library.busy),
+                .disabled(busy),
             )
             .child(field(
                 s,
@@ -1675,7 +2052,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 theme::button(&s.theme, "session-set-character", "Save character", |s| {
                     save_session(s, SessionAction::Character)
                 })
-                .disabled(s.library.busy),
+                .disabled(busy),
             )
             .child(
                 actions(compact)
@@ -1688,17 +2065,25 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                             "session-delete",
                             "Delete conversation",
                             move |s| {
+                                s.library.request = s.library.request.wrapping_add(1);
+                                s.library.error = None;
+                                s.library.status = None;
                                 s.library.deleting = Some(Delete::Session {
                                     id: delete_id.clone(),
                                     name: delete_name.clone(),
                                 })
                             },
                         )
-                        .disabled(s.library.busy),
+                        .disabled(busy),
                     ),
             );
     }
-    form
+    // A fork or reselection can replace the target without changing a single
+    // visible label. Retire held presses on the old editor, not just its text.
+    col()
+        .key(format!("session-actions-{}", s.library.request))
+        .w_full()
+        .child(form)
 }
 
 fn matches(query: &str, title: &str, id: &str) -> bool {
@@ -1749,6 +2134,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(theme::hint(t, description))
             .child(
                 actions(compact)
+                    .key(format!("delete-actions-{}", s.library.request))
                     .child(
                         theme::button(t, "library-delete-cancel", "Cancel", |s| {
                             s.library.deleting = None
@@ -1810,7 +2196,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             // A background reconciliation must not move keyboard focus to
             // Import file. An explicit refresh supersedes the old list revision.
-            theme::button(t, "library-refresh", "Refresh", refresh).disabled(!s.ready()),
+            theme::button(t, "library-refresh", "Refresh", refresh)
+                .disabled(!s.ready() || (!cards && s.library.writing_session)),
         )
         .child(file_button(
             s,
@@ -1836,13 +2223,21 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .disabled(!s.ready()),
             )
             .child(
-                theme::button(t, "session-new-chat", "New chat", |s| {
-                    s.start_chat(String::new())
-                })
-                .disabled(!s.ready()),
+                theme::button(t, "session-new-chat", "New chat", new_chat).disabled(
+                    !s.ready()
+                        || s.library.busy
+                        || s.library.writing_session
+                        || s.activating_session(),
+                ),
             )
     };
     content = content.child(controls);
+    if !cards
+        && (!compact || detail.is_none())
+        && let Some(summary) = &s.library.totals
+    {
+        content = content.child(theme::hint(t, summary).key("session-totals"));
+    }
     if let Some(message) = &s.library.error {
         content = content.child(
             text(message.clone())
@@ -1896,7 +2291,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         "Conversations"
     });
     let mut count = 0;
-    for (id, label) in &s.library.rows {
+    for item in &s.library.rows {
+        let (id, label) = (&item.id, &item.label);
         if !matches(&query, label, id) {
             continue;
         }
@@ -1921,19 +2317,38 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
         };
         let target = id.clone();
-        list = list.child(
-            theme::button(t, &format!("{kind}-{id}"), label, move |s| {
-                if cards {
-                    edit_card(s, target.clone());
-                } else {
-                    edit_session(s, target.clone());
-                }
-            })
-            .w_full()
-            .role("option")
-            .checked(selected)
-            .description(id),
-        );
+        let option = theme::button(t, &format!("{kind}-{id}"), label, move |s| {
+            if cards {
+                edit_card(s, target.clone());
+            } else {
+                edit_session(s, target.clone());
+            }
+        })
+        .w_full()
+        .role("option")
+        .checked(selected)
+        .description(id);
+        list = if cards {
+            list.child(option)
+        } else {
+            // Imported rows can lack an ID. Keep them visible, but never treat
+            // a missing identity as the shell's request for a new chat.
+            let missing_id = id.trim().is_empty();
+            let mut entry = col()
+                .key(format!("library-session-row-{id}"))
+                .w_full()
+                .gap(4.0)
+                .child(option.disabled(missing_id));
+            if missing_id {
+                entry = entry.child(theme::hint(
+                    t,
+                    "Cannot open this conversation: missing identifier.",
+                ));
+            } else if s.library.active.as_ref() == Some(id) {
+                entry = entry.child(theme::hint(t, "Active conversation"));
+            }
+            list.child(entry.child(theme::hint(t, item.subtitle.as_deref().unwrap_or(id))))
+        };
     }
     if count == 0 && !s.library.loading && s.library.error.is_none() {
         list = list.child(
@@ -1968,7 +2383,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
                 load_more,
             )
-            .disabled(s.library.loading || s.library.more),
+            .disabled(s.library.loading || s.library.more || (!cards && s.library.writing_session)),
         );
     }
     let list = col()
@@ -2007,5 +2422,232 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })),
                 ),
         )
+    }
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use anima_runtime::{ProfilePaths, Runtime as Profile, sessions::SessionError};
+    use rune::{Env, Key, KeyEvent, Runtime};
+    use rusqlite::Connection;
+
+    use super::*;
+
+    const SIZE: (f32, f32) = (1100., 900.);
+    const FIRST: &str = "
+        with recursive filler(n) as (values(1) union all select n+1 from filler where n<198)
+        insert into sessions(rowid,id,title,created_at,updated_at)
+        select n+100,'middle-'||n,'Middle '||n,1,400 from filler;
+        insert into sessions(rowid,id,title,created_at,updated_at) values
+        (12,'alpha','Alpha session',1,500),(11,'beta','Beta session',1,200),
+        (10,'gamma','Gamma session',1,200);";
+    const DELTA: &str = "
+        insert into sessions(rowid,id,title,created_at,updated_at) values (22,'delta','Delta session',1,300);
+        with recursive history(n) as (values(1) union all select n+1 from history where n<7)
+        insert into messages(id,session_id,role,content,created_at)
+        select 'msg-'||n,'delta','user','Message '||n,n from history;";
+
+    fn settled(ui: &mut Runtime<State>) -> String {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            let list = &ui.state.library;
+            if list.route == Some(Screen::Sessions) && !list.loading && !list.more {
+                return ui.accessibility_json().to_string();
+            }
+            assert!(Instant::now() < end, "conversation list did not settle");
+            std::thread::yield_now();
+        }
+    }
+
+    fn library(sql: &str) -> (tempfile::TempDir, Connection, Runtime<State>) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let db = Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute_batch(sql).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(profile.handle().skip_onboarding())
+            .unwrap();
+        let mut ui = crate::test_app_with_runtime("sessions", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        assert!(settled(&mut ui).contains("session-totals"));
+        (root, db, ui)
+    }
+
+    fn activate(ui: &mut Runtime<State>, key: &'static str) -> String {
+        ui.update(|_, tx| {
+            tx.instant();
+            tx.scroll_into_view(key);
+            tx.focus(key, true);
+        });
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::Enter));
+        settled(ui)
+    }
+
+    // Hold the actual profile result at the UI handoff. No scheduler race,
+    // fabricated cursor or fabricated page response is involved.
+    fn hold_older(ui: &mut Runtime<State>) -> (u64, Result<LibraryPage, String>) {
+        let count = ui.state.library.rows.len() + PAGE;
+        let mut pending = None;
+        ui.update(|s, _| pending = Some(begin_page(s, count, true)));
+        let (revision, request) = pending.unwrap();
+        let handle = ui.state.runtime_handle().unwrap();
+        let page = ui.state.executor.block_on(request.read(handle, PAGE, None));
+        ui.frame(0.);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Loading more…")
+        );
+        (revision, page)
+    }
+
+    #[test]
+    fn older_conversations_append_after_newer_rows() {
+        let (_root, _db, mut ui) = library(FIRST);
+        let first = ui.accessibility_json().to_string();
+        assert!(first.contains("Alpha session") && !first.contains("Gamma session"));
+        let next = activate(&mut ui, "library-load-more");
+        let alpha = next.find("Alpha session").unwrap();
+        let gamma = next.find("Gamma session").unwrap();
+        assert!(alpha < gamma);
+        assert!(!next.contains("library-load-more"));
+    }
+
+    #[test]
+    fn older_rows_append_in_order_and_retry_reuses_the_exact_tied_cursor() {
+        let (_root, db, mut ui) = library(FIRST);
+        db.execute("update sessions set metadata='broken' where id='gamma'", [])
+            .unwrap();
+        let failed = activate(&mut ui, "library-load-more");
+        assert!(failed.contains("Could not load more conversations."));
+        assert!(failed.contains("Alpha session") && failed.contains("Beta session"));
+        assert!(!failed.contains("Gamma session"));
+        // At the same updated_at as the last accepted row (200,11), (200,10)
+        // belongs to the retry, but a new (200,13) belongs to the prior page.
+        db.execute_batch("update sessions set metadata='{}' where id='gamma';
+            insert into sessions(rowid,id,title,created_at,updated_at) values (13,'new','Newer insert',1,200);").unwrap();
+        let retry = activate(&mut ui, "library-load-more");
+        let alpha = retry.find("Alpha session").unwrap();
+        let beta = retry.find("Beta session").unwrap();
+        let gamma = retry.find("Gamma session").unwrap();
+        assert!(alpha < beta && beta < gamma);
+        assert!(!retry.contains("Newer insert"));
+        assert!(!retry.contains("library-error") && !retry.contains("library-load-more"));
+    }
+
+    #[test]
+    fn refresh_rejects_a_late_successful_older_page() {
+        let (_root, db, mut ui) = library(FIRST);
+        let (revision, page) = hold_older(&mut ui);
+        assert_eq!(page.as_ref().unwrap().rows[0].label, "Gamma session");
+        db.execute("delete from sessions where id != 'alpha'", [])
+            .unwrap();
+        let refreshed = activate(&mut ui, "library-refresh");
+        assert!(refreshed.contains("Alpha session") && !refreshed.contains("Beta session"));
+        ui.update(move |s, _| finish_page(s, revision, page));
+        let current = settled(&mut ui);
+        assert!(current.contains("Alpha session") && !current.contains("Gamma session"));
+        assert!(!current.contains("library-load-more"));
+    }
+
+    #[test]
+    fn stale_pagination_error_cannot_replace_delta_or_its_new_cursor() {
+        let (_root, db, mut ui) = library(FIRST);
+        db.execute("update sessions set metadata='broken' where id='gamma'", [])
+            .unwrap();
+        let (revision, page) = hold_older(&mut ui);
+        assert!(page.is_err());
+        db.execute_batch(
+            "delete from sessions where rowid<100;
+            insert into sessions(rowid,id,title,created_at,updated_at) values
+            (23,'top','Newest session',1,500),(22,'delta','Delta session',1,300),
+            (21,'zeta','Zeta session',1,300);",
+        )
+        .unwrap();
+        let refreshed = activate(&mut ui, "library-refresh");
+        assert!(refreshed.contains("Delta session") && !refreshed.contains("Zeta session"));
+        ui.update(move |s, _| finish_page(s, revision, page));
+        let current = settled(&mut ui);
+        assert!(current.contains("Delta session") && !current.contains("library-error"));
+        assert!(!current.contains("Alpha session") && !current.contains("Beta session"));
+        // (300,21) is reachable from (300,22), never from the old (200,11).
+        let next = activate(&mut ui, "library-load-more");
+        assert!(next.contains("Delta session") && next.contains("Zeta session"));
+        assert!(!next.contains("Gamma session") && !next.contains("library-error"));
+    }
+
+    #[test]
+    fn failed_refresh_discards_the_held_page_and_releases_load_more_for_retry() {
+        let (_root, db, mut ui) = library(FIRST);
+        db.execute("update sessions set title='Stale' where id='gamma'", [])
+            .unwrap();
+        let (revision, page) = hold_older(&mut ui);
+        assert_eq!(page.as_ref().unwrap().rows[0].label, "Stale");
+        db.execute_batch(
+            "update sessions set metadata='broken' where id='alpha';
+            update sessions set title='Gamma session' where id='gamma';",
+        )
+        .unwrap();
+        let failed = activate(&mut ui, "library-refresh");
+        assert!(failed.contains("Could not refresh conversations."));
+        ui.update(move |s, _| finish_page(s, revision, page));
+        let current = settled(&mut ui);
+        assert!(!current.contains("Stale") && current.contains("library-load-more"));
+        let retry = activate(&mut ui, "library-load-more");
+        assert!(retry.contains("Gamma session") && retry.contains("Alpha session"));
+        assert!(!retry.contains("Stale") && !retry.contains("library-error"));
+    }
+
+    #[test]
+    fn leaving_the_library_retires_pages_and_a_new_profile_rejects_the_old_cursor() {
+        let (_root, db, mut ui) = library(FIRST);
+        let Some(PageRequest::Sessions(Some(cursor))) = ui.state.library.next.clone() else {
+            panic!("expected a typed conversation cursor")
+        };
+        let (revision, page) = hold_older(&mut ui);
+        assert_eq!(page.as_ref().unwrap().rows[0].label, "Gamma session");
+        ui.update(|s, _| s.navigate(Screen::Settings));
+        ui.frame(0.);
+        db.execute("delete from sessions", []).unwrap();
+        db.execute_batch(DELTA).unwrap();
+        ui.update(|s, _| s.navigate(Screen::Sessions));
+        assert!(settled(&mut ui).contains("Delta session"));
+        ui.update(move |s, _| finish_page(s, revision, page));
+        let current = settled(&mut ui);
+        assert!(
+            current.contains("Delta session") && current.contains("Conversations: 1 · Messages: 7")
+        );
+        for obsolete in [
+            "Alpha session",
+            "Beta session",
+            "Gamma session",
+            "library-load-more",
+        ] {
+            assert!(!current.contains(obsolete));
+        }
+        // A different profile owns a different shell, not a swappable client.
+        let (_new_root, _new_db, mut other) = library(DELTA);
+        let runtime = other.state.runtime_handle().unwrap();
+        assert!(matches!(
+            other
+                .state
+                .executor
+                .block_on(runtime.sessions_page(PageSize::new(PAGE).unwrap(), Some(cursor))),
+            Err(SessionError::InvalidCursor)
+        ));
+        let replacement = settled(&mut other);
+        assert!(
+            replacement.contains("Delta session")
+                && replacement.contains("Conversations: 1 · Messages: 7")
+        );
+        assert!(!replacement.contains("Gamma session"));
     }
 }

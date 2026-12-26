@@ -309,9 +309,14 @@ fn expectations(s: &State) -> El {
         .gap(8.0)
         .child(theme::title(t, "What to expect"))
         .child(
-            theme::hint(t, summary)
-                .key("setup-expectation-summary")
-                .role("status"),
+            theme::hint(
+                t,
+                &format!(
+                    "{summary} No background check-ins or screen capture run in this version."
+                ),
+            )
+            .key("setup-expectation-summary")
+            .role("status"),
         );
     if periodic && let Some(minutes) = draft["heartbeatsInterval"].as_f64().filter(|n| *n > 0.0) {
         let unit = if minutes == 1.0 { "minute" } else { "minutes" };
@@ -336,8 +341,19 @@ fn expectations(s: &State) -> El {
                 _ => "Commentary: voice and text bubbles.",
             },
         ));
+        let analysis = match draft["screenWatcherTier"].as_str().map(str::trim) {
+            Some("lightweight") => "Analysis preference: on-device text recognition (OCR).",
+            Some("moondream") => {
+                "Analysis preference: on-device Moondream. Setup does not install or run this model."
+            }
+            Some("external") => {
+                "Analysis preference: external vision model. No images are sent by this preference."
+            }
+            _ => "No screen analysis method selected.",
+        };
+        body = body.child(theme::hint(t, analysis).key("setup-analysis-preference"));
     }
-    body.child(theme::hint(t, "These are preferences only. No background check-ins or screen capture run in this version."))
+    body
 }
 
 fn screen(s: &State) -> El {
@@ -371,7 +387,7 @@ fn screen(s: &State) -> El {
         .child(theme::hint(t, "This choice is saved on the card. It does not install a model, collect background images or turn on analysis."))
         .child(guided(s, "setup-screen-ocr", choice(s, "setup-screen-ocr", "Lightweight OCR", "screenWatcherTier", "lightweight"), "Read text only. Text recognition needs fewer resources than a vision model."))
         .child(guided(s, "setup-screen-moondream", choice(s, "setup-screen-moondream", "Moondream VLM", "screenWatcherTier", "moondream"), "Interpret pictures as well as text on the device. Roughly 2 GB of video memory is a planning estimate, not a check of this device."))
-        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "An external service could receive images. This choice does not share any screen content."))
+        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "An external service could receive images and may require an API key. This choice does not share any screen content."))
 }
 
 fn proactivity(s: &State) -> El {
@@ -400,6 +416,62 @@ fn proactivity(s: &State) -> El {
         .child(guided(s, "setup-schedule", toggle(s, "setup-schedule", "Keep quiet hours", "operatingScheduleEnabled"), "Set a quiet period from bedtime until you wake up. Use the 24-hour clock, for example 22:00 to 09:00."))
         .child(field(s, 12, "setup-bed-time", "Quiet from (HH:MM)"))
         .child(field(s, 13, "setup-wake-time", "Wake at (HH:MM)"))
+}
+
+fn hearing_review(s: &State) -> El {
+    // Launch can apply the saved route even when the Hearing page was skipped.
+    // Disclose only the family, never the account qualifier or model path.
+    let provider = s.setup.draft["sttProvider"].as_str().unwrap_or_default();
+    let engine = anima_runtime::onboarding::hearing_engine(provider);
+    let heading = match (s.setup.enabled("hearing"), engine) {
+        (true, "whisper-local") => {
+            "Hearing: local Whisper selected. Dictation requires separate microphone access."
+        }
+        (false, "whisper-local") => "Hearing: setup skipped. Local Whisper is still selected.",
+        (false, "openai-audio-transcription") => {
+            "Hearing: setup skipped, but OpenAI transcription is still selected."
+        }
+        (false, "deepgram-transcription") => {
+            "Hearing: setup skipped, but Deepgram is still selected."
+        }
+        (false, "") => "Hearing: setup skipped.",
+        (false, _) => "Hearing: setup skipped. The transcription provider is still selected.",
+        (true, _) => "Hearing:",
+    };
+    let detail = match engine {
+        "whisper-local" if cfg!(feature = "whisper-local") => {
+            "Offline transcription needs a local GGML model file. Setup does not download it."
+        }
+        "whisper-local" => {
+            "This build does not include Whisper. Offline transcription needs a build with Whisper support and a local GGML model file."
+        }
+        "openai-audio-transcription" => {
+            "OpenAI receives audio you submit unless you configure another endpoint. A setup test requires a saved API key."
+        }
+        "openai-compatible-audio-transcription" => {
+            "Audio goes to the configured OpenAI-compatible endpoint. Check its address and credentials in Provider settings."
+        }
+        "openrouter-audio-transcription" => {
+            "Audio goes to OpenRouter or its configured endpoint. A setup test requires a saved API key."
+        }
+        "xai-audio-transcription" => {
+            "Audio goes to xAI or its configured endpoint. A setup test requires a saved API key."
+        }
+        "comet-api-transcription" => {
+            "Audio goes to Comet API or its configured endpoint. A setup test requires a saved API key."
+        }
+        "deepgram-transcription" => {
+            "Streaming dictation can send audio to Deepgram or its configured endpoint. A saved API key is required."
+        }
+        "browser" | "browser-web-speech-api" => {
+            "Browser speech recognition is unavailable here. Choose a native transcription engine."
+        }
+        "" => "No engine selected in setup. Check your saved provider in Voice settings.",
+        _ => {
+            "Check your transcription provider in Voice settings. A cloud service may receive audio you submit."
+        }
+    };
+    theme::hint(&s.theme, &format!("{heading} {detail}")).key("setup-review-hearing")
 }
 
 fn finale(s: &State) -> El {
@@ -434,34 +506,6 @@ fn finale(s: &State) -> El {
         "Reasoning: the provider ID contains spaces only. Clear it to use the default."
     } else {
         "Reasoning: provider selected, connection not tested with the conversation model. Checking an account does not send a chat message."
-    };
-    // Use the same families as launch. Never show account IDs or test content here.
-    let stt = draft["sttProvider"]
-        .as_str()
-        .map(anima_runtime::onboarding::hearing_engine);
-    let hearing = match (s.setup.enabled("hearing"), stt) {
-        (false, Some("openai-audio-transcription")) => {
-            "Hearing: setup skipped, but OpenAI transcription is still selected. OpenAI receives audio you submit."
-        }
-        (true, Some("openai-audio-transcription")) => "Hearing: OpenAI receives audio you submit.",
-        (false, Some("deepgram-transcription")) => {
-            "Hearing: setup skipped, but Deepgram is still selected. Cloud transcription can send audio to Deepgram."
-        }
-        (true, Some("deepgram-transcription")) => {
-            "Hearing: Deepgram selected. Cloud transcription can send audio to Deepgram."
-        }
-        (false, Some("whisper-local")) => {
-            "Hearing: setup skipped. Local Whisper is still selected."
-        }
-        (true, Some("whisper-local")) => {
-            "Hearing: local Whisper selected. Dictation requires separate microphone access."
-        }
-        (false, _) => {
-            "Hearing: setup skipped. Transcription preferences can still be saved. A cloud service may receive audio you submit."
-        }
-        (true, _) => {
-            "Hearing: check your transcription provider in Voice settings. A cloud service may receive audio you submit."
-        }
     };
     let tts = draft["ttsProvider"]
         .as_str()
@@ -501,7 +545,7 @@ fn finale(s: &State) -> El {
         .child(theme::hint(t, &format!("Experience: {preset}")))
         .child(greeting(s))
         .child(theme::hint(t, reasoning))
-        .child(theme::hint(t, hearing))
+        .child(hearing_review(s))
         .child(theme::hint(
             t,
             "Your microphone stays off during setup unless you explicitly allow a test.",

@@ -174,9 +174,25 @@ fn fixture_scene(
     String,
     String,
 ) {
+    let selected = provider.is_some();
+    fixture_selection(scene, mode, provider, selected)
+}
+
+fn fixture_selection(
+    scene: &str,
+    mode: ChatSendMode,
+    provider: Option<Arc<dyn ChatProvider>>,
+    selected: bool,
+) -> (
+    tempfile::TempDir,
+    tokio::runtime::Runtime,
+    Runtime<State>,
+    anima_runtime::RuntimeHandle,
+    String,
+    String,
+) {
     let directory = tempfile::tempdir().unwrap();
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let selected = provider.is_some();
     let runtime = executor.block_on(async {
         let paths = ProfilePaths::preview(directory.path()).unwrap();
         match provider {
@@ -254,6 +270,8 @@ fn stopping_before_the_first_delta_creates_no_empty_assistant_and_keeps_composer
     rt.click("composer");
     type_text(&mut rt, "Please pause");
     rt.click("send");
+    // Stop an admitted turn here, not a still-cancellable draft submission.
+    wait_for(&mut rt, |tree| node(tree, "chat-thinking").is_some());
     rt.click("stop");
     wait_for(&mut rt, |tree| {
         node(tree, "chat-stopped").is_some() && node(tree, "send").is_some()
@@ -669,6 +687,105 @@ fn park_writer(
     });
     ready.recv_timeout(Duration::from_secs(8)).unwrap();
     release
+}
+
+#[test]
+fn stopping_before_admission_preserves_the_exact_draft_and_immediate_resend() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    let draft = "  keep my draft  ";
+    rt.click("composer");
+    type_text(&mut rt, draft);
+    wait_for(&mut rt, |_| {
+        executor.block_on(handle.draft(&session)).unwrap() == draft
+    });
+    let release = park_writer(&executor, &handle);
+    rt.click("send");
+    rt.click("stop");
+    assert_eq!(editor(&rt), draft);
+    release.send(()).unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-stopped").is_some()
+            && node(tree, "send").is_some()
+            && !is_disabled(tree, "send")
+            && node(tree, "stop").is_none()
+    });
+    assert_eq!(editor(&rt), draft);
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    rt.click("send");
+    inputs[0]
+        .send(Ok(ChatChunk::text("Retry accepted")))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Retry accepted") && node(tree, "send").is_some()
+    });
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        executor.block_on(handle.history(&session)).unwrap()[0].content,
+        draft
+    );
+    assert!(editor(&rt).is_empty());
+}
+
+#[test]
+fn stopped_stream_cannot_replace_the_following_reply() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    rt.click("composer");
+    type_text(&mut rt, "first");
+    rt.click("send");
+    inputs[0].send(Ok(ChatChunk::text("Kept partial"))).unwrap();
+    wait_for(&mut rt, |tree| text_in(tree, "Kept partial"));
+    rt.click("stop");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-stopped").is_some() && node(tree, "send").is_some()
+    });
+    rt.click("composer");
+    type_text(&mut rt, "second");
+    rt.click("send");
+    inputs[1].send(Ok(ChatChunk::text("from B"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "from B") && node(tree, "stop").is_some()
+    });
+    // Cancellation retires the first transport. Neither a late delta nor its
+    // terminal may enter the second reply, even after an explicit reload.
+    executor.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), inputs[0].closed())
+            .await
+            .unwrap();
+    });
+    assert!(inputs[0].send(Ok(ChatChunk::text("late A"))).is_err());
+    rt.update(|s, _| s.refresh());
+    inputs[1].send(Ok(ChatChunk::text(" continued"))).unwrap();
+    wait_for(&mut rt, |tree| text_in(tree, "from B continued"));
+    let tree = rt.accessibility_json();
+    assert!(!text_in(&tree, "late A"));
+    assert!(node(&tree, "stop").is_some() && node(&tree, "send").is_none());
+    inputs[1].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "from B continued") && node(tree, "send").is_some()
+    });
+    assert!(inputs[0].send(Ok(ChatChunk::finish("stop"))).is_err());
+    assert!(node(&rt.accessibility_json(), "stop").is_none());
+    assert_eq!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .iter()
+            .filter(|row| row.role == "assistant")
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["Kept partial", "from B continued"]
+    );
 }
 
 #[test]
@@ -1147,6 +1264,13 @@ fn chat_forks_open_the_selected_prefix_or_whole_conversation_and_keep_the_source
                     .is_some_and(|row| row.id != source)
         });
         let fork = executor.block_on(handle.active_session()).unwrap().unwrap();
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, &format!("chat-history-{}", fork.id)).is_some());
+        assert!(text_in(node(&tree, "chat-title").unwrap(), &fork.title));
+        assert!(text_in(
+            node(&tree, "chat-created").unwrap(),
+            "Fork opened. The original conversation is unchanged."
+        ));
         let copied = executor.block_on(handle.history(&fork.id)).unwrap();
         assert_eq!(copied.len(), count);
         for (message, original) in copied.iter().zip(&original) {
@@ -1171,6 +1295,442 @@ fn chat_forks_open_the_selected_prefix_or_whole_conversation_and_keep_the_source
     assert_eq!(
         executor.block_on(handle.history(&source)).unwrap(),
         original
+    );
+}
+
+fn chat_db(root: &tempfile::TempDir) -> rusqlite::Connection {
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap()
+}
+
+fn opened(tree: &Value, id: &str, title: &str) -> bool {
+    node(tree, &format!("chat-history-{id}")).is_some()
+        && node(tree, "chat-title").is_some_and(|heading| text_in(heading, title))
+        && composer_ready(tree)
+}
+
+#[test]
+fn classic_picker_opens_both_records_and_keeps_a_complete_page_exhausted() {
+    let (directory, executor, mut rt, handle, first, second) =
+        fixture_scene("legacy", ChatSendMode::Enter, None);
+    let db = chat_db(&directory);
+    db.execute("INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES
+        ('old',?1,'user','Old message for first',1,'{}'), ('other',?2,'user','Different second message',1,'{}')",
+        [&first, &second]).unwrap();
+    let card = executor
+        .block_on(handle.cards())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Mira")
+        .unwrap();
+    let character = format!("chat-character-{}", card.id);
+    let tree = rt.accessibility_json();
+    assert!(text_in(node(&tree, &character).unwrap(), "Mira"));
+    for (id, title, expected, absent) in [
+        (
+            &second,
+            "Second conversation",
+            "Different second message",
+            "Old message for first",
+        ),
+        (
+            &first,
+            "First conversation",
+            "Old message for first",
+            "Different second message",
+        ),
+    ] {
+        let picker = format!("chat-session-{id}");
+        assert!(text_in(
+            node(&rt.accessibility_json(), &picker).unwrap(),
+            title
+        ));
+        rt.click(&picker);
+        wait_for(&mut rt, |tree| {
+            opened(tree, id, title)
+                && text_in(tree, expected)
+                && executor
+                    .block_on(handle.active_session())
+                    .unwrap()
+                    .is_some_and(|row| row.id == *id)
+        });
+        let tree = rt.accessibility_json();
+        assert!(!text_in(&tree, absent));
+        assert!(node(&tree, "chat-older").is_none());
+    }
+    // The character is a real picker entry, not a label pointing at a generic route.
+    let other = executor
+        .block_on(handle.create_card("June", r#"{"name":"June"}"#.into()))
+        .unwrap();
+    let june = format!("chat-character-{}", other.id);
+    wait_for(&mut rt, |tree| node(tree, &june).is_some());
+    rt.click(&june);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-empty").is_some()
+            && composer_ready(tree)
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.metadata["characterId"] == other.id)
+    });
+    rt.click(&character);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree)
+            && (text_in(tree, "Old message for first") || text_in(tree, "Different second message"))
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.metadata["characterId"] == card.id)
+    });
+}
+
+#[test]
+fn tied_character_page_boundary_remains_selectable_after_a_failed_context_refresh() {
+    let (directory, executor, mut rt, handle, _, _) =
+        fixture_scene("legacy", ChatSendMode::Enter, None);
+    let db = chat_db(&directory);
+    // Mira is newer, followed by 199 tied cards through (100,9). The next
+    // tied row is only reachable if pagination also honors the rowid.
+    db.execute_batch(
+        r#"
+        WITH RECURSIVE n(i) AS (VALUES(8) UNION ALL SELECT i+1 FROM n WHERE i<207),
+        names(i,name) AS (SELECT i, CASE WHEN i=8 THEN 'Card Two Beyond' ELSE 'Card '||i END FROM n)
+        INSERT INTO cards(rowid,id,name,document,created_at,updated_at)
+        SELECT i,'cursor-'||i,name,json_object('name',name),100,100 FROM names;
+    "#,
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-character-cursor-207").is_some()
+    });
+    let beyond = "chat-character-cursor-8";
+    let boundary = |tree: &Value| {
+        node(tree, beyond).is_some_and(|row| text_in(row, "Card Two Beyond"))
+            && node(tree, "chat-character-cursor-9").is_some_and(|row| text_in(row, "Card 9"))
+    };
+    rt.update(|_, tx| tx.scroll_to_bottom("chat-characters"));
+    wait_for(&mut rt, boundary);
+    // A failed profile read cannot erase the last usable picker. Repair the
+    // store without a refresh, then select the exact retained entry.
+    let previous: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/chat'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute(
+        "UPDATE settings SET value='[]' WHERE key='settings/chat'",
+        [],
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        node(tree, "app-notice").is_some_and(|e| text_in(e, "Could not refresh the profile"))
+    });
+    // The notice changes the virtual rail's viewport. Scroll again while the
+    // read is still broken; both retained records must still be reachable.
+    rt.update(|_, tx| tx.scroll_to_bottom("chat-characters"));
+    wait_for(&mut rt, boundary);
+    db.execute(
+        "UPDATE settings SET value=?1 WHERE key='settings/chat'",
+        [&previous],
+    )
+    .unwrap();
+    rt.click("dismiss-notice");
+    rt.update(|_, tx| tx.scroll_to_bottom("chat-characters"));
+    wait_for(&mut rt, boundary);
+    rt.click(beyond);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree)
+            && node(tree, "chat-title").is_some_and(|h| text_in(h, "Card Two Beyond"))
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.metadata["characterId"] == "cursor-8")
+    });
+}
+
+#[test]
+fn earlier_messages_cross_the_tied_boundary_once_then_exhaust() {
+    let (directory, _executor, mut rt, _handle, first, _) = fixture(ChatSendMode::Enter);
+    let db = chat_db(&directory);
+    db.execute("WITH RECURSIVE n(i) AS (VALUES(6) UNION ALL SELECT i+1 FROM n WHERE i<56)
+        INSERT INTO messages(rowid,id,session_id,role,content,created_at,metadata)
+        SELECT i,'tied-'||i,?1,'user',CASE WHEN i=6 THEN 'Older message' ELSE 'Tied row '||i END,20,'{}' FROM n", [&first]).unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| node(tree, "chat-older").is_some());
+    rt.update(|_, tx| tx.scroll_into_view("chat-older"));
+    wait_for(&mut rt, |tree| text_in(tree, "Tied row 7"));
+    assert!(!text_in(&rt.accessibility_json(), "Older message"));
+    rt.click("chat-older");
+    wait_for(&mut rt, |tree| node(tree, "chat-older").is_none());
+    rt.update(|_, tx| tx.scroll_into_view("message-tied-6"));
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Older message") && text_in(tree, "Tied row 7")
+    });
+    let elements = rt.elements();
+    let y = |key: &str| {
+        elements
+            .iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap()
+            .rect[1]
+    };
+    assert!(y("message-tied-6") < y("message-tied-7"));
+    assert!(node(&rt.accessibility_json(), "chat-older-error").is_none());
+}
+
+#[test]
+fn rejected_activation_keeps_the_selected_transcript_and_reports_only_a_safe_notice() {
+    let (directory, executor, mut rt, handle, first, second) =
+        fixture_scene("legacy", ChatSendMode::Enter, None);
+    wait_for(&mut rt, |_| {
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .is_some_and(|row| row.id == first)
+    });
+    let db = chat_db(&directory);
+    db.execute("INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES ('kept',?1,'user','Selected transcript',1,'{}')", [&second]).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_selected BEFORE INSERT ON settings WHEN new.key='settings/chat'
+        BEGIN SELECT RAISE(ABORT,'private activation failure'); END;
+        CREATE TRIGGER reject_update BEFORE UPDATE ON settings WHEN new.key='settings/chat'
+        BEGIN SELECT RAISE(ABORT,'private activation failure'); END;",
+    )
+    .unwrap();
+    rt.click(&format!("chat-session-{second}"));
+    wait_for(&mut rt, |tree| {
+        opened(tree, &second, "Second conversation")
+            && text_in(tree, "Selected transcript")
+            && node(tree, "session-activation-error")
+                .is_some_and(|n| text_in(n, "Could not remember this conversation for next time."))
+    });
+    assert!(!text_in(
+        &rt.accessibility_json(),
+        "private activation failure"
+    ));
+    assert_eq!(
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        first
+    );
+    db.execute_batch("DROP TRIGGER reject_selected; DROP TRIGGER reject_update;")
+        .unwrap();
+    rt.click("retry-activation");
+    wait_for(&mut rt, |tree| {
+        opened(tree, &second, "Second conversation")
+            && node(tree, "session-activation-error").is_none()
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.id == second)
+    });
+}
+
+#[test]
+fn rejected_fork_retains_the_source_transcript_selection_and_draft() {
+    let (directory, executor, mut rt, handle, first, _) = fixture(ChatSendMode::Enter);
+    let db = chat_db(&directory);
+    db.execute("INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES ('source',?1,'user','Keep this thought',1,'{}')", [&first]).unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Keep this thought") && node(tree, "chat-fork").is_some()
+    });
+    rt.click("composer");
+    type_text(&mut rt, "Still writing");
+    let before = executor.block_on(handle.sessions()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_copy BEFORE INSERT ON messages
+        BEGIN SELECT RAISE(ABORT,'private fork failure'); END;",
+    )
+    .unwrap();
+    rt.click("chat-fork");
+    wait_for(&mut rt, |tree| {
+        text_in(
+            tree,
+            "Could not fork this conversation. The original is unchanged.",
+        )
+    });
+    let tree = rt.accessibility_json();
+    assert!(opened(&tree, &first, "First conversation") && text_in(&tree, "Keep this thought"));
+    assert!(!text_in(&tree, "private fork failure") && node(&tree, "chat-created").is_none());
+    assert_eq!(editor(&rt), "Still writing");
+    assert_eq!(
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        first
+    );
+    assert_eq!(executor.block_on(handle.sessions()).unwrap(), before);
+}
+
+#[test]
+fn reload_updates_context_and_recovers_history_without_losing_the_visible_draft() {
+    let (directory, _executor, mut rt, _handle, first, _) = fixture(ChatSendMode::Enter);
+    let db = chat_db(&directory);
+    db.execute("INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES ('kept',?1,'user','Old message',1,'{}')", [&first]).unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        opened(tree, &first, "First conversation") && text_in(tree, "Old message")
+    });
+    rt.click("composer");
+    type_text(&mut rt, "Keep my selection");
+    db.execute(
+        "UPDATE sessions SET title='Fresh conversation' WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET content='Updated text' WHERE id='kept'",
+        [],
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        opened(tree, &first, "Fresh conversation") && text_in(tree, "Updated text")
+    });
+    assert!(!text_in(&rt.accessibility_json(), "Old message"));
+    db.execute(
+        "UPDATE messages SET metadata='private broken metadata' WHERE id='kept'",
+        [],
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-history-error")
+            .is_some_and(|e| text_in(e, "Chat history unavailable for this session."))
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_in(&tree, "Updated text") && !text_in(&tree, "private broken metadata"));
+    assert_eq!(editor(&rt), "Keep my selection");
+    db.execute(
+        "UPDATE messages SET metadata='{}', content='Recovered text' WHERE id='kept'",
+        [],
+    )
+    .unwrap();
+    rt.click("chat-history-retry");
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Recovered text") && node(tree, "chat-history-error").is_none()
+    });
+    assert!(!text_in(&rt.accessibility_json(), "Updated text"));
+    assert_eq!(editor(&rt), "Keep my selection");
+}
+
+#[test]
+fn preference_events_update_only_the_matching_picker_shortcut_and_provider() {
+    let (provider, _inputs) = ControlledProvider::new(1);
+    let (directory, executor, mut rt, handle, first, _) =
+        fixture_selection("legacy", ChatSendMode::Enter, Some(provider), false);
+    let db = chat_db(&directory);
+    let card = executor.block_on(handle.cards()).unwrap().remove(0);
+    let entry = format!("chat-character-{}", card.id);
+    let shortcut = |tree: &Value, fragment: &str| {
+        node(tree, "chat-suggest")
+            .and_then(|n| n.get("description"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains(fragment))
+    };
+    wait_for(&mut rt, |tree| {
+        opened(tree, &first, "First conversation")
+            && node(tree, "chat-provider-nudge").is_some()
+            && shortcut(tree, "without sending")
+    });
+    rt.click("composer");
+    type_text(&mut rt, "I am still writing");
+    // Change the stored label silently. The unrelated preference event must
+    // leave it alone until a Cards change actually invalidates the picker.
+    db.execute(
+        "UPDATE cards SET name='Mira revised' WHERE id=?1",
+        [&card.id],
+    )
+    .unwrap();
+    executor
+        .block_on(handle.update::<anima_core::settings::ThemeSettings>(|t| t.dark = !t.dark))
+        .unwrap();
+    executor
+        .block_on(handle.update::<ChatSettings>(|c| c.suggest_mode = ChatSuggestMode::Enter))
+        .unwrap();
+    wait_for(&mut rt, |tree| shortcut(tree, "Press Enter with a draft"));
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "chat-provider-nudge").is_some());
+    assert!(!text_in(node(&tree, &entry).unwrap(), "Mira revised"));
+    assert_eq!(editor(&rt), "I am still writing");
+    executor
+        .block_on(handle.update::<CardsSettings>(move |c| c.active_card_id = card.id))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, &entry).is_some_and(|n| text_in(n, "Mira revised"))
+    });
+    executor
+        .block_on(handle.select_provider("openai-compatible", "controlled"))
+        .unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-provider-nudge").is_none());
+    let tree = rt.accessibility_json();
+    assert!(opened(&tree, &first, "First conversation"));
+    assert!(text_in(node(&tree, &entry).unwrap(), "Mira revised"));
+    assert!(shortcut(&tree, "Press Enter with a draft"));
+    assert_eq!(editor(&rt), "I am still writing");
+    rt.click("composer");
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
+    assert!(
+        executor
+            .block_on(handle.history(&first))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn streaming_refresh_updates_the_heading_without_replaying_durable_messages() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (directory, executor, mut rt, handle, first, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider));
+    rt.click("composer");
+    type_text(&mut rt, "Original request");
+    rt.click("send");
+    inputs[0]
+        .send(Ok(ChatChunk::text("Streaming now")))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Original request") && text_in(tree, "Streaming now")
+    });
+    let db = chat_db(&directory);
+    db.execute("UPDATE messages SET metadata='unreadable during stream' WHERE role='user' AND session_id=?1", [&first]).unwrap();
+    db.execute(
+        "UPDATE sessions SET title='Renamed mid reply' WHERE id=?1",
+        [&first],
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| opened(tree, &first, "Renamed mid reply"));
+    inputs[0]
+        .send(Ok(ChatChunk::text(" and still live")))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Streaming now and still live")
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_in(&tree, "Original request") && node(&tree, "stop").is_some());
+    assert!(node(&tree, "chat-history-error").is_none() && node(&tree, "chat-error").is_none());
+    db.execute("UPDATE messages SET metadata='{}', content='Durable request' WHERE role='user' AND session_id=?1", [&first]).unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Durable request")
+            && text_in(tree, "Streaming now and still live")
+            && node(tree, "send").is_some()
+    });
+    assert_eq!(
+        executor.block_on(handle.history(&first)).unwrap()[1].content,
+        "Streaming now and still live"
     );
 }
 
@@ -1220,6 +1780,11 @@ fn provider_failure_is_actionable_without_displaying_upstream_diagnostics_or_res
     rt.click("composer");
     type_text(&mut rt, "A question to keep");
     rt.click("send");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-thinking").is_some()
+            && node(tree, "stop").is_some()
+            && node(tree, "send").is_none()
+    });
     let input = inputs.remove(0);
     input
         .send(Err(LlmError::Provider(
@@ -1231,6 +1796,7 @@ fn provider_failure_is_actionable_without_displaying_upstream_diagnostics_or_res
     let tree = rt.accessibility_json();
     assert!(!text_in(&tree, "private-provider-diagnostic-secret"));
     assert!(node(&tree, "chat-retry-reply").is_some());
+    assert!(node(&tree, "send").is_some());
     assert!(node(&tree, "stop").is_none());
     let history = executor.block_on(handle.history(&session)).unwrap();
     assert_eq!(
@@ -1438,9 +2004,22 @@ fn picker_cancel_and_invalid_image_preserve_draft_then_attachment_stays_with_its
     rt.click("composer");
     type_text(&mut rt, "keep the selection");
     rt.click("chat-add-image");
+    rt.frame(DT);
+    assert!(is_disabled(&rt.accessibility_json(), "send"));
+    rt.click("composer");
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "stop").is_none());
+    assert!(
+        executor
+            .block_on(handle.history(&first))
+            .unwrap()
+            .is_empty()
+    );
     rt.resolve_file_dialog_handles(None).unwrap();
     rt.frame(DT);
     assert_eq!(editor(&rt), "keep the selection");
+    assert!(!is_disabled(&rt.accessibility_json(), "send"));
     assert!(node(&rt.accessibility_json(), "chat-image-0").is_none());
     rt.click("chat-add-image");
     rt.resolve_file_dialog_handles(Some(vec![rune::FileHandle::from_bytes(

@@ -165,6 +165,111 @@ fn avatar_search(ui: &mut Runtime<State>, query: &str) {
 }
 
 #[test]
+fn ambiguous_documents_offer_only_compatible_formats_and_cancel_without_selection() {
+    let size = (500., 760.);
+    let mut ui = test_app("stage", size).headless_runtime(size, Env::new(true, 1.));
+    until(&mut ui, |ui| ui.find("stage-choose-model").is_some());
+    let dir = tempfile::tempdir().unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 24, 48, 255]))
+        .save(dir.path().join("portrait.png"))
+        .unwrap();
+    for (name, offered) in [
+        ("bundle.ZiP", &["live2d", "spine", "mmd"][..]),
+        ("manifest.json", &["live2d", "tachie"][..]),
+    ] {
+        ui.click("stage-choose-model");
+        if name == "manifest.json" {
+            let manifest = dir.path().join(name);
+            std::fs::write(&manifest, r#"{"baseSprite":"portrait.png"}"#).unwrap();
+            ui.resolve_file_dialog(Some(manifest)).unwrap();
+        } else {
+            ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes(name, vec![1])))
+                .unwrap();
+        }
+        until(&mut ui, |ui| ui.find("stage-background-panel").is_some());
+        let tree = ui.accessibility_json();
+        for format in ["vrm", "live2d", "spine", "mmd", "tachie"] {
+            assert_eq!(
+                node(&tree, &format!("stage-pick-{format}")).is_some(),
+                offered.contains(&format),
+                "{name} as {format}"
+            );
+        }
+        ui.click("stage-close-backgrounds");
+        until(&mut ui, |ui| ui.find("stage-background-panel").is_none());
+        assert!(ui.find("stage-choose-model").is_some());
+        assert!(ui.find("stage-model-error").is_none());
+    }
+}
+
+#[test]
+fn fbx_cannot_replace_a_portrait_through_the_picker_or_an_explicit_format() {
+    let size = (500., 760.);
+    let mut ui = test_app("stage", size).headless_runtime(size, Env::new(true, 1.));
+    until(&mut ui, |ui| ui.find("stage-choose-model").is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let portrait = dir.path().join("portrait.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 30, 60, 255]))
+        .save(&portrait)
+        .unwrap();
+    ui.click("stage-choose-model");
+    ui.resolve_file_dialog(Some(portrait)).unwrap();
+    until(&mut ui, |ui| ui.find("stage-model-frame").is_some());
+    let handle = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let id = executor
+        .block_on(handle.settings::<anima_core::settings::CardsSettings>())
+        .unwrap()
+        .active_card_id;
+    let card = || executor.block_on(handle.export_card(&id)).unwrap();
+    let before = card();
+    for (file, explicit, reason) in [
+        ("PRIVATE-actor.FbX", false, "FBX is not supported"),
+        ("PRIVATE-actor.obj", false, "format is not supported"),
+        ("PRIVATE-actor.FBX", true, "FBX is not supported"),
+        (
+            "PRIVATE-actor.PNG",
+            true,
+            "does not match the selected format",
+        ),
+    ] {
+        ui.click("stage-more");
+        if explicit {
+            scroll_click(&mut ui, "stage-backgrounds");
+            scroll_click(&mut ui, "stage-pick-vrm");
+            let path = dir.path().join(file);
+            std::fs::write(&path, b"unsupported").unwrap();
+            ui.resolve_file_dialog(Some(path)).unwrap();
+        } else {
+            scroll_click(&mut ui, "stage-menu-model");
+            ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes(file, vec![1])))
+                .unwrap();
+        }
+        until(&mut ui, |ui| ui.find("app-notice").is_some());
+        let tree = ui.accessibility_json();
+        let notice = node(&tree, "app-notice").unwrap().to_string();
+        assert!(notice.contains(reason), "{notice}");
+        if file.ends_with(".PNG") {
+            assert!(notice.contains("Choose another file or format"));
+        } else {
+            assert!(notice.contains("VRM") && notice.contains("portrait"));
+        }
+        assert!(!tree.to_string().contains("PRIVATE-"));
+        assert_eq!(ui.find("stage-background-panel").is_some(), explicit);
+        assert!(ui.find("stage-model-frame").is_some());
+        assert_eq!(card(), before);
+        ui.click("dismiss-notice");
+        ui.frame(0.);
+        if explicit {
+            ui.click("stage-close-backgrounds");
+            until(&mut ui, |ui| ui.find("stage-background-panel").is_none());
+        }
+    }
+}
+
+#[test]
 fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
     const FIRST: &str = "Review Mira (aria-vrm)";
     const SECOND: &str = "Review Mira (aria-pmd)";

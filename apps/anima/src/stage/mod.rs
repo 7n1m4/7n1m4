@@ -28,7 +28,7 @@ use rune::{
 };
 use serde_json::Value;
 
-use crate::settings::{self, StagePage};
+use crate::settings::{self, StagePage, discover};
 use crate::{Screen, State, theme};
 
 const MISSING_FILE: &str = "The model file does not exist on this device.";
@@ -1177,7 +1177,7 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
         && let Some((card, file)) = s.stage.picked_model.take()
     {
         crate::adaptive::close_model(s);
-        if s.card_id == card {
+        if s.card_id == card && model_kinds(&file).contains(&kind) {
             save_model(s, card, kind, file);
         }
         return;
@@ -1214,20 +1214,41 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
             }
         };
         s.more = false;
-        if let Some(kind) = kind.or_else(|| infer_kind(Path::new(file.name()))) {
-            if s.mobile {
-                crate::adaptive::back(s);
+        // Picker filters are advisory. A returned document must be compatible even
+        // when the user started from an explicit format button on desktop.
+        let kind = match (model_kinds(&file), kind) {
+            ([], _) => {
+                let reason =
+                    discover::unsupported_file_reason(file.extension().unwrap_or_default());
+                s.notice = Some(format!(
+                    "{reason} Choose a VRM, Live2D, Spine, MMD or portrait file."
+                ));
+                return;
             }
-            save_model(s, card, kind, file);
-        } else {
-            s.stage.picked_model = Some((card, file));
-            if s.mobile {
-                let replace = s.stage.error.is_some() || s.stage.player.error().is_some();
-                crate::adaptive::open_model(s, tx, replace);
-            } else {
-                s.stage.panel = true;
+            (allowed, Some(kind)) if allowed.contains(&kind) => kind,
+            (_, Some(_)) => {
+                s.notice = Some(
+                    "This file does not match the selected format. Choose another file or format."
+                        .into(),
+                );
+                return;
             }
+            ([kind], None) => *kind,
+            (_, None) => {
+                s.stage.picked_model = Some((card, file));
+                if s.mobile {
+                    let replace = s.stage.error.is_some() || s.stage.player.error().is_some();
+                    crate::adaptive::open_model(s, tx, replace);
+                } else {
+                    s.stage.panel = true;
+                }
+                return;
+            }
+        };
+        if s.mobile {
+            crate::adaptive::back(s);
         }
+        save_model(s, card, kind, file);
     });
 }
 
@@ -1280,7 +1301,9 @@ fn save_model(s: &mut State, card: String, kind: ModelKind, file: FileHandle) {
 
 pub(crate) fn model_formats(s: &State) -> El {
     let mut body = col().w_full().gap(12.0);
+    let mut allowed = None;
     if let Some((_, file)) = &s.stage.picked_model {
+        allowed = Some(model_kinds(file));
         let name = Path::new(file.name())
             .file_name()
             .and_then(|n| n.to_str())
@@ -1297,6 +1320,9 @@ pub(crate) fn model_formats(s: &State) -> El {
         (ModelKind::Mmd, "MMD"),
         (ModelKind::Tachie, "Portrait (Tachie)"),
     ] {
+        if allowed.is_some_and(|kinds| !kinds.contains(&kind)) {
+            continue;
+        }
         body = body.child(
             theme::tx_button(
                 &s.theme,
@@ -1311,21 +1337,31 @@ pub(crate) fn model_formats(s: &State) -> El {
     body
 }
 
-fn infer_kind(path: &Path) -> Option<ModelKind> {
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    if name.ends_with(".vrm") {
-        Some(ModelKind::Vrm)
-    } else if name.ends_with(".pmx") || name.ends_with(".pmd") {
-        Some(ModelKind::Mmd)
-    } else if name.ends_with(".model3.json") {
-        Some(ModelKind::Live2d)
-    } else if [".png", ".jpg", ".jpeg", ".webp"]
-        .iter()
-        .any(|extension| name.ends_with(extension))
-    {
-        Some(ModelKind::Tachie)
+fn model_kinds(file: &FileHandle) -> &'static [ModelKind] {
+    use ModelKind::*;
+    let extension = file.extension().unwrap_or_default();
+    let is = |kind: &str| extension.eq_ignore_ascii_case(kind);
+    if is("vrm") {
+        &[Vrm]
+    } else if is("pmx") || is("pmd") {
+        &[Mmd]
+    } else if is("zip") {
+        &[Live2d, Spine, Mmd]
+    } else if is("json") {
+        if file
+            .name()
+            .rsplit('.')
+            .nth(1)
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("model3"))
+        {
+            &[Live2d]
+        } else {
+            &[Live2d, Tachie]
+        }
+    } else if is("png") || is("jpg") || is("jpeg") || is("webp") {
+        &[Tachie]
     } else {
-        None
+        &[]
     }
 }
 
@@ -2523,7 +2559,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(model_formats(s));
             for model in &s.stage.catalogue {
                 let id = model.id.clone();
-                body = body.child(theme::button(&s.theme, &format!("stage-catalog-{}", model.id), &model.name, move |s| {
+                let format = discover::format_label(&model.format);
+                let choose = theme::button(&s.theme, &format!("stage-catalog-{}", model.id), &model.name, move |s| {
                     if s.stage.saving { return; }
                     s.stage.saving = true;
                     let id = id.clone();
@@ -2535,7 +2572,17 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         if s.stage.picker_revision != revision || s.card_id != card { return; }
                         match result { Ok(_) => { s.stage.close_panel(); s.refresh(); }, Err(_) => s.stage.message = Some("The model selection could not be saved. Please try again.") }
                     });
-                }).disabled(s.stage.saving));
+                }).description(format).disabled(s.stage.saving);
+                body = body.child(
+                    col()
+                        .w_full()
+                        .gap(4.)
+                        .child(discover::format_caption(
+                            discover::format_icon(&s.theme, &model.format),
+                            theme::hint(&s.theme, format),
+                        ))
+                        .child(choose),
+                );
             }
         }
         panel = panel.child(

@@ -7,7 +7,7 @@ use anima_types::CatalogFormat;
 use rune::{El, TextEdit, col, row};
 
 use crate::{
-    Screen, State,
+    State,
     theme::{self, Selected},
 };
 
@@ -20,6 +20,46 @@ pub(crate) fn format_label(format: &CatalogFormat) -> &'static str {
         CatalogFormat::PmxZip => "MMD · PMX ZIP",
         CatalogFormat::PmxDirectory => "MMD · PMX folder",
         CatalogFormat::Pmd => "MMD · PMD",
+    }
+}
+
+// The adjacent caption names the format even when the decorative cue is hidden.
+pub(crate) fn format_icon(t: &theme::Theme, format: &CatalogFormat) -> El {
+    let path = match format {
+        CatalogFormat::Vrm => "M12 2L21 7V17L12 22L3 17V7ZM3 7L12 12L21 7M12 12V22",
+        CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => {
+            "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M8 10v1M16 10v1M8 15q4 4 8 0"
+        }
+        CatalogFormat::SpineZip => "M3 3h13v13H3zM8 16v5h13V8h-5M8 8h4v4H8z",
+        CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
+            "M9 18V6l11-3v12M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M20 15a3 3 0 1 1-6 0a3 3 0 1 1 6 0"
+        }
+    };
+    super::route_icon(t, path)
+}
+
+pub(crate) fn format_caption(icon: El, caption: El) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .gap(8.)
+        .child(icon)
+        .child(caption.grow(1.).min_w(0.).wrap_anywhere())
+}
+
+pub(crate) fn catalog_error(error: ModelEditError) -> String {
+    match error {
+        ModelEditError::Unsupported => "This catalog includes a format Anima does not support. Use VRM, Live2D, Spine or MMD. FBX is not supported.".to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+pub(crate) fn unsupported_file_reason(extension: &str) -> &'static str {
+    if extension.eq_ignore_ascii_case("fbx") {
+        "FBX is not supported."
+    } else {
+        "This file format is not supported."
     }
 }
 
@@ -232,7 +272,7 @@ pub(super) fn view(s: &State) -> El {
         Library::Unavailable(error) => {
             return body
                 .child(
-                    theme::hint(t, &error.to_string())
+                    theme::hint(t, &catalog_error(*error))
                         .key("discover-error")
                         .role("alert")
                         .color(t.danger),
@@ -257,7 +297,7 @@ pub(super) fn view(s: &State) -> El {
                 availability_label(entry),
                 if current { " · Stage default" } else { "" },
             ),
-            Screen::Cards,
+            format_icon(t, &entry.format),
             current,
             move |s, _| review(s, request, index),
         );

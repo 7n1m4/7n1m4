@@ -15,7 +15,7 @@ use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
 const MAX_CONCURRENT_TURNS: usize = 4;
@@ -74,6 +74,62 @@ pub enum TurnError {
     Runtime(#[from] RuntimeError),
 }
 
+/// One composer's submission, shared with its Stop action until the receipt
+/// arrives. Use a fresh admission for every send, including retries.
+#[derive(Clone, Default)]
+pub struct TurnAdmission(Arc<Mutex<AdmissionState>>);
+
+#[derive(Default)]
+enum AdmissionState {
+    #[default]
+    Pending,
+    Cancelled,
+    Claimed(Weak<Turn>),
+}
+
+impl TurnAdmission {
+    fn state(&self) -> MutexGuard<'_, AdmissionState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether Stop won before persistence. Callers may skip preparatory
+    /// work, such as choosing the first session, after this becomes true.
+    pub fn cancelled(&self) -> bool {
+        matches!(*self.state(), AdmissionState::Cancelled)
+    }
+
+    /// True only if Stop prevented the user row and provider dispatch. Once
+    /// persistence has begun, signal that exact turn without waiting for the
+    /// receipt or SQLite; the receipt and terminal state remain authoritative.
+    pub fn cancel(&self) -> bool {
+        let mut state = self.state();
+        match &*state {
+            AdmissionState::Pending => {
+                *state = AdmissionState::Cancelled;
+                true
+            }
+            AdmissionState::Cancelled => false,
+            AdmissionState::Claimed(turn) => {
+                if let Some(turn) = turn.upgrade() {
+                    turn.signal_cancel();
+                }
+                false
+            }
+        }
+    }
+
+    fn claim(&self, turn: &Arc<Turn>) -> Result<(), TurnError> {
+        let mut state = self.state();
+        if !matches!(*state, AdmissionState::Pending) {
+            return Err(TurnError::Stale);
+        }
+        *state = AdmissionState::Claimed(Arc::downgrade(turn));
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct TurnTable {
     closing: bool,
@@ -112,13 +168,15 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn reserve(
+    // The serialized writer owns admission through publication. Readers must
+    // still see the last accepted answer (and retry) if the next insert fails.
+    fn prepare(
         &self,
         session_id: String,
         message_id: String,
         character_id: String,
     ) -> Result<Arc<Turn>, TurnError> {
-        let mut table = self.table();
+        let table = self.table();
         if table.closing {
             return Err(RuntimeError::Closed.into());
         }
@@ -129,8 +187,8 @@ impl Turns {
         {
             return Err(TurnError::Busy);
         }
-        let turn = Arc::new(Turn {
-            session_id: session_id.clone(),
+        Ok(Arc::new(Turn {
+            session_id,
             character_id,
             message_id,
             outcome: OnceLock::new(),
@@ -138,20 +196,17 @@ impl Turns {
             cancel: Arc::new(AtomicBool::new(false)),
             wake: Notify::new(),
             state: Mutex::new(TurnState::default()),
-        });
-        table.sessions.insert(session_id, turn.clone());
-        Ok(turn)
+        }))
     }
 
-    fn reject(&self, turn: &Arc<Turn>) {
+    fn publish(&self, turn: &Arc<Turn>) {
         let mut table = self.table();
-        if table
-            .sessions
-            .get(&turn.session_id)
-            .is_some_and(|current| Arc::ptr_eq(current, turn))
-        {
-            table.sessions.remove(&turn.session_id);
+        // Shutdown may have fenced admission while SQLite was committing.
+        // The counted operation still owns the row and must seal it cancelled.
+        if table.closing {
+            turn.signal_cancel();
         }
+        table.sessions.insert(turn.session_id.clone(), turn.clone());
     }
 
     fn get(&self, session_id: &str) -> Option<Arc<Turn>> {
@@ -192,6 +247,11 @@ impl Turns {
 
     /// Under the write gate, only after a successful deletion or replacement.
     pub(crate) fn invalidate_history(&self, id: &str) {
+        // An imported row may have an empty ID, but the composer uses "" for
+        // New. Its revision must match a fresh UUID until a profile-wide scrub.
+        if id.is_empty() {
+            return;
+        }
         self.table().sessions.remove(id);
         let mut history = self.history();
         history.epoch = history.epoch.wrapping_add(1);
@@ -263,9 +323,13 @@ impl Turn {
         if self.outcome.get().is_some() {
             return false;
         }
+        self.signal_cancel();
+        true
+    }
+
+    fn signal_cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.wake.notify_one();
-        true
     }
 
     fn snapshot(&self) -> TurnSnapshot {
@@ -402,6 +466,7 @@ struct Selection {
     character: String,
     revision: u64,
     retry_of: Option<String>,
+    admission: TurnAdmission,
 }
 
 struct Accepted {
@@ -504,6 +569,9 @@ fn accept(
     mut request: ChatSendRequest,
     selection: Option<Selection>,
 ) -> Result<Accepted, TurnError> {
+    if selection.as_ref().is_some_and(|s| s.admission.cancelled()) {
+        return Err(TurnError::Stale);
+    }
     let provider = crate::providers::selection(&services.core).map_err(RuntimeError::from)?;
     let settings = services.core.settings();
     let session = if request.session_id.is_empty() {
@@ -524,14 +592,14 @@ fn accept(
         }
     };
     let mut retry_user = None;
-    if let Some(selection) = selection {
+    if let Some(selection) = &selection {
         if session.is_none()
             || card_id != selection.character
             || services.turns.history_revision(&request.session_id) != selection.revision
         {
             return Err(TurnError::Stale);
         }
-        if let Some(id) = selection.retry_of {
+        if let Some(id) = selection.retry_of.as_deref() {
             let previous = services
                 .turns
                 .get(&request.session_id)
@@ -613,11 +681,14 @@ fn accept(
     for attachment in &mut request.attachments {
         attachment.mime_type.make_ascii_lowercase();
     }
-    let turn = services.turns.reserve(
+    let turn = services.turns.prepare(
         request.session_id.clone(),
         uuid::Uuid::new_v4().to_string(),
         card_id,
     )?;
+    if let Some(selection) = selection {
+        selection.admission.claim(&turn)?;
+    }
     let persisted = if retry_user.is_some() {
         Ok(retry_user)
     } else if request.trigger_only {
@@ -638,13 +709,8 @@ fn accept(
             )
             .map(|message| Some(message.id))
     };
-    let user_id = match persisted {
-        Ok(id) => id,
-        Err(_) => {
-            services.turns.reject(&turn);
-            return Err(RuntimeError::Store.into());
-        }
-    };
+    let user_id = persisted.map_err(|_| RuntimeError::Store)?;
+    services.turns.publish(&turn);
     services
         .core
         .chat
@@ -760,12 +826,14 @@ impl RuntimeHandle {
     /// Admit only against the conversation and speaker seen by the composer.
     /// For a retry pass an empty trigger and the failed assistant's id. The
     /// original question supplies its own decoded attachments and user row.
+    /// Cancelling `admission` before persistence returns [`TurnError::Stale`].
     pub async fn send_for_character(
         &self,
         request: ChatSendRequest,
         character: &str,
         revision: u64,
         retry_of: Option<&str>,
+        admission: &TurnAdmission,
     ) -> Result<ChatSendReply, TurnError> {
         if retry_of.is_some()
             && (!request.trigger_only
@@ -780,6 +848,7 @@ impl RuntimeHandle {
             character: character.to_owned(),
             revision,
             retry_of: retry_of.map(str::to_owned),
+            admission: admission.clone(),
         };
         self.submit(request, Some(selection)).await
     }

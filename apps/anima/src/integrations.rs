@@ -594,6 +594,34 @@ fn peer_error(error: &IntegrationError, http: bool) -> &'static str {
     }
 }
 
+/// Settings may resume an MCP edit, but must not discard another editor or approval.
+pub(crate) fn can_show_mcp(s: &State) -> bool {
+    let ui = &s.integrations;
+    s.interactive()
+        && ui.busy.is_none()
+        && !discord_failed(s)
+        && ui.confirmation.is_none()
+        && ui.tools.is_none()
+        && ui
+            .editor
+            .as_ref()
+            .is_none_or(|form| form.kind == IntegrationKind::Mcp)
+}
+
+/// Select before navigating; the shell refreshes the list unless an editor is open.
+pub(crate) fn show_mcp(s: &mut State) -> bool {
+    if !can_show_mcp(s) {
+        return false;
+    }
+    let ui = &mut s.integrations;
+    ui.page = Page::Mcp;
+    if ui.editor.is_none() {
+        ui.error = None;
+        ui.status = None;
+    }
+    true
+}
+
 #[cfg(feature = "ui-test")]
 pub(crate) fn show_discord(s: &mut State) {
     select_page(s, Page::Discord);

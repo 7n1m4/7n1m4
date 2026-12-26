@@ -7,8 +7,9 @@
 //! configuration, endpoint errors or credential-bearing fields.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anima_core::providers::{clean_instance_infix, is_secret_config_key, MCP_SECRET_MASK};
 use anima_llm::{ProviderConfig, ProviderDef, ProviderRegistry};
@@ -19,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::providers::config_hash;
+use crate::models::ambiguous_number;
+use crate::providers::{config_hash, injected_client, validation_identity};
 use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
 
 const VALIDATION_KEY: &str = "settings/provider-validation";
@@ -29,6 +31,8 @@ const CATALOG: &str = include_str!("../../anima-core/assets/free-ai-catalog-base
 /// Profile-owned sequencing only; constructing it performs no I/O or probes.
 #[derive(Default)]
 pub(crate) struct ProviderTools {
+    /// Floor for account revisions, including accounts deleted during this session.
+    pub(crate) account_clock: AtomicI64,
     attempts: Mutex<BTreeMap<String, u64>>,
 }
 
@@ -63,7 +67,7 @@ pub enum ProviderToolsError {
     #[error("Save this provider account first")]
     MissingAccount,
     /// The selected account has been disabled.
-    #[error("Enable this provider account before discovering models")]
+    #[error("Enable this provider account before checking it, discovering models or preparing its engine")]
     Disabled,
     /// Identity or stored data is not a usable provider configuration.
     #[error("Provider configuration is unavailable")]
@@ -224,7 +228,7 @@ pub enum ValidationFailure {
 pub struct ValidationResult {
     /// Whether this snapshot is configured, including a permitted bypass.
     pub valid: bool,
-    /// Whether every required credential is present; no value is exposed.
+    /// Whether a credential is present; a keyless adapter may not require one.
     pub has_credentials: bool,
     /// Whether unchanged stored validation was reused without a probe.
     pub cached: bool,
@@ -560,8 +564,8 @@ impl RuntimeHandle {
                 .filter(|model| !model.is_empty());
             if [&row.id, &row.instance_id, &row.label]
                 .into_iter()
-                .any(|value| secrets.contains(value))
-                || model.is_some_and(|model| secrets.contains(model))
+                .any(|value| secrets.contains_in_metadata(value))
+                || model.is_some_and(|model| secrets.contains_in_metadata(model))
             {
                 return Err(ProviderToolsError::InvalidConfiguration);
             }
@@ -584,8 +588,25 @@ impl RuntimeHandle {
         id: &str,
         instance: &str,
     ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
+        self.discover_models(Target::new(id, instance)?).await
+    }
+
+    /// Discover only on the saved revision shown to the user.
+    pub async fn provider_models_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        expected: i64,
+    ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
+        self.discover_models(Target::reviewed(id, instance, expected)?)
+            .await
+    }
+
+    async fn discover_models(
+        &self,
+        target: Target,
+    ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
         let permit = self.acquire()?;
-        let target = Target::new(id, instance)?;
         let query = target.clone();
         let row = self
             .read(move |services| {
@@ -595,10 +616,13 @@ impl RuntimeHandle {
                 if !row.enabled {
                     return Err(ProviderToolsError::Disabled);
                 }
+                if !row.config.is_object() || ambiguous_number(&row.config) {
+                    return Err(ProviderToolsError::InvalidConfiguration);
+                }
                 Ok(row)
             })
             .await?;
-        let models = discover(&permit, &target, &row).await?;
+        let models = discover(&permit, &row).await?;
         self.read(move |services| {
             ensure_unchanged(services, &target, &row)?;
             Ok(models)
@@ -612,16 +636,8 @@ impl RuntimeHandle {
         id: &str,
     ) -> Result<ProviderCapabilities, ProviderToolsError> {
         let target = Target::new(id, "")?;
-        self.read(move |services| {
-            if let Some(definition) = definition(&target.id) {
-                return Ok(capabilities(definition));
-            }
-            let row = target
-                .row(services)?
-                .ok_or(ProviderToolsError::UnknownProvider)?;
-            Ok(capabilities(definition_for_row(&row)?))
-        })
-        .await
+        self.read(move |services| target.capabilities(services).map(|(caps, _)| caps))
+            .await
     }
 
     /// Read stock/saved voice metadata, not a fabricated remote voice list.
@@ -704,13 +720,17 @@ impl RuntimeHandle {
             if !can_probe_chat(definition) || !capabilities(definition).chat {
                 return Err(ProviderToolsError::Unavailable);
             }
-            if !row.config.is_object() || !credentials_present(definition, &row.config) {
+            if !row.config.is_object()
+                || ambiguous_number(&row.config)
+                || !credentials(definition, &row.config).complete
+            {
                 return Err(ProviderToolsError::InvalidConfiguration);
             }
             Ok(ChatConnection {
                 target: Target {
                     id: row.id,
                     instance: row.instance_id,
+                    expected: None,
                 },
                 family,
                 primary: row.is_primary,
@@ -752,6 +772,21 @@ impl RuntimeHandle {
         .await
     }
 
+    /// Validate only the saved revision shown when the check was requested.
+    pub async fn validate_provider_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        force: bool,
+        expected: i64,
+    ) -> Result<ValidationResult, ProviderToolsError> {
+        self.run_validation(Validation::Account {
+            target: Target::reviewed(id, instance, expected)?,
+            force,
+        })
+        .await
+    }
+
     async fn run_validation(
         &self,
         request: Validation,
@@ -765,8 +800,17 @@ impl RuntimeHandle {
             .await?;
         match plan {
             ValidationPlan::Done(result) => Ok(result),
-            ValidationPlan::Probe { row, generation } => {
-                let success = discover(&permit, request.target(), &row).await.is_ok();
+            ValidationPlan::Probe {
+                row,
+                generation,
+                has_credentials,
+                previous,
+            } => {
+                let success = match discover(&permit, &row).await {
+                    Ok(_) => true,
+                    Err(ProviderToolsError::DiscoveryFailed) => false,
+                    Err(error) => return Err(error),
+                };
                 self.write(move |services| {
                     let target = request.target();
                     match &request {
@@ -775,17 +819,23 @@ impl RuntimeHandle {
                             let _current = request.row(services)?;
                         }
                     }
-                    if !services.provider_tools.current(&target.key(), generation)? {
+                    let key = target.key();
+                    if !services.provider_tools.current(&key, generation)? {
+                        return Err(ProviderToolsError::Superseded);
+                    }
+                    let snapshot =
+                        ValidationSnapshot::load(&SettingsRepo::new(services.core.db.clone()))?;
+                    if snapshot.states.get(&key) != previous.as_ref() {
                         return Err(ProviderToolsError::Superseded);
                     }
                     let result = verdict(
                         success,
-                        true,
+                        has_credentials,
                         false,
                         false,
                         (!success).then_some(ValidationFailure::ProbeFailed),
                     );
-                    persist_validation(services, target, &row.config, Some(&result))?;
+                    snapshot.persist(services, target, &row.config, Some(&result))?;
                     Ok(result)
                 })
                 .await
@@ -800,16 +850,39 @@ impl RuntimeHandle {
         instance: &str,
         bypass: bool,
     ) -> Result<ValidationResult, ProviderToolsError> {
-        let target = Target::new(id, instance)?;
+        self.set_bypass(Target::new(id, instance)?, bypass).await
+    }
+
+    /// Change the bypass only for the reviewed account, never a replacement.
+    pub async fn set_provider_validation_bypass_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        bypass: bool,
+        expected: i64,
+    ) -> Result<ValidationResult, ProviderToolsError> {
+        self.set_bypass(Target::reviewed(id, instance, expected)?, bypass)
+            .await
+    }
+
+    async fn set_bypass(
+        &self,
+        target: Target,
+        bypass: bool,
+    ) -> Result<ValidationResult, ProviderToolsError> {
         self.write(move |services| {
             let row = target
                 .row(services)?
                 .ok_or(ProviderToolsError::MissingAccount)?;
-            if !row.config.is_object() {
+            if bypass && !row.enabled {
+                return Err(ProviderToolsError::Disabled);
+            }
+            if !row.config.is_object() || ambiguous_number(&row.config) {
                 return Err(ProviderToolsError::InvalidConfiguration);
             }
             let definition = definition_for_row(&row)?;
-            let has_credentials = credentials_present(definition, &row.config);
+            let credentials = credentials(definition, &row.config);
+            let has_credentials = credentials.present;
             let result = if !bypass {
                 verdict(
                     false,
@@ -818,10 +891,10 @@ impl RuntimeHandle {
                     false,
                     Some(ValidationFailure::NotValidated),
                 )
-            } else if !has_credentials {
+            } else if !credentials.complete {
                 verdict(
                     false,
-                    false,
+                    has_credentials,
                     false,
                     false,
                     Some(ValidationFailure::MissingCredentials),
@@ -837,8 +910,9 @@ impl RuntimeHandle {
             } else {
                 verdict(true, has_credentials, false, true, None)
             };
+            let snapshot = ValidationSnapshot::load(&SettingsRepo::new(services.core.db.clone()))?;
+            snapshot.persist(services, &target, &row.config, bypass.then_some(&result))?;
             services.provider_tools.advance(&target.key())?;
-            persist_validation(services, &target, &row.config, bypass.then_some(&result))?;
             Ok(result)
         })
         .await
@@ -850,7 +924,22 @@ impl RuntimeHandle {
         id: &str,
         instance: &str,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        self.engine_action(id, instance, EngineAction::Status).await
+        self.engine_action(Target::new(id, instance)?, EngineAction::Status)
+            .await
+    }
+
+    /// Observe cache ownership only for the saved account revision shown to the user.
+    pub async fn provider_engine_status_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        expected: i64,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(
+            Target::reviewed(id, instance, expected)?,
+            EngineAction::Status,
+        )
+        .await
     }
 
     /// Explicitly prepare an actual reusable local client; never download a model.
@@ -859,8 +948,22 @@ impl RuntimeHandle {
         id: &str,
         instance: &str,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        self.engine_action(id, instance, EngineAction::Prepare)
+        self.engine_action(Target::new(id, instance)?, EngineAction::Prepare)
             .await
+    }
+
+    /// Prepare the enabled account the user reviewed, never an unseen replacement.
+    pub async fn load_provider_engine_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        expected: i64,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(
+            Target::reviewed(id, instance, expected)?,
+            EngineAction::Prepare,
+        )
+        .await
     }
 
     /// Remove an actual retained local client; repeat disposal reports false.
@@ -869,22 +972,72 @@ impl RuntimeHandle {
         id: &str,
         instance: &str,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        self.engine_action(id, instance, EngineAction::Dispose)
+        self.engine_action(Target::new(id, instance)?, EngineAction::Dispose)
             .await
+    }
+
+    /// Release only the reviewed account's client, including after disabling that account.
+    pub async fn dispose_provider_engine_if_current(
+        &self,
+        id: &str,
+        instance: &str,
+        expected: i64,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        self.engine_action(
+            Target::reviewed(id, instance, expected)?,
+            EngineAction::Dispose,
+        )
+        .await
     }
 
     async fn engine_action(
         &self,
-        id: &str,
-        instance: &str,
+        target: Target,
         action: EngineAction,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        let _permit = self.acquire()?;
-        let target = Target::new(id, instance)?;
-        let capabilities = self.provider_capabilities(&target.key()).await?;
+        let reviewed = target.expected.is_some();
+        let apply = move |services: &Services| target.engine_action(services, action);
+        if reviewed {
+            // Admission, lazy preparation and cache mutation share the same
+            // gate as account replacement. A separate async preflight can race.
+            self.write(apply).await
+        } else {
+            self.read(apply).await
+        }
+    }
+}
+
+impl Target {
+    fn capabilities(
+        &self,
+        services: &Services,
+    ) -> Result<(ProviderCapabilities, Option<StoredProvider>), ProviderToolsError> {
+        if self.expected.is_none() {
+            if let Some(known) = definition(&self.id) {
+                return Ok((capabilities(known), None));
+            }
+        }
+        let row = self
+            .row(services)?
+            .ok_or(ProviderToolsError::UnknownProvider)?;
+        Ok((capabilities(definition_for_row(&row)?), Some(row)))
+    }
+
+    fn engine_action(
+        self,
+        services: &Services,
+        action: EngineAction,
+    ) -> Result<EngineStatus, ProviderToolsError> {
+        let (capabilities, row) = self.capabilities(services)?;
+        if self.expected.is_some()
+            && matches!(action, EngineAction::Prepare)
+            && row.as_ref().is_some_and(|row| !row.enabled)
+        {
+            return Err(ProviderToolsError::Disabled);
+        }
         let mut status = EngineStatus {
-            provider_id: target.id,
-            instance_id: target.instance,
+            provider_id: self.id,
+            instance_id: self.instance,
             state: EngineState::Unavailable,
             disposed: false,
         };
@@ -892,22 +1045,16 @@ impl RuntimeHandle {
             Availability::FeatureDisabled => EngineState::FeatureDisabled,
             Availability::Unavailable => EngineState::Unavailable,
             Availability::Supported if capabilities.lifecycle => {
+                let identity =
+                    crate::engines::native_identity(&status.provider_id, &status.instance_id)
+                        .map_err(engine_error)?;
                 let prepared = match action {
-                    EngineAction::Status => {
-                        self.engine_prepared(&status.provider_id, &status.instance_id)
-                            .await
-                    }
-                    EngineAction::Prepare => {
-                        self.prepare_engine(&status.provider_id, &status.instance_id)
-                            .await
-                    }
+                    EngineAction::Status => identity.prepared(&services.engines),
+                    EngineAction::Prepare => identity.prepare(services, row.map(|row| row.config)),
                     EngineAction::Dispose => {
-                        status.disposed = self
-                            .release_engine(&status.provider_id, &status.instance_id)
-                            .await
-                            .map_err(engine_error)?;
-                        self.engine_prepared(&status.provider_id, &status.instance_id)
-                            .await
+                        status.disposed =
+                            identity.release(&services.engines).map_err(engine_error)?;
+                        Ok(false)
                     }
                 }
                 .map_err(engine_error)?;
@@ -928,6 +1075,7 @@ impl RuntimeHandle {
 struct Target {
     id: String,
     instance: String,
+    expected: Option<i64>,
 }
 
 impl Target {
@@ -948,19 +1096,21 @@ impl Target {
             } else {
                 instance
             },
+            expected: None,
         })
     }
 
+    fn reviewed(id: &str, instance: &str, expected: i64) -> Result<Self, ProviderToolsError> {
+        let mut target = Self::new(id, instance)?;
+        if target.id != id || target.instance != instance || instance.trim() != instance {
+            return Err(ProviderToolsError::ConfigurationChanged);
+        }
+        target.expected = Some(expected);
+        Ok(target)
+    }
+
     fn key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.id,
-            if self.instance.is_empty() {
-                "*"
-            } else {
-                &self.instance
-            }
-        )
+        validation_identity(&self.id, &self.instance)
     }
 
     fn selected_row(
@@ -980,10 +1130,17 @@ impl Target {
     }
 
     fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
-        Ok(services
+        let row = services
             .core
             .provider_repo()
-            .get_instance(&self.id, &self.instance)?)
+            .get_instance(&self.id, &self.instance)?;
+        if self
+            .expected
+            .is_some_and(|stamp| row.as_ref().is_none_or(|row| row.updated_at != stamp))
+        {
+            return Err(ProviderToolsError::ConfigurationChanged);
+        }
+        Ok(row)
     }
 }
 
@@ -1248,22 +1405,55 @@ fn definition_view(definition: Definition) -> ProviderDefinition {
     }
 }
 
-fn credentials_present(definition: Definition, config: &Value) -> bool {
-    match definition {
-        Definition::Chat(definition) => definition
-            .credential
-            .fields
-            .iter()
-            .filter(|field| field.secret && field.required)
-            .all(|field| configured(config, field.key)),
-        Definition::Speech(definition) => {
-            !definition.requires_api_key || configured(config, "api_key")
+struct Credentials {
+    present: bool,
+    complete: bool,
+}
+
+/// Match the saved-status projection to the check's actual credential rules.
+/// Presence is independent of eligibility: one supplied key may not suffice.
+pub(crate) fn credential_status(row: &StoredProvider) -> (bool, bool) {
+    let Ok(definition) = definition_for_row(row) else {
+        return (false, false);
+    };
+    let fields = credentials(definition, &row.config);
+    (
+        fields.present,
+        fields.complete && capabilities(definition).availability == Availability::Supported,
+    )
+}
+
+fn credentials(definition: Definition, config: &Value) -> Credentials {
+    let api_key = config
+        .get("api_key")
+        .or_else(|| config.get("apiKey"))
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty() && key.trim() != MCP_SECRET_MASK);
+    let mut present = api_key;
+    let complete = match definition {
+        Definition::Chat(definition) => {
+            let mut complete = true;
+            for field in definition
+                .credential
+                .fields
+                .iter()
+                .filter(|field| field.secret)
+            {
+                let supplied = if field.key == "api_key" {
+                    api_key
+                } else {
+                    configured(config, field.key)
+                };
+                present |= supplied;
+                complete &= supplied || !field.required;
+            }
+            complete
         }
-        Definition::Transcription(definition) => {
-            definition.id == "whisper-local" || configured(config, "api_key")
-        }
+        Definition::Speech(definition) => !definition.requires_api_key || api_key,
+        Definition::Transcription(definition) => definition.id == "whisper-local" || api_key,
         Definition::Piper => true,
-    }
+    };
+    Credentials { present, complete }
 }
 
 fn configured(config: &Value, field: &str) -> bool {
@@ -1290,22 +1480,9 @@ fn is_local(id: &str) -> bool {
 
 async fn discover(
     services: &Services,
-    target: &Target,
     row: &StoredProvider,
 ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
-    let injected = {
-        let providers = services
-            .core
-            .providers
-            .lock()
-            .map_err(|_| RuntimeError::Worker)?;
-        let key = if target.instance.is_empty() {
-            target.id.clone()
-        } else {
-            format!("{}:{}", target.id, target.instance)
-        };
-        providers.get(&key).cloned()
-    };
+    let injected = injected_client(services, row).map_err(|_| ProviderToolsError::Storage)?;
     let discovered = if let Some(provider) = injected {
         tokio::time::timeout(DISCOVERY_TIMEOUT, provider.models())
             .await
@@ -1356,8 +1533,10 @@ fn ensure_unchanged(
     let current = target
         .row(services)?
         .ok_or(ProviderToolsError::ConfigurationChanged)?;
-    if current.enabled != previous.enabled
-        || config_hash(&current.config) != config_hash(&previous.config)
+    if current.updated_at != previous.updated_at
+        || current.enabled != previous.enabled
+        || current.kind != previous.kind
+        || current.config != previous.config
     {
         return Err(ProviderToolsError::ConfigurationChanged);
     }
@@ -1422,6 +1601,8 @@ enum ValidationPlan {
     Probe {
         row: StoredProvider,
         generation: u64,
+        has_credentials: bool,
+        previous: Option<Value>,
     },
 }
 
@@ -1459,45 +1640,64 @@ fn validation_plan(
             Some(ValidationFailure::MissingAccount),
         )));
     };
-    if !row.config.is_object() {
+    if !row.enabled {
+        return Err(ProviderToolsError::Disabled);
+    }
+    if !row.config.is_object() || ambiguous_number(&row.config) {
         return Err(ProviderToolsError::InvalidConfiguration);
     }
     let definition = definition_for_row(&row)?;
-    let credentials = credentials_present(definition, &row.config);
-    let states = validation_blob(services)?.0;
-    let failure = if !credentials {
+    let credentials = credentials(definition, &row.config);
+    let mut snapshot = ValidationSnapshot::load(&SettingsRepo::new(services.core.db.clone()))?;
+    let key = target.key();
+    let failure = if !credentials.complete {
         Some(ValidationFailure::MissingCredentials)
     } else if capabilities(definition).availability != Availability::Supported {
         Some(ValidationFailure::Unavailable)
     } else {
         None
     };
-    if let Some(reason) = failure {
-        services.provider_tools.advance(&target.key())?;
-        let result = verdict(false, credentials, false, false, Some(reason));
-        persist_validation(services, target, &row.config, Some(&result))?;
-        return Ok(ValidationPlan::Done(result));
-    }
     if matches!(request, Validation::Account { force: false, .. }) {
-        let cached = states
-            .get(&target.key())
+        let cached = snapshot
+            .states
+            .get(&key)
             .and_then(|state| ProviderValidationState::deserialize(state).ok())
+            .filter(|state| !(state.validated && state.validation_bypassed))
             .filter(|state| state.hash == config_hash(&row.config));
         if let Some(cached) = cached {
             let valid = cached.validated || cached.validation_bypassed;
-            return Ok(ValidationPlan::Done(ValidationResult {
-                valid,
-                has_credentials: credentials,
-                cached: true,
-                validated: cached.validated,
-                bypassed: cached.validation_bypassed,
-                reason: (!valid).then_some(ValidationFailure::ProbeFailed),
-            }));
+            // A stale positive must never override a missing requirement.
+            if !valid || failure.is_none() {
+                let reason = (!valid).then(|| {
+                    failure.unwrap_or(if matches!(definition, Definition::Speech(_)) {
+                        ValidationFailure::InvalidConfiguration
+                    } else {
+                        ValidationFailure::ProbeFailed
+                    })
+                });
+                return Ok(ValidationPlan::Done(verdict(
+                    valid,
+                    credentials.present,
+                    true,
+                    cached.validation_bypassed,
+                    reason,
+                )));
+            }
         }
     }
-    let generation = services.provider_tools.advance(&target.key())?;
+    let generation = services.provider_tools.advance(&key)?;
+    if let Some(reason) = failure {
+        let result = verdict(false, credentials.present, false, false, Some(reason));
+        snapshot.persist(services, target, &row.config, Some(&result))?;
+        return Ok(ValidationPlan::Done(result));
+    }
     match definition {
-        _ if can_probe_chat(definition) => Ok(ValidationPlan::Probe { row, generation }),
+        _ if can_probe_chat(definition) => Ok(ValidationPlan::Probe {
+            row,
+            generation,
+            has_credentials: credentials.present,
+            previous: snapshot.states.remove(&key),
+        }),
         Definition::Speech(definition) if definition.kind != TtsProviderKind::KokoroLocal => {
             let cfg: ProviderConfig = serde::Deserialize::deserialize(&row.config)
                 .map_err(|_| ProviderToolsError::InvalidConfiguration)?;
@@ -1512,17 +1712,17 @@ fn validation_plan(
             let success = anima_speech::build_tts_client(config).is_ok();
             let result = verdict(
                 success,
-                credentials,
+                credentials.present,
                 false,
                 false,
                 (!success).then_some(ValidationFailure::InvalidConfiguration),
             );
-            persist_validation(services, target, &row.config, Some(&result))?;
+            snapshot.persist(services, target, &row.config, Some(&result))?;
             Ok(ValidationPlan::Done(result))
         }
         _ => {
-            let result = verdict(true, credentials, false, true, None);
-            persist_validation(services, target, &row.config, Some(&result))?;
+            let result = verdict(true, credentials.present, false, true, None);
+            snapshot.persist(services, target, &row.config, Some(&result))?;
             Ok(ValidationPlan::Done(result))
         }
     }
@@ -1545,49 +1745,99 @@ fn without_probe(definition: ProviderDef) -> bool {
             })
 }
 
-fn validation_blob(services: &Services) -> Result<(Map<String, Value>, i64), ProviderToolsError> {
-    match SettingsRepo::new(services.core.db.clone())
-        .get_with_updated_at::<Value>(VALIDATION_KEY)?
-    {
-        None => Ok((Map::new(), 0)),
-        Some((Value::Object(object), stamp)) => Ok((object, stamp)),
-        Some(_) => Err(ProviderToolsError::InvalidConfiguration),
-    }
+struct ValidationSnapshot {
+    states: Map<String, Value>,
+    stamp: i64,
 }
 
-fn persist_validation(
-    services: &Services,
-    target: &Target,
-    config: &Value,
-    result: Option<&ValidationResult>,
-) -> Result<(), ProviderToolsError> {
-    let settings = SettingsRepo::new(services.core.db.clone());
-    for attempt in 0..3 {
-        let (mut states, stamp) = validation_blob(services)?;
-        if let Some(result) = result {
-            states.insert(
-                target.key(),
-                serde_json::to_value(ProviderValidationState {
-                    instance_id: target.key(),
-                    validated: result.validated,
-                    validation_bypassed: result.bypassed,
-                    hash: config_hash(config),
-                })
-                .map_err(|_| ProviderToolsError::Storage)?,
-            );
-        } else {
-            states.remove(&target.key());
-        }
-        match settings.set_if_unchanged(VALIDATION_KEY, &states, stamp) {
-            Ok(()) => {
-                services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
-                return Ok(());
+impl ValidationSnapshot {
+    fn load(settings: &SettingsRepo) -> Result<Self, ProviderToolsError> {
+        match settings.get_with_updated_at::<Value>(VALIDATION_KEY)? {
+            None => Ok(Self {
+                states: Map::new(),
+                stamp: 0,
+            }),
+            Some((Value::Object(states), stamp)) if !states.values().any(ambiguous_number) => {
+                Ok(Self { states, stamp })
             }
-            Err(error) if attempt < 2 && error.to_string().contains("stale snapshot") => continue,
-            Err(_) => return Err(ProviderToolsError::Storage),
+            Some(_) => Err(ProviderToolsError::InvalidConfiguration),
         }
     }
-    Err(ProviderToolsError::Storage)
+
+    fn persist(
+        self,
+        services: &Services,
+        target: &Target,
+        config: &Value,
+        result: Option<&ValidationResult>,
+    ) -> Result<(), ProviderToolsError> {
+        let key = target.key();
+        let entry = if let Some(result) = result {
+            let mut entry = serde_json::to_value(ProviderValidationState {
+                instance_id: key.clone(),
+                validated: result.validated,
+                validation_bypassed: result.bypassed,
+                hash: config_hash(config),
+            })
+            .map_err(|_| ProviderToolsError::Storage)?;
+            // The row's monotone CAS revision keeps a clock rollback from
+            // stranding a decision previously written by this runtime.
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            entry["lastValidated"] = Value::from(now.max(self.stamp));
+            Some(entry)
+        } else {
+            None
+        };
+        self.record(&SettingsRepo::new(services.core.db.clone()), &key, entry)?;
+        services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
+        Ok(())
+    }
+
+    fn record(
+        mut self,
+        settings: &SettingsRepo,
+        key: &str,
+        mut entry: Option<Value>,
+    ) -> Result<(), ProviderToolsError> {
+        let timestamp = |state: &Value| state.get("lastValidated").and_then(Value::as_i64);
+        for attempt in 0..3 {
+            let previous = if let Some(next) = entry {
+                // Legacy slots may carry an independent decision time. Only
+                // comparable times can order them; revocation always removes.
+                if let (Some(before), Some(after)) =
+                    (self.states.get(key).and_then(timestamp), timestamp(&next))
+                {
+                    if before > after {
+                        return Err(ProviderToolsError::Superseded);
+                    }
+                }
+                self.states.insert(key.to_owned(), next)
+            } else {
+                self.states.remove(key)
+            };
+            match settings.set_if_unchanged(VALIDATION_KEY, &self.states, self.stamp) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < 2
+                        && error.to_string().starts_with(
+                            "setting `settings/provider-validation` was not written: stale snapshot (",
+                        ) =>
+                {
+                    entry = self.states.remove(key);
+                    self = Self::load(settings)?;
+                    // Retry a sibling edit, not a competing decision in this slot.
+                    if entry.is_some() && self.states.get(key) != previous.as_ref() {
+                        return Err(ProviderToolsError::Superseded);
+                    }
+                }
+                Err(_) => return Err(ProviderToolsError::Storage),
+            }
+        }
+        Err(ProviderToolsError::Storage)
+    }
 }
 
 enum EngineAction {
@@ -1603,13 +1853,13 @@ fn engine_error(error: crate::voice::VoiceError) -> ProviderToolsError {
     }
 }
 
-struct Secrets<'a> {
+pub(crate) struct Secrets<'a> {
     borrowed: Vec<&'a str>,
     url_values: Vec<Zeroizing<String>>,
 }
 
 impl<'a> Secrets<'a> {
-    fn from_config(config: &'a Value) -> Self {
+    pub(crate) fn from_config(config: &'a Value) -> Self {
         let mut result = Self {
             borrowed: Vec::new(),
             url_values: Vec::new(),
@@ -1631,14 +1881,18 @@ impl<'a> Secrets<'a> {
                 }
             }
             Value::String(value) if secret => {
-                if !value.trim().is_empty() && value.trim() != MCP_SECRET_MASK {
+                let value = value.trim();
+                if !value.is_empty() && value != MCP_SECRET_MASK {
                     self.borrowed.push(value);
                 }
             }
-            Value::String(value)
-                if value.contains("://") && (value.contains('@') || value.contains('?')) =>
-            {
-                if let Ok(url) = reqwest::Url::parse(value) {
+            Value::String(value) if value.contains('@') || value.contains('?') => {
+                let url = if value.trim_start().starts_with("//") {
+                    reqwest::Url::parse("https://localhost").and_then(|base| base.join(value))
+                } else {
+                    reqwest::Url::parse(value)
+                };
+                if let Ok(url) = url {
                     if !url.username().is_empty() {
                         self.url_values
                             .push(Zeroizing::new(url.username().to_owned()));
@@ -1657,12 +1911,28 @@ impl<'a> Secrets<'a> {
         }
     }
 
-    fn contains(&self, public: &str) -> bool {
-        self.borrowed.iter().any(|secret| public.contains(*secret))
+    fn matches(&self, predicate: impl Fn(&str) -> bool) -> bool {
+        self.borrowed.iter().any(|secret| predicate(secret))
             || self
                 .url_values
                 .iter()
-                .any(|secret| public.contains(secret.as_str()))
+                .any(|secret| predicate(secret.as_str()))
+    }
+
+    fn contains(&self, public: &str) -> bool {
+        self.matches(|secret| public.contains(secret))
+    }
+
+    // Short local usernames and keys often occur inside unrelated account
+    // labels. Never apply this relaxation to untrusted discovery responses.
+    pub(crate) fn contains_in_metadata(&self, public: &str) -> bool {
+        self.matches(|secret| {
+            if secret.len() < 4 {
+                public.trim() == secret
+            } else {
+                public.contains(secret)
+            }
+        })
     }
 }
 
@@ -1719,4 +1989,176 @@ fn stock_voices(id: &str) -> Vec<ProviderVoice> {
             compatible_models: Vec::new(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anima_store::Database;
+    use serde_json::json;
+
+    fn decision(key: &str, validated: bool, stamp: Option<i64>) -> Value {
+        let mut entry = json!({
+            "instanceId": key,
+            "validated": validated,
+            "validationBypassed": false,
+            "hash": config_hash(&json!({"model":"m"})),
+        });
+        if let Some(stamp) = stamp {
+            entry["lastValidated"] = json!(stamp);
+        }
+        entry
+    }
+
+    #[test]
+    fn independent_database_handles_preserve_both_the_first_success_and_the_second_bypass() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("airi.sqlite");
+        let first = SettingsRepo::new(Database::open(&path).unwrap());
+        let second = SettingsRepo::new(Database::open(&path).unwrap());
+        let success = decision("openai:one", true, Some(1000));
+        let mut bypass = decision("ollama:two", false, Some(2000));
+        bypass["validationBypassed"] = json!(true);
+        ValidationSnapshot::load(&first)
+            .unwrap()
+            .record(&first, "openai:one", Some(success))
+            .unwrap();
+        ValidationSnapshot::load(&second)
+            .unwrap()
+            .record(&second, "ollama:two", Some(bypass))
+            .unwrap();
+
+        let stored = ValidationSnapshot::load(&first).unwrap();
+        assert_eq!(stored.states.len(), 2);
+        assert_eq!(stored.states["openai:one"]["validated"], true);
+        assert_eq!(stored.states["openai:one"]["validationBypassed"], false);
+        assert_eq!(stored.states["ollama:two"]["validated"], false);
+        assert_eq!(stored.states["ollama:two"]["validationBypassed"], true);
+    }
+
+    #[test]
+    fn validation_merge_orders_decisions_and_preserves_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsRepo::new(Database::open(&dir.path().join("airi.sqlite")).unwrap());
+        let key = "openai:*";
+        settings
+            .set(
+                VALIDATION_KEY,
+                &json!({
+                    "openai:*": {"marker":1}, "ollama:local": {"marker":2}
+                }),
+            )
+            .unwrap();
+        let load = || ValidationSnapshot::load(&settings).unwrap();
+        let record = |key: &str, valid, stamp| {
+            load().record(&settings, key, Some(decision(key, valid, stamp)))
+        };
+        record(key, true, Some(1000)).unwrap();
+        let stored = load();
+        assert_eq!(stored.states.len(), 2);
+        assert_eq!(stored.states[key]["instanceId"], key);
+        assert_eq!(stored.states[key]["lastValidated"], 1000);
+        assert_eq!(stored.states["ollama:local"]["marker"], 2);
+
+        record(key, false, Some(2000)).unwrap();
+        let before = load();
+        assert!(matches!(
+            record(key, true, Some(1000)),
+            Err(ProviderToolsError::Superseded)
+        ));
+        let after = load();
+        assert_eq!(after.stamp, before.stamp);
+        assert_eq!(after.states, before.states);
+        record(key, true, Some(2000)).unwrap();
+        assert_eq!(load().states[key]["validated"], true);
+        assert!(matches!(
+            record(key, false, Some(1000)),
+            Err(ProviderToolsError::Superseded)
+        ));
+        record(key, false, Some(3000)).unwrap();
+        assert_eq!(load().states[key]["validated"], false);
+        record("never-seen:*", true, Some(1)).unwrap();
+        assert_eq!(load().states["never-seen:*"]["lastValidated"], 1);
+        record(key, true, None).unwrap();
+        assert!(load().states[key].get("lastValidated").is_none());
+        record(key, false, Some(1000)).unwrap();
+        assert_eq!(load().states[key]["lastValidated"], 1000);
+        assert_eq!(load().states["ollama:local"]["marker"], 2);
+    }
+
+    #[test]
+    fn validation_cas_retries_siblings_but_not_competing_decisions_or_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("airi.sqlite");
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|connection| {
+            connection.busy_timeout(Duration::ZERO)?;
+            Ok(())
+        })
+        .unwrap();
+        let settings = SettingsRepo::new(db);
+        let writer = rusqlite::Connection::open(path).unwrap();
+        let key = "openai:*";
+        let load = || ValidationSnapshot::load(&settings).unwrap();
+        let stale = load();
+        settings
+            .set(
+                VALIDATION_KEY,
+                &json!({"ollama:local":{"validationBypassed":true}}),
+            )
+            .unwrap();
+        stale
+            .record(&settings, key, Some(decision(key, true, None)))
+            .unwrap();
+        let stored = load();
+        assert_eq!(stored.states[key]["validated"], true);
+        assert_eq!(stored.states["ollama:local"]["validationBypassed"], true);
+        load()
+            .record(&settings, key, Some(decision(key, false, None)))
+            .unwrap();
+        assert!(matches!(
+            stored.record(&settings, key, Some(decision(key, true, Some(3000)))),
+            Err(ProviderToolsError::Superseded)
+        ));
+        assert_eq!(load().states[key]["validated"], false);
+
+        // A stale snapshot would reload the changed slot and return Superseded.
+        // A real lock must instead propagate immediately as a storage failure.
+        let stale = load();
+        load()
+            .record(&settings, key, Some(decision(key, true, None)))
+            .unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(
+            stale.record(&settings, key, Some(decision(key, false, None))),
+            Err(ProviderToolsError::Storage)
+        ));
+        writer.execute_batch("ROLLBACK").unwrap();
+        let stale = load();
+        assert_eq!(stale.states[key]["validated"], true);
+        let pending = load();
+        writer
+            .execute(
+                "UPDATE settings SET value = '{', updated_at = updated_at + 1 WHERE key = ?1",
+                [VALIDATION_KEY],
+            )
+            .unwrap();
+        assert!(matches!(
+            stale.record(&settings, key, Some(decision(key, false, None))),
+            Err(ProviderToolsError::Storage)
+        ));
+        let raw: String = writer
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [VALIDATION_KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "{");
+        writer.execute_batch("DROP TABLE settings").unwrap();
+        assert!(matches!(
+            pending.record(&settings, key, Some(decision(key, false, None))),
+            Err(ProviderToolsError::Storage)
+        ));
+    }
 }

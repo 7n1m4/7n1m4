@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-// Fail-closed validation + numeric clamp coverage for
-// lib/features/settings/avatar_model_settings_editor.dart.
-//
-// The pure helpers (_prepare/_checkBool/_clampPositionScale/_clampNum/
-// _clampInt/_string/_fmt/_catalogSummary/_positioningSummary) are private to
-// the editor State, so each error branch is exercised through its only
-// consumer-visible surface: load a crafted section via settings.get, tap
-// Save, and observe either the clamped settings.set write or the
-// fail-closed error with no write at all.
+// Exercise the legacy avatar editor through its visible surface: load a
+// crafted section, tap Save, and observe either the clamped settings.set
+// write or the fail-closed error with no write at all.
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/settings/avatar_model_settings_editor.dart';
+import 'package:anima_control/legacy/settings/avatar_model_settings_editor.dart';
 
 import '../support/fakes.dart';
 
@@ -337,7 +331,7 @@ void main() {
   });
 
   // ------------------------------------------------------------------------
-  // spine scalePos (_clampPositionScale): null -> defaults,
+  // spine scalePos: null -> defaults,
   // non-Map -> null (fail), valid map preserved / clamped per axis
   // ------------------------------------------------------------------------
 
@@ -411,6 +405,26 @@ void main() {
       'scale': 2.0,
       'note': 'keep',
     });
+
+    final fps = find.descendant(
+      of: find.widgetWithText(Card, 'Spine'),
+      matching: fieldByLabel('Max FPS (0 = unlimited)'),
+    );
+    await tester.ensureVisible(fps);
+    await tester.enterText(fps, '144');
+    await tester.pumpAndSettle();
+    await editField(tester, 'Offset X (px)', '-12.5');
+    await tapSave(tester, 'Save Spine');
+
+    final saved = result.writes['spine']!;
+    expect(saved['maxFps'], isA<int>());
+    expect(saved['maxFps'], 144);
+    expect(saved['scalePos'], <String, dynamic>{
+      'x': -12.5,
+      'y': -3.0,
+      'scale': 2.0,
+      'note': 'keep',
+    });
   });
 
   testWidgets('scalePos axes clamp independently into range on save', (
@@ -432,7 +446,7 @@ void main() {
 
   // ------------------------------------------------------------------------
   // Numeric text parse: clamp to min/max, unparseable ignored.
-  // Server-side non-num / non-finite values fall back via _clampNum/_clampInt.
+  // Server-side non-num / non-finite values fall back to the editor defaults.
   // ------------------------------------------------------------------------
 
   testWidgets('typed value above max clamps to max before write', (

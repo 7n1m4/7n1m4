@@ -8,6 +8,7 @@ use anima_core::settings::{
 use anima_core::vault;
 use anima_runtime::cards::{CardImport, CardImportOutcome};
 use anima_runtime::memory::MemoryScope;
+use anima_runtime::sessions::{ForkPoint, PageSize};
 use anima_runtime::stickers::StickerPut;
 use anima_runtime::transfer::{
     ArchiveDomain, ArchiveSelection, ImportDecision, ScrubDecision, TransferError, JSONL_MAX_BYTES,
@@ -247,6 +248,146 @@ async fn session_bytes_ids_metadata_and_durability_are_preserved() {
         bytes
     );
     reopened.shutdown().await.unwrap();
+}
+
+fn imported_chat(
+    id: &str,
+    title: &str,
+    turns: &[(&str, &str, &str, i64)],
+) -> (StoredSession, Vec<StoredMessage>) {
+    let header = StoredSession {
+        id: id.into(),
+        title: title.into(),
+        created_at: 1_700_000_100_000,
+        updated_at: 1_700_000_200_000,
+        metadata: json!({}),
+    };
+    let messages = turns
+        .iter()
+        .map(|&(key, role, content, created_at)| StoredMessage {
+            id: key.into(),
+            session_id: id.into(),
+            role: role.into(),
+            content: content.into(),
+            created_at,
+            metadata: json!({}),
+        })
+        .collect();
+    (header, messages)
+}
+
+#[tokio::test]
+async fn duplicate_import_and_prefix_fork_keep_the_complete_source_export() {
+    let (_temp, _, runtime) = fixture(|_, _| {});
+    let h = runtime.handle();
+    let (header, turns) = imported_chat(
+        "sess-ief-1",
+        "IEF Chat",
+        &[
+            ("m1", "user", "Hello there", 1_700_000_101_000),
+            ("m2", "assistant", "Hi back at you", 1_700_000_102_000),
+            ("m3", "user", "What is the plan?", 1_700_000_103_000),
+        ],
+    );
+    let bytes = jsonl(&header, &turns);
+    for status in [ImportStatus::Applied, ImportStatus::Duplicate] {
+        assert_eq!(
+            h.import_session(bytes.clone()).await.unwrap().status,
+            status
+        );
+    }
+    let page = h
+        .history_page(&header.id, PageSize::new(3).unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(page.messages, turns);
+    assert!(page.next.is_none());
+    assert_eq!(h.export_session(&header.id).await.unwrap(), bytes);
+    let fork = h
+        .fork_session(&header.id, ForkPoint::Prefix(2))
+        .await
+        .unwrap();
+    assert_ne!(fork.id, header.id);
+    let copies = h.history(&fork.id).await.unwrap();
+    assert_eq!(copies.len(), 2);
+    for (copy, original) in copies.iter().zip(&turns[..2]) {
+        assert_eq!(copy.session_id, fork.id);
+        assert_ne!(copy.id, original.id);
+        assert_eq!(copy.role, original.role);
+        assert_eq!(copy.content, original.content);
+        assert_eq!(copy.created_at, original.created_at);
+        assert_eq!(copy.metadata, original.metadata);
+    }
+    assert_eq!(h.history(&header.id).await.unwrap(), turns);
+    assert_eq!(h.export_session(&header.id).await.unwrap(), bytes);
+    assert!(h.delete_session(&fork.id).await.unwrap());
+    assert!(h.delete_session(&header.id).await.unwrap());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fresh_profile_restores_the_exact_exported_header_and_ordered_turns() {
+    let (_source, _, source) = fixture(|_, _| {});
+    let (_target, _, target) = fixture(|_, _| {});
+    let (mut header, mut turns) = imported_chat(
+        "sess-bound",
+        "Bounded Export",
+        &[
+            ("b1", "user", "alpha", 1_700_000_301_000),
+            ("b2", "assistant", "beta", 1_700_000_302_000),
+            ("b3", "user", "gamma", 1_700_000_303_000),
+        ],
+    );
+    header.metadata = json!({"characterId":"char-7","extra":{"nested":[true,null]}});
+    turns[1].metadata = json!({"source":"reply"});
+    let bytes = jsonl(&header, &turns);
+    let h = source.handle();
+    assert_eq!(
+        h.import_session(bytes.clone()).await.unwrap().status,
+        ImportStatus::Applied
+    );
+    let exported = h.export_session(&header.id).await.unwrap();
+    assert_eq!(exported, bytes);
+    let fresh = target.handle();
+    assert_eq!(
+        fresh.import_session(exported).await.unwrap().status,
+        ImportStatus::Applied
+    );
+    assert_eq!(
+        fresh.session(&header.id).await.unwrap().as_ref(),
+        Some(&header)
+    );
+    assert_eq!(fresh.history(&header.id).await.unwrap(), turns);
+    assert_eq!(fresh.export_session(&header.id).await.unwrap(), bytes);
+    assert!(fresh.delete_session(&header.id).await.unwrap());
+    assert_eq!(h.export_session(&header.id).await.unwrap(), bytes);
+    source.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn deleting_an_import_removes_only_its_listing_and_history() {
+    let (_temp, _, runtime) = fixture(|_, _| {});
+    let h = runtime.handle();
+    let other = h.create_session("Keep me").await.unwrap();
+    let (header, turns) = imported_chat(
+        "sess-del-list",
+        "To Be Deleted",
+        &[("d1", "user", "bye", 1_700_000_401_000)],
+    );
+    assert_eq!(
+        h.import_session(jsonl(&header, &turns))
+            .await
+            .unwrap()
+            .status,
+        ImportStatus::Applied
+    );
+    assert!(h.sessions().await.unwrap().contains(&header));
+    assert_eq!(h.history(&header.id).await.unwrap(), turns);
+    assert!(h.delete_session(&header.id).await.unwrap());
+    assert_eq!(h.sessions().await.unwrap(), [other]);
+    assert!(h.history(&header.id).await.unwrap().is_empty());
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -688,7 +829,11 @@ async fn launch_with_existing_library(h: &RuntimeHandle) -> String {
     let catalog = h.model_catalog(Some("vrm-hiyori".into())).await.unwrap();
     assert_eq!(
         catalog.choices,
-        [(String::from("vrm-hiyori"), String::from("Hiyori VRM"))]
+        [(
+            String::from("vrm-hiyori"),
+            String::from("Hiyori VRM"),
+            anima_types::CatalogFormat::Vrm,
+        )]
     );
     let resolved = catalog.selected.unwrap();
     assert_eq!(resolved.name, "Hiyori VRM");

@@ -27,6 +27,16 @@ impl Starter {
         Self::lookup(id).unwrap_or(&STARTERS[0])
     }
 
+    pub(super) fn opening(&self, user_name: &str) -> String {
+        let template = self.greetings[0];
+        let opening = if template.trim().is_empty() {
+            "Hello, {user}!"
+        } else {
+            template
+        };
+        super::substitute_user(opening, user_name)
+    }
+
     // A local starter voice is not a default for an arbitrary speech account.
     // Only an empty Moss slot inherits Pocket; voice IDs are opaque.
     pub(super) fn voice(&self, provider: &str) -> Option<&'static str> {
@@ -153,6 +163,29 @@ mod tests {
             }
         }
         assert!(Starter::lookup("unknown").is_none());
+    }
+
+    #[test]
+    fn blank_openings_are_corrected_before_preview_and_card_creation() {
+        let cases = [("", "Pia", "Hello, Pia!"), (" \n\t", " ", "Hello, there!")];
+        for (template, user, expected) in cases {
+            let starter = Starter {
+                greetings: [template, "Welcome back!", "How are you?"],
+                ..STARTERS[0]
+            };
+            assert_eq!(starter.opening(user), expected);
+            let document = super::super::starter_document(
+                &starter,
+                starter.name,
+                &serde_json::json!({"userName": user}),
+                "",
+                "",
+                starter.vessel,
+            )
+            .unwrap();
+            assert_eq!(document["data"]["first_mes"], expected);
+            assert_eq!(document["data"]["alternate_greetings"][0], "Welcome back!");
+        }
     }
 
     #[test]

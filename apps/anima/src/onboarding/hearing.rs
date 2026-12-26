@@ -590,9 +590,10 @@ pub(super) fn view(s: &State) -> El {
     let engine = Engine::selected(s);
     let mut body = page(s, "Let your companion hear you")
         .child(theme::hint(t, "Dictation turns your voice into a draft. Your microphone stays off until you choose to use it."))
-        .child(theme::hint(t, "After setup, open Voice → Listening to list audio devices, save an input and adjust voice activity detection. Dictation asks for microphone access separately."))
-        .child(guided(s, "setup-stt-local", choice(s, "setup-stt-local", "Local Whisper", "sttProvider", "whisper-local"), "Transcribe on this device with an installed Whisper engine and a local GGML file. Choosing this does not check or download a model."))
-        .child(guided(s, "setup-stt-openai", choice(s, "setup-stt-openai", "OpenAI transcription", "sttProvider", "openai-audio-transcription"), "Cloud transcription sends the audio you submit to OpenAI or its configured endpoint. Configure credentials in Provider settings. Use a model ID, not a file path."))
+        .child(theme::hint(t, "After setup, open Voice → Listening to list audio devices, enable and save an input, and adjust voice activity detection."))
+        .child(theme::hint(t, "Dictation uses in-app controls only. Choose Dictate in Chat, then Allow and listen for one recording or Not now to cancel.").key("setup-dictation-guide"))
+        .child(guided(s, "setup-stt-local", choice(s, "setup-stt-local", "Local Whisper", "sttProvider", "whisper-local"), "Transcribe on this device with an installed Whisper engine and a local GGML file. No API key is needed. Choosing this does not check or download a model."))
+        .child(guided(s, "setup-stt-openai", choice(s, "setup-stt-openai", "OpenAI transcription", "sttProvider", "openai-audio-transcription"), "Cloud transcription sends the audio you submit to OpenAI or its configured endpoint. OpenAI requires an API key in Provider settings. Charges may apply. Use a model ID, not a file path."))
         .child(guided(s, "setup-stt-deepgram", choice(s, "setup-stt-deepgram", "Deepgram Nova", "sttProvider", "deepgram-transcription"), "Streaming dictation sends audio to the cloud. A Deepgram account and API key are required."))
         .child(field(s, 9, "setup-stt-model", "Transcription model (optional)"))
         .child(theme::hint(t, "Leave blank for the configured model. Changing provider clears this field."));

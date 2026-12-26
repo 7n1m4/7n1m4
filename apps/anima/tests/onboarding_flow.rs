@@ -451,9 +451,23 @@ fn rejected_continue_keeps_profile_edits_for_one_retry_and_back_applies_a_delibe
     assert_eq!(w.section(SETUP)[DRAFT]["userName"], "");
     assert_eq!(w.section(PROFILE)["prompt"], "Saved prompt");
     w.jump("finale");
+    let review = w.ui.accessibility_json();
+    assert!(
+        node(&review, "setup-greeting-text")
+            .unwrap()
+            .to_string()
+            .contains("Good morning, there!")
+    );
     w.press("setup-launch");
     w.wait("stage-chat");
+    assert!(
+        w.single_card()["data"]["first_mes"]
+            .as_str()
+            .unwrap()
+            .starts_with("Good morning, there!")
+    );
     let user = w.section(PROFILE);
+    assert_eq!(user["name"], "Pia");
     assert_eq!(user["prompt"], "");
     assert_eq!(user["description"], "Saved biography");
     assert_eq!(user["voiceProfileId"], "voice-42");
@@ -509,6 +523,33 @@ fn multiline_profile_edits_keep_line_breaks_and_scroll_without_submitting() {
             .to_string()
             .contains("fourth")
     );
+}
+
+#[test]
+fn every_starter_keeps_its_reviewed_opening_when_the_user_name_is_blank() {
+    for (id, expected) in [
+        ("default", "Good morning, there!"),
+        ("aria", "Monitoring signal drift"),
+        ("lupin", "All is secure, there."),
+    ] {
+        let mut w = Wizard::open(
+            SIZE,
+            json!({"currentStep":"finale", "personaCardId":id, "userName":""}),
+        );
+        let review = w.ui.accessibility_json();
+        let preview = node(&review, "setup-greeting-text").unwrap();
+        let opening = ["name", "value"]
+            .into_iter()
+            .filter_map(|field| preview.get(field).and_then(Node::as_str))
+            .find(|text| text.contains(expected))
+            .unwrap_or_else(|| panic!("wrong opening for {id}"));
+        assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+        w.press("setup-launch");
+        w.wait("stage-chat");
+        let card = w.single_card();
+        assert_eq!(card["data"]["first_mes"], opening);
+        assert_eq!(w.section(PROFILE)["name"], "Pia");
+    }
 }
 
 #[test]
@@ -1061,6 +1102,185 @@ fn clearing_a_typed_model_is_not_the_same_as_following_the_starter() {
     w.wait("stage-chat");
     let card = w.single_card();
     assert!(anima_runtime::onboarding::starter_without_body(&card));
+}
+
+#[test]
+fn hearing_review_follows_the_selected_family_even_after_skipping_the_step() {
+    let mut w = Wizard::open(
+        (360., 660.),
+        json!({
+            "currentStep":"finale", "modules":{"hearing":true},
+            "sttProvider":"openai-compatible-audio-transcription:whisper-local",
+            "sttModel":"private-model"
+        }),
+    );
+    let review = w.ui.accessibility_json();
+    let cloud = node(&review, "setup-review-hearing").unwrap().to_string();
+    assert!(cloud.contains("configured OpenAI-compatible endpoint"));
+    assert!(!cloud.contains("OpenAI receives"));
+    let visible = review.to_string();
+    assert!(!visible.contains("whisper-local"));
+    assert!(!visible.contains("private-model"));
+    w.press("setup-edit-hearing");
+    w.wait("setup-stt-local");
+    w.press("setup-stt-local");
+    w.jump("experience");
+    w.press("setup-module-hearing");
+    w.jump("finale");
+    let review = w.ui.accessibility_json();
+    let local = node(&review, "setup-review-hearing").unwrap().to_string();
+    assert!(local.contains("setup skipped. Local Whisper is still selected"));
+    assert!(local.contains("local GGML model file"));
+    assert!(local.contains(if cfg!(feature = "whisper-local") {
+        "Setup does not download it"
+    } else {
+        "This build does not include Whisper"
+    }));
+    assert!(!local.contains("OpenAI"));
+    assert!(node(&review, "setup-edit-hearing").is_none());
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let hearing = w.section("settings/hearing");
+    assert_eq!(hearing["activeProvider"], "whisper-local");
+    assert_eq!(hearing["activeModel"], "");
+}
+
+#[test]
+fn changing_only_the_reviewed_analysis_method_requires_another_launch_without_granting_capture() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"screen", "modules":{"screen":true,"proactivity":true},
+            "heartbeatsEnabled":true, "heartbeatsInterval":15,
+            "screenWatcherEnabled":true, "screenWatcherInterval":5000,
+            "screenWatcherMode":"voice-only", "screenWatcherTier":"lightweight"
+        }),
+    );
+    w.press("setup-screen-moondream");
+    w.press("setup-screen-enabled");
+    w.jump("finale");
+    let off = w.ui.accessibility_json();
+    let summary = node(&off, "setup-expectation-summary").unwrap().to_string();
+    assert!(summary.contains("Periodic check-ins only"));
+    assert!(summary.contains("No background check-ins or screen capture"));
+    assert!(node(&off, "setup-analysis-preference").is_none());
+    assert!(
+        !node(&off, "setup-expectations")
+            .unwrap()
+            .to_string()
+            .contains("Commentary:")
+    );
+    w.press("setup-edit-screen");
+    w.wait("setup-screen-enabled");
+    assert!(state(
+        &w.ui.accessibility_json(),
+        "setup-screen-moondream",
+        "checked"
+    ));
+    w.press("setup-screen-enabled");
+    w.jump("finale");
+    let local = w.ui.accessibility_json();
+    let method = node(&local, "setup-analysis-preference")
+        .unwrap()
+        .to_string();
+    assert!(method.contains("on-device Moondream"));
+    assert!(method.contains("does not install or run"));
+
+    let handle = w.ui.state.runtime_handle().unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(handle.save_onboarding_draft(serde_json::Map::from_iter([(
+            "screenWatcherTier".into(),
+            json!("external"),
+        )])))
+        .unwrap();
+    w.press("setup-launch");
+    w.wait("setup-error");
+    let changed = w.ui.accessibility_json();
+    assert!(
+        node(&changed, "setup-error")
+            .unwrap()
+            .to_string()
+            .contains("Review them again")
+    );
+    let method = node(&changed, "setup-analysis-preference")
+        .unwrap()
+        .to_string();
+    assert!(method.contains("external vision model"));
+    assert!(method.contains("No images are sent"));
+    assert!(!method.contains("Moondream"));
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    assert_eq!(w.section(SETUP)[DRAFT]["screenWatcherTier"], "external");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let card = w.single_card();
+    let screen = &card["data"]["extensions"]["airi"]["screenWatching"];
+    assert_eq!(screen["vlmTier"], "external");
+    assert_eq!(screen["captureIntervalMs"], 5000.0);
+    assert_eq!(screen["deliveryMode"], "tts_only");
+    assert_eq!(screen["enabled"], false);
+    assert_eq!(screen["enableVlm"], false);
+}
+
+#[test]
+fn hearing_choices_explain_processing_and_dictation_needs_consent_each_time() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"hearing", "modules":{"hearing":true}, "sttProvider":"whisper-local"}),
+    );
+    w.press("setup-stt-openai");
+    let cloud = w.ui.accessibility_json();
+    let selected = node(&cloud, "setup-stt-selected").unwrap().to_string();
+    assert!(selected.contains("Selected engine: OpenAI (configured account)"));
+    let guide = node(&cloud, "setup-stt-openai-guide").unwrap().to_string();
+    assert!(guide.contains("sends the audio you submit to OpenAI"));
+    assert!(guide.contains("OpenAI requires an API key") && guide.contains("Charges may apply"));
+    w.press("setup-stt-local");
+    let local = w.ui.accessibility_json();
+    let selected = node(&local, "setup-stt-selected").unwrap().to_string();
+    assert!(selected.contains("Local Whisper (local configuration)"));
+    let guide = node(&local, "setup-stt-local-guide").unwrap().to_string();
+    assert!(guide.contains("Transcribe on this device") && guide.contains("No API key"));
+    let controls = node(&local, "setup-dictation-guide").unwrap().to_string();
+    assert!(controls.contains("in-app controls only") && controls.contains("Dictate in Chat"));
+    assert!(controls.contains("Allow and listen") && controls.contains("Not now"));
+    let devices = node(&local, "setup-mic-list").unwrap().to_string();
+    assert!(devices.contains("List audio devices"));
+    assert!(state(&local, "setup-mic-test", "disabled"));
+    assert!(node(&local, "setup-mic-consent").is_none());
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    w.press("stage-chat");
+    w.wait("chat-mic");
+    let until = Instant::now() + Duration::from_secs(5);
+    while w.element("chat-mic").disabled {
+        assert!(Instant::now() < until, "chat recipient did not load");
+        w.ui.frame(DT);
+        std::thread::yield_now();
+    }
+    w.press("chat-mic");
+    w.wait("voice-mic-consent");
+    let prompt = w.ui.accessibility_json();
+    let consent = node(&prompt, "voice-mic-consent").unwrap();
+    assert!(consent.to_string().contains("Allow dictation"));
+    let allow = node(consent, "voice-mic-allow").unwrap().to_string();
+    let cancel = node(consent, "voice-mic-cancel").unwrap().to_string();
+    assert!(allow.contains("Allow and listen") && cancel.contains("Not now"));
+    assert!(node(&prompt, "voice-mic-opening").is_none());
+    assert!(node(&prompt, "voice-mic-capturing").is_none());
+    w.press("voice-mic-cancel");
+    assert!(w.ui.find("voice-mic-consent").is_none());
+    w.press("voice-tab-listening");
+    w.wait("voice-input-enabled");
+    let listening = w.ui.accessibility_json();
+    assert!(!state(&listening, "voice-input-enabled", "checked"));
+    w.press("voice-listen");
+    w.wait("voice-mic-consent");
+    w.press("voice-stop");
+    assert!(w.ui.find("voice-mic-consent").is_none());
+    assert!(w.ui.find("voice-mic-capturing").is_none());
 }
 
 #[test]

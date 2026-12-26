@@ -3,6 +3,8 @@
 //! Profile-local provider instances, write-only credentials and explicit routing.
 
 use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use anima_core::providers::{
     clean_instance_infix, merge_config_preserving_secrets, merge_config_rotating_secrets,
@@ -12,7 +14,7 @@ use anima_core::settings::{
     ChatProviderSettings, ConsciousnessSettings, HearingSettings, SettingsSection, SpeechSettings,
 };
 use anima_core::AppCore;
-use anima_llm::{LlmProviderKind, ProviderConfig, ProviderRegistry};
+use anima_llm::{ChatProvider, LlmProviderKind, ProviderConfig, ProviderRegistry};
 use anima_store::{ProviderKind, StoredProvider};
 use anima_types::{ProviderInfo, ProviderValidationHash, ProviderValidationState};
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::{AppEvent, RuntimeError, RuntimeHandle};
+use crate::provider_tools::Secrets;
+use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
 
 const VALIDATION_KEY: &str = "settings/provider-validation";
 
@@ -84,28 +87,74 @@ impl From<anyhow::Error> for ProviderError {
     }
 }
 
+// A new draft must still be absent; an existing draft must still name the
+// revision that populated it. Check inside the same writer as the mutation.
+enum AccountGuard {
+    Any,
+    Current(Option<i64>),
+}
+
+impl AccountGuard {
+    fn check(self, current: Option<&StoredProvider>) -> Result<(), ProviderError> {
+        if let Self::Current(expected) = self {
+            if current.map(|row| row.updated_at) != expected {
+                return Err(ProviderError::InvalidConfiguration);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn require_lossless(object: &Map<String, Value>) -> Result<(), ProviderError> {
+    if object.values().any(crate::models::ambiguous_number) {
+        return Err(ProviderError::InvalidConfiguration);
+    }
+    Ok(())
+}
+
 impl RuntimeHandle {
     /// List public instance metadata, recursively excluding credential fields.
     pub async fn providers(&self) -> Result<Vec<ProviderInfo>, ProviderError> {
         self.read(|services| {
-            Ok(services
+            services
                 .core
                 .provider_repo()
                 .list()?
                 .into_iter()
                 .map(provider_info)
-                .collect())
+                .collect::<Result<_, ProviderError>>()
         })
         .await
     }
 
     /// Save one instance; an unmasked key is an explicit write-only rotation.
-    pub async fn save_provider(&self, mut edit: ProviderEdit) -> Result<(), ProviderError> {
+    pub async fn save_provider(&self, edit: ProviderEdit) -> Result<(), ProviderError> {
+        self.save_account(edit, AccountGuard::Any).await
+    }
+
+    /// Save a draft only if its account revision still matches. `None` creates
+    /// a new account and cannot overwrite a concurrently created one.
+    pub async fn save_provider_if_current(
+        &self,
+        edit: ProviderEdit,
+        expected: Option<i64>,
+    ) -> Result<(), ProviderError> {
+        self.save_account(edit, AccountGuard::Current(expected))
+            .await
+    }
+
+    async fn save_account(
+        &self,
+        mut edit: ProviderEdit,
+        guard: AccountGuard,
+    ) -> Result<(), ProviderError> {
         self.write(move |services| {
             let id = family_id(&edit.id)?;
             let instance_id = stored_instance(id, &edit.instance_id);
             let repo = services.core.provider_repo();
             let existing = repo.get_instance(id, &instance_id)?;
+            guard.check(existing.as_ref())?;
+            let observed = existing.as_ref().map(|row| row.updated_at);
             let kind = existing
                 .as_ref()
                 .map(|row| row.kind)
@@ -116,6 +165,7 @@ impl RuntimeHandle {
             let stored = stored
                 .as_object()
                 .ok_or(ProviderError::InvalidConfiguration)?;
+            require_lossless(stored)?;
             let mut incoming = stored.clone();
             incoming.insert("model".into(), Value::String(edit.model));
             if let Some(base_url) = edit.base_url {
@@ -141,24 +191,22 @@ impl RuntimeHandle {
             } else {
                 merge_config_preserving_secrets(stored, &incoming)
             };
-            repo.upsert_instance(&StoredProvider {
+            let row = StoredProvider {
                 id: id.to_owned(),
                 kind,
                 config,
                 enabled: edit.enabled,
                 updated_at: 0,
-                instance_id: instance_id.clone(),
+                instance_id,
                 label: edit.label,
                 is_primary: edit.primary,
-            })?;
-            let primary = if edit.primary {
-                repo.set_primary(id, &instance_id)
-            } else {
-                Ok(())
             };
-            // The row changed even if promoting it failed. Revoke prior media before returning.
+            check_public_fields(&row, &Secrets::from_config(&row.config))?;
+            let clock = &services.provider_tools.account_clock;
+            let stamp =
+                repo.save_instance_if_unchanged(&row, observed, clock.load(Ordering::Relaxed))?;
+            clock.store(stamp, Ordering::Relaxed);
             services.voice.invalidate_provider(id);
-            primary?;
             services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
             Ok(())
         })
@@ -173,11 +221,34 @@ impl RuntimeHandle {
         id: &str,
         instance_id: &str,
     ) -> Result<bool, ProviderError> {
+        self.delete_account(id, instance_id, AccountGuard::Any)
+            .await
+    }
+
+    /// Delete only the account revision for which removal was confirmed.
+    pub async fn delete_provider_if_current(
+        &self,
+        id: &str,
+        instance_id: &str,
+        expected: i64,
+    ) -> Result<bool, ProviderError> {
+        self.delete_account(id, instance_id, AccountGuard::Current(Some(expected)))
+            .await
+    }
+
+    async fn delete_account(
+        &self,
+        id: &str,
+        instance_id: &str,
+        guard: AccountGuard,
+    ) -> Result<bool, ProviderError> {
         let id = family_id(id)?.to_owned();
         let instance_id = stored_instance(&id, instance_id);
         self.write(move |services| {
             let repo = services.core.provider_repo();
-            let Some(row) = repo.get_instance(&id, &instance_id)? else {
+            let row = repo.get_instance(&id, &instance_id)?;
+            guard.check(row.as_ref())?;
+            let Some(row) = row else {
                 return Ok(false);
             };
             let store = services.core.settings();
@@ -186,6 +257,7 @@ impl RuntimeHandle {
                 // A bare family must not authorize its surviving sibling after deletion.
                 let pinned = validation_identity(&id, &instance_id);
                 let mut pin = |key: &'static str, mut section: Map<String, Value>, active: bool| -> Result<(), ProviderError> {
+                    require_lossless(&section)?;
                     if active {
                         section.insert("activeProvider".into(), Value::String(pinned.clone()));
                     }
@@ -247,6 +319,8 @@ impl RuntimeHandle {
                 })?
             };
             if deleted {
+                // Preserve the last revision across a delete/recreate in the same millisecond.
+                services.provider_tools.account_clock.fetch_max(row.updated_at, Ordering::Relaxed);
                 services.voice.invalidate_provider(&id);
                 for (key, _) in pins { store.notify_changed(key); }
                 // An explicitly injected client must not resurrect a deleted
@@ -274,14 +348,43 @@ impl RuntimeHandle {
     /// A named primary is pinned to its exact identity, and this selection
     /// supersedes any older custom consciousness model.
     pub async fn select_provider(&self, id: &str, model: &str) -> Result<(), ProviderError> {
-        let id = id.trim().to_owned();
+        self.select_account(id, model, AccountGuard::Any).await
+    }
+
+    /// Select the saved account only while it still matches the reviewed revision.
+    /// This operation always addresses one account: a bare id denotes the default.
+    pub async fn select_provider_if_current(
+        &self,
+        id: &str,
+        model: &str,
+        expected: i64,
+    ) -> Result<(), ProviderError> {
+        self.select_account(id, model, AccountGuard::Current(Some(expected)))
+            .await
+    }
+
+    async fn select_account(
+        &self,
+        id: &str,
+        model: &str,
+        guard: AccountGuard,
+    ) -> Result<(), ProviderError> {
+        let id = id.trim();
+        let id = if matches!(guard, AccountGuard::Current(_)) && !id.is_empty() && !id.contains(':')
+        {
+            validation_identity(id, "")
+        } else {
+            id.to_owned()
+        };
         let model = model.trim().to_owned();
         self.write(move |services| {
             let selected = if id.is_empty() {
+                guard.check(None)?;
                 String::new()
             } else {
                 let (_, row) =
                     chat_target(&services.core, &id)?.ok_or(ProviderError::InvalidConfiguration)?;
+                guard.check(row.as_ref())?;
                 match row {
                     Some(row) if id.contains(':') || !row.instance_id.is_empty() => {
                         validation_identity(&row.id, &row.instance_id)
@@ -292,6 +395,8 @@ impl RuntimeHandle {
             let store = services.core.settings();
             let mut chat = settings_object(&store, ChatProviderSettings::KEY)?;
             let mut consciousness = settings_object(&store, ConsciousnessSettings::KEY)?;
+            require_lossless(&chat)?;
+            require_lossless(&consciousness)?;
             // Explicit Use for chat supersedes a previous consciousness override.
             consciousness.insert("activeCustomModel".into(), Value::String(String::new()));
             for section in [&mut chat, &mut consciousness] {
@@ -316,33 +421,53 @@ impl RuntimeHandle {
         id: &str,
         instance_id: &str,
     ) -> Result<ProviderValidation, ProviderError> {
+        self.inspect_account(id, instance_id, AccountGuard::Any)
+            .await
+    }
+
+    /// Read credential presence and validation for the reviewed revision only.
+    pub async fn provider_validation_if_current(
+        &self,
+        id: &str,
+        instance_id: &str,
+        expected: i64,
+    ) -> Result<ProviderValidation, ProviderError> {
+        self.inspect_account(id, instance_id, AccountGuard::Current(Some(expected)))
+            .await
+    }
+
+    async fn inspect_account(
+        &self,
+        id: &str,
+        instance_id: &str,
+        guard: AccountGuard,
+    ) -> Result<ProviderValidation, ProviderError> {
         let id = family_id(id)?.to_owned();
         let instance_id = stored_instance(&id, instance_id);
         self.read(move |services| {
-            let Some(row) = services
+            let row = services
                 .core
                 .provider_repo()
-                .get_instance(&id, &instance_id)?
-            else {
+                .get_instance(&id, &instance_id)?;
+            guard.check(row.as_ref())?;
+            let Some(row) = row else {
                 return Ok(ProviderValidation {
                     has_credentials: false,
                     validation: None,
                 });
             };
-            let config = row
-                .config
-                .as_object()
-                .ok_or(ProviderError::InvalidConfiguration)?;
-            let has_credentials = config
-                .get("api_key")
-                .or_else(|| config.get("apiKey"))
-                .and_then(Value::as_str)
-                .is_some_and(|key| !key.trim().is_empty() && key.trim() != MCP_SECRET_MASK);
+            if !row.config.is_object() {
+                return Err(ProviderError::InvalidConfiguration);
+            }
+            let (has_credentials, eligible) = crate::provider_tools::credential_status(&row);
             let states = settings_object(&services.core.settings(), VALIDATION_KEY)?;
             let key = validation_identity(&id, &instance_id);
             let validation = states
                 .get(&key)
                 .and_then(|value| ProviderValidationState::deserialize(value).ok())
+                .filter(|state| !(state.validated && state.validation_bypassed))
+                .filter(|state| eligible || !(state.validated || state.validation_bypassed))
+                .filter(|_| !crate::models::ambiguous_number(&row.config))
                 .filter(|state| state.hash == config_hash(&row.config))
                 .map(|mut state| {
                     // The map key, not an untrusted inner instanceId, owns this slot.
@@ -391,6 +516,49 @@ fn settings_object(
     }
 }
 
+// A bare client may serve as a family adapter on a named-only profile, but
+// never lends a stored default account's authority to one of its siblings.
+fn resolve_client<T>(
+    core: &AppCore,
+    row: &StoredProvider,
+    adapter: Option<&str>,
+    project: impl FnOnce(&str, &Arc<dyn ChatProvider>) -> T,
+) -> Result<Option<T>, ProviderError> {
+    let clients = core.providers.lock().map_err(|_| RuntimeError::Worker)?;
+    if clients.is_empty() {
+        return Ok(None);
+    }
+    let exact = validation_identity(&row.id, &row.instance_id);
+    if let Some(client) = clients.get(&exact) {
+        return Ok(Some(project(&exact, client)));
+    }
+    let collision = adapter.is_some_and(|id| clients.contains_key(id));
+    if let Some(client) = clients.get(&row.id) {
+        if row.instance_id.is_empty() {
+            return Ok(Some(project(&row.id, client)));
+        }
+        if !clients.contains_key(&validation_identity(&row.id, "")) {
+            let candidate = project(&row.id, client);
+            drop(clients);
+            if core.provider_repo().get_instance(&row.id, "")?.is_none() {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    if collision {
+        // Dispatch by adapter id would reuse another account's injected client.
+        return Err(ProviderError::InvalidConfiguration);
+    }
+    Ok(None)
+}
+
+pub(crate) fn injected_client(
+    services: &Services,
+    row: &StoredProvider,
+) -> Result<Option<Arc<dyn ChatProvider>>, ProviderError> {
+    resolve_client(&services.core, row, None, |_, client| Arc::clone(client))
+}
+
 /// Resolve the selected account before selecting an adapter. A bare family only
 /// addresses its primary/default, not the repository's newest named fallback.
 pub(crate) fn chat_target(
@@ -399,8 +567,18 @@ pub(crate) fn chat_target(
 ) -> Result<Option<(String, Option<StoredProvider>)>, ProviderError> {
     let repo = core.provider_repo();
     let row = if let Some((family, instance)) = selected.split_once(':') {
-        let family = family_id(family)?;
-        let Some(row) = repo.get_instance(family, &stored_instance(family, instance))? else {
+        // An explicitly stored selection must already be canonical. Normalizing a
+        // malformed alias here would silently choose an account the UI rejects.
+        let normalized = stored_instance(family, instance);
+        let suffix = if normalized.is_empty() {
+            "*"
+        } else {
+            &normalized
+        };
+        if family_id(family)? != family || instance != suffix {
+            return Ok(None);
+        }
+        let Some(row) = repo.get_instance(family, &normalized)? else {
             return Ok(None);
         };
         row
@@ -423,21 +601,11 @@ pub(crate) fn chat_target(
     let Some(adapter) = crate::provider_tools::chat_adapter(&row) else {
         return Ok(None);
     };
-    let clients = core.providers.lock().map_err(|_| RuntimeError::Worker)?;
-    let dispatch = if clients.is_empty() {
-        adapter.to_owned()
-    } else {
-        let exact = validation_identity(&row.id, &row.instance_id);
-        if clients.contains_key(&exact) {
-            exact
-        } else if clients.contains_key(&row.id) {
-            row.id.clone()
-        } else if clients.contains_key(adapter) {
-            // A custom account must never inherit another account's injected client.
-            return Ok(None);
-        } else {
-            adapter.to_owned()
-        }
+    let dispatch = match resolve_client(core, &row, Some(adapter), |key, _| key.to_owned()) {
+        Ok(Some(key)) => key,
+        Ok(None) => adapter.to_owned(),
+        Err(ProviderError::InvalidConfiguration) => return Ok(None),
+        Err(error) => return Err(error),
     };
     Ok(Some((dispatch, Some(row))))
 }
@@ -457,45 +625,72 @@ fn provider_kind(id: &str) -> ProviderKind {
 
 fn sanitize_endpoint(raw: &str) -> String {
     let trimmed = raw.trim();
-    let Some(scheme_end) = trimmed.find("://") else {
-        return trimmed.to_owned();
-    };
-    let rest = &trimmed[scheme_end + 3..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let tail = &rest[authority_end..];
-    let clean_authority = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let clean_tail = tail.split_once(['?', '#']).map_or(tail, |(path, _)| path);
-    format!("{}://{clean_authority}{clean_tail}", &trimmed[..scheme_end])
+    let endpoint = trimmed
+        .split_once(['?', '#'])
+        .map_or(trimmed, |(url, _)| url);
+    let prefix = endpoint.find("://").map_or_else(
+        || if endpoint.starts_with("//") { 2 } else { 0 },
+        |index| index + 3,
+    );
+    let (scheme, rest) = endpoint.split_at(prefix);
+    let authority = rest.split('/').next().unwrap_or_default();
+    if let Some(at) = authority.rfind('@') {
+        format!("{scheme}{}", &rest[at + 1..])
+    } else {
+        endpoint.to_owned()
+    }
 }
 
-fn sanitize_config_urls(value: &mut Value) {
-    if let Value::Object(map) = value {
-        for (key, entry) in map.iter_mut() {
+fn sanitize_config(value: &mut Value, secrets: &Secrets<'_>) {
+    match value {
+        Value::Object(map) => map.retain(|key, entry| {
+            if secrets.contains_in_metadata(key) {
+                return false;
+            }
             if matches!(key.as_str(), "base_url" | "baseUrl" | "url" | "endpoint") {
                 if let Value::String(text) = entry {
                     *text = sanitize_endpoint(text);
                 }
-            } else {
-                sanitize_config_urls(entry);
+            }
+            sanitize_config(entry, secrets);
+            true
+        }),
+        Value::Array(items) => {
+            for item in items {
+                sanitize_config(item, secrets);
             }
         }
-    } else if let Value::Array(items) = value {
-        for item in items {
-            sanitize_config_urls(item);
-        }
+        Value::String(text) if secrets.contains_in_metadata(text) => *value = Value::Null,
+        _ => {}
     }
 }
 
-fn provider_info(row: StoredProvider) -> ProviderInfo {
+// Identity, label and model are editable. Never send a secret or a scrubbed
+// substitute to the editor where it could later overwrite the original.
+fn check_public_fields(row: &StoredProvider, secrets: &Secrets<'_>) -> Result<(), ProviderError> {
+    if [&row.id, &row.instance_id, &row.label]
+        .into_iter()
+        .any(|field| secrets.contains_in_metadata(field))
+        || row
+            .config
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|model| secrets.contains_in_metadata(model))
+    {
+        return Err(ProviderError::InvalidConfiguration);
+    }
+    Ok(())
+}
+
+fn provider_info(row: StoredProvider) -> Result<ProviderInfo, ProviderError> {
+    let secrets = Secrets::from_config(&row.config);
+    check_public_fields(&row, &secrets)?;
     let mut config = if row.config.is_object() {
         strip_secret_config_keys(&row.config)
     } else {
         Value::Object(Map::new())
     };
-    sanitize_config_urls(&mut config);
+    sanitize_config(&mut config, &secrets);
     let model = config
         .get("model")
         .and_then(Value::as_str)
@@ -515,7 +710,7 @@ fn provider_info(row: StoredProvider) -> ProviderInfo {
         ProviderKind::LocalServer => "local-server",
     }
     .to_owned();
-    ProviderInfo {
+    Ok(ProviderInfo {
         id: row.id,
         kind,
         model,
@@ -526,7 +721,7 @@ fn provider_info(row: StoredProvider) -> ProviderInfo {
         label: (!row.label.is_empty()).then_some(row.label),
         is_primary: row.is_primary,
         config,
-    }
+    })
 }
 
 /// Resolve a deliberately selected stored instance or explicitly injected client.

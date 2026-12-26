@@ -114,7 +114,7 @@ pub fn decode_pcm16(bytes: &[u8], rate: u32, channels: u16) -> Result<Pcm, Voice
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct Identity {
+pub(crate) struct Identity {
     family: String,
     instance: String,
 }
@@ -184,6 +184,15 @@ impl Engines {
 struct Account {
     identity: Identity,
     config: Map<String, Value>,
+}
+
+impl Account {
+    fn from_config(identity: Identity, config: Value) -> Result<Self, VoiceError> {
+        let Value::Object(config) = config else {
+            return Err(VoiceError::Unavailable);
+        };
+        Ok(Self { identity, config })
+    }
 }
 
 struct CloudStt {
@@ -424,13 +433,8 @@ impl RuntimeHandle {
     /// It does not claim that the native model has already been loaded.
     pub async fn prepare_engine(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
         let identity = native_identity(id, instance)?;
-        self.read(move |services| {
-            let account = account(services, &identity.family, Some(&identity.instance), true)?;
-            let spec = native_spec(services, &account)?;
-            services.engines.prepare(&account.identity, spec)?;
-            Ok(true)
-        })
-        .await
+        self.read(move |services| identity.prepare(services, None))
+            .await
     }
 
     /// Release this profile's cached engine client; a second release is false.
@@ -438,30 +442,50 @@ impl RuntimeHandle {
     /// An already accepted inference owns its own reference until it finishes.
     pub async fn release_engine(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
         let identity = native_identity(id, instance)?;
-        self.read(move |services| {
-            Ok(services
-                .engines
-                .native
-                .lock()
-                .map_err(|_| VoiceError::Failed)?
-                .remove(&identity)
-                .is_some())
-        })
-        .await
+        self.read(move |services| identity.release(&services.engines))
+            .await
     }
 
     /// Report real cache ownership, without probing a device, model or server.
     pub async fn engine_prepared(&self, id: &str, instance: &str) -> Result<bool, VoiceError> {
         let identity = native_identity(id, instance)?;
-        self.read(move |services| {
-            Ok(services
-                .engines
-                .native
-                .lock()
-                .map_err(|_| VoiceError::Failed)?
-                .contains_key(&identity))
-        })
-        .await
+        self.read(move |services| identity.prepared(&services.engines))
+            .await
+    }
+}
+
+impl Identity {
+    // An editor supplies the exact saved configuration it admitted under the
+    // profile write gate. Only unguarded callers may resolve an implicit local default.
+    pub(crate) fn prepare(
+        self,
+        services: &Services,
+        reviewed: Option<Value>,
+    ) -> Result<bool, VoiceError> {
+        let account = match reviewed {
+            Some(config) => Account::from_config(self, config)?,
+            None => account(services, &self.family, Some(&self.instance), true)?,
+        };
+        let spec = native_spec(services, &account)?;
+        services.engines.prepare(&account.identity, spec)?;
+        Ok(true)
+    }
+
+    pub(crate) fn release(&self, engines: &Engines) -> Result<bool, VoiceError> {
+        Ok(engines
+            .native
+            .lock()
+            .map_err(|_| VoiceError::Failed)?
+            .remove(self)
+            .is_some())
+    }
+
+    pub(crate) fn prepared(&self, engines: &Engines) -> Result<bool, VoiceError> {
+        Ok(engines
+            .native
+            .lock()
+            .map_err(|_| VoiceError::Failed)?
+            .contains_key(self))
     }
 }
 
@@ -514,7 +538,7 @@ pub(crate) fn split_selection(selected: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn native_identity(id: &str, instance: &str) -> Result<Identity, VoiceError> {
+pub(crate) fn native_identity(id: &str, instance: &str) -> Result<Identity, VoiceError> {
     let family = id.trim();
     if !matches!(normalize_speech(family), "kokoro-local" | "whisper-local") {
         return Err(VoiceError::Unavailable);
@@ -559,21 +583,18 @@ fn account(
             {
                 return Err(VoiceError::Unavailable);
             }
-            let Value::Object(config) = row.config else {
-                return Err(VoiceError::Unavailable);
-            };
             let instance = if row.instance_id == "*" {
                 String::new()
             } else {
                 row.instance_id
             };
-            Ok(Account {
-                identity: Identity {
+            Account::from_config(
+                Identity {
                     family: family.into(),
                     instance,
                 },
-                config,
-            })
+                row.config,
+            )
         }
         None if local && instance.unwrap_or("").is_empty() => Ok(Account {
             identity: Identity {

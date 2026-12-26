@@ -80,6 +80,10 @@ pub enum DocumentError {
     InvalidText,
     #[error("Could not read the selected document. Try choosing it again.")]
     Read,
+    #[error("The save picker could not open. Nothing was exported.")]
+    SavePicker,
+    #[error("Could not read the selected session. Nothing was saved. Refresh and try again.")]
+    SessionUnavailable,
     #[error("Could not save the export. The document may be incomplete; try another destination.")]
     Save,
     #[error("Cancelled; nothing was changed.")]
@@ -291,11 +295,66 @@ pub async fn save_export(
     .map_err(|_| DocumentError::Save)?
 }
 
+pub(crate) fn session_export_filename(id: &str) -> String {
+    let mut name = String::from("anima-session-");
+    let mut replacing = false;
+    for c in id.chars().take(80) {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            name.push(c);
+            replacing = false;
+        } else if !replacing {
+            name.push('-');
+            replacing = true;
+        }
+    }
+    name.push_str(".jsonl");
+    name
+}
+
+fn session_label(prefix: &str, id: &str) -> String {
+    let mut message = String::from(prefix);
+    let end = id.floor_char_boundary(160);
+    append_document_location(&mut message, &id[..end]);
+    if end < id.len() {
+        message.push('…');
+    }
+    message
+}
+
+pub(crate) fn session_export_cancelled(id: &str) -> String {
+    let mut message = session_label("Export cancelled: session ", id);
+    message.push_str(" was not saved.");
+    message
+}
+
+pub(crate) async fn save_session_export(
+    runtime: &RuntimeHandle,
+    destination: FileHandle,
+    id: String,
+) -> Result<String, DocumentError> {
+    let mut receipt = session_label("Exported session ", &id);
+    // A provider's display label can be a private URI, not a filename.
+    let name = destination.name();
+    if !name.trim().is_empty() && name.len() <= 160 && !name.contains(['/', '\\', ':', '?', '#']) {
+        receipt.push_str(" to ");
+        append_document_location(&mut receipt, name);
+    }
+    receipt.push('.');
+    match save_export(runtime, destination, ExportSource::Session(id)).await {
+        Ok(_) => Ok(receipt),
+        Err(DocumentError::Transfer(TransferError::InvalidSession)) => {
+            Err(DocumentError::SessionUnavailable)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// UI-only transient transfer state. Domain data remains in the runtime.
 #[derive(Default)]
 pub struct Data {
     selection: ArchiveSelection,
     operation: Option<ImportOperation>,
+    choosing_export: Option<ExportSource>,
     pending: Option<PendingImport>,
     busy: bool,
     committing: bool,
@@ -309,6 +368,16 @@ pub struct Data {
 }
 
 impl Data {
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn capture_ready(&self) -> bool {
+        !self.busy
+            && self.pending.is_none()
+            && !self.scrub_review
+            && self.error.is_none()
+            && !self.overview_loading
+            && self.overview.is_some()
+    }
+
     /// A pathless export can still be flushing after the runtime read has ended.
     pub(crate) fn committing(&self) -> bool {
         self.committing
@@ -423,6 +492,7 @@ impl Data {
         self.busy = false;
         self.committing = false;
         self.operation = None;
+        self.choosing_export = None;
         match result {
             Ok(message) => {
                 self.feedback = Some(message);
@@ -455,7 +525,10 @@ impl Data {
         self.scrub_review = false;
         if active {
             self.error = None;
-            self.feedback = Some("Cancelled; nothing was changed.".into());
+            self.feedback = Some(match self.choosing_export.take() {
+                Some(ExportSource::Session(id)) => session_export_cancelled(&id),
+                _ => "Cancelled; nothing was changed.".into(),
+            });
         }
     }
 }
@@ -488,22 +561,6 @@ fn format_bytes(bytes: u64) -> String {
         value.strip_suffix(".0").unwrap_or(&value),
         units[unit]
     )
-}
-
-fn safe_name(title: &str) -> String {
-    let mut name = String::new();
-    for character in title.chars().take(80) {
-        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
-            name.push(character);
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-    if name.trim_matches(['-', '.']).is_empty() {
-        "session".into()
-    } else {
-        name
-    }
 }
 
 pub(crate) fn refresh(s: &mut State) {
@@ -575,22 +632,22 @@ fn pick_import(s: &mut State, tx: &mut Tx, kind: DocumentKind) {
     });
 }
 
-fn export(s: &mut State, tx: &mut Tx, source: ExportSource, file_name: String) {
-    if !s.ready() {
-        return;
-    }
-    if let Err(error) = source.validate() {
-        s.data.feedback = None;
-        s.data.error = Some(error.to_string());
+fn export(s: &mut State, tx: &mut Tx, source: ExportSource) {
+    if !s.interactive() {
         return;
     }
     let Some(operation) = s.data.begin_import() else {
         return;
     };
-    let extension = match &source {
-        ExportSource::Session(_) => "jsonl",
-        ExportSource::Vault(_) => "zip",
+    if let Err(error) = source.validate() {
+        s.data.finish_work(Err(error));
+        return;
+    }
+    let (extension, file_name) = match &source {
+        ExportSource::Session(id) => ("jsonl", session_export_filename(id)),
+        ExportSource::Vault(_) => ("zip", "airi-vault-archive.zip".into()),
     };
+    s.data.choosing_export = Some(source);
     let options = FileDialogOptions {
         title: "Save export".into(),
         file_name: Some(file_name),
@@ -599,26 +656,36 @@ fn export(s: &mut State, tx: &mut Tx, source: ExportSource, file_name: String) {
     }
     .filter("Export document", &[extension]);
     tx.pick_save_file(options, move |s: &mut State, answer, _| {
-        if !s.data.accepts(&operation) {
+        if !s.interactive() || !s.data.accepts(&operation) {
             return;
         }
         match answer {
             Ok(None) => s.data.cancel(),
-            Err(_) => s.data.finish_work(Err(DocumentError::Save)),
+            Err(_) => s.data.finish_work(Err(DocumentError::SavePicker)),
             Ok(Some(destination)) => {
+                let Some(source) = s.data.choosing_export.take() else {
+                    return;
+                };
                 s.data.committing = true;
                 s.task(
-                    move |runtime| async move { save_export(&runtime, destination, source).await },
-                    move |s, result| {
-                        if !s.data.accepts(&operation) {
-                            return;
+                    move |runtime| async move {
+                        match source {
+                            ExportSource::Session(id) => {
+                                save_session_export(&runtime, destination, id).await
+                            }
+                            ExportSource::Vault(_) => {
+                                let bytes = save_export(&runtime, destination, source).await?;
+                                Ok(format!(
+                                    "Exported {}. The document was saved.",
+                                    format_bytes(bytes as u64)
+                                ))
+                            }
                         }
-                        s.data.finish_work(result.map(|bytes| {
-                            format!(
-                                "Exported {}. The document was saved.",
-                                format_bytes(bytes as u64)
-                            )
-                        }));
+                    },
+                    move |s, result| {
+                        if s.data.accepts(&operation) {
+                            s.data.finish_work(result);
+                        }
                     },
                 );
             }
@@ -796,6 +863,39 @@ pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 refresh(s);
             },
         ));
+        body = body
+            .child(theme::title(t, "Chat sessions"))
+            .child(theme::tx_button(t, "data-import-session", "Choose session to import", |s, tx| pick_import(s, tx, DocumentKind::Session)))
+            .child(theme::hint(t, &format!("JSONL session documents up to {}. Choose a conversation below to export its latest snapshot.", format_bytes(JSONL_MAX_BYTES as u64))));
+        if s.sessions.is_empty() {
+            body = body.child(theme::hint(t, "No sessions to export."));
+        }
+        for session in &s.sessions {
+            let id = session.id.clone();
+            let label = session_label("Session ID: ", &id);
+            body = body.child(
+                col()
+                    .key(format!("data-session-{id}"))
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(if session.title.is_empty() {
+                            "Untitled conversation"
+                        } else {
+                            &session.title
+                        })
+                        .color(t.text)
+                        .wrap_anywhere(),
+                    )
+                    .child(theme::hint(t, &label).wrap_anywhere())
+                    .child(theme::tx_button(
+                        t,
+                        &format!("data-export-session-{id}"),
+                        "Export session",
+                        move |s, tx| export(s, tx, ExportSource::Session(id.clone())),
+                    )),
+            );
+        }
         body = body.child(theme::title(t, "Vault archive"));
         body = body.child(theme::hint(t, "Choose what to include. Sanitized settings accompany the archive. Provider accounts and remote sync are never transferred."));
         let selected = s.data.selection.domains();
@@ -828,44 +928,29 @@ pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             }
             body = body.child(control);
         }
-        body = body.child(theme::tx_button(t, "data-export-vault", "Export archive", |s, tx| {
-            let selection = s.data.selection;
-            export(s, tx, ExportSource::Vault(selection), "airi-vault-archive.zip".into());
-        }))
-            .child(theme::tx_button(t, "data-import-vault", "Choose archive to import", |s, tx| pick_import(s, tx, DocumentKind::Vault)))
-            .child(theme::hint(t, &format!("ZIP archives up to {}. Every import is inspected before you confirm.", format_bytes(VAULT_MAX_BYTES as u64))))
-            .child(theme::title(t, "Chat sessions"))
-            .child(theme::tx_button(t, "data-import-session", "Choose session to import", |s, tx| pick_import(s, tx, DocumentKind::Session)))
-            .child(theme::hint(t, &format!("JSONL session documents up to {}. Choose a conversation below to export its latest snapshot.", format_bytes(JSONL_MAX_BYTES as u64))));
-        if s.sessions.is_empty() {
-            body = body.child(theme::hint(t, "No sessions to export."));
-        }
-        for session in &s.sessions {
-            let id = session.id.clone();
-            let file_name = format!("airi-session-{}.jsonl", safe_name(&session.title));
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        text(if session.title.is_empty() {
-                            "Untitled conversation"
-                        } else {
-                            &session.title
-                        })
-                        .color(t.text)
-                        .wrap(),
-                    )
-                    .child(theme::tx_button(
-                        t,
-                        &format!("data-export-{}", session.id),
-                        "Export session",
-                        move |s, tx| {
-                            export(s, tx, ExportSource::Session(id.clone()), file_name.clone())
-                        },
-                    )),
-            );
-        }
+        body = body
+            .child(theme::tx_button(
+                t,
+                "data-export-vault",
+                "Export archive",
+                |s, tx| {
+                    let selection = s.data.selection;
+                    export(s, tx, ExportSource::Vault(selection));
+                },
+            ))
+            .child(theme::tx_button(
+                t,
+                "data-import-vault",
+                "Choose archive to import",
+                |s, tx| pick_import(s, tx, DocumentKind::Vault),
+            ))
+            .child(theme::hint(
+                t,
+                &format!(
+                    "ZIP archives up to {}. Every import is inspected before you confirm.",
+                    format_bytes(VAULT_MAX_BYTES as u64)
+                ),
+            ));
         body = body
             .child(theme::title(t, "Chat media"))
             .child(theme::button(

@@ -418,7 +418,56 @@ fn display_search_intersects_format_and_preserves_the_original_row_identity() {
     p.replace_section(unsupported.clone());
     p.refresh_display();
     assert!(p.has("display-models-error") && p.state("display-model-select-9", "disabled"));
+    assert!(p.visible("FBX is not supported") && p.visible("VRM, Live2D, Spine or MMD"));
     assert_eq!(p.raw(), (unsupported, 0));
+}
+
+#[test]
+fn display_distinguishes_supported_families_by_painted_shape_and_accessible_format() {
+    let formats = [
+        ("d-vrm", "vrm", "VRM"),
+        ("d-live", "live2d-zip", "Live2D ZIP"),
+        ("d-spine", "spine-zip", "Spine ZIP"),
+        ("d-pmx", "pmx-zip", "MMD · PMX ZIP"),
+        ("d-pmd", "pmd", "MMD · PMD"),
+    ];
+    let section =
+        json!({"modelId":"d-live", "catalog":formats.map(|(id, kind, _)| entry(id, kind))});
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    let tree = p.ui.accessibility_json();
+    let mut shapes = Vec::new();
+    for (index, (id, _, label)) in formats.into_iter().enumerate() {
+        let key = format!("display-model-select-{index}");
+        let radio = find(&tree, &key).unwrap();
+        assert_eq!(
+            radio.get("name").and_then(Node::as_str),
+            Some(format!("Choose Aria · {label} · {id}").as_str())
+        );
+        assert!(radio.to_string().contains("Not available locally"));
+        assert_eq!(p.state(&key, "checked"), id == "d-live");
+        // Transparent subtree capture compares silhouettes, not theme colors or icon keys.
+        let shape =
+            p.ui.capture_subtree_pixels(&format!("display-model-icon-{index}"))
+                .unwrap()
+                .with_rgba(|_, _, bytes| {
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|px| px[3] >= 128)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap();
+        assert!(shape.contains(&true) && shape.contains(&false), "{label}");
+        if id == "d-pmd" {
+            assert_eq!(shapes.last(), Some(&shape), "PMD and PMX share MMD's cue");
+        } else {
+            assert!(!shapes.contains(&shape), "reused silhouette for {label}");
+            shapes.push(shape);
+        }
+    }
+    assert_eq!(p.raw(), (section, 0));
 }
 
 #[test]
@@ -956,6 +1005,30 @@ fn a_replaced_asset_cannot_take_the_reviewed_models_place_as_stage_default() {
     assert_eq!(p.raw(), (section, 0));
     p.press("model-choose");
     assert!(p.has("model-default-indicator-0") && !p.has("model-default-indicator-1"));
+}
+
+#[test]
+fn customizer_rejects_unknown_formats_before_selection_and_recovers_on_reload() {
+    let mut section = json!({"modelId":"", "catalog":[
+        named("first", "vrm", "Aria"), named("unknown", "fbx", "PRIVATE-character")
+    ]});
+    let mut p = Panel::new(section.clone());
+    assert!(p.visible("does not support") && !p.visible("PRIVATE-"));
+    assert!(!p.has("model-select-1") && !p.has("model-browse"));
+    assert!(!p.has("model-stage-default") && !p.has("model-emotions"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+
+    section["catalog"][1] = named("second", "spine-zip", "Aria");
+    p.replace_section(section.clone());
+    p.reload();
+    assert!(p.has("model-select-0") && p.has("model-select-1"));
+    assert!(p.visible("VRM") && p.visible("Spine ZIP"));
+    assert!(!p.state("model-select-0", "selected") && !p.state("model-select-1", "selected"));
+    p.press("model-select-1");
+    p.wait("model-emotions");
+    p.press("model-choose");
+    assert!(p.state("model-select-1", "selected") && !p.state("model-select-0", "selected"));
+    assert_eq!(p.raw(), (section, 0));
 }
 
 #[test]

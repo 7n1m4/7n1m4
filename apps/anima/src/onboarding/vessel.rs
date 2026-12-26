@@ -2,7 +2,7 @@
 //! A vessel choice is a draft, not proof that an asset is installed or playable.
 
 use super::*;
-use crate::settings::discover::{Filter, availability_label};
+use crate::settings::discover::{self, Filter, availability_label};
 use anima_runtime::models::{ModelAvailability, ModelEditError, ModelEntry, ModelImport};
 use rune::{FileDialogOptions, FileHandle, Tx};
 
@@ -349,7 +349,10 @@ fn results(s: &State, entries: &[ModelEntry]) -> El {
                 .w_full()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(theme::hint(t, &name).wrap_anywhere())
+                .child(discover::format_caption(
+                    discover::format_icon(t, &entry.format),
+                    theme::hint(t, &name),
+                ))
                 .child(theme::hint(t, availability_label(entry)))
                 .child(choose),
         );
@@ -410,7 +413,7 @@ fn catalog(s: &State) -> El {
             .w_full()
             .gap(8.0)
             .child(
-                theme::hint(t, &error.to_string())
+                theme::hint(t, &discover::catalog_error(*error))
                     .key("setup-vessel-error")
                     .role("alert"),
             )
@@ -482,9 +485,10 @@ fn request_file(s: &mut State, tx: &mut Tx) {
         } else if extension.eq_ignore_ascii_case("zip") {
             s.setup.vessel.import = Import::Archive(file);
         } else {
-            s.setup.vessel.import = Import::Failed(
-                "Choose a VRM file or a self-contained Live2D, Spine or MMD ZIP.".into(),
-            );
+            let reason = discover::unsupported_file_reason(extension);
+            s.setup.vessel.import = Import::Failed(format!(
+                "{reason} Choose a VRM file or a self-contained Live2D, Spine or MMD ZIP."
+            ));
         }
     });
 }

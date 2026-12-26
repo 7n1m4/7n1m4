@@ -10,7 +10,7 @@ import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
 import 'package:anima_control/features/memory/memory_screen.dart';
 import 'package:anima_control/features/providers/providers_engine.dart';
-import 'package:anima_control/features/settings/audio_llm_settings_screen.dart';
+import 'package:anima_control/legacy/settings/audio_llm_settings_screen.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/speech/pcm_source.dart';
 import 'package:anima_control/speech/speech_intent_queue.dart';

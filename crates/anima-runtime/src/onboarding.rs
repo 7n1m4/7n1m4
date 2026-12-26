@@ -76,7 +76,7 @@ pub struct StarterReview {
     speech_provider: Option<String>,
     modules: [bool; 9],
     check_ins: Option<f64>,
-    screen: Option<(f64, String)>,
+    screen: Option<(f64, String, Option<AiriScreenWatchingVlmTier>)>,
     vessel: Option<String>,
     revision: Option<String>,
     interests: Option<[bool; 3]>,
@@ -98,7 +98,8 @@ impl StarterReview {
             speech_provider: draft["ttsProvider"].as_str().map(str::to_owned),
             modules: Self::modules(draft),
             check_ins: Self::check_ins(draft),
-            screen: Self::screen(draft).map(|(interval, mode)| (interval, mode.to_owned())),
+            screen: Self::screen(draft)
+                .map(|(interval, mode, tier)| (interval, mode.to_owned(), tier)),
             vessel: vessel.map(str::to_owned),
             revision: draft["vesselDisplayModelRevision"]
                 .as_str()
@@ -129,7 +130,7 @@ impl StarterReview {
             .then(|| draft_number(draft, "heartbeatsInterval"))
     }
 
-    fn screen(draft: &Value) -> Option<(f64, &str)> {
+    fn screen(draft: &Value) -> Option<(f64, &str, Option<AiriScreenWatchingVlmTier>)> {
         (module_enabled(draft, "screen") && draft["screenWatcherEnabled"] == true).then(|| {
             (
                 draft_number(draft, "screenWatcherInterval"),
@@ -137,6 +138,7 @@ impl StarterReview {
                     .as_str()
                     .unwrap_or_default()
                     .trim(),
+                screen_tier(draft),
             )
         })
     }
@@ -167,7 +169,7 @@ impl StarterReview {
             && self
                 .screen
                 .as_ref()
-                .map(|(interval, mode)| (*interval, mode.as_str()))
+                .map(|(interval, mode, tier)| (*interval, mode.as_str(), *tier))
                 == Self::screen(draft)
             && (self.archetype == "quiet"
                 || (self.vessel.as_deref() == draft["vesselDisplayModelId"].as_str()
@@ -640,7 +642,7 @@ pub fn starter_vessel(id: &str) -> &'static str {
 
 /// Preview the trusted starter's first message with the same name as Launch.
 pub fn starter_greeting(id: &str, user_name: &str) -> String {
-    substitute_user(Starter::selected(id).greetings[0], user_name)
+    Starter::selected(id).opening(user_name)
 }
 
 fn substitute_user(template: &str, user_name: &str) -> String {
@@ -700,7 +702,7 @@ fn starter_document(
             "scenario": substitute(starter.scenario),
             "system_prompt": starter.system_prompt,
             "post_history_instructions": "",
-            "first_mes": substitute(starter.greetings[0]),
+            "first_mes": starter.opening(user),
             "alternate_greetings": [substitute(starter.greetings[1]), substitute(starter.greetings[2])],
             "mes_example": starter.example,
             "tags": ["starter", starter.id],
@@ -715,6 +717,15 @@ fn module_enabled(draft: &Value, module: &str) -> bool {
 
 fn draft_number(draft: &Value, field: &str) -> f64 {
     draft.get(field).and_then(Value::as_f64).unwrap_or_default()
+}
+
+fn screen_tier(draft: &Value) -> Option<AiriScreenWatchingVlmTier> {
+    match draft_text(draft, "screenWatcherTier") {
+        Some("lightweight") => Some(AiriScreenWatchingVlmTier::Lightweight),
+        Some("moondream") => Some(AiriScreenWatchingVlmTier::Moondream),
+        Some("external") => Some(AiriScreenWatchingVlmTier::External),
+        _ => None,
+    }
 }
 
 fn card_preferences(draft: &Value) -> AiriExtension {
@@ -780,12 +791,7 @@ fn card_preferences(draft: &Value) -> AiriExtension {
             }),
             capture_interval_ms: draft.get("screenWatcherInterval").and_then(Value::as_f64),
             enable_vlm: Some(false),
-            vlm_tier: match draft_text(draft, "screenWatcherTier") {
-                Some("lightweight") => Some(AiriScreenWatchingVlmTier::Lightweight),
-                Some("moondream") => Some(AiriScreenWatchingVlmTier::Moondream),
-                Some("external") => Some(AiriScreenWatchingVlmTier::External),
-                _ => None,
-            },
+            vlm_tier: screen_tier(draft),
             respect_schedule: Some(scheduled),
             pause_when_afk: draft.get("pauseOnAfk").and_then(Value::as_bool),
             afk_threshold_minutes: draft.get("afkMinutes").and_then(Value::as_f64),

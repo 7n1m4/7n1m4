@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anima_core::settings::{
-    ChatProviderSettings, ConsciousnessSettings, HearingSettings, SpeechSettings,
+    ChatProviderSettings, ConsciousnessSettings, HearingSettings, SettingsSection, SpeechSettings,
 };
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::providers::{config_hash, selection, ProviderEdit};
@@ -220,6 +220,63 @@ async fn list_projects_public_metadata_and_recursively_removes_credentials() {
 }
 
 #[tokio::test]
+async fn credential_echoes_cannot_enter_editable_fields_or_scheme_less_endpoint_projections() {
+    let (_directory, paths) = profile();
+    let repo = ProviderRepo::new(database(&paths));
+    let secret = "account-canary-never-redisplay";
+    let endpoint = "//person:private-password@example.invalid/v1?api_key=private-query#fragment";
+    repo.upsert_instance(&row(
+        "openai",
+        "",
+        json!({
+            "api_key": secret, "model": "original", "base_url": endpoint,
+            "options": [{"hint":format!("mirror {secret}"), "region":"eu"}]
+        }),
+    ))
+    .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let public = handle.providers().await.unwrap().remove(0);
+    let text = serde_json::to_string(&public).unwrap();
+    for private in [
+        secret,
+        "private-password",
+        "private-query",
+        "person:",
+        "#fragment",
+    ] {
+        assert!(!text.contains(private));
+    }
+    assert_eq!(public.base_url, "//example.invalid/v1");
+    assert_eq!(public.config["options"][0]["region"], "eu");
+    for (model, label) in [(secret, "label"), ("original", secret)] {
+        let mut echo = edit("openai", "", model);
+        echo.label = label.into();
+        assert!(handle
+            .save_provider_if_current(echo, Some(public.updated_at))
+            .await
+            .is_err());
+    }
+    let mut change = edit("openai", "", &public.model);
+    change.label = "New label".into();
+    handle
+        .save_provider_if_current(change, Some(public.updated_at))
+        .await
+        .unwrap();
+    let after = handle.providers().await.unwrap().remove(0);
+    assert_eq!(after.label.as_deref(), Some("New label"));
+    assert!(!serde_json::to_string(&after).unwrap().contains(secret));
+    runtime.shutdown().await.unwrap();
+    let saved = repo.get_instance("openai", "").unwrap().unwrap();
+    assert_eq!(saved.config["base_url"], endpoint);
+    assert_eq!(saved.config["api_key"], secret);
+    assert_eq!(
+        saved.config["options"][0]["hint"],
+        format!("mirror {secret}")
+    );
+}
+
+#[tokio::test]
 async fn masked_edits_keep_managed_credentials_and_unmentioned_options() {
     let (_directory, paths) = profile();
     let repo = ProviderRepo::new(database(&paths));
@@ -385,6 +442,364 @@ async fn creating_a_provider_never_echoes_its_key_but_retains_presence_after_reo
         .unwrap()
         .unwrap();
     assert_eq!(row.config["api_key"], "sk-test-write-only-key-123");
+}
+
+#[tokio::test]
+async fn typed_accounts_reopen_without_disclosing_keys_and_delete_only_the_addressed_instance() {
+    let (_directory, paths) = profile();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert!(handle.providers().await.unwrap().is_empty());
+    let mut primary = edit("openai", "", "gpt-4o-int111");
+    primary.primary = true;
+    primary.base_url = Some("http://127.0.0.1:1/v1".into());
+    primary.api_key = Some("primary-fixture-secret".into());
+    handle
+        .save_provider_if_current(primary, None)
+        .await
+        .unwrap();
+    let first = handle.providers().await.unwrap();
+    let [account] = first.as_slice() else {
+        panic!("expected just the default account")
+    };
+    assert_eq!(account.id, "openai");
+    assert!(account.enabled && account.is_primary && account.instance_id.is_none());
+    assert_eq!(account.model, "gpt-4o-int111");
+    assert_eq!(account.base_url, "http://127.0.0.1:1/v1");
+    assert_eq!(account.config["model"], "gpt-4o-int111");
+    assert!(!serde_json::to_string(account)
+        .unwrap()
+        .contains("primary-fixture-secret"));
+    let mut secondary = edit("openai-compatible", "secondary", "secondary-model");
+    secondary.label = "Secondary".into();
+    secondary.api_key = Some("secondary-fixture-secret".into());
+    handle.save_provider(secondary).await.unwrap();
+    runtime.shutdown().await.unwrap();
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let listed = handle.providers().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed
+        .iter()
+        .any(|row| row.id == "openai" && row.is_primary));
+    assert!(listed.iter().any(
+        |row| row.id == "openai-compatible" && row.instance_id.as_deref() == Some("secondary")
+    ));
+    let details = handle
+        .provider_account("openai-compatible", "secondary")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(details.id, "openai-compatible");
+    assert_eq!(details.instance_id, "secondary");
+    assert_eq!(details.label, "Secondary");
+    assert_eq!(details.model.as_deref(), Some("secondary-model"));
+    let text = serde_json::to_string(&(listed, details)).unwrap();
+    for key in ["primary-fixture-secret", "secondary-fixture-secret"] {
+        assert!(!text.contains(key));
+    }
+    assert!(handle
+        .delete_provider("openai-compatible", "secondary")
+        .await
+        .unwrap());
+    let remaining = handle.providers().await.unwrap();
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["openai"]
+    );
+    assert!(!serde_json::to_string(&remaining)
+        .unwrap()
+        .contains("fixture-secret"));
+    assert!(handle.delete_provider("openai", "").await.unwrap());
+    assert!(!handle.delete_provider("openai", "").await.unwrap());
+    assert!(handle.providers().await.unwrap().is_empty());
+    assert!(
+        !handle
+            .provider_validation("openai", "")
+            .await
+            .unwrap()
+            .has_credentials
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn named_primary_resolves_to_its_composite_but_empty_lookup_stays_on_the_default() {
+    let (_directory, paths) = profile();
+    let repo = ProviderRepo::new(database(&paths));
+    let mut work = row("openai", "work", json!({"model":"work-model"}));
+    work.is_primary = true;
+    repo.upsert_instance(&work).unwrap();
+    repo.upsert_instance(&row("openai", "", json!({"model":"personal-model"})))
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let primary = handle
+        .provider_account("openai", "work")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(primary.primary);
+    assert_eq!(primary.instance_id, "work");
+    handle.select_provider("openai", "").await.unwrap();
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "openai:work"
+    );
+    let default = handle
+        .provider_account("openai", "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(default.instance_id.is_empty() && !default.primary);
+    assert_eq!(default.model.as_deref(), Some("personal-model"));
+    assert_eq!(
+        handle.provider_account("openai", "*").await.unwrap(),
+        Some(default)
+    );
+    handle
+        .select_provider_if_current("openai:*", "", 7)
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .settings::<ConsciousnessSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "openai:*"
+    );
+    assert!(handle
+        .delete_provider_if_current("openai", "", 7)
+        .await
+        .unwrap());
+    assert!(handle
+        .provider_account("openai", "")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        handle.provider_account("openai", "work").await.unwrap(),
+        Some(primary)
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opaque_primary_flags_cannot_overrule_the_saved_default_or_its_bare_selection() {
+    let (_directory, paths) = profile();
+    let repo = ProviderRepo::new(database(&paths));
+    let mut default = row("openai", "", json!({"isPrimary":false,"model":"personal"}));
+    default.is_primary = true;
+    repo.upsert_instance(&default).unwrap();
+    repo.upsert_instance(&row(
+        "openai",
+        "work",
+        json!({"isPrimary":true,"model":"office"}),
+    ))
+    .unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let account = handle
+        .provider_account("openai", "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(account.primary && account.instance_id.is_empty());
+    assert!(
+        !handle
+            .provider_account("openai", "work")
+            .await
+            .unwrap()
+            .unwrap()
+            .primary
+    );
+    handle.select_provider("openai", "").await.unwrap();
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "openai"
+    );
+    runtime.shutdown().await.unwrap();
+    let core = anima_core::AppCore::new(database(&paths));
+    assert_eq!(selection(&core).unwrap().unwrap().2, "personal");
+}
+
+#[tokio::test]
+async fn malformed_account_stamp_cannot_become_an_editable_zero_revision() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    db.with_connection(|conn| {
+        conn.execute("INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+                      VALUES ('openai', 'open-ai-compatible', '{}', 0, 'now', '', '', 0)", [])?;
+        Ok(())
+    }).unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert!(handle.providers().await.is_err());
+    assert!(handle.provider_account("openai", "").await.is_err());
+    assert!(handle
+        .save_provider_if_current(edit("openai", "", "replacement"), Some(0))
+        .await
+        .is_err());
+    runtime.shutdown().await.unwrap();
+    db.with_connection(|conn| {
+        let unchanged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM providers WHERE id='openai'
+            AND updated_at='now' AND enabled=0 AND config='{}' AND instance_id='' AND label='' AND is_primary=0)",
+            [], |row| row.get(0))?;
+        assert!(unchanged);
+        Ok(())
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn stale_actions_cannot_replace_demoted_deleted_or_recreated_accounts() {
+    let (_directory, paths) = profile();
+    let mut old = row("openai", "", json!({"model":"original"}));
+    old.is_primary = true;
+    // Force the wall clock below the observed revision without a timing race.
+    old.updated_at = 8_000_000_000_000;
+    ProviderRepo::new(database(&paths))
+        .upsert_instance(&old)
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert!(handle
+        .save_provider_if_current(edit("openai", "*", "collision"), None)
+        .await
+        .is_err());
+    let mut work = edit("openai", "work", "work-model");
+    work.primary = true;
+    handle.save_provider_if_current(work, None).await.unwrap();
+    let accounts = handle.providers().await.unwrap();
+    let demoted = accounts
+        .iter()
+        .find(|row| row.instance_id.is_none())
+        .unwrap();
+    assert!(!demoted.is_primary);
+    assert_eq!(demoted.model, "original");
+    assert!(demoted.updated_at > old.updated_at);
+    assert!(handle
+        .delete_provider_if_current("openai", "", old.updated_at)
+        .await
+        .is_err());
+    handle
+        .select_provider("openai:work", "chosen")
+        .await
+        .unwrap();
+    let revision = demoted.updated_at;
+    assert!(handle
+        .delete_provider_if_current("openai", "", revision)
+        .await
+        .unwrap());
+    assert!(handle
+        .save_provider_if_current(edit("openai", "", "resurrect"), Some(revision))
+        .await
+        .is_err());
+    let mut replacement = edit("openai", "", "replacement");
+    replacement.api_key = Some("replacement-fixture-key".into());
+    handle
+        .save_provider_if_current(replacement, None)
+        .await
+        .unwrap();
+    let current = handle
+        .providers()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.instance_id.is_none())
+        .unwrap();
+    assert!(current.updated_at > revision);
+    assert!(handle
+        .provider_validation_if_current("openai", "*", revision)
+        .await
+        .is_err());
+    assert!(handle
+        .select_provider_if_current("openai:*", "wrong", revision)
+        .await
+        .is_err());
+    assert!(handle
+        .delete_provider_if_current("openai", "", revision)
+        .await
+        .is_err());
+    assert!(handle
+        .save_provider_if_current(edit("openai", "", "overwrite"), Some(revision))
+        .await
+        .is_err());
+    assert!(
+        handle
+            .provider_validation_if_current("openai", "", current.updated_at)
+            .await
+            .unwrap()
+            .has_credentials
+    );
+    assert_eq!(
+        handle
+            .provider_account("openai", "")
+            .await
+            .unwrap()
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("replacement")
+    );
+    let selected = handle.settings::<ChatProviderSettings>().await.unwrap();
+    assert_eq!(
+        (
+            selected.active_provider.as_str(),
+            selected.active_model.as_str()
+        ),
+        ("openai:work", "chosen")
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_primary_demotion_rolls_back_the_entire_replacement() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let repo = ProviderRepo::new(db.clone());
+    let mut original = row("openai", "", json!({"model":"original"}));
+    original.is_primary = true;
+    let sibling = row(
+        "openai",
+        "work",
+        json!({"model":"unchanged","api_key":"original-fixture-key"}),
+    );
+    repo.upsert_instance(&original).unwrap();
+    repo.upsert_instance(&sibling).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER keep_primary BEFORE UPDATE OF is_primary ON providers
+            WHEN old.is_primary = 1 AND new.is_primary = 0
+            BEGIN SELECT raise(ABORT, 'demotion blocked'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let mut change = edit("openai", "work", "changed");
+    change.primary = true;
+    change.api_key = Some("rotated-fixture-key".into());
+    assert!(runtime
+        .handle()
+        .save_provider_if_current(change, Some(7))
+        .await
+        .is_err());
+    runtime.shutdown().await.unwrap();
+    assert_eq!(repo.get_instance("openai", "").unwrap(), Some(original));
+    assert_eq!(repo.get_instance("openai", "work").unwrap(), Some(sibling));
 }
 
 #[tokio::test]
@@ -586,6 +1001,66 @@ async fn named_selection_routes_its_own_model_and_deletion_cannot_borrow_a_sibli
 }
 
 #[tokio::test]
+async fn exact_default_and_named_clients_win_and_unregistered_siblings_cannot_borrow_them() {
+    let (_directory, paths) = profile();
+    let (calls, mut receiver) = mpsc::unbounded_channel();
+    let mut clients: HashMap<String, Arc<dyn ChatProvider>> = HashMap::new();
+    for id in ["openai", "openai:*", "openai:work"] {
+        clients.insert(
+            id.into(),
+            Arc::new(DeterministicProvider {
+                id,
+                calls: calls.clone(),
+            }),
+        );
+    }
+    let runtime = Runtime::open_with_providers(paths, clients).unwrap();
+    let handle = runtime.handle();
+    for instance in ["", "work", "unregistered"] {
+        handle
+            .save_provider(edit("openai", instance, "row-model"))
+            .await
+            .unwrap();
+    }
+    for malformed in ["openai:", "openai:openai:work", "openai: work"] {
+        assert!(handle
+            .select_provider(malformed, "bad-model")
+            .await
+            .is_err());
+        handle
+            .update::<ChatProviderSettings>(move |settings| {
+                settings.active_provider = malformed.into();
+                settings.active_model = "bad-model".into();
+            })
+            .await
+            .unwrap();
+        missing_provider(&handle, malformed).await;
+        assert!(receiver.try_recv().is_err());
+    }
+    for selected in ["openai:work", "openai:*"] {
+        handle
+            .select_provider(selected, "chosen-model")
+            .await
+            .unwrap();
+        send(&handle, selected).await;
+        let call = invocation(&mut receiver).await;
+        assert_eq!(call.provider, selected);
+        assert_eq!(call.model, "chosen-model");
+    }
+    assert!(handle
+        .select_provider("openai:unregistered", "")
+        .await
+        .is_err());
+    assert!(handle.delete_provider("openai", "*").await.unwrap());
+    missing_provider(&handle, "removed-default").await;
+    assert!(receiver.try_recv().is_err());
+    handle.select_provider("openai:work", "").await.unwrap();
+    send(&handle, "retained-named").await;
+    assert_eq!(invocation(&mut receiver).await.provider, "openai:work");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn absent_disabled_and_stale_selections_do_not_use_other_rows_or_injected_clients() {
     let (_directory, paths) = profile();
     let (providers, mut calls) = injected();
@@ -629,6 +1104,72 @@ async fn absent_disabled_and_stale_selections_do_not_use_other_rows_or_injected_
         .unwrap();
     missing_provider(&handle, "stale-selection").await;
     assert!(calls.try_recv().is_err());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn matching_cached_success_cannot_authorize_an_account_missing_its_key() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let config = json!({"model":"saved"});
+    let repo = ProviderRepo::new(db.clone());
+    let mut states = serde_json::Map::new();
+    for (instance, validated) in [("claimed", true), ("skipped", false)] {
+        repo.upsert_instance(&row("openai", instance, config.clone()))
+            .unwrap();
+        let key = format!("openai:{instance}");
+        let state = ProviderValidationState {
+            instance_id: key.clone(),
+            validated,
+            validation_bypassed: !validated,
+            hash: config_hash(&config),
+        };
+        states.insert(key, serde_json::to_value(state).unwrap());
+    }
+    SettingsRepo::new(db)
+        .set("settings/provider-validation", &Value::Object(states))
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    for instance in ["claimed", "skipped"] {
+        let status = runtime
+            .handle()
+            .provider_validation("openai", instance)
+            .await
+            .unwrap();
+        assert!(!status.has_credentials);
+        assert!(status.validation.is_none());
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn contradictory_validation_flags_do_not_claim_a_successful_probe() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let config = json!({"api_key":"validation-fixture-secret","model":"saved"});
+    ProviderRepo::new(db.clone())
+        .upsert_instance(&row("openai", "work", config.clone()))
+        .unwrap();
+    let record = ProviderValidationState {
+        instance_id: "openai:work".into(),
+        validated: true,
+        validation_bypassed: true,
+        hash: config_hash(&config),
+    };
+    SettingsRepo::new(db)
+        .set(
+            "settings/provider-validation",
+            &json!({"openai:work":record}),
+        )
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let status = runtime
+        .handle()
+        .provider_validation_if_current("openai", "work", 7)
+        .await
+        .unwrap();
+    assert!(status.has_credentials);
+    assert!(status.validation.is_none());
     runtime.shutdown().await.unwrap();
 }
 
@@ -699,6 +1240,107 @@ async fn config_edits_invalidate_only_the_changed_instances_validation_without_d
         }
         runtime.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn model_and_disabled_account_edits_keep_the_original_request_credential() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let (_directory, paths) = profile();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let mut initial = edit("openai", "", "gpt-4o-int111");
+    initial.base_url = Some(endpoint.clone());
+    initial.api_key = Some("original-request-fixture-key".into());
+    handle.save_provider(initial).await.unwrap();
+
+    let provider = async {
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /v1/models "));
+            let mut authorized = false;
+            loop {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (header, value) = line.split_once(':').unwrap();
+                if header.eq_ignore_ascii_case("authorization") {
+                    authorized = value.trim() == "Bearer original-request-fixture-key";
+                }
+            }
+            assert!(
+                authorized,
+                "the original credential must still authorize discovery"
+            );
+            let body = r#"{"data":[{"id":"permitted-model"}]}"#;
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            socket
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let user = async {
+        handle
+            .save_provider(edit("openai", "", "gpt-4o-int111-v2"))
+            .await
+            .unwrap();
+        let saved = handle.providers().await.unwrap().remove(0);
+        assert_eq!(saved.model, "gpt-4o-int111-v2");
+        assert_eq!(saved.base_url, endpoint);
+        assert_eq!(saved.kind, "open-ai-compatible");
+        assert!(saved.enabled);
+        assert!(!serde_json::to_string(&saved)
+            .unwrap()
+            .contains("original-request-fixture-key"));
+        assert_eq!(
+            handle.provider_models("openai", "").await.unwrap()[0].id,
+            "permitted-model"
+        );
+        let mut disable = edit("openai", "", &saved.model);
+        disable.api_key = Some("********".into());
+        disable.enabled = false;
+        handle
+            .save_provider_if_current(disable, Some(saved.updated_at))
+            .await
+            .unwrap();
+        let disabled = handle.providers().await.unwrap().remove(0);
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.model, "gpt-4o-int111-v2");
+        assert_eq!(disabled.base_url, endpoint);
+        assert!(!serde_json::to_string(&disabled)
+            .unwrap()
+            .contains("original-request-fixture-key"));
+        assert!(handle.provider_models("openai", "").await.is_err());
+        handle
+            .save_provider_if_current(
+                edit("openai", "", &disabled.model),
+                Some(disabled.updated_at),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.provider_models("openai", "").await.unwrap()[0].id,
+            "permitted-model"
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(provider, user)
+    })
+    .await
+    .expect("both authenticated discovery requests must complete");
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -953,6 +1595,189 @@ async fn non_chat_disabled_and_missing_accounts_cannot_replace_a_working_selecti
     missing_provider(&handle, "upgraded-non-chat-selection").await;
     assert!(calls.try_recv().is_err());
     runtime.shutdown().await.unwrap();
+}
+
+fn seed_section(db: &Database, key: &str, json: &str) {
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, 7)",
+            rusqlite::params![key, json],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn raw_section(db: &Database, key: &str) -> (String, i64) {
+    db.with_connection(|conn| {
+        Ok(conn.query_row(
+            "SELECT value, updated_at FROM settings WHERE key = ?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn either_lossy_selection_mirror_blocks_both_selection_and_account_deletion() {
+    for unsafe_key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+        let (_directory, paths) = profile();
+        let db = database(&paths);
+        let repo = ProviderRepo::new(db.clone());
+        let old = row("openai", "", json!({"model":"old-model"}));
+        repo.upsert_instance(&old).unwrap();
+        let mirrors = [ChatProviderSettings::KEY, ConsciousnessSettings::KEY].map(|key| {
+            let id = if key == unsafe_key {
+                "18446744073709551617"
+            } else {
+                "18446744073709551615"
+            };
+            let raw = format!(
+                r#"{{"activeProvider":"openai","activeModel":"before","opaque":[{{"id":{id}}}]}}"#
+            );
+            seed_section(&db, key, &raw);
+            (key, raw)
+        });
+        let runtime = Runtime::open(paths).unwrap();
+        let handle = runtime.handle();
+        assert!(handle
+            .select_provider("openai:*", "replacement")
+            .await
+            .is_err());
+        assert!(handle.delete_provider("openai", "").await.is_err());
+        runtime.shutdown().await.unwrap();
+        assert_eq!(repo.get_instance("openai", "").unwrap(), Some(old));
+        for (key, original) in mirrors {
+            assert_eq!(raw_section(&db, key), (original, 7));
+        }
+    }
+}
+
+#[tokio::test]
+async fn exact_large_extensions_survive_account_edits_selection_and_deletion_pins() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let repo = ProviderRepo::new(db.clone());
+    let ext = json!([{"id":u64::MAX,"weight":0.375}]);
+    repo.upsert_instance(&row("openai", "", json!({"opaque":ext,"model":"before"})))
+        .unwrap();
+    for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+        seed_section(
+            &db,
+            key,
+            r#"{"opaque":[{"id":18446744073709551615,"weight":0.375}]}"#,
+        );
+    }
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    handle
+        .save_provider_if_current(edit("openai", "", "after"), Some(7))
+        .await
+        .unwrap();
+    let saved = repo.get_instance("openai", "").unwrap().unwrap();
+    assert_eq!(saved.config["opaque"], ext);
+    assert_eq!(saved.config["model"], "after");
+    handle.select_provider("openai", "chosen").await.unwrap();
+    let settings = SettingsRepo::new(db);
+    for expected in ["openai", "openai:*"] {
+        if expected == "openai:*" {
+            assert!(handle.delete_provider("openai", "").await.unwrap());
+        }
+        for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+            let section = settings.get::<Value>(key).unwrap().unwrap();
+            assert_eq!(section["activeProvider"], expected);
+            assert_eq!(section["activeModel"], "chosen");
+            assert_eq!(section["opaque"], ext);
+        }
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opaque_account_ids_block_credential_rotation_without_touching_private_bytes() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let raw = r#"{"api_key":"fixture-original","model":"old-model","opaque":[{"id":18446744073709551617}]}"#;
+    db.with_connection(|conn| {
+        conn.execute("INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+                      VALUES ('openai', 'open-ai-compatible', ?1, 1, 7, 'work', 'Original', 0)", [raw])?;
+        Ok(())
+    }).unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let mut change = edit("openai", "work", "new-model");
+    change.api_key = Some("fixture-replacement".into());
+    change.primary = true;
+    assert!(handle
+        .save_provider_if_current(change, Some(7))
+        .await
+        .is_err());
+    let saved = handle
+        .provider_account("openai", "work")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.label, "Original");
+    assert!(!saved.primary);
+    runtime.shutdown().await.unwrap();
+    let persisted: (String, i64) = db
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT config, updated_at FROM providers WHERE id='openai' AND instance_id='work'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(persisted, (raw.to_owned(), 7));
+}
+
+#[tokio::test]
+async fn lossy_audio_pins_block_deletion_for_direct_virtual_and_implicit_selections() {
+    for (family, key, fields) in [
+        (
+            "openai-audio-speech",
+            SpeechSettings::KEY,
+            r#""activeProvider":"openai-audio-speech""#,
+        ),
+        (
+            "openai-audio-speech",
+            SpeechSettings::KEY,
+            r#""activeProvider":"virtual","voiceProfiles":[{"baseProvider":"openai-audio-speech"}]"#,
+        ),
+        (
+            "deepgram-transcription",
+            HearingSettings::KEY,
+            r#""activeProvider":"deepgram-transcription""#,
+        ),
+        (
+            "whisper-local",
+            HearingSettings::KEY,
+            r#""activeProvider":"""#,
+        ),
+    ] {
+        let (_directory, paths) = profile();
+        let db = database(&paths);
+        let repo = ProviderRepo::new(db.clone());
+        let mut account = row(family, "work", json!({"model":"saved"}));
+        account.is_primary = true;
+        repo.upsert_instance(&account).unwrap();
+        let raw = format!(r#"{{{fields},"opaque":[{{"id":18446744073709551617}}]}}"#);
+        seed_section(&db, key, &raw);
+        let runtime = Runtime::open(paths).unwrap();
+        let handle = runtime.handle();
+        // The other account does not rewrite this extension and must remain usable.
+        handle
+            .save_provider(edit("openai", "", "other"))
+            .await
+            .unwrap();
+        assert!(handle.delete_provider("openai", "").await.unwrap());
+        assert!(handle.delete_provider(family, "work").await.is_err());
+        runtime.shutdown().await.unwrap();
+        assert_eq!(raw_section(&db, key), (raw, 7));
+        assert_eq!(repo.get_instance(family, "work").unwrap(), Some(account));
+    }
 }
 
 #[tokio::test]
