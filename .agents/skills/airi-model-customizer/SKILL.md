@@ -52,9 +52,12 @@ are comparison sources. Check these rules in the current editor:
   model when the id is absent.
 - Use the scoped edit rather than serializing a projected catalog back over
   the whole section. Show committed counts and retain the draft on failure.
-- Reject malformed capability, outfit and VFX shapes rather than coercing
-  untrusted values. Keep `rawKey` as identity; an empty display label falls
-  back to it.
+ - Reject malformed capability, outfit and VFX shapes rather than coercing
+   untrusted values. Keep `rawKey` as identity; an empty display label falls
+   back to it. A malformed catalog disables editing and preserves the stored
+   row; a refused write leaves the committed row and its unknown fields intact
+   until a successful retry. Typed format families choose the supported tabs;
+   do not require legacy Flutter literal labels; both formats still exist in their separate consumers.
 - Keep saved metadata separate from active playback. Renaming or disabling a
   catalog row changes future cue resolution, not a currently running backend
   frame. Card outfits are not model-catalog rows.
