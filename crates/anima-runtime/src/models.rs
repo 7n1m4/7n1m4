@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Durable display assets imported from single-document picker grants.
+//! Durable display assets and edits to the local stage-model catalog.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,12 @@ use std::sync::{
     Arc,
 };
 
+use anima_core::cards::AiriOutfit;
+use anima_core::settings::{SettingsSection, StageModelSettings};
+use anima_types::{CatalogDescriptor, CatalogFormat};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
@@ -219,6 +226,538 @@ impl RuntimeHandle {
     }
 }
 
+/// Only editable metadata crosses the view boundary, never file paths or opaque
+/// descriptor extensions. Choosing a row here does not select it for playback.
+pub struct ModelCatalog {
+    /// Unique (stable ID, display name) pairs in catalog order.
+    pub choices: Vec<(String, String)>,
+    /// Requested or saved ID, retained even when missing; empty means no selection.
+    pub selected_id: String,
+    /// Validated mappings for the exact ID, never a substitute row.
+    pub selected: Option<ModelMappings>,
+}
+
+/// A revision of one exact catalog row, including its unknown fields. A section
+/// revision would unnecessarily invalidate drafts when a sibling is edited.
+#[derive(Clone)]
+pub struct ModelTarget {
+    id: String,
+    format: CatalogFormat,
+    revision: [u8; 32],
+}
+
+impl ModelTarget {
+    /// Whether this descriptor supports VRM mesh outfit slots.
+    pub fn supports_outfits(&self) -> bool {
+        self.format == CatalogFormat::Vrm
+    }
+
+    /// Whether this VRM or MMD descriptor can store editable aura bindings.
+    pub fn supports_vfx(&self) -> bool {
+        matches!(
+            self.format,
+            CatalogFormat::Vrm
+                | CatalogFormat::PmxZip
+                | CatalogFormat::PmxDirectory
+                | CatalogFormat::Pmd
+        )
+    }
+}
+
+/// Committed catalog metadata for a single model, independent of live playback.
+pub struct ModelMappings {
+    /// Identity and revision required to apply the next edit.
+    pub target: ModelTarget,
+    /// Display name, not necessarily unique.
+    pub name: String,
+    /// Expression cues, including disabled rows, in stored order.
+    pub expressions: Vec<ModelCapability>,
+    /// Motion cues in their own alias namespace, including disabled rows.
+    pub motions: Vec<ModelCapability>,
+    /// Model mesh slots in stored order, not the character card's wardrobe.
+    pub outfits: Vec<AiriOutfit>,
+    keywords: [Vec<String>; 4],
+}
+
+impl ModelMappings {
+    /// Ordered keywords. Defaults apply only when the whole mapping is absent.
+    pub fn keywords(&self, aura: Aura) -> &[String] {
+        &self.keywords[aura as usize]
+    }
+}
+
+/// One cue mapping. Its key and label must not alias another row of the same kind.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapability {
+    /// Exact backend key used to identify the row during an edit.
+    pub raw_key: String,
+    /// Display and cue alias; a blank or missing label resolves to the raw key.
+    #[serde(default)]
+    pub label: String,
+    /// Whether future cues may resolve this row; defaults to true when absent.
+    #[serde(default = "usable_by_default")]
+    pub usable: bool,
+}
+
+fn usable_by_default() -> bool {
+    true
+}
+
+/// Separates independently named model capability lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityKind {
+    /// Facial expression addressed by an emotion cue.
+    Expression,
+    /// Motion addressed by a motion cue, never a facial morph.
+    Motion,
+}
+
+impl CapabilityKind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Expression => "expressionCapabilities",
+            Self::Motion => "motionCapabilities",
+        }
+    }
+}
+
+/// Supported effect keyword groups. Editing a group does not trigger an effect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Aura {
+    /// Fire Boost bindings.
+    Fire,
+    /// Electric Boost bindings.
+    Electric,
+    /// Magic Boost bindings.
+    Magic,
+    /// Verdant Boost bindings.
+    Verdant,
+}
+
+impl Aura {
+    /// Editable groups in display order, including groups with no keywords.
+    pub const ALL: [Self; 4] = [Self::Fire, Self::Electric, Self::Magic, Self::Verdant];
+
+    /// Stable key in the descriptor's VFX mapping.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fire => "fire",
+            Self::Electric => "electric",
+            Self::Magic => "magic",
+            Self::Verdant => "verdant",
+        }
+    }
+
+    fn defaults(self) -> &'static [&'static str] {
+        match self {
+            Self::Fire => &["angry", "anger", "rage", "furious", "fire", "burn"],
+            Self::Electric => &[
+                "excited",
+                "focused",
+                "spark",
+                "electric",
+                "shocked",
+                "energetic",
+            ],
+            Self::Magic => &[
+                "magic", "mystic", "arcane", "wonder", "spell", "curious", "think",
+            ],
+            Self::Verdant => &["peaceful", "calm", "verdant", "nature", "healed", "relax"],
+        }
+    }
+}
+
+/// No action can change a descriptor's identity, format, file, card, or source.
+pub enum ModelChange {
+    /// Set the label for a kind and exact raw key; blank restores the key.
+    Rename(CapabilityKind, String, String),
+    /// Set whether a kind and exact raw key may resolve future cues.
+    SetUsable(CapabilityKind, String, bool),
+    /// Append a VRM slot enabled by default, up to eight slots per model.
+    AddOutfit {
+        /// Nonblank display name, trimmed on save.
+        name: String,
+        /// Optional grouping tag; an empty string means untagged.
+        tag: String,
+        /// Mesh names; at least one must remain after trimming and dropping blanks.
+        meshes: Vec<String>,
+    },
+    /// Set the default flag at a zero-based slot index in the target revision.
+    SetOutfitDefault(usize, bool),
+    /// Remove the zero-based slot in the target revision, not a card outfit.
+    RemoveOutfit(usize),
+    /// Append a trimmed, lowercase keyword unique within this effect.
+    Bind(Aura, String),
+    /// Remove the exact stored keyword from one effect.
+    Unbind(Aura, String),
+    /// Restore the default keyword list for one effect only.
+    Reset(Aura),
+}
+
+/// User-safe catalog failures that disclose neither stored values nor file paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ModelEditError {
+    /// The section has an invalid shape or cannot identify rows uniquely.
+    #[error("The model catalog is malformed or has duplicate IDs. Nothing was changed.")]
+    Catalog,
+    /// The selected descriptor contains invalid or ambiguous metadata.
+    #[error("This model’s stored mappings are malformed or ambiguous. Nothing was changed.")]
+    Mappings,
+    /// The format is unknown or the requested control is unavailable for it.
+    #[error("This model format does not support these controls.")]
+    Unsupported,
+    /// The target revision or a referenced row no longer matches storage.
+    #[error("This model changed or was removed. Reload before editing it again.")]
+    Conflict,
+    /// A proposed label would shadow another cue under ASCII case folding.
+    #[error("Use a distinct label that does not match another cue or raw key.")]
+    Alias,
+    /// A new slot lacks a name or any nonblank mesh.
+    #[error("Enter an outfit name and at least one mesh.")]
+    IncompleteOutfit,
+    /// The model already has eight or more slots.
+    #[error("Maximum 8 outfit slots reached.")]
+    OutfitLimit,
+    /// A keyword is blank or already bound to this effect.
+    #[error("Enter a new keyword for this effect.")]
+    Keyword,
+    /// The local profile could not read or commit the section.
+    #[error("The local model catalog could not be accessed. Please retry.")]
+    Storage,
+}
+
+impl From<RuntimeError> for ModelEditError {
+    fn from(_: RuntimeError) -> Self {
+        Self::Storage
+    }
+}
+
+fn revision(row: &Value) -> Result<[u8; 32], ModelEditError> {
+    let data = serde_json::to_vec(row).map_err(|_| ModelEditError::Mappings)?;
+    Ok(Sha256::digest(data).into())
+}
+
+fn capabilities(rows: Option<Vec<Value>>) -> Result<Vec<ModelCapability>, ModelEditError> {
+    let mut aliases = HashSet::new();
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            if !row.is_object() {
+                return Err(ModelEditError::Mappings);
+            }
+            let mut capability: ModelCapability =
+                serde_json::from_value(row).map_err(|_| ModelEditError::Mappings)?;
+            let key = &capability.raw_key;
+            let label = capability.label.trim();
+            // Stage::playable_tag matches either name case-insensitively. Reserve
+            // disabled names too, so re-enabling a row cannot hijack another cue.
+            if key.trim().is_empty()
+                || key.trim() != key
+                || !aliases.insert(key.to_ascii_lowercase())
+                || (!label.is_empty()
+                    && !key.eq_ignore_ascii_case(label)
+                    && !aliases.insert(label.to_ascii_lowercase()))
+            {
+                return Err(ModelEditError::Mappings);
+            }
+            if label.is_empty() {
+                capability.label.clone_from(key);
+            } else if label != capability.label {
+                capability.label = label.to_owned();
+            }
+            Ok(capability)
+        })
+        .collect()
+}
+
+fn outfits(rows: Option<Vec<Value>>) -> Result<Vec<AiriOutfit>, ModelEditError> {
+    let mut ids = HashSet::new();
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            if !row.is_object()
+                || ["tag", "icon", "defaultEnabled"]
+                    .iter()
+                    .any(|field| row.get(field).is_some_and(Value::is_null))
+            {
+                return Err(ModelEditError::Mappings);
+            }
+            // Legacy slots may have meshes without a name or ID. Index edits are
+            // allowed only against the unchanged revision of the entire model.
+            if let Some(id) = row.get("id") {
+                let id = id
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or(ModelEditError::Mappings)?;
+                if !ids.insert(id.to_owned()) {
+                    return Err(ModelEditError::Mappings);
+                }
+            }
+            let mut outfit: AiriOutfit =
+                serde_json::from_value(row).map_err(|_| ModelEditError::Mappings)?;
+            outfit.extra.clear();
+            Ok(outfit)
+        })
+        .collect()
+}
+
+fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
+    if row
+        .get("format")
+        .is_some_and(|format| format.is_string() && CatalogFormat::deserialize(format).is_err())
+    {
+        return Err(ModelEditError::Unsupported);
+    }
+    let model = CatalogDescriptor::deserialize(row).map_err(|_| ModelEditError::Mappings)?;
+    let target = ModelTarget {
+        id: model.id,
+        format: model.format,
+        revision: revision(row)?,
+    };
+    let keywords = if let Some(value) = model.vfx_mappings {
+        let mut bindings: BTreeMap<String, Vec<String>> =
+            serde_json::from_value(value).map_err(|_| ModelEditError::Mappings)?;
+        for words in bindings.values() {
+            let mut seen = HashSet::new();
+            if words
+                .iter()
+                .any(|word| word.trim().is_empty() || !seen.insert(word.trim().to_lowercase()))
+            {
+                return Err(ModelEditError::Mappings);
+            }
+        }
+        Aura::ALL.map(|aura| bindings.remove(aura.key()).unwrap_or_default())
+    } else {
+        Aura::ALL.map(|aura| {
+            aura.defaults()
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect()
+        })
+    };
+    Ok(ModelMappings {
+        target,
+        name: model.name,
+        expressions: capabilities(model.expression_capabilities)?,
+        motions: capabilities(model.motion_capabilities)?,
+        outfits: outfits(model.outfits)?,
+        keywords,
+    })
+}
+
+fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, ModelEditError> {
+    let section = section.as_object().ok_or(ModelEditError::Catalog)?;
+    let saved = match section.get("modelId") {
+        Some(value) => value.as_str().ok_or(ModelEditError::Catalog)?,
+        None => "",
+    };
+    let selected_id = requested.unwrap_or_else(|| saved.to_owned());
+    let rows = match section.get("catalog") {
+        None | Some(Value::Null) => &[][..],
+        Some(value) => value.as_array().ok_or(ModelEditError::Catalog)?.as_slice(),
+    };
+    let mut ids = HashSet::with_capacity(rows.len());
+    let mut choices = Vec::with_capacity(rows.len());
+    let mut selected = None;
+    for row in rows {
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(ModelEditError::Catalog)?;
+        if id.trim().is_empty() || id.trim() != id || !ids.insert(id) {
+            return Err(ModelEditError::Catalog);
+        }
+        let name = row
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or(ModelEditError::Catalog)?;
+        choices.push((id.to_owned(), name.to_owned()));
+        if id == selected_id {
+            selected = Some(row);
+        }
+    }
+    Ok(ModelCatalog {
+        choices,
+        selected_id,
+        selected: selected.map(mappings).transpose()?,
+    })
+}
+
+fn capability<'a>(
+    row: &'a mut Value,
+    kind: CapabilityKind,
+    key: &str,
+) -> Result<&'a mut Value, ModelEditError> {
+    row.get_mut(kind.field())
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|item| item["rawKey"].as_str() == Some(key))
+        })
+        .ok_or(ModelEditError::Conflict)
+}
+
+fn apply_change(
+    row: &mut Value,
+    target: &ModelTarget,
+    change: ModelChange,
+) -> Result<(), ModelEditError> {
+    use ModelChange::*;
+    if matches!(change, Bind(..) | Unbind(..) | Reset(_))
+        && target.supports_vfx()
+        && row["vfxMappings"].is_null()
+    {
+        // Keep defaults implicit until an effect is edited. A sparse map
+        // replaces all defaults, so preserve the other effective groups here.
+        row["vfxMappings"] = Value::Object(
+            Aura::ALL
+                .into_iter()
+                .map(|aura| (aura.key().to_owned(), json!(aura.defaults())))
+                .collect(),
+        );
+    }
+    match change {
+        Rename(kind, key, label) => {
+            let label = label.trim();
+            capability(row, kind, &key)?["label"] = json!(if label.is_empty() {
+                key.as_str()
+            } else {
+                label
+            });
+        }
+        SetUsable(kind, key, usable) => capability(row, kind, &key)?["usable"] = json!(usable),
+        AddOutfit { name, tag, meshes } if target.supports_outfits() => {
+            let name = name.trim();
+            let meshes: Vec<_> = meshes
+                .iter()
+                .map(|mesh| mesh.trim())
+                .filter(|mesh| !mesh.is_empty())
+                .collect();
+            if name.is_empty() || meshes.is_empty() {
+                return Err(ModelEditError::IncompleteOutfit);
+            }
+            if row["outfits"].is_null() {
+                row["outfits"] = json!([]);
+            }
+            let slots = row["outfits"]
+                .as_array_mut()
+                .ok_or(ModelEditError::Mappings)?;
+            if slots.len() >= 8 {
+                return Err(ModelEditError::OutfitLimit);
+            }
+            slots.push(json!({"id":format!("outfit-{}",Uuid::new_v4()), "name":name, "tag":tag.trim(), "meshes":meshes, "icon":"i-solar:t-shirt-bold-duotone", "defaultEnabled":true}));
+        }
+        SetOutfitDefault(index, enabled) if target.supports_outfits() => {
+            let slot = row["outfits"]
+                .get_mut(index)
+                .ok_or(ModelEditError::Conflict)?;
+            slot["defaultEnabled"] = json!(enabled);
+        }
+        RemoveOutfit(index) if target.supports_outfits() => {
+            let slots = row["outfits"]
+                .as_array_mut()
+                .filter(|slots| index < slots.len())
+                .ok_or(ModelEditError::Conflict)?;
+            slots.remove(index);
+        }
+        Bind(aura, word) if target.supports_vfx() => {
+            let word = word.trim().to_lowercase();
+            let words = row["vfxMappings"]
+                .as_object_mut()
+                .ok_or(ModelEditError::Mappings)?
+                .entry(aura.key())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or(ModelEditError::Mappings)?;
+            if word.is_empty()
+                || words
+                    .iter()
+                    .any(|w| w.as_str().is_some_and(|s| s.trim().to_lowercase() == word))
+            {
+                return Err(ModelEditError::Keyword);
+            }
+            words.push(Value::String(word));
+        }
+        Unbind(aura, word) if target.supports_vfx() => {
+            let words = row["vfxMappings"][aura.key()]
+                .as_array_mut()
+                .ok_or(ModelEditError::Conflict)?;
+            let index = words
+                .iter()
+                .position(|w| w.as_str() == Some(word.as_str()))
+                .ok_or(ModelEditError::Conflict)?;
+            words.remove(index);
+        }
+        Reset(aura) if target.supports_vfx() => {
+            row["vfxMappings"][aura.key()] = json!(aura.defaults())
+        }
+        _ => return Err(ModelEditError::Unsupported),
+    }
+    Ok(())
+}
+
+impl RuntimeHandle {
+    /// None opens the saved model ID. An explicit ID never falls back to a sibling.
+    pub async fn model_catalog(
+        &self,
+        requested: Option<String>,
+    ) -> Result<ModelCatalog, ModelEditError> {
+        self.read(move |services| {
+            let section = services
+                .core
+                .settings()
+                .load_opt::<Value>(StageModelSettings::KEY)
+                .map_err(|_| ModelEditError::Storage)?
+                .unwrap_or_else(|| json!({}));
+            catalog(&section, requested)
+        })
+        .await
+    }
+
+    /// A generic section update cannot reject stale closures or retain opaque
+    /// descriptor fields in a rewritten array. Patch just the original row under
+    /// the same profile write gate, validate, then notify through SettingsStore.
+    pub async fn edit_model(
+        &self,
+        target: ModelTarget,
+        change: ModelChange,
+    ) -> Result<ModelCatalog, ModelEditError> {
+        self.write(move |services| {
+            let store = services.core.settings();
+            let mut section = store
+                .load_opt::<Value>(StageModelSettings::KEY)
+                .map_err(|_| ModelEditError::Storage)?
+                .ok_or(ModelEditError::Conflict)?;
+            let mut matches = section
+                .get_mut("catalog")
+                .and_then(Value::as_array_mut)
+                .ok_or(ModelEditError::Conflict)?
+                .iter_mut()
+                .filter(|row| row["id"].as_str() == Some(target.id.as_str()));
+            let row = matches.next().ok_or(ModelEditError::Conflict)?;
+            if matches.next().is_some() || revision(row)? != target.revision {
+                return Err(ModelEditError::Conflict);
+            }
+            let rename = matches!(change, ModelChange::Rename(..));
+            apply_change(row, &target, change)?;
+            let updated = catalog(&section, Some(target.id)).map_err(|error| {
+                if rename && error == ModelEditError::Mappings {
+                    ModelEditError::Alias
+                } else {
+                    error
+                }
+            })?;
+            StageModelSettings::deserialize(&section).map_err(|_| ModelEditError::Catalog)?;
+            store
+                .save(StageModelSettings::KEY, &section)
+                .map_err(|_| ModelEditError::Storage)?;
+            Ok(updated)
+        })
+        .await
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

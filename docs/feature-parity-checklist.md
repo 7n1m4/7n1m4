@@ -23,6 +23,26 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
+### What to exercise in the native preview
+
+| Action | Observable result | Scoped witnesses in `apps/anima/tests` |
+|---|---|---|
+| Open Captions from the stage or Settings | Preview without changing the stage, then save. A completed reply keeps sentence punctuation. Playback moves emphasis; cancelling clears partial text. Floating text uses the visible stage, **not** a tracked head pose. | `caption_settings`, `captions`, `stage_studio` |
+| Open Stage controls | Reorder or disable actions, move the dock, collapse it and reopen the profile. Expand remains reachable. Hiding the character and disabling captions are separate choices. | `control_strip`, `stage`, `adaptive` |
+| Edit a model's controls | Select the exact catalog entry, change labels, availability, outfit slots or effects, then reload. This does not switch the active model or the card's wardrobe. | `model_customizer` |
+| Choose Stickers | Place a timed copy and a persistent copy. Renaming the source keeps their positions and deadlines. Replacing the image or confirming library deletion removes its copies. | `stickers`, `sticker_placement`, `stage_studio` |
+| Confirm a background image, then quit | Reopen the same profile. The selected character keeps the new scene without changing the global background. | `stage` |
+| Open Your profile | Save the user's identity and prompt separately from the character. Reset changes nothing on disk until Save. A rejected save keeps the draft, even during Quit. | `user_profile`, `settings` |
+| Edit a voice profile | Preview how text will be spoken without starting audio. Save, select and reopen the profile. Back cancels an unsubmitted edit; a failed submission can be corrected. | `voice_profiles`, `voice`, `stage_studio` |
+| Open About Anima → Third-party notices | Read the distribution notice, an individual license or the Live2D policy offline. Back restores the originating row. Only the two explicit external links request a browser. | `about-legacy`, `settings` |
+| Import a card or scrub chat media | A card collision changes the imported name without rewriting opaque metadata. A completed backup has a recoverable local ZIP location even if the later scrub fails. | `library`, `data` |
+
+Use the [stage capture guide](../.agents/skills/airi-stage-ui-surfaces/SKILL.md)
+for visual review. A fixture with a prepared reply does not demonstrate an
+online provider, audio output, native document chooser or live compositor.
+
+The Flutter About tab and Settings profile section remain reachable during coexistence. Their isolated code in `apps/flutter/lib/legacy/` serves the release bundle and regression tests, not the Rune host. Removing those routes still requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
+
 ### Reading the matrix
 
 - **P — pending:** extraction, real Rune view action and required evidence are not

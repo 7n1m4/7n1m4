@@ -29,10 +29,10 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn result_keys(tree: &Value, keys: &mut Vec<String>) {
-    if let Some(key) = tree.get("key").and_then(Value::as_str) {
-        if key.starts_with("settings-search-result-") {
-            keys.push(key.to_owned());
-        }
+    if let Some(key) = tree.get("key").and_then(Value::as_str)
+        && key.starts_with("settings-search-result-")
+    {
+        keys.push(key.to_owned());
     }
     if let Some(children) = tree.get("children").and_then(Value::as_array) {
         for child in children {
@@ -124,10 +124,17 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
         rt.click(&key);
         until(&mut rt, |rt| rt.state.screen == screen);
     }
+    let mut rt = settings();
+    rt.click("settings-search");
+    type_text(&mut rt, "stickers");
+    rt.click("settings-search-result-stage-stickers");
+    until(&mut rt, |rt| rt.find("stickers-empty").is_some());
+    assert!(rt.find("stickers-add").is_some());
+    assert_eq!(rt.state.screen, Screen::Settings);
+    drop(rt);
     for query in [
         "companion avatars",
         "companion connectors",
-        "stickers",
         "display models",
         "emotion calibration",
         "discover avatars",
@@ -336,7 +343,7 @@ fn captions_and_profile_round_trip_and_reject_malformed_shapes() {
             k if k == CaptionsSettings::KEY => {
                 assert!(matches!(error, Some(SettingsError::Storage)))
             }
-            _ => assert!(matches!(profile_error, Some(SettingsError::Storage))),
+            _ => assert!(matches!(profile_error, Some(SettingsError::Invalid))),
         }
         executor().block_on(reopened.shutdown()).unwrap();
     }

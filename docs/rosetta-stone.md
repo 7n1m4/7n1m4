@@ -13,7 +13,11 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
 | First run, cards and story | `onboarding.rs`, `library.rs`, `story.rs` | `onboarding.rs`, `cards.rs`, `story.rs` |
 | Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
+| Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs` |
+| Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
+| User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |
 | Providers and integrations | `providers.rs`, `integrations.rs` | `providers.rs`, `provider_tools.rs`, `integrations.rs` |
+| Voice profiles and spoken-text preview | `voice.rs`, `voice/profiles.rs` | `settings/voice_profiles.rs`, `voice.rs`, `engines.rs` |
 | Audio and Live | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs`, `live.rs` |
 | Memory and local transfer | `memory.rs`, `data.rs` | `memory.rs`, `transfer.rs` |
 
@@ -367,8 +371,8 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 | **Speech runtime** | RETIRED — `packages/stage-ui/src/stores/speech-runtime.ts` (web-death C3); live: Flutter `speech_intent_queue.dart` + daemon `crates/anima-speech` |
 | **Audio context / character speaking** | RETIRED — `packages/stage-ui/src/stores/audio.ts` (web-death C3); live: Flutter `lib/speech/` (amplitude/lip-sync) |
 | **Audio input devices** | RETIRED — `packages/stage-ui/src/stores/settings/audio-device.ts` (web-death C3); live: Flutter `features/settings/` (`audio-device` section) |
-| **Voice profiles** | RETIRED (`settings/speech/voice-profiles` localStorage, web-death C3); live: daemon `settings/speech` section + Flutter `lib/speech/` |
-| **UST processing** | RETIRED as TS helper (web-death C3); live: Flutter `lib/speech/ust_transform.dart` |
+| **Voice profiles** | The web localStorage key is retired. Rune Voice edits `voiceProfiles` inside the profile's `settings/speech` section, not a new store. |
+| **UST processing** | Compare the native speech path above with the retained Flutter `lib/speech/ust_transform.dart`; do not introduce a second playback queue. |
 | **Audio Studio** | [`feat-audio-studio.md`](./feat-audio-studio.md) — full spec for the voice profile management UI (historical) |
 | **Kokoro worker** | RETIRED — `packages/stage-ui/src/workers/kokoro/worker.ts` (web-death C3); live: `crates/anima-speech/src/client_kokoro.rs` |
 | **Kokoro adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` (web-death C3); live: `crates/anima-speech` client |

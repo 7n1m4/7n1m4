@@ -166,6 +166,8 @@ impl RuntimeHandle {
     }
 
     /// Delete only the addressed instance, without promoting a sibling.
+    /// Pin bare selections, including virtual profiles' base providers, in the
+    /// deletion transaction so reopening cannot silently switch accounts.
     pub async fn delete_provider(
         &self,
         id: &str,
@@ -183,23 +185,39 @@ impl RuntimeHandle {
             if row.is_primary || (instance_id.is_empty() && repo.get(&id)?.is_some_and(|r| r.instance_id.is_empty())) {
                 // A bare family must not authorize its surviving sibling after deletion.
                 let pinned = validation_identity(&id, &instance_id);
-                let mut pin = |key: &'static str, mut section: Map<String, Value>| -> Result<(), ProviderError> {
-                    section.insert("activeProvider".into(), Value::String(pinned.clone()));
+                let mut pin = |key: &'static str, mut section: Map<String, Value>, active: bool| -> Result<(), ProviderError> {
+                    if active {
+                        section.insert("activeProvider".into(), Value::String(pinned.clone()));
+                    }
                     let json = serde_json::to_string(&section).map_err(|_| ProviderError::InvalidConfiguration)?;
                     pins.push((key, json));
                     Ok(())
                 };
                 let chat = settings_object(&store, ChatProviderSettings::KEY)?;
                 if chat.get("activeProvider").and_then(Value::as_str).is_some_and(|active| active.trim() == id) {
-                    pin(ChatProviderSettings::KEY, chat)?;
-                    pin(ConsciousnessSettings::KEY, settings_object(&store, ConsciousnessSettings::KEY)?)?;
+                    pin(ChatProviderSettings::KEY, chat, true)?;
+                    pin(ConsciousnessSettings::KEY, settings_object(&store, ConsciousnessSettings::KEY)?, true)?;
                 }
                 for key in [SpeechSettings::KEY, HearingSettings::KEY] {
-                    let section = settings_object(&store, key)?;
+                    let mut section = settings_object(&store, key)?;
                     let active = section.get("activeProvider").and_then(Value::as_str).unwrap_or("").trim();
                     // An empty hearing selection resolves to the local Whisper family.
-                    if active == id || (key == HearingSettings::KEY && active.is_empty() && id == "whisper-local") {
-                        pin(key, section)?;
+                    let selected = active == id || (key == HearingSettings::KEY && active.is_empty() && id == "whisper-local");
+                    let mut pinned_base = false;
+                    if key == SpeechSettings::KEY {
+                        if let Some(profiles) = section.get_mut("voiceProfiles").and_then(Value::as_array_mut) {
+                            for profile in profiles {
+                                if let Some(Value::String(base)) = profile.get_mut("baseProvider") {
+                                    if base.trim() == id {
+                                        base.clone_from(&pinned);
+                                        pinned_base = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if selected || pinned_base {
+                        pin(key, section, selected)?;
                     }
                 }
             }

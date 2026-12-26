@@ -107,6 +107,19 @@ fn marker_table_preserves_exact_normalized_legacy_and_unclosed_text() {
 }
 
 #[test]
+fn quoted_marker_terminators_do_not_expose_metadata_or_swallow_following_prose() {
+    let raw = concat!(
+        r#"雪<|ACT:{"note":"x > HIDDEN","motion":"wave"}|>! "#,
+        r#"<|STICKER:{"id":"a\"|>b|}c"}>Hello, "#,
+        r#"<|ACT:note='quoted |> text'|}there. <|tool:{"arg":"|>"}|>Done."#,
+    );
+    assert_eq!(strip_markers(raw), "雪! Hello, there. Done.");
+    assert_eq!(message_text(raw), "雪! Hello, there. Done.");
+    let prefix = r#"before <|ACT:{"note":"quoted > HIDDEN""#;
+    assert_eq!(strip_markers(prefix), prefix);
+}
+
+#[test]
 fn unchanged_display_policies_borrow_the_input_and_changed_text_is_owned() {
     let plain = "prose with `inline` code and no markers";
     assert!(matches!(strip_markers(plain), Cow::Borrowed(text) if text == plain));

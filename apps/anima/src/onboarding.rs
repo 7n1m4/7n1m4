@@ -405,6 +405,15 @@ fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'stati
                         s.setup.fields[9].replace_text("");
                     }
                     "ttsProvider" => {
+                        // A restored local selector is not an authored voice
+                        // for a direct provider. Subsequent edits are explicit.
+                        if s.setup.draft[field]
+                            .as_str()
+                            .is_some_and(anima_runtime::voice::is_virtual_provider)
+                            && !anima_runtime::voice::is_virtual_provider(value)
+                        {
+                            s.setup.fields[7].replace_text("");
+                        }
                         s.setup.fields[8].replace_text("");
                     }
                     _ => {}

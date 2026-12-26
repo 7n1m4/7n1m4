@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-//! Explicit voice playback, microphone consent, and session-owned live conversation.
+//! Voice profiles, explicit playback, microphone consent, and session-owned live conversation.
+
+mod profiles;
+
+pub(crate) use profiles::{back, profile_failed, recover_profiles, speech_changed};
+#[cfg(feature = "ui-test")]
+pub(crate) use profiles::{open_profiles, profiles_ready};
 
 use std::{
     collections::VecDeque,
@@ -17,9 +23,10 @@ use anima_core::settings::{
 };
 use anima_runtime::{
     live::{LiveEvent, LiveInput},
-    voice::{Pcm, VoiceError, VoiceRoute},
+    settings::SettingsError,
+    voice::{Pcm, VoiceError, VoiceRoute, is_virtual_provider},
 };
-use rune::{Cx, El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{Cx, El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use tokio::{
     sync::{mpsc, oneshot},
     task::AbortHandle,
@@ -32,11 +39,29 @@ const MIC_SECONDS: usize = 30;
 const MIC_SAMPLES: usize = 16_000 * MIC_SECONDS;
 const WAV_BYTES: usize = 8 * 1024 * 1024;
 
+// An account, its model and its voice are one route. A volume-only edit must
+// never restore an older route (or an old Speak replies preference).
+const ROUTE: u8 = 1;
+const LANGUAGE: u8 = 1 << 1;
+const RATE: u8 = 1 << 2;
+const PITCH: u8 = 1 << 3;
+const VOLUME: u8 = 1 << 4;
+const ENABLED: u8 = 1 << 5;
+const STUDIO: &str = "virtual-audio-studio";
+
+const HEARING_PROVIDER: u8 = 1;
+const HEARING_MODEL: u8 = 1 << 1;
+const HEARING_ROUTE: u8 = HEARING_PROVIDER | HEARING_MODEL;
+const THRESHOLD: u8 = 1 << 2;
+const VAD: u8 = 1 << 3;
+const TAP: u8 = 1 << 4;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Panel {
     #[default]
     Playground,
     Speech,
+    Profiles,
     Listening,
     Live,
 }
@@ -248,11 +273,20 @@ impl Default for Editor {
 pub struct VoiceView {
     panel: Panel,
     editor: Editor,
-    speech: Option<SpeechSettings>,
+    profiles: profiles::Profiles,
+    speech_ready: bool,
+    speech_loading: bool,
+    speech_generation: u64,
+    // Deleting a primary account can pin a bare family to that exact account.
+    // While the route is dirty, keep the selector the user actually edited.
+    original_route: (String, String, String),
+    resetting_route: bool,
     hearing: Option<HearingSettings>,
+    original_hearing_route: Option<(String, String, String)>,
+    resetting_hearing: bool,
     audio: Option<AudioDeviceSettings>,
     input_route: Option<VoiceRoute>,
-    dirty: [bool; 3],
+    dirty: [u8; 3],
     edits: [u64; 3],
     saving: [bool; 3],
     load_errors: [bool; 3],
@@ -283,8 +317,99 @@ pub struct VoiceView {
 
 impl VoiceView {
     fn changed(&mut self, section: usize) {
-        self.dirty[section] = true;
+        self.mark(section, 1);
+    }
+
+    fn mark(&mut self, section: usize, fields: u8) {
+        self.dirty[section] |= fields;
         self.edits[section] = self.edits[section].wrapping_add(1);
+        self.error = None;
+        self.status = None;
+    }
+
+    fn edit_hearing_route(&mut self, field: u8) {
+        if self.dirty[1] & HEARING_ROUTE == 0 {
+            // The UI shows only the effective model; the writer checks both
+            // stored model fields, including the hidden catalog selection.
+            self.original_hearing_route = self.hearing.as_ref().map(|h| {
+                (
+                    h.active_provider.clone(),
+                    h.active_model.clone(),
+                    h.active_custom_model.clone(),
+                )
+            });
+        }
+        self.mark(1, field);
+    }
+
+    fn install_hearing(&mut self, saved: HearingSettings) {
+        let dirty = self.dirty[1];
+        let e = &mut self.editor;
+        if dirty & HEARING_ROUTE == 0 {
+            self.original_hearing_route = None;
+            e.hearing_provider.replace_text(&saved.active_provider);
+            // Streaming dictation prefers a custom hint. The recording and
+            // Whisper routes consult it only for the catalog's custom entry.
+            let model = saved.active_model.trim();
+            let custom = saved.active_custom_model.trim();
+            let use_custom = if streaming_only(&saved) {
+                !custom.is_empty()
+            } else {
+                model == "custom"
+            };
+            e.hearing_model
+                .replace_text(if use_custom { custom } else { model });
+        }
+        if dirty & THRESHOLD == 0 {
+            e.threshold.replace_text(saved.vad_threshold.to_string());
+        }
+        if dirty & VAD == 0 {
+            e.vad = saved.detection_mode == HearingDetectionMode::Vad;
+        }
+        if dirty & TAP == 0 {
+            e.tap = saved.tap_to_talk;
+        }
+        self.hearing = Some(saved);
+    }
+
+    fn install_route(&mut self, provider: String, model: String, voice: String) {
+        self.editor.provider.replace_text(&provider);
+        self.editor.model.replace_text(&model);
+        self.editor.voice.replace_text(&voice);
+        self.original_route = (provider, model, voice);
+    }
+
+    fn install_speech(&mut self, saved: SpeechSettings) {
+        self.speech_ready = true;
+        self.load_errors[0] = false;
+        let dirty = self.dirty[0];
+        if dirty & ROUTE == 0 {
+            self.install_route(saved.active_provider, saved.active_model, saved.voice);
+        }
+        let e = &mut self.editor;
+        if dirty & LANGUAGE == 0 {
+            e.language.replace_text(&saved.language);
+        }
+        for (part, field, value) in [
+            (RATE, &mut e.rate, saved.rate),
+            (PITCH, &mut e.pitch, saved.pitch),
+            (VOLUME, &mut e.volume, saved.output_volume),
+        ] {
+            if dirty & part == 0 {
+                field.replace_text(value.to_string());
+            }
+        }
+        if dirty & ENABLED == 0 {
+            e.enabled = saved.enabled;
+        }
+    }
+
+    fn begin_speech_write(&mut self) {
+        // An invalidation can arrive before its own receipt. Fence earlier
+        // reads and resnapshot once the writer has settled.
+        self.speech_generation = self.speech_generation.wrapping_add(1);
+        self.speech_loading = false;
+        self.saving[0] = true;
         self.error = None;
         self.status = None;
     }
@@ -406,6 +531,11 @@ impl VoiceView {
         self.end_live("Stopped");
         self.load_generation = self.load_generation.wrapping_add(1);
         self.loading = false;
+        self.speech_generation = self.speech_generation.wrapping_add(1);
+        self.speech_loading = false;
+        self.resetting_route = false;
+        self.resetting_hearing = false;
+        self.profiles.cancel_read();
         self.status = None;
         self.playback_status = None;
     }
@@ -438,11 +568,17 @@ fn audio_error(error: &VoiceError) -> &'static str {
     }
 }
 
+/// Accepted settings writes outlive their panel, Stop and navigation.
+pub(crate) fn committing(s: &State) -> bool {
+    s.voice.saving.iter().any(|saving| *saving)
+}
+
 /// Refresh saved settings independently. This does not enumerate or open devices.
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() {
         return;
     }
+    speech_changed(s);
     // Tie permission to the same settings snapshot shown to the user, not a
     // fresh route minted after an account or device changed in another window.
     s.voice.pending_mic = None;
@@ -454,56 +590,28 @@ pub(crate) fn refresh(s: &mut State) {
     s.task(
         |runtime| async move {
             tokio::join!(
-                runtime.settings::<SpeechSettings>(),
                 runtime.settings::<HearingSettings>(),
                 runtime.settings::<AudioDeviceSettings>()
             )
         },
-        move |s, (speech, hearing, audio)| {
+        move |s, (hearing, audio)| {
             let v = &mut s.voice;
             if v.load_generation != generation {
                 return;
             }
             v.loading = false;
             v.input_route = route;
-            v.load_errors = [speech.is_err(), hearing.is_err(), audio.is_err()];
-            if let Ok(value) = speech {
-                if !v.dirty[0] && v.edits[0] == edits[0] {
-                    v.editor.provider.replace_text(&value.active_provider);
-                    v.editor.model.replace_text(&value.active_model);
-                    v.editor.voice.replace_text(&value.voice);
-                    v.editor.language.replace_text(&value.language);
-                    v.editor.rate.replace_text(value.rate.to_string());
-                    v.editor.pitch.replace_text(value.pitch.to_string());
-                    v.editor
-                        .volume
-                        .replace_text(value.output_volume.to_string());
-                    v.editor.enabled = value.enabled;
-                }
-                v.speech = Some(value);
-            }
+            v.load_errors[1] = hearing.is_err();
+            v.load_errors[2] = audio.is_err();
+            let reset = std::mem::take(&mut v.resetting_hearing);
             if let Ok(value) = hearing {
-                if !v.dirty[1] && v.edits[1] == edits[1] {
-                    v.editor
-                        .hearing_provider
-                        .replace_text(&value.active_provider);
-                    v.editor
-                        .hearing_model
-                        .replace_text(if value.active_custom_model.is_empty() {
-                            &value.active_model
-                        } else {
-                            &value.active_custom_model
-                        });
-                    v.editor
-                        .threshold
-                        .replace_text(value.vad_threshold.to_string());
-                    v.editor.vad = value.detection_mode == HearingDetectionMode::Vad;
-                    v.editor.tap = value.tap_to_talk;
+                if reset {
+                    v.dirty[1] &= !HEARING_ROUTE;
                 }
-                v.hearing = Some(value);
+                v.install_hearing(value);
             }
             if let Ok(value) = audio {
-                if !v.dirty[2] && v.edits[2] == edits[2] {
+                if v.dirty[2] == 0 && v.edits[2] == edits[2] {
                     v.editor.input.replace_text(&value.selected_input_device);
                     v.editor.output.replace_text(&value.selected_output_device);
                     v.editor.input_enabled = value.input_enabled;
@@ -524,10 +632,17 @@ fn number(value: &str, min: f64, max: f64, message: &'static str) -> Result<f64,
 }
 
 fn save_speech(s: &mut State) {
-    if !s.ready() || s.voice.saving[0] || s.voice.speech.is_none() {
+    if !s.interactive() || s.voice.saving[0] || !s.voice.speech_ready || s.voice.resetting_route {
         return;
     }
     let e = &s.voice.editor;
+    let dirty = s.voice.dirty[0];
+    if dirty & ROUTE != 0 && is_virtual_provider(&e.provider.text) {
+        s.voice.error = Some(
+            "Choose a saved voice in Voice profiles instead of entering a local profile ID here.",
+        );
+        return;
+    }
     let parsed = (|| {
         Ok::<_, &'static str>((
             number(&e.rate.text, 0.25, 4.0, "Rate must be between 0.25 and 4.")?,
@@ -547,31 +662,44 @@ fn save_speech(s: &mut State) {
             return;
         }
     };
-    let (provider, model, voice, language, enabled) = (
-        e.provider.text.trim().to_owned(),
-        e.model.text.trim().to_owned(),
-        e.voice.text.trim().to_owned(),
-        e.language.text.trim().to_owned(),
-        e.enabled,
-    );
+    let route = (dirty & ROUTE != 0).then(|| {
+        (
+            e.provider.text.trim().to_owned(),
+            e.model.text.trim().to_owned(),
+            e.voice.text.trim().to_owned(),
+        )
+    });
+    let expected = route.as_ref().map(|_| s.voice.original_route.clone());
+    let language = (dirty & LANGUAGE != 0).then(|| e.language.text.trim().to_owned());
+    let enabled = e.enabled;
     s.cancel_pending_speech();
     s.voice.playback = None;
     let edit = s.voice.edits[0];
-    s.voice.saving[0] = true;
-    s.voice.error = None;
-    s.voice.status = None;
+    s.voice.begin_speech_write();
     s.task(
         move |runtime| async move {
             runtime
-                .update::<SpeechSettings>(move |value| {
-                    value.active_provider = provider;
-                    value.active_model = model;
-                    value.voice = voice;
-                    value.language = language;
-                    value.rate = rate;
-                    value.pitch = pitch;
-                    value.output_volume = volume;
-                    value.enabled = enabled;
+                .update_speech(expected, move |value| {
+                    if let Some((provider, model, voice)) = route {
+                        value.active_provider = provider;
+                        value.active_model = model;
+                        value.voice = voice;
+                    }
+                    if let Some(language) = language {
+                        value.language = language;
+                    }
+                    if dirty & RATE != 0 {
+                        value.rate = rate;
+                    }
+                    if dirty & PITCH != 0 {
+                        value.pitch = pitch;
+                    }
+                    if dirty & VOLUME != 0 {
+                        value.output_volume = volume;
+                    }
+                    if dirty & ENABLED != 0 {
+                        value.enabled = enabled;
+                    }
                 })
                 .await
         },
@@ -579,47 +707,59 @@ fn save_speech(s: &mut State) {
             s.voice.saving[0] = false;
             match result {
                 Ok(value) => {
-                    s.voice.speech = Some(value);
                     if s.voice.edits[0] == edit {
-                        s.voice.dirty[0] = false;
+                        s.voice.dirty[0] = 0;
                     }
+                    s.voice.install_speech(value);
                     s.voice.status = Some("Voice settings saved.".into());
+                }
+                Err(SettingsError::Invalid) if dirty & ROUTE != 0 => {
+                    s.voice.error = Some("The saved voice choice changed. Your edits are still here. Discard voice choice edits to review the current account before saving.");
                 }
                 Err(_) => {
                     s.voice.error =
                         Some("Could not save voice settings. Your edits are still here.")
                 }
             }
+            speech_changed(s);
         },
     );
 }
 
 fn save_hearing(s: &mut State) {
-    if !s.ready() || s.voice.saving[1] || s.voice.hearing.is_none() {
+    if !s.interactive()
+        || s.voice.saving[1]
+        || s.voice.hearing.is_none()
+        || s.voice.resetting_hearing
+    {
         return;
     }
-    let threshold = match number(
-        &s.voice.editor.threshold.text,
-        0.0,
-        1.0,
-        "VAD sensitivity must be between 0 and 1.",
-    ) {
-        Ok(value) => value,
-        Err(error) => {
-            s.voice.error = Some(error);
-            return;
+    let dirty = s.voice.dirty[1];
+    let threshold = if dirty & THRESHOLD != 0 {
+        match number(
+            &s.voice.editor.threshold.text,
+            0.0,
+            1.0,
+            "VAD sensitivity must be between 0 and 1.",
+        ) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                s.voice.error = Some(error);
+                return;
+            }
         }
+    } else {
+        None
     };
     // A pending picker or utterance was authorized for the previous provider.
     s.voice.picking = None;
     s.voice.stop_capture();
     let e = &s.voice.editor;
-    let (provider, model, vad, tap) = (
-        e.hearing_provider.text.trim().to_owned(),
-        e.hearing_model.text.trim().to_owned(),
-        e.vad,
-        e.tap,
-    );
+    let expected = s.voice.original_hearing_route.clone();
+    let provider =
+        (dirty & HEARING_PROVIDER != 0).then(|| e.hearing_provider.text.trim().to_owned());
+    let model = (dirty & HEARING_MODEL != 0).then(|| e.hearing_model.text.trim().to_owned());
+    let (vad, tap) = (e.vad, e.tap);
     let edit = s.voice.edits[1];
     s.voice.saving[1] = true;
     s.voice.error = None;
@@ -627,17 +767,27 @@ fn save_hearing(s: &mut State) {
     s.task(
         move |runtime| async move {
             runtime
-                .update::<HearingSettings>(move |value| {
-                    value.active_provider = provider;
-                    value.active_model = model;
-                    value.active_custom_model.clear();
-                    value.vad_threshold = threshold;
-                    value.detection_mode = if vad {
-                        HearingDetectionMode::Vad
-                    } else {
-                        HearingDetectionMode::Manual
-                    };
-                    value.tap_to_talk = tap;
+                .update_hearing(expected, move |value| {
+                    if let Some(provider) = provider {
+                        value.active_provider = provider;
+                    }
+                    if let Some(model) = model {
+                        value.active_model = model;
+                        value.active_custom_model.clear();
+                    }
+                    if let Some(threshold) = threshold {
+                        value.vad_threshold = threshold;
+                    }
+                    if dirty & VAD != 0 {
+                        value.detection_mode = if vad {
+                            HearingDetectionMode::Vad
+                        } else {
+                            HearingDetectionMode::Manual
+                        };
+                    }
+                    if dirty & TAP != 0 {
+                        value.tap_to_talk = tap;
+                    }
                 })
                 .await
         },
@@ -645,12 +795,15 @@ fn save_hearing(s: &mut State) {
             s.voice.saving[1] = false;
             match result {
                 Ok(value) => {
-                    s.voice.hearing = Some(value);
                     if s.voice.edits[1] == edit {
-                        s.voice.dirty[1] = false;
+                        s.voice.dirty[1] = 0;
                     }
+                    s.voice.install_hearing(value);
                     s.voice.status = Some("Listening settings saved.".into());
                     refresh(s);
+                }
+                Err(SettingsError::Invalid) if dirty & HEARING_ROUTE != 0 => {
+                    s.voice.error = Some("The saved listening account changed. Your edits are still here. Discard account edits to review the current choice before saving.");
                 }
                 Err(_) => {
                     s.voice.error =
@@ -700,7 +853,7 @@ fn save_devices(s: &mut State) {
                 Ok(value) => {
                     s.voice.audio = Some(value);
                     if s.voice.edits[2] == edit {
-                        s.voice.dirty[2] = false;
+                        s.voice.dirty[2] = 0;
                     }
                     s.voice.status = Some("Audio devices saved.".into());
                     refresh(s);
@@ -1647,18 +1800,125 @@ fn speech_view(s: &State) -> El {
     let t = &s.theme;
     let v = &s.voice;
     let e = &v.editor;
-    section(t, "Choose a voice")
+    let profile = is_virtual_provider(&e.provider.text) && v.dirty[0] & ROUTE == 0;
+    let mut body = section(t, "Choose a voice")
         .child(theme::hint(t, "Use a saved provider account. API keys stay in Providers; missing engines and models are reported, never downloaded here."))
-        .child(theme::button(t, "voice-providers", "Manage provider accounts", |s| s.navigate(crate::Screen::Providers)))
-        .child(theme::field_changed(t, "voice-provider", "Speech provider / account ID", &e.provider, |s| &mut s.voice.editor.provider, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-model", "Speech model", &e.model, |s| &mut s.voice.editor.model, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-voice", "Voice", &e.voice, |s| &mut s.voice.editor.voice, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-language", "Language", &e.language, |s| &mut s.voice.editor.language, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-rate", "Rate · 0.25–4", &e.rate, |s| &mut s.voice.editor.rate, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-pitch", "Pitch · -20–20", &e.pitch, |s| &mut s.voice.editor.pitch, |s, _| s.voice.changed(0)))
-        .child(theme::field_changed(t, "voice-volume", "Output volume · 0–1", &e.volume, |s| &mut s.voice.editor.volume, |s, _| s.voice.changed(0)))
-        .child(theme::button(t, "voice-enabled", if e.enabled { "Speak replies · On" } else { "Speak replies · Off" }, |s| { s.voice.editor.enabled = !s.voice.editor.enabled; s.voice.changed(0); }).role("switch").checked(e.enabled))
-        .child(theme::primary(t, "voice-save-speech", if v.saving[0] { "Saving…" } else { "Save voice settings" }, save_speech).disabled(v.saving[0] || v.speech.is_none()))
+        .child(theme::button(t, "voice-providers", "Manage provider accounts", |s| s.navigate(crate::Screen::Providers)));
+    if profile {
+        body = body.child(theme::hint(t, "A saved voice profile controls playback. Choose another in Voice profiles or set up a direct voice here."))
+            .child(theme::button(t, "voice-direct", "Set up a direct voice", |s| {
+                // Never forward a local profile ID as a provider's voice name.
+                s.voice.editor.provider.replace_text("");
+                s.voice.editor.model.replace_text("");
+                s.voice.editor.voice.replace_text("");
+                s.voice.mark(0, ROUTE);
+            }));
+    }
+    if v.dirty[0] & ROUTE != 0 {
+        body = body.child(theme::button(
+            t,
+            "voice-reset-route",
+            "Discard voice choice edits",
+            profiles::restore_route,
+        ));
+    }
+    body.child(
+        theme::field_changed(
+            t,
+            "voice-provider",
+            "Speech provider / account ID",
+            &e.provider,
+            |s| &mut s.voice.editor.provider,
+            |s, _| s.voice.mark(0, ROUTE),
+        )
+        .disabled(profile),
+    )
+    .child(
+        theme::field_changed(
+            t,
+            "voice-model",
+            "Speech model",
+            &e.model,
+            |s| &mut s.voice.editor.model,
+            |s, _| s.voice.mark(0, ROUTE),
+        )
+        .disabled(profile),
+    )
+    .child(
+        theme::field_changed(
+            t,
+            "voice-voice",
+            if profile {
+                "Local voice profile ID"
+            } else {
+                "Voice"
+            },
+            &e.voice,
+            |s| &mut s.voice.editor.voice,
+            |s, _| s.voice.mark(0, ROUTE),
+        )
+        .disabled(profile),
+    )
+    .child(theme::field_changed(
+        t,
+        "voice-language",
+        "Language",
+        &e.language,
+        |s| &mut s.voice.editor.language,
+        |s, _| s.voice.mark(0, LANGUAGE),
+    ))
+    .child(theme::field_changed(
+        t,
+        "voice-rate",
+        "Rate · 0.25–4",
+        &e.rate,
+        |s| &mut s.voice.editor.rate,
+        |s, _| s.voice.mark(0, RATE),
+    ))
+    .child(theme::field_changed(
+        t,
+        "voice-pitch",
+        "Pitch · -20–20",
+        &e.pitch,
+        |s| &mut s.voice.editor.pitch,
+        |s, _| s.voice.mark(0, PITCH),
+    ))
+    .child(theme::field_changed(
+        t,
+        "voice-volume",
+        "Output volume · 0–1",
+        &e.volume,
+        |s| &mut s.voice.editor.volume,
+        |s, _| s.voice.mark(0, VOLUME),
+    ))
+    .child(
+        theme::button(
+            t,
+            "voice-enabled",
+            if e.enabled {
+                "Speak replies · On"
+            } else {
+                "Speak replies · Off"
+            },
+            |s| {
+                s.voice.editor.enabled = !s.voice.editor.enabled;
+                s.voice.mark(0, ENABLED);
+            },
+        )
+        .role("switch")
+        .checked(e.enabled),
+    )
+    .child(theme::primary(
+        t,
+        "voice-save-speech",
+        if v.saving[0] {
+            "Saving…"
+        } else {
+            "Save voice settings"
+        },
+        save_speech,
+    ))
+    .disabled(v.saving[0] || !v.speech_ready || v.resetting_route)
 }
 
 fn listening_view(s: &State) -> El {
@@ -1716,16 +1976,114 @@ fn listening_view(s: &State) -> El {
             );
         }
     }
-    body.child(theme::primary(t, "voice-save-devices", if v.saving[2] { "Saving…" } else { "Save audio devices" }, save_devices).disabled(v.saving[2] || v.audio.is_none()))
-        .child(theme::title(t, "Listening"))
-        .child(theme::hint(t, "Final words go to your draft, never send automatically. Interim words stay here. Each microphone capture is limited to 30 seconds; it never rearms itself."))
-        .child(theme::field_changed(t, "voice-hearing-provider", "Transcription provider / account ID", &e.hearing_provider, |s| &mut s.voice.editor.hearing_provider, |s, _| s.voice.changed(1)))
-        .child(theme::field_changed(t, "voice-hearing-model", "Transcription model", &e.hearing_model, |s| &mut s.voice.editor.hearing_model, |s, _| s.voice.changed(1)))
-        .child(theme::button(t, "voice-vad", if e.vad { "Voice activity detection · On" } else { "Voice activity detection · Off" }, |s| { s.voice.editor.vad = !s.voice.editor.vad; s.voice.changed(1); }).role("switch").checked(e.vad))
-        .child(theme::field_changed(t, "voice-vad-threshold", "VAD sensitivity · 0–1", &e.threshold, |s| &mut s.voice.editor.threshold, |s, _| s.voice.changed(1)))
-        .child(theme::button(t, "voice-tap", if e.tap { "Finish after a spoken phrase · On" } else { "Finish after a spoken phrase · Off" }, |s| { s.voice.editor.tap = !s.voice.editor.tap; s.voice.changed(1); }).role("switch").checked(e.tap))
-        .child(theme::primary(t, "voice-save-hearing", if v.saving[1] { "Saving…" } else { "Save listening settings" }, save_hearing).disabled(v.saving[1] || v.hearing.is_none()))
-        .child(theme::button(t, "voice-listen", if v.capture.is_some() { "Finish listening" } else { "Dictate to current draft" }, listen))
+    let mut listening = section(t, "Listening")
+        .child(theme::hint(t, "Final words go to your draft, never send automatically. Interim words stay here. Each microphone capture is limited to 30 seconds; it never rearms itself."));
+    if v.dirty[1] & HEARING_ROUTE != 0 {
+        listening = listening.child(theme::button(
+            t,
+            "voice-reset-hearing",
+            "Discard account edits",
+            |s| {
+                s.voice.resetting_hearing = true;
+                s.voice.error = None;
+                refresh(s);
+            },
+        ));
+    }
+    listening = listening
+        .child(theme::field_changed(
+            t,
+            "voice-hearing-provider",
+            "Transcription provider / account ID",
+            &e.hearing_provider,
+            |s| &mut s.voice.editor.hearing_provider,
+            |s, _| s.voice.edit_hearing_route(HEARING_PROVIDER),
+        ))
+        .child(theme::field_changed(
+            t,
+            "voice-hearing-model",
+            "Transcription model",
+            &e.hearing_model,
+            |s| &mut s.voice.editor.hearing_model,
+            |s, _| s.voice.edit_hearing_route(HEARING_MODEL),
+        ))
+        .child(
+            theme::button(
+                t,
+                "voice-vad",
+                if e.vad {
+                    "Voice activity detection · On"
+                } else {
+                    "Voice activity detection · Off"
+                },
+                |s| {
+                    s.voice.editor.vad = !s.voice.editor.vad;
+                    s.voice.mark(1, VAD);
+                },
+            )
+            .role("switch")
+            .checked(e.vad),
+        )
+        .child(theme::field_changed(
+            t,
+            "voice-vad-threshold",
+            "VAD sensitivity · 0–1",
+            &e.threshold,
+            |s| &mut s.voice.editor.threshold,
+            |s, _| s.voice.mark(1, THRESHOLD),
+        ))
+        .child(
+            theme::button(
+                t,
+                "voice-tap",
+                if e.tap {
+                    "Finish after a spoken phrase · On"
+                } else {
+                    "Finish after a spoken phrase · Off"
+                },
+                |s| {
+                    s.voice.editor.tap = !s.voice.editor.tap;
+                    s.voice.mark(1, TAP);
+                },
+            )
+            .role("switch")
+            .checked(e.tap),
+        )
+        .child(theme::primary(
+            t,
+            "voice-save-hearing",
+            if v.saving[1] {
+                "Saving…"
+            } else {
+                "Save listening settings"
+            },
+            save_hearing,
+        ))
+        .disabled(v.saving[1] || v.hearing.is_none() || v.resetting_hearing);
+    body.child(
+        theme::primary(
+            t,
+            "voice-save-devices",
+            if v.saving[2] {
+                "Saving…"
+            } else {
+                "Save audio devices"
+            },
+            save_devices,
+        )
+        .disabled(v.saving[2] || v.audio.is_none()),
+    )
+    .child(listening)
+    .child(theme::button(
+        t,
+        "voice-listen",
+        if v.capture.is_some() {
+            "Finish listening"
+        } else {
+            "Dictate to current draft"
+        },
+        listen,
+    ))
 }
 
 fn playground(s: &State) -> El {
@@ -1886,38 +2244,41 @@ fn live_view(s: &State) -> El {
     body
 }
 
-pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.theme;
     let v = &s.voice;
     let header = row()
         .w_full()
-        .h(44.0)
-        .gap(16.0)
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(8.0)
         .center_y()
-        .child(theme::button(t, "voice-back", "Back", |s| {
-            stop(s);
-            s.back();
-        }))
+        .child(theme::button(t, "voice-back", "Back", |s| s.back()))
         .child(theme::title(t, "Voice"))
         .child(theme::button(t, "voice-stop", "Stop all audio", stop));
-    let mut tabs = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
-    for (key, label, panel) in [
-        ("playground", "Try a voice", Panel::Playground),
-        ("speech", "Voice settings", Panel::Speech),
-        ("listening", "Listening", Panel::Listening),
-        ("live", "Live", Panel::Live),
-    ] {
-        tabs = tabs.child(
-            theme::button(t, &format!("voice-tab-{key}"), label, move |s| {
-                s.voice.panel = panel
-            })
-            .selected(v.panel == panel),
+    let mut body = col().w_full().min_w(0.).max_w(720.0).gap(16.0);
+    if v.panel != Panel::Profiles || !v.profiles.editing() {
+        let mut tabs = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
+        for (key, label, panel) in [
+            ("playground", "Try a voice", Panel::Playground),
+            ("speech", "Voice settings", Panel::Speech),
+            ("profiles", "Voice profiles", Panel::Profiles),
+            ("listening", "Listening", Panel::Listening),
+            ("live", "Live", Panel::Live),
+        ] {
+            tabs = tabs.child(
+                theme::button(t, &format!("voice-tab-{key}"), label, move |s| {
+                    s.voice.panel = panel
+                })
+                .selected(v.panel == panel),
+            );
+        }
+        body = body.child(tabs).child(
+            theme::button(t, "voice-refresh", "Reload saved settings", refresh)
+                .disabled(v.loading || v.speech_loading || v.saving[0]),
         );
     }
-    let mut body = col().w_full().max_w(720.0).gap(16.0).child(tabs).child(
-        theme::button(t, "voice-refresh", "Reload saved settings", refresh).disabled(v.loading),
-    );
-    if v.loading {
+    if v.loading || v.speech_loading {
         body = body.child(
             theme::hint(t, "Reading saved voice settings…")
                 .key("voice-loading")
@@ -1934,6 +2295,7 @@ pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
             body = body.child(
                 text(error)
                     .key("voice-error")
+                    .on_mount(|_: &mut State, tx| tx.scroll_into_view("voice-error"))
                     .role("alert")
                     .color(t.danger)
                     .wrap(),
@@ -2005,11 +2367,12 @@ pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
         body = body.child(match v.panel {
             Panel::Playground => playground(s),
             Panel::Speech => speech_view(s),
+            Panel::Profiles => profiles::view(s),
             Panel::Listening => listening_view(s),
             Panel::Live => live_view(s),
         });
     }
-    col()
+    let page = col()
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -2017,13 +2380,27 @@ pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
         .child(header)
         .child(
             col()
+                .key("voice-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .padding(16.0)
                 .scroll(ScrollSpec::default())
                 .child(body),
+        );
+    if !s.mobile {
+        return page;
+    }
+    let [top, right, bottom, left] = cx.safe_area();
+    el().w_full().h_full().fill(t.bg).child(
+        el().pin(
+            Some(left),
+            Some(top),
+            Some(right),
+            Some(bottom.max(cx.keyboard_inset())),
         )
+        .child(page),
+    )
 }
 
 #[cfg(test)]

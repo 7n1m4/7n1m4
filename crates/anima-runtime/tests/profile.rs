@@ -123,10 +123,20 @@ fn direct_open_rejects_file_relative_and_overlapping_roots_without_creating_anot
     let root = directory.path().canonicalize().unwrap();
     let file = root.join("profile-is-a-file");
     fs::write(&file, b"preserve selected file").unwrap();
+    let error = ProfilePaths::preview(&file).unwrap_err();
+    assert_eq!(error, OpenError::InvalidPath);
+    let guidance = error.to_string();
+    assert!(guidance.contains("directory"));
+    assert!(!guidance.contains("profile-is-a-file"));
     for paths in [
         ProfilePaths {
             data: file.clone(),
             support: root.join("support"),
+            cache: root.join("cache"),
+        },
+        ProfilePaths {
+            data: root.join("data"),
+            support: file.clone(),
             cache: root.join("cache"),
         },
         ProfilePaths {
@@ -148,8 +158,8 @@ fn direct_open_rejects_file_relative_and_overlapping_roots_without_creating_anot
         assert_open_error(paths, OpenError::InvalidPath);
     }
     assert_eq!(fs::read(&file).unwrap(), b"preserve selected file");
-    for name in ["support", "cache", "shared"] {
-        assert!(!root.join(name).exists());
+    for name in ["data", "support", "cache", "shared"] {
+        assert!(!root.join(name).try_exists().unwrap());
     }
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 }
@@ -209,7 +219,7 @@ async fn exclusive_owner_releases_on_shutdown_and_drop_even_with_old_handles() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_profile_writes_survive_reopen_and_never_leak_into_a_second_profile() {
     let (_first_directory, first_paths) = fixture();
-    let (_second_directory, second_paths) = fixture();
+    let (second_directory, second_paths) = fixture();
     let first = Runtime::open(first_paths.clone()).unwrap();
     let session = first
         .handle()
@@ -222,9 +232,9 @@ async fn selected_profile_writes_survive_reopen_and_never_leak_into_a_second_pro
         .await
         .unwrap();
     first.shutdown().await.unwrap();
-    assert!(!second_paths.data.exists());
-    assert!(!second_paths.support.exists());
-    let reopened = Runtime::open(first_paths).unwrap();
+    assert!(first_paths.data.join("airi.sqlite").is_file());
+    assert_eq!(fs::read_dir(second_directory.path()).unwrap().count(), 0);
+    let reopened = Runtime::open(first_paths.clone()).unwrap();
     assert_eq!(
         reopened.handle().draft(&session.id).await.unwrap(),
         "first profile unsent text"
@@ -234,13 +244,18 @@ async fn selected_profile_writes_survive_reopen_and_never_leak_into_a_second_pro
     assert_eq!(sessions[0].id, session.id);
     assert_eq!(sessions[0].title, "first profile conversation");
 
-    let second = Runtime::open(second_paths).unwrap();
+    let second = Runtime::open(second_paths.clone()).unwrap();
     let second_session = second
         .handle()
         .create_session("second profile conversation")
         .await
         .unwrap();
     assert_ne!(second_session.id, session.id);
+    second
+        .handle()
+        .set_draft(&second_session.id, "second profile unsent text".to_owned())
+        .await
+        .unwrap();
     assert_eq!(
         second.handle().sessions().await.unwrap()[0].title,
         "second profile conversation"
@@ -254,6 +269,35 @@ async fn selected_profile_writes_survive_reopen_and_never_leak_into_a_second_pro
         reopened.handle().draft(&second_session.id).await.unwrap(),
         ""
     );
+    second.shutdown().await.unwrap();
+    reopened.shutdown().await.unwrap();
+    assert!(second_paths.data.join("airi.sqlite").is_file());
+
+    // A live draft cache can hide a shared support file until both owners restart.
+    for (paths, own, other, draft) in [
+        (
+            first_paths,
+            &session,
+            &second_session,
+            "first profile unsent text",
+        ),
+        (
+            second_paths,
+            &second_session,
+            &session,
+            "second profile unsent text",
+        ),
+    ] {
+        let runtime = Runtime::open(paths).unwrap();
+        let handle = runtime.handle();
+        let sessions = handle.sessions().await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, own.id);
+        assert_eq!(sessions[0].title, own.title);
+        assert_eq!(handle.draft(&own.id).await.unwrap(), draft);
+        assert_eq!(handle.draft(&other.id).await.unwrap(), "");
+        runtime.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

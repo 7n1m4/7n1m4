@@ -10,7 +10,10 @@ Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runt
 
 ## Trace a missing result or wrong destination
 
-- `hub` renders `DESTINATIONS` and the inline General Preferences editor. `catalog` adds `sys-general`; `refresh` builds the visible index from saved cards, catalog items and sanitized provider accounts. A search hit must lead to a working control. `pick` dispatches `Target::Screen`, `General`, `Card` or `Provider`; preserve the card ID or provider ID **and instance** as typed values, not URL fragments. Do not index credentials.
+- The hub and search share typed destinations. `refresh` builds the visible index from saved cards, catalog items and sanitized provider accounts. Preserve the card ID or provider ID **and instance** as typed values, not URL fragments. Do not index credentials.
+- `open_stage` opens Captions, Stage controls, Models, Stickers or Your profile within Settings. Back from a search result restores its origin; a direct stage action must not strand the user in the hub. On a phone dismiss input before the editor. Keep a confirmed save visible to the shutdown drain after leaving.
+- [`settings/profile.rs`](../../../apps/anima/src/settings/profile.rs) edits the **user**, not the current character. Absence is different from explicitly saving defaults. Reset changes the draft only. Save only touched fields and preserve extensions. Malformed saved values must block replacement; distinguish invalid values from a failed read. A rejected save keeps the draft, including when quitting.
+- `voiceProfileId` is a private reference, not a playback command or part of a prompt. Match an exact ID without displaying private options. A missing ID and a failed lookup are different states. `theme::id_field` preserves pasted line breaks so validation can reject them instead of joining two fragments into a different valid ID. Use [Voice](../airi-speech-runtime/SKILL.md) to manage profiles and change the active selection.
 - `SearchIndex::new` deduplicates by route (ID for an empty route). `search` trims and folds a literal query; blank returns up to eight suggestions. `SearchItem::tier` requires a title, category, description or keyword match. Rank title, then ID/route, keyword, other; preserve source order for ties and cap results at twelve. Check aliases as well as visible text before changing ordering.
 - The command-K chord belongs to the visible hub, not a text editor or hidden screen. Enter selects the first hit. `back` dismisses search; `activate` restores row position and focus without immediately reopening suggestions. `apps/flutter/lib/features/settings/settings_search.dart` is comparison evidence, not a route registry to port. Do not restore connection or remote-sync controls.
 
@@ -26,7 +29,7 @@ Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runt
 ## Evidence for the coordinator
 
 ```sh
-cargo test --locked -p anima-app --features ui-test --test settings
+cargo test --locked -p anima-app --features ui-test --test settings --test user_profile
 cargo test --locked -p anima-runtime --test settings
 cargo test --locked -p anima-runtime --test app-settings-legacy
 ```

@@ -12,6 +12,8 @@ mod providers;
 mod settings;
 mod shell;
 mod stage;
+#[cfg(feature = "ui-test")]
+mod stage_fixtures;
 mod story;
 pub mod theme;
 mod voice;
@@ -169,13 +171,18 @@ fn launch() -> Result<App<State>, &'static str> {
             "stage"
         };
         let mut app = test_app(scene, (450., 600.));
-        if matches!(
-            scene,
-            "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error" | "model-ready"
-        ) {
+        let ready: Option<fn(&State, &str) -> bool> = match scene {
+            "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error"
+            | "model-ready" => Some(stage::capture_ready),
+            "caption-stage" | "caption-settings" | "strip-settings" | "model-customizer"
+            | "stickers" | "sticker-stage" | "user-profile" | "voice-profiles"
+            | "about-notices" => Some(State::studio_ready),
+            _ => None,
+        };
+        if let Some(ready) = ready {
             let scene = scene.to_owned();
             app = app.settle_ready(std::time::Duration::from_secs(5), move |state| {
-                stage::capture_ready(state, &scene)
+                ready(state, &scene)
             });
         }
         return Ok(app.args(argv));
@@ -318,10 +325,7 @@ mod scene {
                         // invalidation must resolve the same asset as the initial read.
                         let model = match scene.as_str() {
                             "model-error" => Some(root.path().join("missing.vrm")),
-                            "model-ready" => Some(PathBuf::from(concat!(
-                                env!("CARGO_MANIFEST_DIR"),
-                                "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
-                            ))),
+                            "model-ready" => Some(PathBuf::from(stage_fixtures::SAMPLE_VRM)),
                             _ => None,
                         };
                         if let Some(path) = model {
@@ -346,6 +350,8 @@ mod scene {
                         h.update::<CardsSettings>(move |s| s.active_card_id = first.id)
                             .await
                             .unwrap();
+                    } else {
+                        stage_fixtures::seed(&h, &scene).await;
                     }
                     (Some(root), runtime)
                 };
@@ -392,6 +398,13 @@ mod scene {
     pub(super) const SCENES: &[FixtureScene] = scenes!(
         "stage",
         "model-ready",
+        "caption-stage",
+        "caption-settings",
+        "strip-settings",
+        "model-customizer",
+        "stickers",
+        "sticker-stage",
+        "user-profile",
         "floating",
         "legacy",
         "settings",
@@ -407,10 +420,12 @@ mod scene {
         "sessions",
         "appearance",
         "about",
+        "about-notices",
         "memory",
         "story",
         "integrations",
         "data",
-        "voice"
+        "voice",
+        "voice-profiles"
     );
 }

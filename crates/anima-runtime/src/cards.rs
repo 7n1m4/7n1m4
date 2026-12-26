@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use anima_core::cards::{
     extract_card_document_from_png, parse_card_json, AiriOutfit, CharacterCard, WrappedCard,
+    CARD_IMPORT_MAX_BYTES,
 };
 use anima_store::{CardMetadata, CardMetadataRepo, CardRepo, Database, StoredCard};
 use serde::Deserialize;
@@ -37,6 +38,12 @@ pub enum CardError {
     /// An object did not conform to the authoritative character-card schema.
     #[error("The document is not a valid character card.")]
     InvalidDocument,
+    /// The selected source or the final JSON document exceeds the import budget.
+    #[error(
+        "The character document exceeds the {} byte import limit.",
+        CARD_IMPORT_MAX_BYTES
+    )]
+    TooLarge,
     /// The PNG was invalid or did not contain a readable character card.
     #[error("The PNG does not contain a readable character card.")]
     InvalidPng,
@@ -81,6 +88,27 @@ pub enum CardImport {
     Json(String),
     /// Original PNG bytes with an embedded CCv2 or CCv3 card.
     Png(Vec<u8>),
+}
+
+impl CardImport {
+    /// Picked and pasted JSON may wrap the card in a `card` member. A card
+    /// with its own identity can also have an opaque vendor member of that name.
+    pub fn from_json_input(mut document: String) -> Result<Self, CardError> {
+        if document.len() > CARD_IMPORT_MAX_BYTES {
+            return Err(CardError::TooLarge);
+        }
+        let value: Value = serde_json::from_str(&document).map_err(|_| CardError::InvalidJson)?;
+        let root = value.as_object().ok_or(CardError::ObjectRequired)?;
+        if !root.contains_key("name")
+            && !root.contains_key("spec")
+            && root.get("card").is_some_and(Value::is_object)
+        {
+            let range = member_span(&document, "card").ok_or(CardError::InvalidDocument)?;
+            document.truncate(range.end);
+            document.replace_range(..range.start, "");
+        }
+        Ok(Self::Json(document))
+    }
 }
 
 /// A committed import, explicitly distinguishing collision renaming.
@@ -410,23 +438,36 @@ impl RuntimeHandle {
     /// collision resolution and insertion share the runtime's serialized write
     /// gate; only a committed insert returns an import outcome.
     pub async fn import_card(&self, source: CardImport) -> Result<CardImportOutcome, CardError> {
+        let size = match &source {
+            CardImport::Json(document) => document.len(),
+            CardImport::Png(bytes) => bytes.len(),
+        };
+        if size > CARD_IMPORT_MAX_BYTES {
+            return Err(CardError::TooLarge);
+        }
         self.write(move |s| {
             let (parsed, document) = match source {
-                CardImport::Json(document) => (parse_document(&document)?, document),
+                CardImport::Json(document) => {
+                    let parsed = parse_document(&document)?;
+                    if !document.trim_start().starts_with('{') {
+                        return Err(CardError::ObjectRequired);
+                    }
+                    (parsed, document)
+                }
                 CardImport::Png(bytes) => {
-                    let parsed = extract_card_document_from_png(&bytes)
+                    let (card, document) = extract_card_document_from_png(&bytes)
                         .map_err(|_| CardError::InvalidPng)?;
-                    if parsed.0.name().trim().is_empty() {
+                    if card.name().trim().is_empty() {
                         return Err(CardError::MissingName);
                     }
-                    parsed
+                    (card, document)
                 }
             };
             let repo = CardRepo::new(s.core.db.clone());
             let name = repo.unique_name(parsed.name())?;
             let renamed = name != parsed.name();
             let document = if renamed {
-                rename_document(&document, &name)?
+                rename_document(document, &name)?
             } else {
                 document
             };
@@ -677,18 +718,48 @@ fn scan_cards(
     })?)
 }
 
-fn rename_document(document: &str, name: &str) -> Result<String, CardError> {
-    let mut value: Value = serde_json::from_str(document).map_err(|_| CardError::InvalidJson)?;
-    // Match the existing parser's wrapped-before-flat choice rather than treating
-    // an arbitrary vendor `data` object inside a flat card as the envelope.
-    let wrapped = WrappedCard::deserialize(&value).is_ok();
-    let data = if wrapped {
-        value.get_mut("data")
-    } else {
-        Some(&mut value)
+// Locate a unique member in an already validated object. Serde consumes each
+// key and value (including escapes and nested content); keep source offsets
+// because even a round trip through Value can round opaque numeric identifiers.
+fn member_span(object: &str, field: &str) -> Option<std::ops::Range<usize>> {
+    let mut rest = object.trim_start().strip_prefix('{')?;
+    let mut found = None;
+    loop {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let key = keys.next()?.ok()?;
+        rest = rest[keys.byte_offset()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        let mut values =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        let start = object.len() - rest.len();
+        let end = start + values.byte_offset();
+        if key == field && found.replace(start..end).is_some() {
+            return None;
+        }
+        let tail = object[end..].trim_start();
+        if tail.starts_with('}') {
+            return found;
+        }
+        rest = tail.strip_prefix(',')?;
     }
-    .and_then(Value::as_object_mut)
-    .ok_or(CardError::InvalidDocument)?;
-    data.insert("name".into(), Value::String(name.into()));
-    serde_json::to_string(&value).map_err(|_| CardError::InvalidDocument)
+}
+
+fn rename_document(mut document: String, name: &str) -> Result<String, CardError> {
+    // Match the parser's wrapped-before-flat choice, not just the presence of
+    // an arbitrary vendor `data` object on a flat card.
+    let data = if serde_json::from_str::<WrappedCard>(&document).is_ok() {
+        member_span(&document, "data").ok_or(CardError::InvalidDocument)?
+    } else {
+        0..document.len()
+    };
+    let old = member_span(&document[data.clone()], "name").ok_or(CardError::InvalidDocument)?;
+    let replacement = serde_json::to_string(name).map_err(|_| CardError::InvalidDocument)?;
+    if document.len() - old.len() + replacement.len() > CARD_IMPORT_MAX_BYTES {
+        return Err(CardError::TooLarge);
+    }
+    document.replace_range(data.start + old.start..data.start + old.end, &replacement);
+    Ok(document)
 }

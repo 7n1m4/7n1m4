@@ -26,8 +26,8 @@
 //! service APIs of this crate.
 //!
 //! PNG cards embed the base64 JSON payload as a `tEXt`/`iTXt`/`zTXt` chunk
-//! with keyword `ccv3` (v3 card) or `chara` (legacy v2 card). Use
-//! [`extract_card_from_png`] to import `.png` card files.
+//! with keyword `ccv3` (v3 card) or `chara` (legacy v2 card). To retain the
+//! entire submitted document use [`extract_card_document_from_png`].
 
 use std::collections::BTreeMap;
 
@@ -1939,6 +1939,33 @@ impl AiriCard {
 // PNG card import
 // ============================================================================
 
+/// Maximum input file, expanded PNG text and saved JSON size for a card import.
+pub const CARD_IMPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+enum PngText<'a> {
+    Plain(&'a str),
+    Compressed(&'a png::text_metadata::ZTXtChunk),
+    International(&'a png::text_metadata::ITXtChunk),
+}
+
+// The decoder groups metadata by encoding. Keep the original tie order for
+// multiple chunks of the same priority, without inflating any to rank them.
+fn png_text<'a>(info: &'a png::Info<'_>) -> impl Iterator<Item = (&'a str, PngText<'a>)> {
+    info.uncompressed_latin1_text
+        .iter()
+        .map(|c| (c.keyword.as_str(), PngText::Plain(&c.text)))
+        .chain(
+            info.compressed_latin1_text
+                .iter()
+                .map(|c| (c.keyword.as_str(), PngText::Compressed(c))),
+        )
+        .chain(
+            info.utf8_text
+                .iter()
+                .map(|c| (c.keyword.as_str(), PngText::International(c))),
+        )
+}
+
 /// Extract a character card embedded in a `.png` file.
 ///
 /// Scans the PNG's `tEXt`, `iTXt`, and `zTXt` chunks for a case-insensitive
@@ -1950,66 +1977,101 @@ impl AiriCard {
 /// Note: the underlying PNG decoder reads metadata up to the first `IDAT`;
 /// card keywords embedded after `IDAT` are not visible to this parser.
 pub fn extract_card_from_png(bytes: &[u8]) -> Result<CharacterCard> {
-    extract_card_document_from_png(bytes).map(|(card, _)| card)
-}
-
-/// Decode and validate a PNG card without discarding document fields outside
-/// the typed schema. Persist the returned JSON, not a serialization of the view.
-pub fn extract_card_document_from_png(bytes: &[u8]) -> Result<(CharacterCard, String)> {
-    let decoder = png::Decoder::new(bytes);
-    let reader = decoder.read_info().context("failed to decode PNG header")?;
-    let info = reader.info();
-
-    let mut found: Vec<(String, String, bool)> = Vec::new(); // (keyword, text, is_ccv3)
-    let mut keywords: Vec<String> = Vec::new();
-    for chunk in &info.uncompressed_latin1_text {
-        keywords.push(chunk.keyword.clone());
-        if let Some(is_ccv3) = match_card_keyword(&chunk.keyword) {
-            found.push((chunk.keyword.clone(), chunk.text.clone(), is_ccv3));
+    let reader = png::Decoder::new(bytes)
+        .read_info()
+        .context("failed to decode PNG header")?;
+    // Legacy projection consumers skip unreadable zTXt but reject unreadable
+    // iTXt. Do not apply the library's stricter document admission here.
+    let mut found = None;
+    for (keyword, chunk) in png_text(reader.info()) {
+        let Some(ccv3) = match_card_keyword(keyword) else {
+            continue;
+        };
+        let text = match chunk {
+            PngText::Plain(text) => text.to_owned(),
+            PngText::Compressed(chunk) => match chunk.get_text() {
+                Ok(text) => text,
+                Err(_) => continue,
+            },
+            PngText::International(chunk) => chunk
+                .get_text()
+                .with_context(|| format!("failed to decode iTXt chunk {keyword:?}"))?,
+        };
+        if found.is_none() || (ccv3 && matches!(found, Some((_, _, false)))) {
+            found = Some((keyword, text, ccv3));
         }
     }
-    for chunk in &info.compressed_latin1_text {
-        keywords.push(chunk.keyword.clone());
-        if let Some(is_ccv3) = match_card_keyword(&chunk.keyword) {
-            if let Ok(text) = chunk.get_text() {
-                found.push((chunk.keyword.clone(), text, is_ccv3));
-            }
-        }
-    }
-    for chunk in &info.utf8_text {
-        keywords.push(chunk.keyword.clone());
-        if let Some(is_ccv3) = match_card_keyword(&chunk.keyword) {
-            match chunk.get_text() {
-                Ok(text) => found.push((chunk.keyword.clone(), text, is_ccv3)),
-                Err(err) => {
-                    bail!("failed to decode iTXt chunk {:?}: {err}", chunk.keyword)
-                }
-            }
-        }
-    }
-
-    if found.is_empty() {
+    let Some((keyword, payload, _)) = found else {
+        let keywords: Vec<_> = png_text(reader.info())
+            .map(|(keyword, _)| keyword)
+            .collect();
         bail!(
             "PNG contains no character card chunk (expected tEXt/iTXt keyword `ccv3` or `chara`; found keywords: [{}])",
             keywords.join(", ")
         );
-    }
+    };
+    decode_card_payload(payload)
+        .map(|(card, _)| card)
+        .with_context(|| {
+            format!("failed to decode card payload from PNG chunk keyword {keyword:?}")
+        })
+}
 
-    // Prefer ccv3 over chara when both are embedded.
-    found.sort_by_key(|(_, _, is_ccv3)| std::cmp::Reverse(*is_ccv3));
-    let (keyword, payload, _) = found.remove(0);
-    decode_card_payload(payload).with_context(|| {
-        format!("failed to decode card payload from PNG chunk keyword {keyword:?}")
-    })
+/// Validate a library PNG and return the typed view and original decoded JSON.
+/// Only the preferred pre-IDAT chunk may supply the document. A corrupt or
+/// oversized `ccv3` must not silently import the fallback `chara` character.
+pub fn extract_card_document_from_png(bytes: &[u8]) -> Result<(CharacterCard, String)> {
+    if bytes.len() > CARD_IMPORT_MAX_BYTES {
+        bail!("PNG exceeds the card import limit");
+    }
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_adler32(false);
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_iccp_chunk(true);
+    let mut reader = png::Decoder::new_with_options(bytes, options).read_info()?;
+    let (_, chunk) = png_text(reader.info())
+        .filter_map(|(key, chunk)| Some((match_card_keyword(key)?, chunk)))
+        .min_by_key(|(ccv3, _)| !ccv3)
+        .context("PNG contains no character card chunk")?;
+    // png 0.17's get_text on compressed data is unbounded. The decoder only
+    // lends us metadata, so clone just the selected compressed chunk to inflate.
+    let payload = match chunk {
+        PngText::Plain(text) => text.to_owned(),
+        PngText::Compressed(chunk) => {
+            let mut chunk = chunk.clone();
+            chunk.decompress_text_with_limit(CARD_IMPORT_MAX_BYTES)?;
+            chunk.get_text()?
+        }
+        PngText::International(chunk) if chunk.compressed => {
+            let mut chunk = chunk.clone();
+            chunk.decompress_text_with_limit(CARD_IMPORT_MAX_BYTES)?;
+            chunk.get_text()?
+        }
+        PngText::International(chunk) => chunk.get_text()?,
+    };
+    // Latin-1 → UTF-8 can grow even when the inflation itself was bounded.
+    if payload.len() > CARD_IMPORT_MAX_BYTES {
+        bail!("PNG card text exceeds the import limit");
+    }
+    // Reject a truncated container without considering any post-IDAT metadata.
+    reader.finish()?;
+    drop(reader);
+    let (card, document) = decode_card_payload(payload)?;
+    if !document.trim_start().starts_with('{') {
+        bail!("PNG card must contain a JSON object");
+    }
+    Ok((card, document))
 }
 
 /// Case-insensitive match of the card keywords; returns `Some(is_ccv3)`.
 fn match_card_keyword(keyword: &str) -> Option<bool> {
-    let lower = keyword.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "ccv3" => Some(true),
-        "chara" => Some(false),
-        _ => None,
+    let keyword = keyword.trim();
+    if keyword.eq_ignore_ascii_case("ccv3") {
+        Some(true)
+    } else if keyword.eq_ignore_ascii_case("chara") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -2018,6 +2080,9 @@ fn decode_card_payload(payload: String) -> Result<(CharacterCard, String)> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 
     let text = payload.trim();
+    if text.starts_with('{') {
+        return Ok((parse_card_json(payload.as_bytes())?, payload));
+    }
     let decoded = STANDARD
         .decode(text)
         .or_else(|_| STANDARD_NO_PAD.decode(text))
@@ -2330,6 +2395,84 @@ mod tests {
         }
         let card = extract_card_from_png(&out).unwrap();
         assert_eq!(card.spec, CardSpec::V3);
+    }
+
+    #[test]
+    fn png_document_prefers_compressed_ccv3_and_ignores_post_idat_metadata() {
+        use png::text_metadata::{ITXtChunk, TEXtChunk};
+
+        let document =
+            "  {\"spec\":\"chara_card_v3\",\"data\":{\"name\":\"雪\"},\"future\":null}\n";
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder
+                .add_ztxt_chunk("chara".into(), r#"{"name":"Legacy"}"#.into())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            let mut chunk = ITXtChunk::new("CcV3", document);
+            chunk.compressed = true;
+            writer.write_text_chunk(&chunk).unwrap();
+            writer.write_image_data(&[0]).unwrap();
+        }
+        let (card, json) = extract_card_document_from_png(&out).unwrap();
+        assert_eq!(card.name(), "雪");
+        assert_eq!(json, document);
+
+        out.clear();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder
+                .add_ztxt_chunk("ChArA".into(), B64.encode(r#"{"name":"Legacy"}"#))
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0]).unwrap();
+            writer
+                .write_text_chunk(&TEXtChunk::new("ccv3", B64.encode(document)))
+                .unwrap();
+        }
+        let (card, json) = extract_card_document_from_png(&out).unwrap();
+        assert_eq!(card.name(), "Legacy");
+        assert_eq!(json, r#"{"name":"Legacy"}"#);
+    }
+
+    #[test]
+    fn png_document_rejects_corrupt_preferred_ztxt_without_changing_legacy_fallback() {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder
+                .add_text_chunk("chara".into(), r#"{"name":"Legacy"}"#.into())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_chunk(png::chunk::zTXt, b"ccv3\0\0not zlib")
+                .unwrap();
+            writer.write_image_data(&[0]).unwrap();
+        }
+        assert_eq!(extract_card_from_png(&out).unwrap().name(), "Legacy");
+        assert!(extract_card_document_from_png(&out).is_err());
+    }
+
+    #[test]
+    fn png_document_rejects_oversized_expanded_metadata_not_the_smaller_fallback() {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder
+                .add_text_chunk("chara".into(), r#"{"name":"Fallback"}"#.into())
+                .unwrap();
+            let mut payload = r#"{"name":"Too large"}"#.to_owned();
+            payload.extend(std::iter::repeat_n(
+                ' ',
+                CARD_IMPORT_MAX_BYTES + 1 - payload.len(),
+            ));
+            encoder.add_ztxt_chunk("ccv3".into(), payload).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0]).unwrap();
+        }
+        assert!(out.len() < CARD_IMPORT_MAX_BYTES);
+        assert!(extract_card_document_from_png(&out).is_err());
     }
 
     #[test]

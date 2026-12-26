@@ -26,6 +26,7 @@ pub mod providers;
 pub mod scenes;
 pub mod sessions;
 pub mod settings;
+pub mod stickers;
 pub mod story;
 pub mod transfer;
 pub mod voice;
@@ -79,6 +80,8 @@ pub enum AppEvent {
     CardsChanged,
     /// Scene library or selection changed.
     ScenesChanged,
+    /// The profile's sticker library changed; reread metadata before using cached images.
+    StickersChanged,
     /// The session list changed.
     SessionsChanged,
     /// Memory data changed.
@@ -208,6 +211,7 @@ impl Runtime {
             paths,
             drafts,
             scenes: Mutex::new(scenes),
+            sticker_clock: Default::default(),
             turns: chat::Turns::default(),
             voice: voice::Voice::default(),
             live: live::Sessions::default(),
@@ -414,6 +418,7 @@ pub(crate) struct Services {
     pub(crate) paths: ProfilePaths,
     pub(crate) drafts: drafts::DraftStore,
     pub(crate) scenes: Mutex<scenes::SceneLibrary>,
+    sticker_clock: Mutex<stickers::StickerClock>,
     pub(crate) turns: chat::Turns,
     pub(crate) voice: voice::Voice,
     pub(crate) live: live::Sessions,

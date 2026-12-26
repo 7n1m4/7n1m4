@@ -322,6 +322,7 @@ dependencies = [
  "cpal",
  "dirs",
  "futures-util",
+ "image",
  "regex",
  "reqwest",
  "rune-audio",

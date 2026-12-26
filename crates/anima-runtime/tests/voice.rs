@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::SpeechSettings;
+use anima_runtime::device::{playback_clock, OutputProcessor};
 use anima_runtime::voice::{
-    apply_ust, BracketAction, CodeBlockAction, IntentBehavior, IntentOptions, LinkMode, Meter, Pcm,
+    apply_ust, caption_chunks, caption_sentences, caption_text, BracketAction, CaptionMode,
+    CodeBlockAction, IntentBehavior, IntentOptions, LegacyMode, LinkMode, Meter, Pcm,
     ReplacementKind, ReplacementRule, SpeechInput, SpeechIntent, SpeechPriority, TtsChunker,
-    UstOptions, Voice, VoiceBackend, VoiceError, VoiceEvent, VoiceSettings,
+    UstOptions, Voice, VoiceBackend, VoiceError, VoiceEvent, VoiceSettings, CAPTION_CHUNK_CHARS,
 };
+use anima_runtime::{ProfilePaths, Runtime};
 use async_trait::async_trait;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 fn pcm(value: f32) -> Pcm {
@@ -248,6 +252,470 @@ async fn text_is_transformed_then_chunked_and_each_real_payload_plays_once() {
     assert_eq!(receipt.text.as_deref(), Some(text));
     assert_eq!(receipt.chunks, 3);
     assert!(!receipt.aborted);
+}
+
+#[test]
+fn caption_source_hides_quoted_and_partial_controls_before_splitting_visible_prose() {
+    let marker = r#"<|ACT:{"note":"hidden > question? \" |> |} here","motion":"wave"}|>"#;
+    for end in 1..=marker.len() {
+        let prefix = format!("Visible. {}", &marker[..end]);
+        assert_eq!(caption_text(&prefix), "Visible. ");
+    }
+    let source = format!(
+        "Dr. Smith measured 3.14. {marker}“Good night?!”<|STICKER:star><|DELAY:0.3|}} \
+        ```rust\nhidden!\n```こんにちは。今日は！~~~also hidden?~~~尾<|llm_result:skip> <|unfinished"
+    );
+    assert_eq!(
+        caption_sentences(&caption_text(&source)).collect::<Vec<_>>(),
+        [
+            "Dr. Smith measured 3.14.",
+            "“Good night?!”",
+            "こんにちは。",
+            "今日は！",
+            "尾"
+        ]
+    );
+    let mut streaming = TtsChunker::new(1, 240);
+    let mut spoken = Vec::new();
+    for ch in format!("Before {marker} after!").chars() {
+        spoken.extend(streaming.push(&ch.to_string()));
+    }
+    spoken.extend(streaming.flush());
+    assert_eq!(spoken, ["Before after!"]);
+}
+
+#[test]
+fn caption_chunks_prefer_clauses_then_words_and_keep_unicode_scalars_intact() {
+    let chunks = |text: &str, max| {
+        caption_chunks(text, max)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(chunks("", 80).is_empty());
+    assert_eq!(chunks("  hello world  ", 80), ["hello world"]);
+    assert_eq!(chunks("abcdefgh", 3), ["abc", "def", "gh"]);
+    assert_eq!(chunks("雪𠮷人", 0), ["雪", "𠮷", "人"]);
+    assert_eq!(chunks("one two three", 8), ["one two", "three"]);
+    let long = "Alpha bravo charlie delta. Echo foxtrot golf hotel india juliet kilo lima mike november oscar.";
+    let pieces = chunks(long, CAPTION_CHUNK_CHARS);
+    assert_eq!(
+        pieces,
+        [
+            "Alpha bravo charlie delta.",
+            "Echo foxtrot golf hotel india juliet kilo lima mike november oscar."
+        ]
+    );
+    assert!(pieces.iter().all(|chunk| chunk.chars().count() <= 80));
+    assert_eq!(pieces.join(" "), long);
+}
+
+#[tokio::test]
+async fn caption_meter_follows_only_consumed_output_and_keeps_one_noninterleaved_reply() {
+    let voice = Voice::default();
+    let (backend, mut calls, mut events) = make_backend(VoiceSettings::default());
+    let (report, mut progress) = mpsc::unbounded_channel();
+    let raw = "Hello world. Good night.";
+    let reply = voice
+        .enqueue_captioned(
+            backend.clone(),
+            raw.into(),
+            IntentOptions::default(),
+            CaptionMode::Sentences,
+            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+        )
+        .unwrap();
+    let pending = audio(
+        &voice,
+        &backend,
+        "pcm",
+        0.7,
+        SpeechPriority::Critical,
+        IntentBehavior::Queue,
+    );
+    let mut previous: Option<Meter> = None;
+    for (index, expected) in ["Hello world.", "Good night."].into_iter().enumerate() {
+        let Call::Synthesize(text, prepared) = next(&mut calls).await else {
+            panic!("reply was interleaved")
+        };
+        assert_eq!(text, expected);
+        assert!(progress.try_recv().is_err());
+        prepared.send(Ok(pcm(0.4))).unwrap();
+        let Call::Play {
+            pcm,
+            volume,
+            meter,
+            cancel,
+            done,
+            ..
+        } = next(&mut calls).await
+        else {
+            panic!()
+        };
+        if let Some(stale) = previous.take() {
+            stale(0.95);
+        }
+        meter(f32::NAN);
+        let mut output = OutputProcessor::new(pcm, 16_000, 2, volume).unwrap();
+        let mut frame = [0.0_f32; 2];
+        let written = output.render(&mut frame, &cancel);
+        assert_eq!(frame, [0.4, -0.4]);
+        let (mut clock, mut levels) = playback_clock();
+        let due = Duration::from_millis(5);
+        clock.record(Duration::ZERO, due, written, 16_000).unwrap();
+        assert!(levels.next_level(Duration::ZERO).is_none());
+        assert!(progress.try_recv().is_err());
+        meter(levels.next_level(due).unwrap());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), progress.recv())
+                .await
+                .unwrap(),
+            Some((index, 0, 0.4))
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "owned meter must not leak as an unbound level"
+        );
+        previous = Some(meter);
+        done.send(Ok(())).unwrap();
+    }
+    let receipt = reply.wait().await.unwrap();
+    assert_eq!(receipt.text.as_deref(), Some(raw));
+    assert_eq!(receipt.chunks, 2);
+    assert!(!receipt.aborted);
+    let Call::Play { meter, done, .. } = next(&mut calls).await else {
+        panic!()
+    };
+    previous.unwrap()(0.95);
+    meter(0.7);
+    done.send(Ok(())).unwrap();
+    assert_eq!(pending.wait().await.unwrap().chunks, 1);
+    assert!(progress.try_recv().is_err());
+    assert!(matches!(events.try_recv(), Ok(VoiceEvent::Stopped)));
+    assert!(matches!(events.try_recv(), Ok(VoiceEvent::Level(level)) if level == 0.7));
+}
+
+async fn spoken_clips(
+    raw: &str,
+    mode: CaptionMode,
+    ust: UstOptions,
+    expected: &[(&str, usize, usize)],
+) {
+    let voice = Voice::default();
+    let (backend, mut calls, _events) = make_backend(VoiceSettings {
+        ust,
+        ..VoiceSettings::default()
+    });
+    let (report, mut progress) = mpsc::unbounded_channel();
+    let reply = voice
+        .enqueue_captioned(
+            backend,
+            raw.into(),
+            IntentOptions::default(),
+            mode,
+            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+        )
+        .unwrap();
+    for &(text, _, _) in expected {
+        let Call::Synthesize(actual, ready) = next(&mut calls).await else {
+            panic!()
+        };
+        assert_eq!(actual, text);
+        ready.send(Ok(pcm(0.1))).unwrap();
+        let Call::Play { meter, done, .. } = next(&mut calls).await else {
+            panic!()
+        };
+        // Even zero RMS is a consumed frame. Completing in the same poll must
+        // drain that meter, not infer progress from a successful play result.
+        meter(0.0);
+        done.send(Ok(())).unwrap();
+    }
+    let receipt = tokio::time::timeout(Duration::from_secs(2), reply.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.text.as_deref(), Some(raw));
+    assert_eq!(receipt.chunks, expected.len());
+    for &(_, sentence, chunk) in expected {
+        assert_eq!(progress.try_recv().unwrap(), (sentence, chunk, 0.0));
+    }
+    assert!(progress.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn caption_indices_survive_whole_reply_ust_muting_and_inserted_punctuation() {
+    let raw =
+        "*This stays quiet. Not a word!* [voice](x) shines. ~~~Never say this!~~~ Good night.";
+    let ust = UstOptions {
+        custom_replacements: vec![rule(
+            ReplacementKind::Text,
+            "voice",
+            "Hear this first. Then it",
+        )],
+        ..UstOptions::default()
+    };
+    spoken_clips(
+        raw,
+        CaptionMode::Sentences,
+        ust,
+        &[
+            ("Hear this first.", 2, 0),
+            ("Then it shines.", 2, 0),
+            ("Good night.", 3, 0),
+        ],
+    )
+    .await;
+    spoken_clips(
+        r#"Hi! <|ACT:{"note":"x > HIDDEN. \" |> |} ?","motion":"wave"}|> Hello. <|unfinished"#,
+        CaptionMode::Sentences,
+        UstOptions {
+            custom_replacements: vec![rule(ReplacementKind::Text, "<|", "open")],
+            ..UstOptions::default()
+        },
+        &[("Hi!", 0, 0), ("Hello.", 1, 0)],
+    )
+    .await;
+    spoken_clips(
+        "[Hello there. Goodbye!](https://example.com)",
+        CaptionMode::Sentences,
+        UstOptions::default(),
+        &[("Hello there.", 0, 0), ("Goodbye!", 1, 0)],
+    )
+    .await;
+    let long = "a".repeat(300);
+    let head = "a".repeat(240);
+    let tail = "a".repeat(60);
+    spoken_clips(
+        &long,
+        CaptionMode::Sentences,
+        UstOptions::default(),
+        &[(&head, 0, 0), (&tail, 0, 0)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn only_visible_plank_splits_subchunks_and_tiny_sentence_bursts_stay_grouped() {
+    let word = "雪".repeat(79);
+    let sentence = format!("{word} Moon.");
+    let raw = format!("Hi! {sentence}");
+    let disabled = UstOptions {
+        enabled: false,
+        ..UstOptions::default()
+    };
+    spoken_clips(&raw, CaptionMode::Off, disabled.clone(), &[(&raw, 0, 0)]).await;
+    spoken_clips(
+        &raw,
+        CaptionMode::Sentences,
+        disabled.clone(),
+        &[("Hi!", 0, 0), (&sentence, 1, 0)],
+    )
+    .await;
+    spoken_clips(
+        &raw,
+        CaptionMode::Plank,
+        disabled.clone(),
+        &[("Hi!", 0, 0), (&word, 1, 0), ("Moon.", 1, 1)],
+    )
+    .await;
+    spoken_clips(
+        "Hello. 世界！How?",
+        CaptionMode::Sentences,
+        disabled.clone(),
+        &[("Hello.", 0, 0), ("世界！", 1, 0), ("How?", 2, 0)],
+    )
+    .await;
+    spoken_clips(
+        &"Go! ".repeat(12),
+        CaptionMode::Sentences,
+        disabled,
+        &[
+            ("Go!", 0, 0),
+            ("Go!", 1, 0),
+            ("Go!", 2, 0),
+            ("Go!", 3, 0),
+            ("Go! Go! Go! Go!", 4, 0),
+            ("Go! Go! Go! Go!", 8, 0),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn successful_play_without_a_consumed_callback_cannot_advance_a_caption() {
+    let voice = Voice::default();
+    let (backend, mut calls, _events) = make_backend(VoiceSettings::default());
+    let (report, mut progress) = mpsc::unbounded_channel();
+    let reply = voice
+        .enqueue_captioned(
+            backend,
+            "First. Next.".into(),
+            IntentOptions::default(),
+            CaptionMode::Sentences,
+            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+        )
+        .unwrap();
+    let mut previous: Option<Meter> = None;
+    for value in [0.1, 0.2] {
+        let Call::Synthesize(_, ready) = next(&mut calls).await else {
+            panic!()
+        };
+        ready.send(Ok(pcm(value))).unwrap();
+        let Call::Play { meter, done, .. } = next(&mut calls).await else {
+            panic!()
+        };
+        // A late delivery from clip one while clip two owns the same job
+        // must not stand in for a callback from clip two.
+        if let Some(stale) = previous.replace(meter) {
+            stale(0.9);
+        }
+        done.send(Ok(())).unwrap();
+    }
+    assert_eq!(reply.wait().await.unwrap().chunks, 2);
+    assert!(progress.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn caption_callback_can_interrupt_its_own_clip_without_admitting_the_tail() {
+    let voice = Voice::default();
+    let (backend, mut calls, _events) = make_backend(VoiceSettings::default());
+    let stop = voice.clone();
+    let reply = voice
+        .enqueue_captioned(
+            backend.clone(),
+            "First. Next.".into(),
+            IntentOptions::default(),
+            CaptionMode::Sentences,
+            move |_, _, _| stop.interrupt(),
+        )
+        .unwrap();
+    let Call::Synthesize(_, ready) = next(&mut calls).await else {
+        panic!()
+    };
+    ready.send(Ok(pcm(0.1))).unwrap();
+    let Call::Play {
+        meter,
+        cancel,
+        done,
+        ..
+    } = next(&mut calls).await
+    else {
+        panic!()
+    };
+    let survivor = audio(
+        &voice,
+        &backend,
+        "still pending",
+        0.4,
+        SpeechPriority::Normal,
+        IntentBehavior::Queue,
+    );
+    meter(0.1);
+    let outcome = reply.wait().await.unwrap();
+    assert!(outcome.aborted && cancel.load(Ordering::Acquire));
+    assert_eq!(outcome.chunks, 0);
+    finish(&mut calls, 0.4).await;
+    assert!(done.send(Ok(())).is_err());
+    assert!(!survivor.wait().await.unwrap().aborted);
+}
+
+#[tokio::test]
+async fn exact_caption_revocation_interrupt_and_duplicate_id_ignore_late_output() {
+    for action in ["cancel", "interrupt", "duplicate"] {
+        let voice = Voice::default();
+        let (backend, mut calls, _events) = make_backend(VoiceSettings::default());
+        let (report, mut progress) = mpsc::unbounded_channel();
+        let submit = |source: &'static str| {
+            let report = report.clone();
+            voice
+                .enqueue_captioned(
+                    backend.clone(),
+                    source.into(),
+                    IntentOptions {
+                        id: Some("shared".into()),
+                        ..Default::default()
+                    },
+                    CaptionMode::Sentences,
+                    move |i, part, level| report.send((source, i, part, level)).unwrap(),
+                )
+                .unwrap()
+        };
+        let old = submit("Old reply. Never speak this.");
+        let revoke = old.canceller();
+        let waiting = old.wait();
+        let Call::Synthesize(_, ready) = next(&mut calls).await else {
+            panic!()
+        };
+        ready.send(Ok(pcm(0.1))).unwrap();
+        let Call::Play {
+            meter: late,
+            cancel,
+            done: old_done,
+            ..
+        } = next(&mut calls).await
+        else {
+            panic!()
+        };
+        match action {
+            "cancel" => revoke(),
+            "interrupt" => voice.interrupt(),
+            _ => {}
+        }
+        let fresh = submit("Fresh reply.");
+        assert!(cancel.load(Ordering::Acquire));
+        let Call::Synthesize(text, ready) = next(&mut calls).await else {
+            panic!()
+        };
+        assert_eq!(text, "Fresh reply.");
+        ready.send(Ok(pcm(0.2))).unwrap();
+        let Call::Play {
+            meter,
+            done,
+            cancel,
+            ..
+        } = next(&mut calls).await
+        else {
+            panic!()
+        };
+        revoke();
+        late(0.99);
+        assert!(old_done.send(Ok(())).is_err());
+        assert!(!cancel.load(Ordering::Acquire));
+        meter(0.2);
+        done.send(Ok(())).unwrap();
+        let receipt = waiting.await.unwrap();
+        assert!(receipt.aborted);
+        assert_eq!(receipt.chunks, 0);
+        assert!(!fresh.wait().await.unwrap().aborted);
+        assert_eq!(progress.try_recv().unwrap(), ("Fresh reply.", 0, 0, 0.2));
+        assert!(progress.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn captioned_route_revocation_and_mute_never_emit_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    let handle = runtime.handle();
+    let before = handle.voice_route().unwrap();
+    handle
+        .update::<SpeechSettings>(|s| {
+            s.enabled = true;
+            s.output_volume = 0.0;
+        })
+        .await
+        .unwrap();
+    let submit = |route: &anima_runtime::voice::VoiceRoute| {
+        route.speak_captioned(
+            "Keep silent.".into(),
+            IntentOptions::default(),
+            CaptionMode::Plank,
+            |_, _, _| panic!("a revoked or muted route cannot publish progress"),
+        )
+    };
+    assert!(matches!(submit(&before), Err(VoiceError::Cancelled)));
+    let muted = submit(&handle.voice_route().unwrap()).unwrap();
+    assert!(matches!(muted.wait().await, Err(VoiceError::Denied)));
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -967,6 +1435,110 @@ fn custom_rules_are_ordered_bounded_and_expand_captures_after_math_restoration()
     assert_eq!(apply_ust("cat", Some(&options)), "dog");
 }
 
+#[tokio::test]
+async fn oversized_profile_substitutions_reject_the_whole_preview_and_captioned_utterance() {
+    let ust = UstOptions {
+        custom_replacements: vec![rule(ReplacementKind::Text, "x", &"x".repeat(1024)); 2],
+        ..UstOptions::default()
+    };
+    let raw = "A first sentence. x in the next sentence.";
+    assert_eq!(apply_ust(raw, Some(&ust)), "");
+    let voice = Voice::default();
+    let (backend, mut calls, _events) = make_backend(VoiceSettings {
+        ust,
+        ..VoiceSettings::default()
+    });
+    let job = voice
+        .enqueue_captioned(
+            backend,
+            raw.into(),
+            IntentOptions::default(),
+            CaptionMode::Sentences,
+            |_, _, _| panic!("rejected text cannot report caption progress"),
+        )
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), job.wait())
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(VoiceError::InvalidAudio)));
+    assert!(calls.try_recv().is_err());
+
+    let tilde = UstOptions {
+        tilde_replacement: Some("word".repeat(128)),
+        ..UstOptions::default()
+    };
+    assert_eq!(apply_ust(&"a~b".repeat(512), Some(&tilde)), "");
+}
+
+#[test]
+fn virtual_name_selects_its_own_flatten_policy_without_inheriting_another_profiles_tilde() {
+    let mut speech = SpeechSettings {
+        active_provider: "virtual-audio-studio".into(),
+        voice: "Pet".into(),
+        voice_profiles: vec![
+            json!({"id":"pet-voice", "baseVoice":"pet-voice", "baseProvider":"piper",
+                "ust":{"enabled":true, "asterisks":"mute", "tildeReplacement":"nyan"}}),
+            json!({"id":"other", "name":"Pet", "ust":{"enabled":true, "asterisks":"flatten"}}),
+        ],
+        ..SpeechSettings::default()
+    };
+    let options = UstOptions::from_settings(&speech);
+    assert_eq!(options.asterisks, Some(BracketAction::Flatten));
+    assert_eq!(options.tilde_replacement, None);
+    assert_eq!(apply_ust("*purr* a~b", Some(&options)), "purr a~b");
+
+    // Ambiguous names do not choose a row by order. An exact ID still wins.
+    speech.voice_profiles[0]["name"] = json!("Pet");
+    assert!(!UstOptions::from_settings(&speech).enabled);
+    speech.voice_profiles[1]["name"] = json!("pet-voice");
+    speech.voice_profiles.reverse();
+    speech.voice = "pet-voice".into();
+    assert_eq!(
+        apply_ust("*purr* a~b", Some(&UstOptions::from_settings(&speech))),
+        "a nyan b"
+    );
+    speech.voice_profiles[0]["id"] = json!("pet-voice");
+    assert!(!UstOptions::from_settings(&speech).enabled);
+}
+
+#[test]
+fn piper_base_voice_decodes_brackets_links_code_legacy_mode_and_default_emoji_stripping() {
+    let mut speech = SpeechSettings {
+        active_provider: "piper".into(),
+        voice: "pet-voice".into(),
+        voice_profiles: vec![
+            json!({"baseProvider":"piper:guest", "baseVoice":"pet-voice", "ust":{"enabled":true,"stripEmojis":false}}),
+            json!({"id":"pet-voice", "baseVoice":"pet-voice", "baseProvider":"piper",
+                "ust":{"enabled":true,"parentheses":"token", "preserveMarkdownLinks":"mute",
+                    "codeBlocks":"passThrough", "mode":"flatten"}}),
+        ],
+        ..SpeechSettings::default()
+    };
+    let options = UstOptions::from_settings(&speech);
+    assert_eq!(options.parentheses, Some(BracketAction::Token));
+    assert_eq!(options.links, LinkMode::Mute);
+    assert_eq!(options.code_blocks, CodeBlockAction::PassThrough);
+    assert_eq!(options.legacy_mode, Some(LegacyMode::Flatten));
+    assert_eq!(options.strip_emojis, UstOptions::default().strip_emojis);
+    assert_eq!(
+        apply_ust(
+            "(quiet) [label](https://example.invalid) \u{1f408} ```sample```",
+            Some(&options)
+        ),
+        "<|quiet|> ```sample```"
+    );
+    speech.active_provider = "piper:guest".into();
+    assert_eq!(
+        apply_ust("guest \u{1f408}", Some(&UstOptions::from_settings(&speech))),
+        "guest \u{1f408}"
+    );
+    speech.voice_profiles.push(
+        json!({"baseProvider":"piper:guest", "baseVoice":"pet-voice",
+        "ust":{"enabled":true,"tildeReplacement":"not uniquely selected"}}),
+    );
+    assert!(!UstOptions::from_settings(&speech).enabled);
+}
+
 #[test]
 fn selected_voice_profile_drives_ust_and_unmatched_or_unreadable_profiles_pass_through() {
     let mut speech = SpeechSettings {
@@ -1097,6 +1669,78 @@ fn incremental_chunking_hides_split_controls_and_preserves_decimals_abbreviation
     chunker.reset();
     assert!(chunker.push("Fresh").is_empty());
     assert_eq!(chunker.flush(), ["Fresh"]);
+}
+
+#[test]
+fn default_chunker_releases_complete_sentences_but_not_abbreviations_or_short_tails() {
+    let mut chunks = TtsChunker::default();
+    assert_eq!(
+        chunks.push("Hello world. How are you? I am fine!"),
+        ["Hello world.", "How are you?"]
+    );
+    assert_eq!(chunks.flush(), ["I am fine!"]);
+    let line = "Dr. Smith Jr. went to St. Louis, etc. Inc. Then left.";
+    assert_eq!(chunks.push(line), [line]);
+    assert!(chunks.flush().is_empty());
+    assert_eq!(
+        chunks.push("The value is 3.14 and 2.71. Done."),
+        ["The value is 3.14 and 2.71."]
+    );
+    assert_eq!(chunks.flush(), ["Done."]);
+    let mut cjk = TtsChunker::new(4, 240);
+    assert_eq!(
+        cjk.push("こんにちは。今日は！さようなら。"),
+        ["こんにちは。", "今日は！", "さようなら。"]
+    );
+    assert!(cjk.flush().is_empty());
+}
+
+#[test]
+fn chunker_resets_open_controls_and_never_plays_whitespace_or_punctuation_tails() {
+    let mut chunks = TtsChunker::default();
+    for whitespace in ["", "   ", "\t\n "] {
+        assert!(chunks.push(whitespace).is_empty());
+    }
+    assert!(chunks.flush().is_empty());
+    for tail in ["Hi", "Bye"] {
+        assert!(chunks.push(tail).is_empty());
+        assert_eq!(chunks.flush(), [tail]);
+    }
+    assert!(chunks.push("!!!").is_empty());
+    assert!(chunks.flush().is_empty());
+    for (stale, fresh) in [
+        ("Discard this <|ACT:hidden", "A clean next sentence."),
+        ("```unfinished", "A second clean sentence!"),
+    ] {
+        assert!(chunks.push(stale).is_empty());
+        chunks.reset();
+        assert!(chunks.flush().is_empty());
+        assert_eq!(chunks.push(fresh), [fresh]);
+    }
+}
+
+#[test]
+fn chunker_prefers_the_last_separator_and_hard_splits_even_with_inverted_bounds() {
+    let mut chunks = TtsChunker::default();
+    let line = "a".repeat(300);
+    assert_eq!(chunks.push(&line), [&line[..240]]);
+    assert_eq!(chunks.flush(), [&line[240..]]);
+    let line = format!("{} {}", "a".repeat(200), "b".repeat(100));
+    assert_eq!(chunks.push(&line), [&line[..200]]);
+    assert_eq!(chunks.flush(), [&line[201..]]);
+    let mut zero = TtsChunker::new(0, 0);
+    assert_eq!(zero.push("雪ab"), ["雪", "a"]);
+    assert_eq!(zero.flush(), ["b"]);
+    assert!(zero.flush().is_empty());
+    let mut inverted = TtsChunker::new(100, 50);
+    assert_eq!(
+        inverted.push(&"雪".repeat(101)),
+        ["雪".repeat(50), "雪".repeat(50)]
+    );
+    assert_eq!(inverted.flush(), ["雪"]);
+    let terminal = format!("{}!", "雪".repeat(49));
+    assert_eq!(inverted.push(&terminal), [terminal]);
+    assert!(inverted.flush().is_empty());
 }
 
 #[test]

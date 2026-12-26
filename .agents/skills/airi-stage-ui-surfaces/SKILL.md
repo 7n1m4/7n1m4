@@ -30,10 +30,10 @@ selected failure with a fabricated character or gradient.
 
 - `shell::open` subscribes before reading the initial snapshot. A lagged event
   causes a reread rather than replaying stale commands.
-- `AppEvent::Cue` is filtered to the selected session/card before
-  `stage::cue`. `AppEvent::Voice` levels go only to `stage::spoken_level`.
-  `TurnFinished` starts shared voice playback, not an independent stage audio
-  owner.
+- Bind turn effects to the actor admitted for the selected session and
+  assistant message. A finished reply can start shared voice playback, never
+  an independent player. Only the job's consumed samples can advance captions;
+  a global level event cannot identify the spoken sentence.
 - Settings, card and scene invalidations call `Stage::refresh`. Refresh bumps a
   generation, performs blocking decode/native preparation off the Rune frame,
   and rejects superseded results.
@@ -54,11 +54,17 @@ operations and refreshes after successful writes. See
 [`airi-scenes-backgrounds`](../airi-scenes-backgrounds/SKILL.md) for the detailed
 contracts.
 
-The stage currently has no caption overlay or model catalog editor. It reads
-caption settings only as part of the registered typed settings surface, and it
-uses catalog metadata for cue capability resolution. These are explicit
-migration gaps; do not copy Flutter widgets or add a string action bus to hide
-them.
+- [Captions](../airi-caption-subsystem/SKILL.md) belong to the current reply.
+  The floating text uses a fixed stage anchor, not simulated head tracking.
+- [Model controls](../airi-model-customizer/SKILL.md) edit catalog metadata.
+  They neither choose a different playback model nor change a card's outfits.
+- [Stickers](../../../apps/anima/src/stage/stickers.rs) use the profile's
+  [typed library](../../../crates/anima-runtime/src/stickers.rs). List metadata
+  without loading every BLOB. Decode bounded previews off the frame thread.
+  Keep original bytes for retrieval. On a replacement or deletion, suspend
+  input until the cached revision is checked. [Placements](../../../apps/anima/src/stage/stickers/overlay.rs)
+  are temporary: moving, expiring or dismissing a copy is not a library edit.
+  Confirm deletion separately. A confirmed write must finish even after Back.
 
 ## Cues and media invariants
 
@@ -86,6 +92,9 @@ Check `settle.ready` and `settle.timedOut` in the paired tree when using a
 predicate. `RUNE_CPU_FIRST=only` requests CPU rasterization for eligible scenes,
 including CPU-capable compositors. GPU-only compositors, GPU sinks, HDR or
 unsupported effects can require a different path. Inspect the render log.
+The pinned Rune CPU subtree capture can draw a non-quarter-turn layer without
+its rotation. Check a marked off-center pixel at an exact quarter turn; a
+changed angle label alone is not visual evidence of arbitrary rotation.
 
 For stage capture, a readiness predicate must wait until resolution and native
 loading finish, then require either a terminal error or a mounted portrait/frame:
@@ -123,7 +132,8 @@ ownership, persisted keys, lifecycle or licensing.
 
 ## Focused checks for the coordinator
 
-- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-app --features ui-test --test stage --test stage_studio --test stickers --test sticker_placement`
+- `cargo test --locked -p anima-runtime --test stickers`
 - `cargo test --locked -p anima-runtime --test app-stage-legacy`
 - `cargo test --locked -p anima-runtime --test rendering-legacy`
 - `cargo test --locked -p anima-runtime --test scenes`

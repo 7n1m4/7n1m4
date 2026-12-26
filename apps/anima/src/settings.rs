@@ -11,14 +11,101 @@ use rune::{
 use rune_kit::Slider;
 
 use crate::theme::Selected;
-use crate::{Screen, State, theme};
+use crate::{Screen, State, stage, theme};
+
+mod profile;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StagePage {
+    Captions,
+    Controls,
+    Models,
+    Stickers,
+    Profile,
+}
+
+impl StagePage {
+    const ALL: [Self; 5] = [
+        Self::Captions,
+        Self::Controls,
+        Self::Models,
+        Self::Stickers,
+        Self::Profile,
+    ];
+
+    fn destination(self) -> Destination {
+        let entry = |id, title, description, keywords: &'static [&'static str]| Destination {
+            id,
+            title,
+            description,
+            keywords,
+            target: Target::Stage(self),
+        };
+        match self {
+            Self::Captions => entry(
+                "stage-captions",
+                "Captions",
+                "Choose where replies appear and adjust their size and opacity.",
+                &["subtitles", "closed captions", "docking", "font size"],
+            ),
+            Self::Controls => entry(
+                "stage-controls",
+                "Stage controls",
+                "Choose buttons, move the dock or start with it collapsed.",
+                &[
+                    "floating controls",
+                    "control strip",
+                    "toolbar",
+                    "docked edge",
+                ],
+            ),
+            Self::Models => entry(
+                "stage-models",
+                "Model customizer",
+                "Customize expressions, motions, outfit slots and effects for a catalog model.",
+                &["model customiser", "avatar", "cue labels", "vfx", "aura"],
+            ),
+            Self::Stickers => entry(
+                "stage-stickers",
+                "Stickers",
+                "Add images to your collection and place them on stage.",
+                &["sticker library", "decorations"],
+            ),
+            Self::Profile => entry(
+                "user-profile",
+                "Your profile",
+                "Set your name and what you want your companion to know about you.",
+                &["user profile", "prompt", "voice profile"],
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StageRoute {
+    page: StagePage,
+    origin: Screen,
+}
 
 #[derive(Clone)]
 enum Target {
     Screen(Screen),
+    Stage(StagePage),
     General,
     Card(String),
     Provider { id: String, instance: String },
+}
+
+impl Target {
+    fn icon_screen(&self) -> Screen {
+        match self {
+            Self::Screen(screen) => *screen,
+            Self::Stage(StagePage::Profile) | Self::Card(_) => Screen::Cards,
+            Self::Stage(_) => Screen::Stage,
+            Self::General => Screen::Settings,
+            Self::Provider { .. } => Screen::Providers,
+        }
+    }
 }
 
 struct SearchItem {
@@ -133,7 +220,38 @@ struct Destination {
     title: &'static str,
     description: &'static str,
     keywords: &'static [&'static str],
-    screen: Screen,
+    target: Target,
+}
+
+impl Destination {
+    fn search_item(&self) -> SearchItem {
+        SearchItem::new(
+            self.id,
+            self.title,
+            "Settings",
+            self.description,
+            self.keywords,
+            self.id,
+            self.target.clone(),
+        )
+    }
+
+    fn row(&self, s: &State) -> El {
+        let id = self.id;
+        let target = self.target.clone();
+        route_row(
+            &s.theme,
+            &format!("settings-route-{id}"),
+            self.title,
+            self.description,
+            target.icon_screen(),
+            s.settings.selected == Some(id),
+            move |s, tx| {
+                s.settings.selected = Some(id);
+                pick(s, tx, target.clone(), format!("settings-route-{id}"));
+            },
+        )
+    }
 }
 
 const DESTINATIONS: &[Destination] = &[
@@ -142,20 +260,14 @@ const DESTINATIONS: &[Destination] = &[
         title: "Character Cards",
         description: "Create and edit your companion's persona, identity and outfits.",
         keywords: &["persona", "character", "card", "airi card editor"],
-        screen: Screen::Cards,
+        target: Target::Screen(Screen::Cards),
     },
     Destination {
         id: "area-stage",
         title: "Companion Stage",
-        description: "Return to your companion, avatar and floating controls.",
-        keywords: &[
-            "avatar",
-            "model",
-            "floating controls",
-            "control strip",
-            "stage",
-        ],
-        screen: Screen::Stage,
+        description: "Return to your avatar and use the floating controls on the stage.",
+        keywords: &["avatar", "model", "stage", "control strip"],
+        target: Target::Screen(Screen::Stage),
     },
     Destination {
         id: "area-memory",
@@ -169,21 +281,21 @@ const DESTINATIONS: &[Destination] = &[
             "retrieval",
             "journal",
         ],
-        screen: Screen::Memory,
+        target: Target::Screen(Screen::Memory),
     },
     Destination {
         id: "area-providers",
         title: "Inference Providers",
         description: "Set up language models and manage your provider accounts.",
         keywords: &["api key", "model setup", "llm", "consciousness"],
-        screen: Screen::Providers,
+        target: Target::Screen(Screen::Providers),
     },
     Destination {
         id: "area-sessions",
         title: "Sessions",
         description: "Browse and manage your conversations and transcripts.",
         keywords: &["conversation", "transcript", "history"],
-        screen: Screen::Sessions,
+        target: Target::Screen(Screen::Sessions),
     },
     Destination {
         id: "area-data",
@@ -197,7 +309,7 @@ const DESTINATIONS: &[Destination] = &[
             "backup",
             "restore",
         ],
-        screen: Screen::Data,
+        target: Target::Screen(Screen::Data),
     },
     Destination {
         id: "area-appearance",
@@ -212,7 +324,7 @@ const DESTINATIONS: &[Destination] = &[
             "light",
             "hue",
         ],
-        screen: Screen::Appearance,
+        target: Target::Screen(Screen::Appearance),
     },
     Destination {
         id: "area-voice",
@@ -227,35 +339,35 @@ const DESTINATIONS: &[Destination] = &[
             "voice designs",
             "live",
         ],
-        screen: Screen::Voice,
+        target: Target::Screen(Screen::Voice),
     },
     Destination {
         id: "area-about",
         title: "About Anima",
         description: "Build information, documentation and bundled third-party licenses.",
         keywords: &["version", "license", "notices", "documentation", "github"],
-        screen: Screen::About,
+        target: Target::Screen(Screen::About),
     },
     Destination {
         id: "area-chat",
         title: "Conversation",
         description: "Return to your current conversation and its draft.",
         keywords: &["chat", "composer", "message"],
-        screen: Screen::Chat,
+        target: Target::Screen(Screen::Chat),
     },
     Destination {
         id: "area-setup",
         title: "Setup",
         description: "Review your companion setup and onboarding choices.",
         keywords: &["onboarding", "starter"],
-        screen: Screen::Onboarding,
+        target: Target::Screen(Screen::Onboarding),
     },
     Destination {
         id: "area-story",
         title: "Story & Dating Sim",
         description: "Explore character-scoped storylines, choices and relationships.",
         keywords: &["dating sim", "romance", "intimacy", "narrative", "mood"],
-        screen: Screen::Story,
+        target: Target::Screen(Screen::Story),
     },
     Destination {
         id: "area-integrations",
@@ -270,24 +382,14 @@ const DESTINATIONS: &[Destination] = &[
             "permissions",
             "modules",
         ],
-        screen: Screen::Integrations,
+        target: Target::Screen(Screen::Integrations),
     },
 ];
 
-fn catalog() -> Vec<SearchItem> {
+fn catalog() -> impl Iterator<Item = SearchItem> {
     DESTINATIONS
         .iter()
-        .map(|item| {
-            SearchItem::new(
-                item.id,
-                item.title,
-                "Settings",
-                item.description,
-                item.keywords,
-                item.id,
-                Target::Screen(item.screen),
-            )
-        })
+        .map(Destination::search_item)
         .chain(std::iter::once(SearchItem::new(
             "sys-general",
             "General Preferences",
@@ -304,7 +406,11 @@ fn catalog() -> Vec<SearchItem> {
             "sys-general",
             Target::General,
         )))
-        .collect()
+        .chain(
+            StagePage::ALL
+                .into_iter()
+                .map(|page| page.destination().search_item()),
+        )
 }
 
 #[derive(Default)]
@@ -552,8 +658,7 @@ async fn persist_theme(
 enum AboutPage {
     Overview,
     Notices,
-    Distribution,
-    License(usize),
+    Reading(&'static Notice),
 }
 
 pub(crate) struct Settings {
@@ -562,10 +667,12 @@ pub(crate) struct Settings {
     suppress_focus: bool,
     last_focus: String,
     focus_return: String,
-    return_key: Option<String>,
-    selected: Option<String>,
+    return_key: Option<(String, bool)>,
+    selected: Option<&'static str>,
     scroll: f32,
     index: SearchIndex,
+    stage_route: Option<StageRoute>,
+    profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
     theme: ThemeEditor,
     about: AboutPage,
@@ -584,6 +691,8 @@ impl Default for Settings {
             selected: None,
             scroll: 0.0,
             index: SearchIndex { items: Vec::new() },
+            stage_route: None,
+            profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
             theme: ThemeEditor::default(),
             about: AboutPage::Overview,
@@ -592,12 +701,113 @@ impl Default for Settings {
     }
 }
 
-pub(crate) fn refresh(s: &mut State) {
+impl Settings {
+    fn dismiss_search(&mut self) {
+        self.search_open = false;
+        self.search.focused = false;
+        self.suppress_focus = false;
+        self.search.replace_text("");
+    }
+}
+
+pub(crate) fn open_stage(s: &mut State, page: StagePage) {
+    if !s.interactive() {
+        return;
+    }
+    let origin = s
+        .settings
+        .stage_route
+        .map_or(s.screen, |route| route.origin);
+    close_editor(s);
+    // Set the destination before the shell activates Settings so a direct
+    // menu entry does not build an index for an invisible hub.
+    s.settings.stage_route = Some(StageRoute { page, origin });
     if s.screen != Screen::Settings {
+        s.settings.return_key = None;
+        s.navigate(Screen::Settings);
+    } else if origin == Screen::Settings {
+        s.settings.selected = Some(page.destination().id);
+    }
+    match page {
+        StagePage::Captions => stage::caption_settings::open(s),
+        StagePage::Controls => stage::strip::open(s),
+        StagePage::Models => stage::customizer::open(s),
+        StagePage::Stickers => stage::stickers::open(s),
+        StagePage::Profile => profile::open(s),
+    }
+}
+
+fn close_editor(s: &mut State) {
+    let Some(route) = s.settings.stage_route.take() else {
+        return;
+    };
+    match route.page {
+        StagePage::Captions => stage::caption_settings::leave(s),
+        StagePage::Controls => stage::strip::leave(s),
+        StagePage::Models => stage::customizer::leave(s),
+        StagePage::Stickers => stage::stickers::leave(s),
+        StagePage::Profile => profile::leave(s),
+    }
+}
+
+pub(crate) fn leave(s: &mut State) {
+    if s.settings.stage_route.is_some() {
+        close_editor(s);
+        s.settings.return_key = None;
+    }
+    s.settings.dismiss_search();
+}
+
+/// An accepted Save can still be waiting for the profile writer after Back.
+/// Drain every editor, not just the currently visible one.
+pub(crate) fn committing(s: &State) -> bool {
+    s.settings.general.saving
+        || s.settings.theme.saving
+        || s.settings.profile_editor.saving()
+        || stage::caption_settings::committing(s)
+        || stage::strip::committing(s)
+        || stage::customizer::committing(s)
+}
+
+/// An inline editor has no shell stack entry. Direct menu entries do, so after
+/// dismissing any nested action let the shell pop the original Stage or Chat.
+pub(crate) fn back(s: &mut State) -> bool {
+    let Some(route) = s.settings.stage_route else {
+        return false;
+    };
+    match route.page {
+        StagePage::Models if stage::customizer::back(s) => return true,
+        StagePage::Stickers if stage::stickers::back(s) => return true,
+        _ => {}
+    }
+    if route.origin != Screen::Settings {
+        return false;
+    }
+    close_editor(s);
+    refresh(s);
+    true
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn studio_ready(s: &State) -> bool {
+    match s.settings.stage_route.map(|route| route.page) {
+        Some(StagePage::Captions) => s.stage.caption_editor.ready(),
+        Some(StagePage::Controls) => stage::strip::ready(s),
+        Some(StagePage::Models) => stage::customizer::ready(s),
+        Some(StagePage::Stickers) => s.stage.stickers.ready("stickers"),
+        Some(StagePage::Profile) => profile::ready(s),
+        None => false,
+    }
+}
+
+pub(crate) fn refresh(s: &mut State) {
+    if s.screen != Screen::Settings || s.settings.stage_route.is_some() {
         return;
     }
     let providers = crate::providers::accounts(s);
-    let mut entries = Vec::with_capacity(s.cards.len() + DESTINATIONS.len() + 1 + providers.len());
+    let mut entries = Vec::with_capacity(
+        s.cards.len() + DESTINATIONS.len() + 1 + StagePage::ALL.len() + providers.len(),
+    );
     for card in &s.cards {
         // Identifiers are carried as typed values, never interpolated into a URL and reparsed.
         entries.push(SearchItem::new(
@@ -647,6 +857,9 @@ pub(crate) fn refresh(s: &mut State) {
 pub(crate) fn apply_snapshot(s: &mut State, general: GeneralSettings) {
     s.settings.general.loaded(general);
     s.settings.theme.loaded(s.theme_settings.clone());
+    if s.settings.editing_profile() {
+        profile::refresh(s);
+    }
     if s.screen == Screen::Appearance && s.settings.theme.dirty() {
         apply_preview(s);
     }
@@ -663,16 +876,6 @@ pub(crate) fn activate(s: &mut State, target: Screen) {
     }
     if target == Screen::Settings {
         refresh(s);
-        if let Some(key) = s.settings.return_key.take() {
-            let scroll = s.settings.scroll;
-            s.settings.suppress_focus = key == "settings-search";
-            s.app.update(move |s, tx| {
-                if s.screen == Screen::Settings {
-                    tx.scroll_to_instant("settings-scroll", 0.0, scroll);
-                    tx.focus(key, true);
-                }
-            });
-        }
     } else if target == Screen::Appearance {
         apply_preview(s);
     } else if target == Screen::About {
@@ -724,21 +927,26 @@ fn save_theme(s: &mut State) {
     );
 }
 
-fn pick(s: &mut State, target: Target, key: String) {
-    s.settings.return_key = Some(key);
-    s.settings.search_open = false;
-    s.settings.search.focused = false;
-    s.settings.search.replace_text("");
+fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
+    // Returning to a text input on a phone also summons the software keyboard.
+    let key = if key == "settings-search" && s.mobile {
+        "settings-back".into()
+    } else {
+        key
+    };
+    s.settings.return_key = match target {
+        // Stage and Chat clear the shell stack; reopening Settings there is
+        // a new visit, not a return from the selected search result.
+        Target::Screen(Screen::Stage | Screen::Chat) | Target::General => None,
+        _ => Some((key, tx.by_keys())),
+    };
+    s.settings.dismiss_search();
     match target {
         Target::Screen(screen) => s.navigate(screen),
+        Target::Stage(page) => open_stage(s, page),
         Target::General => {
-            s.settings.return_key = None;
-            s.app.update(|s, tx| {
-                if s.screen == Screen::Settings && !s.settings.search_open {
-                    tx.scroll_into_view("general-preferences");
-                    tx.focus("general-language", true);
-                }
-            });
+            tx.scroll_into_view("general-preferences");
+            tx.focus("general-language", true);
         }
         Target::Card(id) => {
             s.navigate(Screen::Cards);
@@ -751,7 +959,7 @@ fn pick(s: &mut State, target: Target, key: String) {
     }
 }
 
-fn first_result(s: &mut State) {
+fn first_result(s: &mut State, tx: &mut Tx) {
     if !s.settings.search_open {
         return;
     }
@@ -762,13 +970,16 @@ fn first_result(s: &mut State) {
         .first()
         .map(|item| item.target.clone());
     if let Some(target) = target {
-        pick(s, target, "settings-search".into());
+        pick(s, tx, target, "settings-search".into());
     }
 }
 
 fn handles_back(s: &State) -> bool {
     match s.screen {
-        Screen::Settings => s.settings.search_open || s.settings.search.focused,
+        Screen::Settings => {
+            s.settings.stage_route.is_none()
+                && (s.settings.search_open || s.settings.search.focused)
+        }
         Screen::About => !matches!(s.settings.about, AboutPage::Overview),
         Screen::Appearance => true,
         _ => false,
@@ -777,10 +988,11 @@ fn handles_back(s: &State) -> bool {
 
 pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(event.key, Key::Escape | Key::BrowserBack) && handles_back(s) {
-        back(s, tx);
+        go_back(s, tx);
         return true;
     }
     if s.screen == Screen::Settings
+        && s.settings.stage_route.is_none()
         && event.is_command('k')
         && !tx.key_repeat()
         && !s.settings.general.language.focused
@@ -794,27 +1006,20 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn back(s: &mut State, tx: &mut Tx) {
+fn go_back(s: &mut State, tx: &mut Tx) {
     if s.screen == Screen::Settings && handles_back(s) {
-        s.settings.search_open = false;
-        s.settings.search.focused = false;
-        s.settings.search.replace_text("");
-        tx.focus(s.settings.focus_return.clone(), true);
+        s.settings.dismiss_search();
+        tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
+        tx.focus(s.settings.focus_return.clone(), tx.by_keys());
         return;
     }
     if s.screen == Screen::About {
         match s.settings.about {
-            AboutPage::License(index) => {
-                s.settings.about = AboutPage::Notices;
-                let key = format!("about-license-{}", LICENSES[index].file);
-                tx.scroll_into_view(key.clone());
-                tx.focus(key, true);
-                return;
-            }
-            AboutPage::Distribution => {
-                s.settings.about = AboutPage::Notices;
-                tx.scroll_into_view("about-distribution");
-                tx.focus("about-distribution", true);
+            AboutPage::Reading(notice) => {
+                tx.clear_text_selection();
+                open_notices(s);
+                tx.scroll_into_view(notice.key);
+                tx.focus(notice.key, true);
                 return;
             }
             AboutPage::Notices => {
@@ -837,15 +1042,25 @@ fn header(s: &State, title: &str) -> El {
         .center_y()
         .gap(16.0)
         .child(
-            theme::tx_button(&s.theme, "settings-back", "Back", back).on_focus_change(
+            theme::tx_button(&s.theme, "settings-back", "Back", go_back).on_focus_change(
                 |s: &mut State, focused, _| {
-                    if focused && s.screen == Screen::Settings {
+                    if focused && s.screen == Screen::Settings && s.settings.stage_route.is_none() {
                         s.settings.last_focus = "settings-back".into();
                     }
                 },
             ),
         )
-        .child(theme::title(&s.theme, title))
+        .child(
+            theme::title(&s.theme, title)
+                .wrap_anywhere()
+                .grow(1.0)
+                .min_w(0.0)
+                .key(if s.settings.stage_route.is_some() {
+                    "settings-stage-title"
+                } else {
+                    "settings-title"
+                }),
+        )
 }
 
 fn icon(t: &theme::Theme, screen: Screen) -> El {
@@ -889,13 +1104,14 @@ fn route_row(
         .focus_on_press()
         .press_on_return()
         .on_focus_change(move |s: &mut State, focused, _| {
-            if focused && s.screen == Screen::Settings {
+            if focused && s.screen == Screen::Settings && !s.settings.search_open {
                 s.settings.last_focus = focus_key.clone();
             }
         })
         .min_h(72.0)
         .w_full()
-        .padding(16.0)
+        .px(16.0)
+        .py(12.0)
         .gap(16.0)
         .center_y()
         .radius(12.0)
@@ -913,8 +1129,13 @@ fn route_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(8.0)
-                .child(text(title).font(t.kit.ty.ui_medium).color(t.text).wrap())
-                .child(theme::hint(t, help)),
+                .child(
+                    text(title)
+                        .font(t.kit.ty.ui_medium)
+                        .color(t.text)
+                        .wrap_anywhere(),
+                )
+                .child(theme::hint(t, help).wrap_anywhere()),
         )
         .child(
             canvas(Shape::new().view_box(16.0, 16.0).stroke_svg(
@@ -989,14 +1210,15 @@ fn general_preferences(s: &State) -> El {
     )
 }
 
-fn hub(s: &State) -> El {
+fn hub(s: &State, wide: bool) -> El {
     let t = &s.theme;
     let search = text_input(&s.settings.search, t.kit.ty.ui)
         .key("settings-search")
         .label("Search settings")
         .placeholder("Search settings…", t.muted)
         .single_line()
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h(48.0)
         .px(12.0)
         .radius(8.0)
@@ -1005,12 +1227,19 @@ fn hub(s: &State) -> El {
         .focus_border(t.accent)
         .color(t.text)
         .on_edit(|s: &mut State| &mut s.settings.search)
+        .on_input_change(|s: &mut State, tx| {
+            // Returning from a keyboard selection restores a closed search box.
+            // Start a new search on the next real edit, including paste or IME.
+            s.settings.search_open = true;
+            tx.scroll_to_instant("settings-results-scroll", 0.0, 0.0);
+        })
         .on_press(|s: &mut State| s.settings.search_open = true)
         .on_focus_change(|s: &mut State, focused, _| {
             if focused {
                 if s.settings.suppress_focus {
                     s.settings.suppress_focus = false;
                 } else {
+                    s.settings.focus_return.clone_from(&s.settings.last_focus);
                     s.settings.search_open = true;
                 }
             }
@@ -1021,7 +1250,7 @@ fn hub(s: &State) -> El {
                 && !tx.key_repeat()
                 && s.settings.search_open
             {
-                first_result(s);
+                first_result(s, tx);
                 true
             } else {
                 key(s, event, tx)
@@ -1036,6 +1265,7 @@ fn hub(s: &State) -> El {
             |s, tx| {
                 s.settings.search.replace_text("");
                 s.settings.search_open = true;
+                tx.scroll_to_instant("settings-results-scroll", 0.0, 0.0);
                 tx.focus("settings-search", false);
             },
         ));
@@ -1060,12 +1290,7 @@ fn hub(s: &State) -> El {
         }
         for item in results {
             let target = item.target.clone();
-            let screen = match &target {
-                Target::Screen(screen) => *screen,
-                Target::General => Screen::Settings,
-                Target::Card(_) => Screen::Cards,
-                Target::Provider { .. } => Screen::Providers,
-            };
+            let screen = target.icon_screen();
             let help = format!("{} · {}", item.category, item.description);
             content = content.child(route_row(
                 t,
@@ -1074,68 +1299,90 @@ fn hub(s: &State) -> El {
                 &help,
                 screen,
                 false,
-                move |s, _| pick(s, target.clone(), "settings-search".into()),
+                move |s, tx| pick(s, tx, target.clone(), "settings-search".into()),
             ));
         }
     } else {
-        if s.ready() && (s.cards.is_empty() || crate::providers::accounts(s).is_empty()) {
-            content = content.child(theme::title(t, "Needs attention"));
-            if s.cards.is_empty() {
-                content = content.child(route_row(
-                    t,
+        let columns = || {
+            if wide { row().items_start() } else { col() }
+                .w_full()
+                .gap(16.0)
+        };
+        let column = |view: El| {
+            if wide {
+                view.grow(1.0).min_w(0.0)
+            } else {
+                view.w_full()
+            }
+        };
+        let needs_provider = crate::providers::accounts(s).is_empty();
+        if s.ready() && (s.cards.is_empty() || needs_provider) {
+            let mut attention = columns();
+            for (needed, key, title, help, screen) in [
+                (
+                    s.cards.is_empty(),
                     "settings-attention-character",
                     "Create your first character",
                     "Choose who you would like to spend time with.",
                     Screen::Cards,
-                    false,
-                    |s, _| {
-                        pick(
-                            s,
-                            Target::Screen(Screen::Cards),
-                            "settings-attention-character".into(),
-                        )
-                    },
-                ));
-            }
-            if crate::providers::accounts(s).is_empty() {
-                content = content.child(route_row(
-                    t,
+                ),
+                (
+                    needs_provider,
                     "settings-attention-provider",
                     "Set up an inference provider",
                     "Choose a language model before sending your first message.",
                     Screen::Providers,
-                    false,
-                    |s, _| {
-                        pick(
-                            s,
-                            Target::Screen(Screen::Providers),
-                            "settings-attention-provider".into(),
-                        )
-                    },
-                ));
+                ),
+            ] {
+                if needed {
+                    attention = attention.child(column(route_row(
+                        t,
+                        key,
+                        title,
+                        help,
+                        screen,
+                        false,
+                        move |s, tx| pick(s, tx, Target::Screen(screen), key.into()),
+                    )));
+                }
             }
+            content = content
+                .child(theme::title(t, "Needs attention"))
+                .child(attention);
         }
+        let mut studio = col()
+            .key("settings-studio")
+            .gap(12.0)
+            .child(theme::title(t, "Stage & profile"));
+        for page in StagePage::ALL {
+            studio = studio.child(page.destination().row(s));
+        }
+        let mut places = col()
+            .key("settings-destinations")
+            .gap(12.0)
+            .child(theme::title(t, "Explore"));
         for item in DESTINATIONS {
-            let screen = item.screen;
-            let key = format!("settings-route-{}", item.id);
-            let id = item.id;
-            content = content.child(route_row(
-                t,
-                &key,
-                item.title,
-                item.description,
-                screen,
-                s.settings.selected.as_deref() == Some(id),
-                move |s, _| {
-                    s.settings.selected = Some(id.into());
-                    pick(s, Target::Screen(screen), format!("settings-route-{id}"));
-                },
-            ));
+            places = places.child(item.row(s));
         }
-        content = content.child(general_preferences(s));
+        if wide {
+            studio = studio.child(general_preferences(s));
+        }
+        content = content.child(columns().child(column(studio)).child(column(places)));
+        if !wide {
+            content = content.child(general_preferences(s));
+        }
     }
     col()
         .key("settings-page")
+        // Restore once on the actual hub mount, never via a queued update that
+        // could later steal focus from a different editor on the same Screen.
+        .on_mount(|s: &mut State, tx| {
+            if let Some((key, by_keys)) = s.settings.return_key.take() {
+                s.settings.suppress_focus = key == "settings-search";
+                tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
+                tx.return_focus(key, by_keys);
+            }
+        })
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -1147,17 +1394,22 @@ fn hub(s: &State) -> El {
         .child(search_row)
         .child(
             col()
-                .key("settings-scroll")
+                .key(if s.settings.search_open {
+                    "settings-results-scroll"
+                } else {
+                    "settings-scroll"
+                })
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .on_scroll_offset_state(|s: &mut State, position, _| {
+                .on_scroll_offset_state(|s: &mut State, position, tx| {
                     if !s.settings.search_open {
                         s.settings.scroll = position.offset[1];
                     }
+                    tx.live_only();
                 })
                 .child(content),
         )
@@ -1491,59 +1743,129 @@ fn build_card(t: &theme::Theme, info: &BuildInfo) -> El {
         .child(theme::hint(t, &format!("Built on: {}", info.built_on)))
 }
 
-struct License {
-    file: &'static str,
-    covers: &'static str,
+// A row carries the document itself, never a filename to resolve against the
+// filesystem. Source names identify the bundled originals on every platform.
+struct Notice {
+    key: &'static str,
+    title: &'static str,
+    source: &'static str,
+    covers: Option<&'static str>,
     text: &'static str,
 }
 
-const LICENSES: &[License] = &[
-    License {
-        file: "MIT.txt",
-        covers: "Anima source code and MIT-licensed components.",
-        text: include_str!("../../../LICENSES/MIT.txt"),
-    },
-    License {
-        file: "BSD-3-Clause.txt",
-        covers: "BSD-licensed components; retained notices for the Flutter SDK.",
-        text: include_str!("../../../LICENSES/BSD-3-Clause.txt"),
-    },
-    License {
-        file: "Apache-2.0.txt",
-        covers: "Apache-2.0 components, including a2ui_core in the Flutter client.",
-        text: include_str!("../../../LICENSES/Apache-2.0.txt"),
-    },
-    License {
-        file: "MPL-2.0.txt",
-        covers: "MPL-2.0 components, including the dbus package in the Flutter client.",
-        text: include_str!("../../../LICENSES/MPL-2.0.txt"),
-    },
-    License {
-        file: "ISC.txt",
-        covers: "ISC components, including the legacy yaml package.",
-        text: include_str!("../../../LICENSES/ISC.txt"),
-    },
-    License {
-        file: "OFL-1.1.txt",
-        covers: "Bundled fonts; individual copyright notices are in the distribution notice set.",
-        text: include_str!("../../../LICENSES/OFL-1.1.txt"),
-    },
-    License {
-        file: "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-        covers: "Spine Runtimes 4.2; Copyright 2013–2025 Esoteric Software LLC.",
-        text: include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2025-04-05.txt"),
-    },
-    License {
-        file: "Spine-Runtimes-License-Agreement-2019-05-01.txt",
-        covers: "Spine Runtimes 4.0 and 4.1; Copyright 2013–2019 Esoteric Software LLC.",
-        text: include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2019-05-01.txt"),
-    },
-    License {
-        file: "GPL-3.0-or-later.txt",
-        covers: "Alternative license for JSZip in the former web client.",
-        text: include_str!("../../../LICENSES/GPL-3.0-or-later.txt"),
-    },
+const DISTRIBUTION: Notice = Notice {
+    key: "about-distribution",
+    title: "Distribution notice set",
+    source: "THIRD_PARTY_NOTICES.md",
+    covers: None,
+    text: include_str!("../../../THIRD_PARTY_NOTICES.md"),
+};
+const LIVE2D_POLICY: Notice = Notice {
+    key: "about-live2d",
+    title: "Live2D release policy",
+    source: "docs/design-live2d-legal-gate.md",
+    covers: None,
+    text: include_str!("../../../docs/design-live2d-legal-gate.md"),
+};
+
+// Keep the displayed basename, source and compiled bytes tied to one literal.
+macro_rules! license {
+    ($file:literal, $covers:literal) => {
+        Notice {
+            key: concat!("about-license-", $file),
+            title: $file,
+            source: concat!("LICENSES/", $file),
+            covers: Some($covers),
+            text: include_str!(concat!("../../../LICENSES/", $file)),
+        }
+    };
+}
+
+const LICENSES: &[Notice] = &[
+    license!("MIT.txt", "Anima source code and MIT-licensed components."),
+    license!(
+        "BSD-3-Clause.txt",
+        "BSD-licensed components; retained notices for the Flutter SDK."
+    ),
+    license!(
+        "Apache-2.0.txt",
+        "Apache-2.0 components, including a2ui_core in the Flutter client."
+    ),
+    license!(
+        "MPL-2.0.txt",
+        "MPL-2.0 components, including the dbus package in the Flutter client."
+    ),
+    license!(
+        "ISC.txt",
+        "ISC components, including the legacy yaml package."
+    ),
+    license!(
+        "OFL-1.1.txt",
+        "Bundled fonts; individual copyright notices are in the distribution notice set."
+    ),
+    license!(
+        "Spine-Runtimes-License-Agreement-2025-04-05.txt",
+        "Spine Runtimes 4.2; Copyright 2013–2025 Esoteric Software LLC."
+    ),
+    license!(
+        "Spine-Runtimes-License-Agreement-2019-05-01.txt",
+        "Spine Runtimes 4.0 and 4.1; Copyright 2013–2019 Esoteric Software LLC."
+    ),
+    license!(
+        "GPL-3.0-or-later.txt",
+        "Alternative license for JSZip in the former web client."
+    ),
 ];
+
+/// Open the offline catalog from the About overview.
+pub(crate) fn open_notices(s: &mut State) {
+    s.settings.about = AboutPage::Notices;
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn notices_ready(s: &State) -> bool {
+    s.screen == Screen::About && matches!(s.settings.about, AboutPage::Notices)
+}
+
+fn notice_row(t: &theme::Theme, notice: &'static Notice) -> El {
+    route_row(
+        t,
+        notice.key,
+        notice.title,
+        notice.covers.unwrap_or(notice.source),
+        Screen::About,
+        false,
+        move |s, tx| {
+            s.settings.about = AboutPage::Reading(notice);
+            tx.scroll_to_instant("about-scroll", 0.0, 0.0);
+            tx.focus("settings-back", true);
+        },
+    )
+}
+
+fn notice_reader(t: &theme::Theme, notice: &Notice) -> El {
+    let mut body = col().w_full().gap(12.0).child(
+        theme::hint(t, notice.source)
+            .key("about-source")
+            .wrap_anywhere(),
+    );
+    let text_key = if let Some(covers) = notice.covers {
+        body = body.child(theme::hint(t, covers).key("about-coverage"));
+        "about-license-text"
+    } else {
+        "about-notice-text"
+    };
+    body.child(
+        text(notice.text)
+            .key(text_key)
+            .font(t.kit.ty.body)
+            .color(t.text)
+            .w_full()
+            .wrap_anywhere()
+            .selectable(true)
+            .caret_browsing(true),
+    )
+}
 
 fn about(s: &State) -> El {
     let t = &s.theme;
@@ -1590,7 +1912,7 @@ fn about(s: &State) -> El {
                 Screen::About,
                 false,
                 |s, tx| {
-                    s.settings.about = AboutPage::Notices;
+                    open_notices(s);
                     tx.scroll_to_instant("about-scroll", 0.0, 0.0);
                     tx.focus("settings-back", true);
                 },
@@ -1599,43 +1921,19 @@ fn about(s: &State) -> El {
         }
         AboutPage::Notices => {
             let mut body = col().w_full().gap(16.0)
-                .child(theme::hint(t, "Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license. Redistribution must include the copyright notice and full agreement."))
-                .child(theme::hint(t, "No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load."))
-                .child(theme::hint(t, "Cubism Core is not bundled. Live2D requires a user-supplied Core and licensing review. See docs/design-live2d-legal-gate.md."))
-                .child(route_row(t, "about-distribution", "Distribution notice set", "Read the complete bundled notices offline.", Screen::About, false, |s, tx| { s.settings.about = AboutPage::Distribution; tx.scroll_to_instant("about-scroll", 0.0, 0.0); tx.focus("settings-back", true); }));
-            for (index, license) in LICENSES.iter().enumerate() {
-                body = body.child(route_row(
-                    t,
-                    &format!("about-license-{}", license.file),
-                    license.file,
-                    license.covers,
-                    Screen::About,
-                    false,
-                    move |s, tx| {
-                        s.settings.about = AboutPage::License(index);
-                        tx.scroll_to_instant("about-scroll", 0.0, 0.0);
-                        tx.focus("settings-back", true);
-                    },
-                ));
+                 .child(theme::hint(t, "Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license. Redistribution must include the copyright notice and full agreement.").key("about-spine"))
+                 .child(theme::hint(t, "No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load.").key("about-models"))
+                 .child(theme::hint(t, "Cubism Core is not bundled. Live2D requires a user-supplied Core and the maintainer’s legal review before release. Live2D and Cubism notices are not shipped.").key("about-cubism"))
+                 .child(notice_row(t, &DISTRIBUTION))
+                 .child(notice_row(t, &LIVE2D_POLICY))
+                 .child(theme::title(t, "License texts"))
+                 .child(theme::hint(t, "Read or copy these files from LICENSES/ offline. Some notices cover earlier versions of Anima.").key("about-sources"));
+            for license in LICENSES {
+                body = body.child(notice_row(t, license));
             }
             ("Third-party notices", body)
         }
-        AboutPage::Distribution => (
-            "Distribution notices",
-            text(include_str!("../../../THIRD_PARTY_NOTICES.md"))
-                .key("about-notice-text")
-                .font(t.kit.ty.body)
-                .color(t.text)
-                .wrap(),
-        ),
-        AboutPage::License(index) => (
-            LICENSES[index].file,
-            text(LICENSES[index].text)
-                .key("about-license-text")
-                .font(t.kit.ty.body)
-                .color(t.text)
-                .wrap(),
-        ),
+        AboutPage::Reading(notice) => (notice.title, notice_reader(t, notice)),
     };
     col()
         .key("about-page")
@@ -1659,16 +1957,68 @@ fn about(s: &State) -> El {
         )
 }
 
+fn stage_pane(s: &State, route: StageRoute) -> El {
+    let item = route.page.destination();
+    let body = match route.page {
+        StagePage::Captions => stage::caption_settings::view(s),
+        StagePage::Controls => stage::strip::view(s),
+        StagePage::Models => stage::customizer::view(s),
+        StagePage::Stickers => stage::stickers::view(s),
+        StagePage::Profile => profile::view(s),
+    };
+    col()
+        .key(format!("settings-page-{}", item.id))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .fill(s.theme.bg)
+        .on_mount(|s: &mut State, tx| {
+            tx.scroll_to_instant("settings-stage-scroll", 0.0, 0.0);
+            let by_keys = s
+                .settings
+                .return_key
+                .as_ref()
+                .is_some_and(|(_, by_keys)| *by_keys);
+            tx.focus("settings-back", by_keys);
+        })
+        .on_unmount(move |s: &mut State, tx| {
+            if s.interactive()
+                && s.screen == route.origin
+                && (s.screen == Screen::Stage || (s.mobile && s.screen == Screen::Chat))
+            {
+                tx.return_focus(stage::menu_key(s), tx.focus_visible());
+            }
+        })
+        .child(header(s, item.title))
+        .child(
+            col()
+                .key("settings-stage-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        )
+}
+
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let [top, right, bottom, left] = cx.safe_area();
     let mut page = match s.screen {
         Screen::Appearance => appearance(s),
         Screen::About => about(s),
-        _ => hub(s),
+        _ => match s.settings.stage_route {
+            Some(route) => stage_pane(s, route),
+            None => hub(s, cx.window_size().0 - left - right >= 768.0),
+        },
     };
     if handles_back(s) {
         page = page.on_back_gesture(|s: &mut State, event, tx| {
             if matches!(event, BackGestureEvent::Committed) {
-                back(s, tx);
+                go_back(s, tx);
             }
             true
         });
@@ -1676,7 +2026,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.mobile {
         return page;
     }
-    let [top, right, bottom, left] = cx.safe_area();
     el().w_full().h_full().fill(s.theme.bg).child(
         el().pin(
             Some(left),

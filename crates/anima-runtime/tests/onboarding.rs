@@ -5,7 +5,7 @@ use anima_core::cards::{
     parse_card_json, AiriScreenWatchingDeliveryMode, AiriScreenWatchingVlmTier, CardSpec,
     CharacterCard,
 };
-use anima_core::settings::{UserProfileSettings, VisionSettings, VisionStrategy};
+use anima_core::settings::{SpeechSettings, UserProfileSettings, VisionSettings, VisionStrategy};
 use anima_runtime::onboarding::{OnboardingError, OnboardingState};
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
@@ -249,6 +249,94 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
         );
         close(reopened).await;
         assert_eq!(card_count(&connection(&paths)), 1);
+    }
+}
+
+#[tokio::test]
+async fn launch_never_inherits_a_virtual_selector_as_a_provider_voice_after_reopen() {
+    let virtual_provider = "virtual-audio-studio";
+    let direct = "openai-audio-speech";
+    for (previous, voice, draft, provider, expected) in [
+        (
+            virtual_provider,
+            "private-id",
+            json!({"ttsProvider":direct, "ttsVoiceId":""}),
+            direct,
+            "",
+        ),
+        (
+            virtual_provider,
+            "private-id",
+            json!({"ttsProvider":direct}),
+            direct,
+            "",
+        ),
+        (
+            " virtual-audio-studio:* ",
+            "private-id",
+            json!({"speechProvider":"openai-audio-speech:work"}),
+            "openai-audio-speech:work",
+            "",
+        ),
+        (
+            virtual_provider,
+            "private-id",
+            json!({"ttsProvider":direct, "ttsVoiceId":" alloy "}),
+            direct,
+            "alloy",
+        ),
+        (
+            virtual_provider,
+            "private-id",
+            json!({"ttsProvider":"kokoro-local", "ttsVoiceId":""}),
+            "kokoro-local",
+            "af_sarah",
+        ),
+        (
+            virtual_provider,
+            "private-id",
+            json!({"ttsProvider":virtual_provider}),
+            virtual_provider,
+            "private-id",
+        ),
+        (
+            direct,
+            "alloy",
+            json!({"ttsProvider":direct, "ttsVoiceId":""}),
+            direct,
+            "alloy",
+        ),
+    ] {
+        let (_directory, paths) = profile();
+        seed(&paths, json!({"onboarding/v3-draft":draft}));
+        let profiles = json!([{"id":"private-id", "name":"Pet", "baseProvider":"piper-local:reader",
+            "baseVoice":"local-voice", "effects":{"preserved":true}}]);
+        SettingsRepo::new(database(&paths)).set("settings/speech", &json!({
+            "activeProvider":previous, "voice":voice, "voiceProfiles":profiles, "enabled":false
+        })).unwrap();
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        let old = runtime.handle().voice_route().unwrap();
+        runtime.handle().commit_starter("aria", "").await.unwrap();
+        assert!(old.output_changed());
+        close(runtime).await;
+
+        let reopened = Runtime::open(paths).unwrap();
+        let speech = reopened
+            .handle()
+            .settings::<SpeechSettings>()
+            .await
+            .unwrap();
+        assert_eq!(speech.active_provider, provider);
+        assert_eq!(
+            speech.voice, expected,
+            "launch from {previous} to {provider}"
+        );
+        assert_eq!(Value::Array(speech.voice_profiles), profiles);
+        assert!(
+            !speech.enabled,
+            "setup must not force automatic playback on"
+        );
+        close(reopened).await;
     }
 }
 

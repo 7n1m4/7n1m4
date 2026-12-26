@@ -1,15 +1,18 @@
 ---
 name: airi-model-customizer
 description: >-
-  Trace model capability metadata and editing during the Rune migration: typed stage-model catalog reads, cue label resolution, card outfit persistence, and the missing dedicated catalog editor. Use legacy Flutter customizer code only to recover behavior requirements.
+  Trace the Rune model catalog editor: target and revision checks, capability labels and usable flags, outfit slots, VFX bindings, cue consumption and the independent card wardrobe.
 ---
 
 # Model metadata and customizer
 
-The Rune app currently reads model catalog metadata but does not have a
-standalone model customizer screen. Do not claim that labels, usable flags,
-outfit slots or VFX mappings are editable until a Rune view and typed write
-path exist.
+Start in [`stage/customizer.rs`](../../../apps/anima/src/stage/customizer.rs).
+The editor selects a catalog entry by ID, not the first available model. Its
+selection is not a playback change. Trace `RuntimeHandle::model_catalog` and
+`edit_model` in [`models.rs`](../../../crates/anima-runtime/src/models.rs).
+The writer compares the original descriptor with the latest matching row
+before committing. A missing, changed or ambiguous row requires a reload;
+never recreate or retarget it. Preserve unknown fields and unrelated edits.
 
 ## Current owners
 
@@ -32,20 +35,18 @@ path exist.
   `Stage::refresh` (`PositioningSettings`, `SpineSettings`, `MmdSettings`, and
   `Live2dSettings`). They control the active surface, not catalog metadata.
 
-## Required migration behavior
+## Editing invariants
 
 The old Flutter editor under
 [`apps/flutter/lib/features/models`](../../../apps/flutter/lib/features/models)
 and its stage capability reader under
 [`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage)
-are comparison sources. Preserve these user-visible rules when implementing a
-Rune editor:
+are comparison sources. Check these rules in the current editor:
 
 - Match the requested catalog row by stable id. Never fall back to another
   model when the id is absent.
-- Read and write the whole typed section while retaining sibling rows and
-  unknown fields. A failed write must leave the view's draft and persisted
-  values distinguishable.
+- Use the scoped edit rather than serializing a projected catalog back over
+  the whole section. Show committed counts and retain the draft on failure.
 - Reject malformed capability, outfit and VFX shapes rather than coercing
   untrusted values. Keep `rawKey` as identity; an empty display label falls
   back to it.
@@ -55,9 +56,12 @@ Rune editor:
 - Preserve licensing and asset ownership. Metadata cannot grant a renderer,
   download a model, or supply Cubism Core.
 
-Until a Rune editor exists, route users through existing card/model selection
-and report the missing editing capability explicitly. Do not copy
-`model_customizer_screen.dart` into the app or reintroduce settings IPC.
+Check the model format before diagnosing a missing tab. Unsupported formats
+are not editable. For outfits verify the eight-slot limit, parsed mesh names,
+default selection and deletion confirmation. For effects verify a reset after
+reloading and check that another binding survived unchanged. Missing effect
+mappings display defaults but must remain absent on unrelated edits. Only an
+explicit effect change initializes them. A sparse map is not a missing map.
 
 ## Debugging cue metadata
 
@@ -80,10 +84,10 @@ privacy rules. For active renderer lifecycle use
 
 ## Focused checks for the coordinator
 
-- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-app --features ui-test --test model_customizer --test stage`
+- `cargo test --locked -p anima-runtime --test models`
 - `cargo test --locked -p anima-runtime --test app-stage-legacy`
 - `cargo test --locked -p anima-runtime --test rendering-legacy`
 
-The current stage target covers capability label resolution and cue filtering.
-A Rune catalog-editor test is a migration gap, not something the old Flutter
-widget tests can satisfy.
+Use the `model-customizer` capture for labels and counts. Verify the edited
+row after reload and its effect on a future stage cue separately.

@@ -2,7 +2,7 @@
 
 use rune::{BackGestureEvent, Color, Cx, Drag, El, Phase, ScrollSpec, Tx, col, el, row, text};
 
-use crate::{Screen, State, chat, stage, theme};
+use crate::{Screen, State, chat, settings, stage, theme};
 
 const TABLET_WIDTH: f32 = 768.0;
 const RAIL_WIDTH: f32 = 56.0;
@@ -91,14 +91,22 @@ pub(crate) fn close_model(s: &mut State) {
     }
 }
 
+pub(crate) fn obscured(s: &State) -> bool {
+    s.mobile && s.adaptive.overlay.is_some()
+}
+
+pub(crate) fn background_open(s: &State) -> bool {
+    s.mobile && s.adaptive.overlay == Some(Overlay::Background)
+}
+
 /// The shell's fallback Back must stop after closing this surface.
 pub(crate) fn back(s: &mut State) -> bool {
-    match s.adaptive.overlay.take() {
-        None => return false,
-        Some(Overlay::Model) => stage::cancel_model_choice(s),
-        Some(_) => {}
+    if s.adaptive.overlay.take().is_none() {
+        return false;
     }
-    stage::pause(s, false);
+    s.stage.close_panel();
+    let paused = s.window_hidden() || !matches!(s.screen, Screen::Stage | Screen::Chat);
+    stage::pause(s, paused);
     true
 }
 
@@ -356,9 +364,15 @@ fn menu(s: &State) -> El {
             "Choose a model file",
             stage::choose_model,
         ))
-        .child(theme::button(t, "mobile-menu-view", "View controls", |s| {
-            navigate(s, Screen::Appearance)
-        }))
+        .child(theme::button(
+            t,
+            "mobile-menu-view",
+            "Stage controls",
+            |s| {
+                back(s);
+                settings::open_stage(s, settings::StagePage::Controls);
+            },
+        ))
         .child(action(
             t,
             "mobile-menu-background",
@@ -382,6 +396,29 @@ fn menu(s: &State) -> El {
         .child(theme::button(t, "mobile-menu-about", "About", |s| {
             navigate(s, Screen::About)
         }))
+        .child(action(
+            t,
+            "mobile-menu-visibility",
+            stage::visibility_label(s),
+            |s, tx| {
+                dismiss(s, tx);
+                stage::toggle_visibility(s);
+            },
+        ))
+        .child(
+            action(
+                t,
+                "mobile-menu-captions",
+                stage::caption_label(s),
+                |s, tx| {
+                    dismiss(s, tx);
+                    stage::caption_settings::toggle(s);
+                },
+            )
+            .role("switch")
+            .checked(stage::caption_settings::visible(s))
+            .disabled(!stage::caption_settings::can_toggle(s)),
+        )
 }
 
 fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f32) -> El {

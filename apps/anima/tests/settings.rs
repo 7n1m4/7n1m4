@@ -2,7 +2,7 @@
 #![cfg(feature = "ui-test")]
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
-use anima_core::settings::{GeneralSettings, ThemeSettings};
+use anima_core::settings::{CaptionsSettings, GeneralSettings, ThemeSettings};
 use rune::rune_json::Value;
 use rune::{BackGestureEvent, Env, Key, KeyEvent, Mods, Runtime};
 use std::time::{Duration, Instant};
@@ -21,10 +21,10 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn result_keys(tree: &Value, keys: &mut Vec<String>) {
-    if let Some(key) = tree.get("key").and_then(Value::as_str) {
-        if key.starts_with("settings-search-result-") {
-            keys.push(key.to_owned());
-        }
+    if let Some(key) = tree.get("key").and_then(Value::as_str)
+        && key.starts_with("settings-search-result-")
+    {
+        keys.push(key.to_owned());
     }
     if let Some(children) = tree.get("children").and_then(Value::as_array) {
         for child in children {
@@ -120,18 +120,34 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
         assert!(node(&rt.accessibility_json(), "settings-search-empty").is_some());
         rt.click("settings-search-clear");
     }
-    for (query, expected) in [
-        ("API KEY", "settings-search-result-area-providers"),
-        ("Floating Controls", "settings-search-result-area-stage"),
-    ] {
+    for query in ["system", "  SYSTEM  ", "sYsTeM"] {
         type_text(&mut rt, query);
         assert_eq!(
             results(&rt),
-            [expected],
-            "curated aliases must expose their live feature"
+            [
+                "settings-search-result-area-memory",
+                "settings-search-result-area-appearance"
+            ]
         );
         rt.click("settings-search-clear");
     }
+    type_text(&mut rt, "API KEY");
+    assert_eq!(results(&rt), ["settings-search-result-area-providers"]);
+    rt.click("settings-search-clear");
+    type_text(&mut rt, "  Floating Controls  ");
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-stage-controls",
+            "settings-search-result-area-stage",
+        ],
+        "offer the editor first without hiding the companion stage"
+    );
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("strip-collapsed").is_some());
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(rt.find("settings-stage-title").unwrap().1 < 250.0);
+    assert!(rt.find("settings-search").is_none());
 }
 
 #[test]
@@ -201,6 +217,256 @@ fn retained_rows_open_their_live_screens() {
         );
         assert!(node(&rt.accessibility_json(), "settings-page").is_none());
     }
+}
+
+fn reveal(rt: &mut Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.frame(DT);
+}
+
+#[test]
+fn stage_rows_and_search_open_the_same_editors_and_restore_their_origin() {
+    let mut rt = settings();
+    let [left, _, width, _] = rt.find_by_role("button", "Captions").unwrap().rect;
+    let [right, _, _, _] = rt.find_by_role("button", "Character Cards").unwrap().rect;
+    assert!(
+        left + width <= right,
+        "both sections fit side by side on desktop"
+    );
+    for (id, label, control) in [
+        ("stage-captions", "Captions", "caption-enabled"),
+        ("stage-controls", "Stage controls", "strip-collapsed"),
+        (
+            "stage-models",
+            "Model customizer",
+            "model-customizer-reload",
+        ),
+        ("stage-stickers", "Stickers", "stickers-add"),
+        ("user-profile", "Your profile", "user-profile-save"),
+    ] {
+        let ready = |rt: &Runtime<State>| {
+            node(&rt.accessibility_json(), control).is_some_and(|el| !has_state(el, "disabled"))
+        };
+        let row = format!("settings-route-{id}");
+        reveal(&mut rt, &row);
+        let anchor = rt.find_by_role("button", label).unwrap().rect[1];
+        rt.click(&row);
+        until(&mut rt, ready);
+        assert_eq!(rt.state.screen, Screen::Settings);
+        assert!(rt.find("settings-search").is_none());
+        rt.key(KeyEvent::from(Key::Command('k')));
+        rt.frame(DT);
+        assert!(
+            rt.find(control).is_some(),
+            "hidden search must not steal {label}"
+        );
+        rt.click("settings-back");
+        rt.frame(DT);
+        assert_eq!(rt.presented_focus_key(), Some(row.as_str()));
+        assert!(results(&rt).is_empty());
+        assert!((rt.find_by_role("button", label).unwrap().rect[1] - anchor).abs() < 1.0);
+
+        rt.key(KeyEvent::from(Key::Command('k')));
+        rt.frame(DT);
+        type_text(&mut rt, label);
+        assert_eq!(results(&rt), [format!("settings-search-result-{id}")]);
+        rt.key(KeyEvent::from(Key::Enter));
+        until(&mut rt, ready);
+        assert_eq!(rt.state.screen, Screen::Settings);
+        rt.key(KeyEvent::from(Key::BrowserBack));
+        rt.frame(DT);
+        assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+        assert!(results(&rt).is_empty());
+        assert!(rt.find("settings-search-clear").is_none());
+        assert!(rt.find(control).is_none());
+    }
+    type_text(&mut rt, "subtitles");
+    assert_eq!(results(&rt), ["settings-search-result-stage-captions"]);
+}
+
+#[test]
+fn scrolling_a_caption_draft_keeps_back_visible_and_leaving_discards_the_edit() {
+    let size = (360., 540.);
+    let mut rt =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    rt.frame(0.);
+    let row = "settings-route-stage-captions";
+    let [_, studio_y, _, studio_h] = rt.find_by_role("button", "Your profile").unwrap().rect;
+    let [_, nav_y, _, _] = rt.find_by_role("button", "Character Cards").unwrap().rect;
+    assert!(
+        nav_y >= studio_y + studio_h,
+        "narrow settings stack the two sections"
+    );
+    reveal(&mut rt, row);
+    let anchor = rt.find(row).unwrap().1;
+    rt.click(row);
+    until(&mut rt, |rt| rt.find("caption-enabled").is_some());
+    let enabled = |rt: &Runtime<State>| {
+        has_state(
+            node(&rt.accessibility_json(), "caption-enabled").unwrap(),
+            "checked",
+        )
+    };
+    let initial = enabled(&rt);
+    reveal(&mut rt, "caption-enabled");
+    rt.click("caption-enabled");
+    assert_ne!(enabled(&rt), initial);
+    let back = rt.find("settings-back").unwrap();
+    reveal(&mut rt, "caption-save");
+    assert!(rt.find("caption-save").unwrap().1 < size.1);
+    assert_eq!(rt.find("settings-back").unwrap(), back);
+    rt.back_gesture(BackGestureEvent::Cancelled);
+    rt.frame(DT);
+    assert_ne!(
+        enabled(&rt),
+        initial,
+        "cancelled Back cannot dispose the editor"
+    );
+    rt.click("settings-back");
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some(row));
+    assert!((rt.find(row).unwrap().1 - anchor).abs() < 1.0);
+    rt.click(row);
+    until(&mut rt, |rt| rt.find("caption-enabled").is_some());
+    assert_eq!(
+        enabled(&rt),
+        initial,
+        "the new editor reads the saved setting"
+    );
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(
+        executor
+            .block_on(handle.saved_settings::<CaptionsSettings>())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let profile = executor.block_on(async { anima_runtime::Runtime::open(paths.clone()).unwrap() });
+    executor
+        .block_on(profile.handle().skip_onboarding())
+        .unwrap();
+    let mut rt = test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(0.);
+    rt.click("settings-route-stage-captions");
+    until(&mut rt, |rt| rt.find("caption-enabled").is_some());
+    let initial = has_state(
+        node(&rt.accessibility_json(), "caption-enabled").unwrap(),
+        "checked",
+    );
+    rt.click("caption-enabled");
+    reveal(&mut rt, "caption-save");
+    // Hold the real profile write until the editor is gone and Quit has begun.
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rt.click("caption-save");
+    rt.click("settings-back");
+    assert!(rt.find("settings-route-stage-captions").is_some());
+    rt.request_quit(rune::QuitReason::User);
+    rt.frame(DT);
+    assert!(
+        rt.state.runtime_handle().is_some(),
+        "Quit must drain the hidden editor"
+    );
+    db.execute_batch("COMMIT").unwrap();
+    drop(db);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reopened = loop {
+        rt.frame(DT);
+        match anima_runtime::Runtime::open(paths.clone()) {
+            Ok(profile) => break profile,
+            Err(anima_runtime::OpenError::InUse) => {}
+            Err(_) => panic!("could not reopen the settings profile"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Quit did not release the profile"
+        );
+        std::thread::yield_now();
+    };
+    drop(rt);
+    let saved = executor
+        .block_on(reopened.handle().saved_settings::<CaptionsSettings>())
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.enabled, !initial);
+    executor.block_on(reopened.shutdown()).unwrap();
+}
+
+#[test]
+fn phone_back_dismisses_input_then_the_editor_and_direct_controls_skip_the_hub() {
+    let size = (360., 720.);
+    let mut rt = test_app("phone", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    rt.set_safe_area([32., 8., 20., 8.]);
+    rt.frame(0.);
+    rt.click("mobile-menu");
+    reveal(&mut rt, "mobile-menu-settings");
+    rt.click("mobile-menu-settings");
+    rt.click("settings-search");
+    type_text(&mut rt, "User Profile");
+    rt.click("settings-search-result-user-profile");
+    until(&mut rt, |rt| rt.find("user-profile-name").is_some());
+    rt.update(|_, tx| tx.focus("user-profile-name", true));
+    rt.set_keyboard_inset(280.);
+    rt.frame(DT);
+    type_text(&mut rt, "River");
+    let tree = rt.accessibility_json();
+    let name = node(node(&tree, "user-profile-name").unwrap(), "input").unwrap();
+    assert!(has_state(name, "focused"));
+    assert!(
+        name.get("value")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("River")
+    );
+    let [x, y, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("settings-stage-scroll"))
+        .unwrap()
+        .rect;
+    assert!(x >= 8. && x + w <= 352. && y >= 32. && h > 0. && y + h <= 440.);
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.set_keyboard_inset(0.);
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    let blurred = node(node(&tree, "user-profile-name").unwrap(), "input").unwrap();
+    assert!(!has_state(blurred, "focused"));
+    assert_eq!(blurred.get("value"), name.get("value"));
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(rt.find("settings-route-user-profile").is_some());
+    assert_ne!(rt.presented_focus_key(), Some("settings-search"));
+    assert!(results(&rt).is_empty());
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, Screen::Stage);
+
+    rt.click("mobile-menu");
+    reveal(&mut rt, "mobile-menu-view");
+    rt.click("mobile-menu-view");
+    until(&mut rt, |rt| rt.find("strip-collapsed").is_some());
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, Screen::Stage);
+    assert_eq!(rt.presented_focus_key(), Some("mobile-menu"));
+    assert!(rt.find("mobile-drawer").is_none());
+    assert!(rt.find("settings-search").is_none());
 }
 
 #[test]
@@ -730,93 +996,139 @@ fn about_opens_bundled_notice_and_verbatim_license_without_network() {
     let mut rt = settings();
     rt.click("settings-route-area-about");
     assert_eq!(rt.state.screen, Screen::About);
-    let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains("https://github.com/7n1m4/7n1m4/tree/main/docs"));
-    assert!(tree.contains("https://github.com/7n1m4/7n1m4"));
+    let overview = rt.accessibility_json();
+    let tree = overview.to_string();
     assert!(tree.contains("Build info"));
+    assert!(tree.contains("Links"));
+    assert!(tree.contains("MIT · Anima source code"));
     assert_eq!(
-        role_count(&rt.accessibility_json(), "link"),
+        role_count(&overview, "link"),
         2,
         "only the two official external links are offered"
     );
-    assert!(rt.find_by_role("link", "Documentation").is_ok());
-    assert!(rt.find_by_role("link", "GitHub").is_ok());
-    for (key, url) in [
+    for (key, label, url) in [
         (
             "about-docs",
+            "Documentation",
             "https://github.com/7n1m4/7n1m4/tree/main/docs",
         ),
-        ("about-github", "https://github.com/7n1m4/7n1m4"),
+        ("about-github", "GitHub", "https://github.com/7n1m4/7n1m4"),
     ] {
+        let link = node(&overview, key).expect("official link");
+        assert_eq!(link.get("role").and_then(Value::as_str), Some("link"));
+        assert_eq!(link.get("name").and_then(Value::as_str), Some(label));
+        assert_eq!(link.get("description").and_then(Value::as_str), Some(url));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(url))
+        );
         assert!(rt.take_url_requests().is_empty());
         rt.click(key);
         assert_eq!(rt.take_url_requests(), [url]);
+        assert_eq!(rt.state.screen, Screen::About);
     }
     rt.click("about-notices");
-    let tree = rt.accessibility_json().to_string();
+    let catalog = rt.accessibility_json();
+    let tree = catalog.to_string();
+    assert!(tree.contains("Third-party notices"));
     assert!(tree.contains("Spine Editor license"));
-    assert!(tree.contains("user-supplied"));
-    assert!(tree.contains("Cubism Core"));
-    for (file, covers) in [
-        ("MIT.txt", "Anima source code and MIT-licensed components"),
-        ("BSD-3-Clause.txt", "retained notices for the Flutter SDK"),
-        ("Apache-2.0.txt", "Apache-2.0 components"),
-        ("MPL-2.0.txt", "MPL-2.0 components"),
-        ("ISC.txt", "legacy yaml package"),
-        ("OFL-1.1.txt", "Bundled fonts"),
+    assert!(tree.contains("copyright notice and full agreement"));
+    assert!(tree.contains("No character model is bundled. Character assets are user-supplied"));
+    assert!(tree.contains("Cubism Core is not bundled"));
+    assert!(tree.contains("Live2D and Cubism notices are not shipped"));
+    assert!(tree.contains("docs/design-live2d-legal-gate.md"));
+    for (file, covers, clause, original) in [
+        (
+            "MIT.txt",
+            "Anima source code and MIT-licensed components",
+            "Permission is hereby granted, free of charge",
+            include_str!("../../../LICENSES/MIT.txt"),
+        ),
+        (
+            "BSD-3-Clause.txt",
+            "retained notices for the Flutter SDK",
+            "Redistribution and use in source and binary forms",
+            include_str!("../../../LICENSES/BSD-3-Clause.txt"),
+        ),
+        (
+            "Apache-2.0.txt",
+            "Apache-2.0 components",
+            "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+            include_str!("../../../LICENSES/Apache-2.0.txt"),
+        ),
+        (
+            "MPL-2.0.txt",
+            "MPL-2.0 components",
+            "Mozilla Public License Version 2.0",
+            include_str!("../../../LICENSES/MPL-2.0.txt"),
+        ),
+        (
+            "ISC.txt",
+            "legacy yaml package",
+            "Permission to use, copy, modify, and/or distribute",
+            include_str!("../../../LICENSES/ISC.txt"),
+        ),
+        (
+            "OFL-1.1.txt",
+            "Bundled fonts",
+            "SIL OPEN FONT LICENSE Version 1.1",
+            include_str!("../../../LICENSES/OFL-1.1.txt"),
+        ),
         (
             "Spine-Runtimes-License-Agreement-2025-04-05.txt",
             "Spine Runtimes 4.2",
+            "Last updated April 5, 2025",
+            include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2025-04-05.txt"),
         ),
         (
             "Spine-Runtimes-License-Agreement-2019-05-01.txt",
             "Spine Runtimes 4.0 and 4.1",
-        ),
-        ("GPL-3.0-or-later.txt", "Alternative license for JSZip"),
-    ] {
-        assert!(tree.contains(file), "missing bundled notice: {file}");
-        assert!(tree.contains(covers), "missing license coverage: {covers}");
-    }
-    for (file, content) in [
-        ("MIT.txt", "Permission is hereby granted, free of charge"),
-        (
-            "BSD-3-Clause.txt",
-            "Redistribution and use in source and binary forms",
-        ),
-        (
-            "Apache-2.0.txt",
-            "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
-        ),
-        ("MPL-2.0.txt", "Mozilla Public License Version 2.0"),
-        (
-            "ISC.txt",
-            "Permission to use, copy, modify, and/or distribute",
-        ),
-        ("OFL-1.1.txt", "SIL OPEN FONT LICENSE Version 1.1"),
-        (
-            "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-            "Last updated April 5, 2025",
-        ),
-        (
-            "Spine-Runtimes-License-Agreement-2019-05-01.txt",
             "Last updated May 1, 2019",
+            include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2019-05-01.txt"),
         ),
-        ("GPL-3.0-or-later.txt", "GNU GENERAL PUBLIC LICENSE"),
+        (
+            "GPL-3.0-or-later.txt",
+            "Alternative license for JSZip",
+            "GNU GENERAL PUBLIC LICENSE",
+            include_str!("../../../LICENSES/GPL-3.0-or-later.txt"),
+        ),
     ] {
         let key = format!("about-license-{file}");
-        let scroll_key = key.clone();
-        rt.update(move |_, tx| tx.scroll_into_view(scroll_key));
-        rt.frame(DT);
-        rt.click(&key);
+        let row = node(&catalog, &key).expect("bundled license row");
+        assert_eq!(row.get("name").and_then(Value::as_str), Some(file));
+        let coverage = row.get("description").and_then(Value::as_str).unwrap();
         assert!(
-            rt.accessibility_json().to_string().contains(content),
+            coverage.contains(covers),
+            "missing license coverage for {file}"
+        );
+        reveal(&mut rt, &key);
+        rt.click(&key);
+        let detail = rt.accessibility_json();
+        let text = |key| {
+            node(&detail, key)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap()
+        };
+        assert_eq!(text("settings-title"), file);
+        assert_eq!(text("about-source"), format!("LICENSES/{file}"));
+        assert_eq!(text("about-coverage"), coverage);
+        let body = text("about-license-text");
+        assert!(
+            body.contains(clause),
             "{file} must open its own bundled license text"
         );
+        assert!(body == original, "{file} must be complete and unmodified");
         rt.click("settings-back");
+        let list = rt.accessibility_json();
         assert!(
-            node(&rt.accessibility_json(), &key).is_some(),
+            node(&list, &key).is_some(),
             "back returns to the selected license entry"
         );
+        assert!(node(&list, "about-license-text").is_none());
+        assert!(rt.take_url_requests().is_empty());
     }
     rt.click("settings-back");
     assert!(node(&rt.accessibility_json(), "about-notices").is_some());

@@ -5,13 +5,15 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anima_core::chat::ChatService;
 use anima_core::dating_sim::evaluate_with_settings;
 use anima_core::dating_sim_choices::ParseError;
 use anima_core::settings::{DatingSimSettings, UserProfileSettings};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, Role};
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::chat::TurnOutcome;
+use anima_runtime::{ProfilePaths, Runtime, RuntimeHandle};
 use anima_store::{Database, DatingSimStateRepo};
 use anima_types::{
     ChatSendRequest, DatingSimGenerateNarrativeReply, DatingSimGenerateNarrativeRequest,
@@ -44,44 +46,67 @@ impl ChatProvider for RecordingProvider {
     }
 }
 
-/// The wire system prompt: the request's `system` field, or a System-role
-/// message when a provider materializes it there.
-fn system_of(request: &ChatRequest) -> String {
-    request.system.clone().unwrap_or_else(|| {
-        request
-            .messages
-            .iter()
-            .find(|m| m.role == Role::System)
-            .map(|m| m.content.clone())
-            .unwrap_or_default()
-    })
-}
-
-async fn captured(provider: &RecordingProvider, count: usize) -> ChatRequest {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        if let Some(request) = provider.requests.lock().unwrap().get(count - 1).cloned() {
-            return request;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "provider did not receive request {count}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-}
-
-fn request(session: &str, content: &str) -> ChatSendRequest {
-    ChatSendRequest {
-        session_id: session.into(),
-        content: content.into(),
+async fn chat_prompt(
+    handle: &RuntimeHandle,
+    provider: &RecordingProvider,
+    character: &str,
+    excluded: &[&str],
+) -> String {
+    // A named, fresh session keeps history and automatic title requests out of the capture.
+    let session = handle
+        .create_session_with_metadata("Settings regression", json!({"characterId": character}))
+        .await
+        .unwrap();
+    let mut turn = handle.subscribe_turn(&session.id).await.unwrap();
+    let revision = handle.history_revision(&session.id).unwrap();
+    let request = ChatSendRequest {
+        session_id: session.id,
+        content: "Tell me about the stars.".into(),
         gen_ui: false,
         persona: None,
         attachments: Vec::new(),
         tools_enabled: false,
         trigger_only: false,
         scene_hint: None,
+    };
+    handle
+        .send_for_character(request, character, revision, None)
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(outcome) = turn.changed().await.unwrap().outcome {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("chat turn did not finish");
+    assert_eq!(outcome, TurnOutcome::Complete);
+
+    let mut requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = requests.pop().unwrap();
+    for text in request
+        .system
+        .iter()
+        .chain(request.messages.iter().map(|m| &m.content))
+    {
+        assert!(
+            !excluded.iter().any(|marker| text.contains(*marker)),
+            "unexpected profile data in provider request"
+        );
     }
+    request
+        .system
+        .or_else(|| {
+            request
+                .messages
+                .into_iter()
+                .find(|m| m.role == Role::System)
+                .map(|m| m.content)
+        })
+        .expect("missing system prompt")
 }
 
 #[test]
@@ -245,41 +270,56 @@ async fn chat_injects_only_an_explicitly_saved_nonempty_user_profile() {
         .await
         .unwrap();
 
-    handle.send(request("original", "hello")).await.unwrap();
-    let original = captured(&provider, 1).await;
-    let original_system = system_of(&original);
-    assert!(!original_system.contains("[User Profile]"));
-
-    handle
-        .update::<UserProfileSettings>(|profile| {
-            profile.name = "  ".into();
-            profile.description = String::new();
-            profile.prompt = "\n".into();
-        })
+    let card = handle
+        .create_card(
+            "Aria",
+            json!({"name":"Aria", "system_prompt":"You are an astronomer."}).to_string(),
+        )
         .await
         .unwrap();
-    handle.send(request("blank", "hello")).await.unwrap();
-    let blank = captured(&provider, 2).await;
-    let blank_system = system_of(&blank);
-    assert!(!blank_system.contains("[User Profile]"));
+    let original = chat_prompt(&handle, &provider, &card.id, &["[User Profile]", "Richy"]).await;
+    assert!(original.starts_with("You are an astronomer.\n"));
 
+    const VOICE_ID: &str = "voice-only-not-a-prompt";
     handle
         .update::<UserProfileSettings>(|profile| {
             profile.name = "Ada".into();
             profile.description = "Builds telescopes.".into();
             profile.prompt = "Prefer direct explanations.".into();
-            profile.voice_profile_id = "voice-only-not-a-prompt".into();
+            profile.voice_profile_id = VOICE_ID.into();
         })
         .await
         .unwrap();
-    handle.send(request("profile", "hello")).await.unwrap();
-    let saved = captured(&provider, 3).await;
-    let system = system_of(&saved);
-    assert!(system.contains("[User Profile]"));
-    assert!(system.contains("Name: Ada"));
-    assert!(system.contains("Description: Builds telescopes."));
-    assert!(system.contains("Prompt: Prefer direct explanations."));
-    assert!(!system.contains("voice-only-not-a-prompt"));
+    let saved = chat_prompt(&handle, &provider, &card.id, &[VOICE_ID]).await;
+    assert!(saved.starts_with(
+        "You are an astronomer.\n\n[User Profile]\n\
+          Name: Ada\nDescription: Builds telescopes.\nPrompt: Prefer direct explanations.\n"
+    ));
+
+    let cleared = handle
+        .update::<UserProfileSettings>(|profile| {
+            profile.name = "  ".into();
+            profile.description.clear();
+            profile.prompt = "\n".into();
+        })
+        .await
+        .unwrap();
+    assert_eq!(cleared.voice_profile_id, VOICE_ID);
+    let blank = chat_prompt(
+        &handle,
+        &provider,
+        &card.id,
+        &[
+            "[User Profile]",
+            "Richy",
+            "Ada",
+            "Builds telescopes.",
+            "Prefer direct explanations.",
+            VOICE_ID,
+        ],
+    )
+    .await;
+    assert!(blank.starts_with("You are an astronomer.\n"));
     runtime.shutdown().await.unwrap();
 }
 

@@ -2165,11 +2165,28 @@ fn deserialize_onboarding_draft<'de, D>(deserializer: D) -> Result<serde_json::V
 where
     D: serde::Deserializer<'de>,
 {
-    let incoming = serde_json::Value::deserialize(deserializer)?;
+    let mut incoming = serde_json::Value::deserialize(deserializer)?;
     let has_modules = incoming
         .as_object()
         .is_some_and(|map| map.get("modules").is_some_and(|v| !v.is_null()));
     let mut draft = default_onboarding_v3_draft();
+    if let (Some(fields), Some(defaults)) = (incoming.as_object_mut(), draft.as_object_mut()) {
+        // Resolve the authored selector before overlaying factory preferences.
+        // Otherwise a legacy virtual profile ID looks like a direct Kokoro voice.
+        if onboarding_text(fields, "ttsProvider").trim().is_empty() {
+            let legacy = onboarding_text(fields, "speechProvider").trim();
+            if !legacy.is_empty() {
+                fields.insert("ttsProvider".into(), legacy.into());
+            }
+        }
+        if !matches!(
+            onboarding_text(fields, "ttsProvider").trim(),
+            "" | "kokoro-local"
+        ) {
+            defaults.remove("ttsModel");
+            defaults.remove("ttsVoiceId");
+        }
+    }
     overlay_json(&mut draft, &incoming);
     if !has_modules {
         // A legacy draft without `modules` must take the preset of *its*

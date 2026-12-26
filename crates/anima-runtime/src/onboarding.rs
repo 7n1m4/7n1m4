@@ -331,6 +331,14 @@ fn stage_preferences(
     });
     if let Some(voice) = voice {
         speech.insert("voice".into(), json!(voice));
+    } else if speech_provider.is_some_and(|provider| !crate::voice::is_virtual_provider(provider))
+        && crate::settings::saved_section::<SpeechSettings>(store)
+            .map_err(|_| OnboardingError::Store)?
+            .is_some_and(|saved| crate::voice::is_virtual_provider(&saved.active_provider))
+    {
+        // The old voice is a local profile identifier, not a voice to send
+        // to the newly chosen engine. Leave the saved profiles themselves intact.
+        speech.insert("voice".into(), json!(""));
     }
     if !speech.is_empty() {
         stage::<SpeechSettings>(store, Value::Object(speech), sections)?;

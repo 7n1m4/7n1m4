@@ -84,18 +84,30 @@ fn captions_defaults_dock_to_the_bottom_without_an_overlay() {
 }
 
 #[test]
-fn captions_docking_accepts_known_edges_and_unknown_strings_verbatim() {
+fn captions_docking_accepts_known_edges_and_rejects_unknown_writes() {
     let (_directory, runtime) = settings();
     let executor = executor();
     executor.block_on(async {
         let handle = runtime.handle();
-        for edge in ["top", "bottom", "head", "none", "sideways"] {
+        for edge in ["top", "bottom", "head", "none"] {
             let saved = handle
                 .update::<CaptionsSettings>(move |captions| captions.docking = edge.to_owned())
                 .await
                 .unwrap();
             assert_eq!(saved.docking, edge);
         }
+        let before = handle.settings::<CaptionsSettings>().await.unwrap();
+        let denied = handle
+            .update::<CaptionsSettings>(|captions| {
+                captions.docking = "sideways".into();
+                captions.enabled = !captions.enabled;
+            })
+            .await;
+        assert!(matches!(
+            denied,
+            Err(anima_runtime::settings::SettingsError::Invalid)
+        ));
+        assert_eq!(handle.settings::<CaptionsSettings>().await.unwrap(), before);
     });
     executor.block_on(runtime.shutdown()).unwrap();
 }

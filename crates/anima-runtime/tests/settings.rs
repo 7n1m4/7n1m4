@@ -7,9 +7,10 @@ use anima_core::settings::{
     VisionSettings,
 };
 use anima_core::CoreEvent;
+use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::{
     ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
-    VoiceDesignsSettings,
+    VoiceDesignsSettings, VoiceProfileError,
 };
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use rusqlite::OptionalExtension;
@@ -148,6 +149,101 @@ async fn partial_saved_values_fill_defaults_without_rewriting_storage() {
         Some(chat)
     );
     assert_eq!(raw(&paths, ChatSettings::KEY), original);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn caption_size_alias_migrates_only_on_commit_and_current_spelling_wins() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    for (sizes, expected) in [
+        (json!({"font_size": 150}), 150.0),
+        (json!({"font_size": 120, "fontSize": 80}), 80.0),
+    ] {
+        let mut source = sizes;
+        source["futureKey"] = json!({"nested": 7});
+        source["headTetheredCaptionOffset"] = json!({"x": 5, "y": -8, "futureAnchor": "left"});
+        seed(&paths, CaptionsSettings::KEY, &source.to_string(), 0);
+        let loaded = handle.settings::<CaptionsSettings>().await.unwrap();
+        assert_eq!(loaded.font_size, expected);
+        assert_eq!(stored(&paths, CaptionsSettings::KEY), source);
+        let saved = handle
+            .update::<CaptionsSettings>(|c| c.follow_stage_visibility = false)
+            .await
+            .unwrap();
+        assert_eq!(saved.font_size, expected);
+        assert!(!saved.follow_stage_visibility);
+        let row = stored(&paths, CaptionsSettings::KEY);
+        assert_eq!(row["fontSize"], expected);
+        assert!(row.get("font_size").is_none());
+        assert_eq!(row["futureKey"], source["futureKey"]);
+        assert_eq!(row["headTetheredCaptionOffset"]["futureAnchor"], "left");
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_latest_caption_values_block_partial_writes_but_allow_correction() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    for invalid in [
+        json!({"font_size": 999}),
+        json!({"fontSize": 49.9}),
+        json!({"opacity": -0.1}),
+        json!({"opacity": 101}),
+        json!({"headTetheredCaptionFollowStrength": 101}),
+        json!({"docking": POISON}),
+    ] {
+        let original = invalid.to_string();
+        seed(&paths, CaptionsSettings::KEY, &original, 0);
+        let error = handle
+            .update::<CaptionsSettings>(|c| c.enabled = false)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SettingsError::Invalid));
+        assert!(!error.to_string().contains(POISON));
+        assert_eq!(raw(&paths, CaptionsSettings::KEY), Some(original));
+    }
+    // Order the rejection check behind a real commit on the same relay.
+    handle
+        .update::<GeneralSettings>(|g| g.language = "ja".into())
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    seed(
+        &paths,
+        CaptionsSettings::KEY,
+        r#"{"font_size":250,"opacity":70}"#,
+        0,
+    );
+    assert_eq!(
+        handle
+            .settings::<CaptionsSettings>()
+            .await
+            .unwrap()
+            .font_size,
+        250.0
+    );
+    let corrected = handle
+        .update::<CaptionsSettings>(|c| c.font_size = 200.0)
+        .await
+        .unwrap();
+    assert_eq!(corrected.opacity, 70.0);
+    assert_eq!(corrected.font_size, 200.0);
+    assert_eq!(next_setting(&mut events).await, CaptionsSettings::KEY);
+    let before = raw(&paths, CaptionsSettings::KEY);
+    for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert!(matches!(
+            handle
+                .update::<CaptionsSettings>(move |c| c.head_tethered_caption_offset.x = bad)
+                .await,
+            Err(SettingsError::Invalid)
+        ));
+    }
+    assert_eq!(raw(&paths, CaptionsSettings::KEY), before);
     runtime.shutdown().await.unwrap();
 }
 
@@ -329,6 +425,247 @@ async fn invalid_voice_profile_edit_preserves_saved_identity_and_emits_no_succes
         .await
         .unwrap();
     assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_direct_model_edit_cannot_undo_a_deleted_account_pin_but_volume_still_merges() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let family = "openai-audio-speech";
+    for instance in ["", "work"] {
+        h.save_provider(ProviderEdit {
+            id: family.into(),
+            instance_id: instance.into(),
+            primary: instance == "work",
+            enabled: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    let mut events = h.subscribe();
+    let saved = h
+        .update::<SpeechSettings>(move |speech| {
+            speech.active_provider = family.into();
+            speech.active_model = "original".into();
+            speech.voice = "alloy".into();
+            speech.enabled = false;
+        })
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, SpeechSettings::KEY);
+    let draft_base = (saved.active_provider, saved.active_model, saved.voice);
+    assert!(h.delete_provider(family, "work").await.unwrap());
+    assert_eq!(next_setting(&mut events).await, SpeechSettings::KEY);
+    let route = h.voice_route().unwrap();
+    let rejected = h
+        .update_speech(Some(draft_base), move |speech| {
+            speech.active_provider = family.into();
+            speech.active_model = "stale edit".into();
+            speech.output_volume = 0.1;
+        })
+        .await;
+    assert!(matches!(rejected, Err(SettingsError::Invalid)));
+    assert!(matches!(
+        h.update_speech(None, |speech| speech.voice = "stale".into())
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(!route.output_changed());
+    h.update::<GeneralSettings>(|general| general.language = "de".into())
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    let latest = h.settings::<SpeechSettings>().await.unwrap();
+    assert_eq!(latest.active_provider, "openai-audio-speech:work");
+    assert_eq!(latest.active_model, "original");
+    assert_eq!(latest.output_volume, saved.output_volume);
+    let base = (latest.active_provider, latest.active_model, latest.voice);
+    h.update_speech(None, |speech| speech.output_volume = 0.47)
+        .await
+        .unwrap();
+    let saved = h
+        .update_speech(Some(base.clone()), |speech| {
+            speech.active_model = "reviewed".into();
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.update_speech(Some(base), |speech| speech.voice = "late".into())
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(saved.output_volume, 0.47);
+    assert!(!saved.enabled);
+    assert_eq!(saved.active_provider, "openai-audio-speech:work");
+    assert_eq!(saved.active_model, "reviewed");
+    assert_eq!(saved.voice, "alloy");
+    runtime.shutdown().await.unwrap();
+    let reopened = open(&paths).await;
+    assert_eq!(
+        reopened
+            .handle()
+            .settings::<SpeechSettings>()
+            .await
+            .unwrap(),
+        saved
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn listening_edits_respect_deleted_provider_pins_and_concurrent_custom_model_changes() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let family = "deepgram-transcription";
+    h.save_provider(ProviderEdit {
+        id: family.into(),
+        instance_id: "work".into(),
+        enabled: true,
+        primary: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let original = h
+        .update::<HearingSettings>(move |hearing| {
+            hearing.active_provider = family.into();
+            hearing.active_model = "custom".into();
+            hearing.active_custom_model = "reader".into();
+            hearing.tap_to_talk = false;
+        })
+        .await
+        .unwrap();
+    let selector = |s: &HearingSettings| {
+        (
+            s.active_provider.clone(),
+            s.active_model.clone(),
+            s.active_custom_model.clone(),
+        )
+    };
+    assert!(h.delete_provider(family, "work").await.unwrap());
+    let route = h.voice_route().unwrap();
+    let stale = h
+        .update_hearing(Some(selector(&original)), move |hearing| {
+            hearing.active_provider = family.into();
+            hearing.active_model = "other".into();
+            hearing.active_custom_model.clear();
+            hearing.tap_to_talk = true;
+        })
+        .await;
+    assert!(matches!(stale, Err(SettingsError::Invalid)));
+    assert!(matches!(
+        h.update_hearing(None, |hearing| hearing.active_custom_model.clear())
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(!route.input_changed());
+    let pinned = h
+        .update_hearing(None, |hearing| hearing.vad_threshold = 0.73)
+        .await
+        .unwrap();
+    assert!(route.input_changed());
+    assert_eq!(pinned.active_provider, "deepgram-transcription:work");
+    assert_eq!(pinned.active_model, "custom");
+    assert_eq!(pinned.active_custom_model, "reader");
+    assert!(!pinned.tap_to_talk);
+    let latest = h
+        .update_hearing(Some(selector(&pinned)), |hearing| {
+            hearing.active_custom_model = "new reader".into();
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.update_hearing(Some(selector(&pinned)), |hearing| {
+            hearing.active_custom_model = "stale reader".into();
+        })
+        .await,
+        Err(SettingsError::Invalid)
+    ));
+    runtime.shutdown().await.unwrap();
+    let reopened = open(&paths).await;
+    assert_eq!(latest.vad_threshold, 0.73);
+    assert_eq!(latest.active_custom_model, "new reader");
+    assert_eq!(
+        reopened
+            .handle()
+            .settings::<HearingSettings>()
+            .await
+            .unwrap(),
+        latest
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_voice_profile_selection_keeps_the_old_route_and_emits_no_success() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let original = json!({
+        "activeProvider":"piper", "voice":"before",
+        "voiceProfiles":[{"id":"after", "baseProvider":"piper", "baseVoice":"guest"}]
+    })
+    .to_string();
+    seed(&paths, SpeechSettings::KEY, &original, i64::MAX / 2);
+    let mut events = handle.subscribe();
+    let route = handle.voice_route().unwrap();
+    let saved = handle.voice_profiles().await.unwrap();
+    assert_eq!(
+        handle
+            .select_voice_profile(saved.profiles[0].clone())
+            .await
+            .unwrap_err(),
+        VoiceProfileError::Storage
+    );
+    assert!(!route.output_changed());
+    assert_eq!(handle.voice_profiles().await.unwrap(), saved);
+    assert_eq!(raw(&paths, SpeechSettings::KEY), Some(original));
+    handle
+        .update::<GeneralSettings>(|value| value.language = "de".into())
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn generic_speech_edits_cannot_drop_private_options_or_reassign_referenced_ids() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    h.update::<UserProfileSettings>(|user| user.voice_profile_id = "linked".into())
+        .await
+        .unwrap();
+    let mut original = json!({
+        "activeProvider":"virtual-audio-studio", "voice":"Pet",
+        "voiceProfiles":[{"id":"Pet"}, {"id":"other", "name":"Pet"}, {"id":"linked"}]
+    });
+    seed(&paths, SpeechSettings::KEY, &original.to_string(), 0);
+    let route = h.voice_route().unwrap();
+    for index in [0, 2] {
+        let result = h
+            .update::<SpeechSettings>(move |speech| {
+                speech.voice_profiles.remove(index);
+            })
+            .await;
+        assert!(matches!(result, Err(SettingsError::Invalid)));
+    }
+    assert_eq!(stored(&paths, SpeechSettings::KEY), original);
+    original["voiceProfiles"][1]["options"] = json!({"apiKey": POISON});
+    seed(&paths, SpeechSettings::KEY, &original.to_string(), 0);
+    let result = h
+        .update::<SpeechSettings>(|speech| {
+            assert!(!format!("{speech:?}").contains(POISON));
+            speech.voice_profiles[1]["name"] = json!("Renamed");
+        })
+        .await;
+    assert!(matches!(result, Err(SettingsError::Invalid)));
+    assert_eq!(stored(&paths, SpeechSettings::KEY), original);
+    assert!(!route.output_changed());
     runtime.shutdown().await.unwrap();
 }
 

@@ -395,6 +395,54 @@ fn quick_start_provider_voice_and_aside_edits_resume_in_the_same_real_form() {
 }
 
 #[test]
+fn switching_a_restored_virtual_voice_to_kokoro_uses_the_starter_or_a_new_explicit_voice() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (previous, edit, expected) in [
+        ("virtual-audio-studio", "", "af_sarah"),
+        (" virtual-audio-studio:* ", "af_nicole", "af_nicole"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        let profile = anima_runtime::Runtime::open(paths).unwrap();
+        let handle = profile.handle();
+        executor
+            .block_on(handle.update::<OnboardingSettings>(move |settings| {
+                settings.draft["currentStep"] = "speech".into();
+                settings.draft["personaCardId"] = "aria".into();
+                settings.draft["ttsProvider"] = previous.into();
+                settings.draft["ttsVoiceId"] = "private-local-id".into();
+                settings.draft["ttsModel"] = "private-model".into();
+            }))
+            .unwrap();
+        let mut rt = test_app_with_runtime("onboarding", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        wait_for(&mut rt, "setup-tts-voice");
+        assert!(text_present(&rt.accessibility_json(), "private-local-id"));
+        press(&mut rt, "setup-tts-kokoro");
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        assert!(!text_present(&tree, "private-local-id"));
+        assert!(!text_present(&tree, "private-model"));
+        if !edit.is_empty() {
+            replace_text(&mut rt, "setup-tts-voice", edit);
+        }
+        jump(&mut rt, "finale");
+        let saved = executor
+            .block_on(handle.settings::<OnboardingSettings>())
+            .unwrap();
+        assert_eq!(saved.draft["ttsVoiceId"], edit);
+        press(&mut rt, "setup-launch");
+        wait_for(&mut rt, "stage-chat");
+        let speech = executor
+            .block_on(handle.settings::<SpeechSettings>())
+            .unwrap();
+        assert_eq!(speech.active_provider, "kokoro-local");
+        assert!(speech.active_model.is_empty());
+        assert_eq!(speech.voice, expected);
+    }
+}
+
+#[test]
 fn quick_start_keeps_the_starter_vessel_and_voice_without_browser_model_hints() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let mut rt = setup();
@@ -552,6 +600,72 @@ fn vessel_path_is_rejected_before_launch_and_a_catalog_id_can_be_corrected() {
     assert_eq!(airi["active_state"]["displayModelId"], "custom-avatar");
     assert_eq!(airi["modules"]["displayModelId"], "custom-avatar");
     assert!(!cards[0].document.contains("example.vrm"));
+}
+
+#[test]
+fn raw_legacy_speech_provider_survives_restore_without_borrowing_kokoro_hints() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (mut draft, restored_provider, switch_to_kokoro) in [
+        (
+            serde_json::json!({"speechProvider":"virtual-audio-studio", "ttsVoiceId":"private-local-id"}),
+            "virtual-audio-studio",
+            true,
+        ),
+        (
+            serde_json::json!({"ttsProvider":"  ", "speechProvider":" openai-audio-speech:work "}),
+            "openai-audio-speech:work",
+            false,
+        ),
+        (
+            serde_json::json!({"ttsProvider":"piper-local:reader", "speechProvider":"virtual-audio-studio"}),
+            "piper-local:reader",
+            false,
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        draft["currentStep"] = "speech".into();
+        draft["personaCardId"] = "aria".into();
+        // Seed the pre-normalization row, not a typed update with factory keys.
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        SettingsRepo::new(db)
+            .set(
+                "settings/onboarding",
+                &serde_json::json!({"onboarding/v3-draft":draft}),
+            )
+            .unwrap();
+        let profile = anima_runtime::Runtime::open(paths).unwrap();
+        let handle = profile.handle();
+        let restored = executor
+            .block_on(handle.settings::<OnboardingSettings>())
+            .unwrap();
+        assert_eq!(restored.draft["ttsProvider"], restored_provider);
+        assert!(restored.draft.get("ttsModel").is_none());
+        let mut rt = test_app_with_runtime("onboarding", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        wait_for(&mut rt, "setup-tts-voice");
+        if switch_to_kokoro {
+            assert!(text_present(&rt.accessibility_json(), "private-local-id"));
+            press(&mut rt, "setup-tts-kokoro");
+        } else {
+            assert!(restored.draft.get("ttsVoiceId").is_none());
+        }
+        jump(&mut rt, "finale");
+        press(&mut rt, "setup-launch");
+        wait_for(&mut rt, "stage-chat");
+        let speech = executor
+            .block_on(handle.settings::<SpeechSettings>())
+            .unwrap();
+        assert!(speech.active_model.is_empty());
+        if switch_to_kokoro {
+            assert_eq!(speech.active_provider, "kokoro-local");
+            assert_eq!(speech.voice, "af_sarah");
+        } else {
+            assert_eq!(speech.active_provider, restored_provider);
+            assert!(speech.voice.is_empty());
+        }
+    }
 }
 
 #[test]

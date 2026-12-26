@@ -38,8 +38,9 @@ store or a client transport. Follow [AGENTS.md](../../../AGENTS.md).
 `pick_import` uses a Rune file handle. `read_document` caps card files at
 8 MiB and rejects empty, oversized and inconsistent reads. Pass original PNG
 bytes to `CardImport::Png`; UTF-8 JSON files and `card-import-json` use
-`import_document` for a bare object or nested `card` object, then
-`CardImport::Json`. Do not add an internal base64 envelope. `import_card`
+`CardImport::from_json_input` for a bare object or a `card` envelope. A valid
+flat card may itself have a vendor `card` object;
+keep the root in that case. Do not add an internal base64 envelope. `import_card`
 creates a new ID; show `CardImportOutcome::Renamed` if a collision changed the
 name. `pick_export` uses `save_card` for a path or writes `export_card` bytes
 to a handle. Export is saved JSON only, never the draft or library flags.

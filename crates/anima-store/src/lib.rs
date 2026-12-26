@@ -4209,19 +4209,17 @@ mod tests {
         assert_eq!(CardRepo::new(db).get("c1").unwrap().unwrap().name, "Card");
     }
 
-    // Contract (v12): label/character_id/mime_type round-trip and survive
-    // reopen. Legacy (v11) rows get NULLs and stay readable (globals).
     #[test]
     fn sticker_metadata_round_trips_and_survives_reopen() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("stickers.sqlite");
-        let db = Database::open(&path).expect("open db");
-        let repo = StickerRepo::new(db.clone());
+        let repo = StickerRepo::new(Database::open(&path).expect("open db"));
+        let bytes = b"\x89PNG\x00\xff";
         let stored = repo
             .put(
                 "s1",
                 "cat",
-                b"bytes",
+                bytes,
                 Some("Cat"),
                 Some("hero"),
                 Some("image/png"),
@@ -4230,23 +4228,33 @@ mod tests {
         assert_eq!(stored.label.as_deref(), Some("Cat"));
         assert_eq!(stored.character_id.as_deref(), Some("hero"));
         assert_eq!(stored.mime_type.as_deref(), Some("image/png"));
-        drop(db);
+        let global = repo
+            .put("s2", "star", b"\x00\xfe\x01", None, None, None)
+            .unwrap();
+        drop(repo);
 
-        let reopened = Database::open(&path).expect("reopen db");
-        let repo = StickerRepo::new(reopened);
+        let repo = StickerRepo::new(Database::open(&path).expect("reopen db"));
         let listed = repo.list().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].label.as_deref(), Some("Cat"));
-        assert_eq!(listed[0].character_id.as_deref(), Some("hero"));
-        assert_eq!(listed[0].mime_type.as_deref(), Some("image/png"));
+        assert_eq!(listed.len(), 2);
+        assert!(listed.contains(&stored));
+        assert!(listed.contains(&global));
         let got = repo.get("s1").unwrap().unwrap();
-        assert_eq!(got.label.as_deref(), Some("Cat"));
-        // Round-trip through serde (store shape): set fields serialize,
-        // NULL fields omit their keys.
+        assert_eq!(got, stored);
+        assert_eq!(got.data.as_slice(), bytes);
         let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["data"], serde_json::json!([137, 80, 78, 71, 0, 255]));
         assert_eq!(json["label"], "Cat");
         assert_eq!(json["character_id"], "hero");
         assert_eq!(json["mime_type"], "image/png");
+
+        let got = repo.get("s2").unwrap().unwrap();
+        assert_eq!(got, global);
+        assert_eq!(got.data.as_slice(), b"\x00\xfe\x01");
+        let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["data"], serde_json::json!([0, 254, 1]));
+        for key in ["label", "character_id", "mime_type"] {
+            assert!(json.get(key).is_none(), "unexpected key {key}");
+        }
     }
 
     #[test]

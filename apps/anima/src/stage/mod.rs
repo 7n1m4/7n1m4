@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+pub(crate) mod caption_settings;
+pub(crate) mod captions;
+pub(crate) mod customizer;
+pub(crate) mod stickers;
+pub(crate) mod strip;
 mod worker;
 
 use std::collections::{BTreeMap, HashSet};
@@ -7,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anima_core::settings::{
-    ControlStripSettings, Live2dSettings, MmdSettings, PositionScale, PositioningSettings,
-    SpineSettings, StageModelSettings, StageWindowSettings,
+    CaptionsSettings, ControlStripDockedEdge, ControlStripSettings, Live2dSettings, MmdSettings,
+    PositionScale, PositioningSettings, SpineSettings, StageModelSettings, StageWindowSettings,
 };
 use anima_render::contract::BackendKind;
 use anima_runtime::events::ActCue;
@@ -21,6 +26,7 @@ use rune::{
 };
 use serde_json::Value;
 
+use crate::settings::{self, StagePage};
 use crate::{Screen, State, theme};
 
 const MISSING_FILE: &str = "The model file does not exist on this device.";
@@ -112,6 +118,16 @@ pub(crate) struct Stage {
     background: Background,
     scenes: Option<SceneLibrary>,
     strip: ControlStripSettings,
+    strip_revision: u64,
+    strip_saving: bool,
+    strip_pending: bool,
+    strip_error: Option<&'static str>,
+    pub(crate) captions: captions::Captions,
+    pub(crate) caption_settings: CaptionsSettings,
+    pub(crate) caption_editor: caption_settings::CaptionEditor,
+    pub(crate) strip_editor: strip::StripEditor,
+    pub(crate) model_editor: customizer::ModelEditor,
+    pub(crate) stickers: stickers::Stickers,
     options: String,
     max_fps: u32,
     placement: PositionScale,
@@ -213,13 +229,15 @@ impl Stage {
         }
     }
 
-    fn close_panel(&mut self) {
+    pub(crate) fn close_panel(&mut self) {
+        self.picker_revision = self.picker_revision.wrapping_add(1);
         self.panel = false;
         self.picked_model = None;
     }
 
     fn clear_actor(&mut self) {
         self.actor_epoch = self.actor_epoch.wrapping_add(1);
+        self.stickers.cancel_gesture();
         if let Some(timer) = self.blink_timer.take() {
             timer.abort();
         }
@@ -236,6 +254,35 @@ impl Stage {
     }
 }
 
+/// Controls are usable even when a card, model or background cannot be opened.
+pub(crate) fn refresh_strip(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    s.stage.strip_revision = s.stage.strip_revision.wrapping_add(1);
+    let revision = s.stage.strip_revision;
+    s.stage.strip_pending = true;
+    if s.stage.strip_saving {
+        return;
+    }
+    s.task(
+        |runtime| async move { runtime.settings::<ControlStripSettings>().await },
+        move |s, result| {
+            if s.stage.strip_revision != revision {
+                return;
+            }
+            s.stage.strip_pending = false;
+            match result {
+                Ok(strip) => {
+                    s.stage.strip = strip;
+                    s.stage.strip_error = None;
+                }
+                Err(_) => s.stage.strip_error = Some("Your stage controls could not be opened."),
+            }
+        },
+    );
+}
+
 /// Read authoritative selections off the event loop; reject superseded results.
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() {
@@ -249,12 +296,16 @@ pub(crate) fn refresh(s: &mut State) {
     }
     let card_id = s.card_id.clone();
     if s.stage.actor != card_id {
+        s.stage.captions.stop();
         s.stage.clear_actor();
         cancel_picker(s);
         crate::adaptive::close_model(s);
         s.stage.message = None;
         s.stage.actor = card_id.clone();
     }
+    refresh_strip(s);
+    caption_settings::refresh(s);
+    stickers::refresh(s);
     s.stage.resolving = true;
     s.stage.loading_since = Some(Instant::now());
     s.stage.loading_detail = 0;
@@ -286,12 +337,11 @@ pub(crate) fn refresh(s: &mut State) {
             runtime.card(&card_id).await.map_err(|_| "Your character could not be opened. Please try again.")?
         };
         let models = runtime.settings::<StageModelSettings>().await.map_err(|_| "Your model settings could not be opened.")?;
-        let strip = runtime.settings::<ControlStripSettings>().await.map_err(|_| "Your stage controls could not be opened.")?;
         let window = runtime.settings::<StageWindowSettings>().await.map_err(|_| "Your stage visibility could not be opened.")?;
         let positioning = runtime.settings::<PositioningSettings>().await.map_err(|_| "Your model placement could not be opened.")?;
         if let Some(card) = &card {
             let document: Value = serde_json::from_str(&card.document).map_err(|_| "Your character document could not be opened.")?;
-            let selected = airi(&document).into_iter().find_map(|extension|
+            let selected = airi(&document).find_map(|extension|
                 nonempty(extension.pointer("/active_state/activeBackgroundId"))
                     .or_else(|| nonempty(extension.pointer("/modules/activeBackgroundId")))).map(str::to_owned);
             runtime.seed_scene_for_card(card_id.clone(), selected).await.map_err(|_| "Your character background could not be opened.")?;
@@ -373,18 +423,17 @@ pub(crate) fn refresh(s: &mut State) {
             }).transpose()) };
             (background, selected, replacement)
         }).await.map_err(|_| "Your model could not be opened. Please try again.")?;
-        Ok::<_, &'static str>((card_id, models.catalog, strip, window, scenes, placement, options, max_fps, decoded))
+        Ok::<_, &'static str>((card_id, models.catalog, window, scenes, placement, options, max_fps, decoded))
     }, move |s, result| {
         if generation != s.stage.generation { return; }
         s.stage.resolving = false;
         match result {
             Err(message) => { s.stage.clear_actor(); s.stage.error = Some(message); }
-            Ok((card, catalogue, strip, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
+            Ok((card, catalogue, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
                 if s.card_id != card { return; }
                 s.stage.actor = card;
                 s.stage.background = background;
                 s.stage.scenes = Some(scenes);
-                s.stage.strip = strip;
                 if !s.stage.visibility_saving
                     && s.stage.visibility_revision == visibility_revision
                 {
@@ -475,6 +524,18 @@ fn arm_blink(s: &mut State) {
     }));
 }
 
+pub(crate) fn accepts_reply(s: &State) -> bool {
+    !s.stage.paused && !s.stage.hidden
+}
+
+pub(crate) fn interrupt(s: &mut State) {
+    s.cancel_pending_speech();
+    s.stage.stickers.cancel_gesture();
+    s.stage.captions.stop();
+    s.stage.clear_cue();
+    spoken_level(s, 0.0);
+}
+
 /// Pause native cadence without losing the selected character or scene.
 pub(crate) fn pause(s: &mut State, paused: bool) {
     if s.stage.paused == paused {
@@ -483,8 +544,10 @@ pub(crate) fn pause(s: &mut State, paused: bool) {
     s.stage.paused = paused;
     s.stage.player.pause(paused || s.stage.hidden);
     if paused {
-        s.stage.clear_cue();
-        spoken_level(s, 0.0);
+        interrupt(s);
+    } else {
+        // Invalidate admissions queued while the stage could not consume them.
+        s.cancel_pending_speech();
     }
     arm_blink(s);
 }
@@ -524,6 +587,12 @@ pub(crate) fn cue(s: &mut State, value: ActCue) {
     }));
 }
 
+/// Adding a scene still needs a second write to select it, and a visibility
+/// receipt can schedule a reversal. Keep admission open through the final receipt.
+pub(crate) fn committing(s: &State) -> bool {
+    s.stage.saving || s.stage.strip_saving || s.stage.visibility_saving
+}
+
 // Coalesce fast reversals behind one write. The view already reflects the latest intent.
 fn save_visibility(s: &mut State, previous_hidden: bool) {
     let hidden = s.stage.hidden;
@@ -545,8 +614,12 @@ fn save_visibility(s: &mut State, previous_hidden: bool) {
                 }
                 Err(_) if s.stage.hidden == hidden => {
                     apply_hidden(s, previous_hidden);
-                    s.stage.message =
-                        Some("Your stage visibility could not be saved. Please try again.");
+                    let message = "Your stage visibility could not be saved. Please try again.";
+                    if s.mobile {
+                        s.notice = Some(message.into());
+                    } else {
+                        s.stage.message = Some(message);
+                    }
                 }
                 _ => {}
             }
@@ -561,16 +634,19 @@ fn apply_hidden(s: &mut State, hidden: bool) {
     let changed = s.stage.hidden != hidden;
     s.stage.hidden = hidden;
     s.stage.player.pause(s.stage.paused || hidden);
-    if changed && hidden {
-        s.stage.clear_cue();
-        spoken_level(s, 0.0);
+    if changed {
+        if hidden {
+            interrupt(s);
+        } else {
+            s.cancel_pending_speech();
+        }
     }
     arm_blink(s);
 }
 
 /// The sole PCM playback-level input, called by the app's playback owner.
 pub(crate) fn spoken_level(s: &mut State, weight: f32) {
-    let weight = if weight.is_finite() && !s.stage.paused && !s.stage.hidden {
+    let weight = if weight.is_finite() && accepts_reply(s) {
         weight.clamp(0.0, 1.0)
     } else {
         0.0
@@ -604,7 +680,7 @@ pub(crate) fn character_visible(s: &State) -> bool {
             || s.stage.portrait.as_ref().is_some_and(|p| p.base.is_some()))
 }
 
-fn airi(document: &Value) -> Vec<&Value> {
+fn airi(document: &Value) -> impl Iterator<Item = &Value> {
     [
         document.pointer("/extensions/airi"),
         document.pointer("/data/extensions/airi"),
@@ -612,7 +688,14 @@ fn airi(document: &Value) -> Vec<&Value> {
     .into_iter()
     .flatten()
     .filter(|value| value.is_object())
-    .collect()
+}
+
+fn card_model_id(document: &Value) -> Option<&str> {
+    airi(document).find_map(|extension| {
+        nonempty(extension.pointer("/active_state/displayModelId"))
+            .or_else(|| nonempty(extension.pointer("/modules/displayModelId")))
+            .or_else(|| nonempty(extension.get("displayModelId")))
+    })
 }
 
 fn nonempty(value: Option<&Value>) -> Option<&str> {
@@ -629,8 +712,7 @@ fn descriptor(
 ) -> Result<Option<Descriptor>, &'static str> {
     let document: Value = serde_json::from_str(document)
         .map_err(|_| "Your character document could not be read. Open Characters to repair it.")?;
-    let extensions = airi(&document);
-    for extension in &extensions {
+    for extension in airi(&document) {
         for kind in [
             ModelKind::Vrm,
             ModelKind::Live2d,
@@ -696,43 +778,9 @@ fn descriptor(
             }));
         }
     }
-    for extension in extensions {
-        let id = nonempty(extension.pointer("/active_state/displayModelId"))
-            .or_else(|| nonempty(extension.pointer("/modules/displayModelId")))
-            .or_else(|| nonempty(extension.get("displayModelId")));
-        let Some(id) = id else {
-            continue;
-        };
-        let model = catalogue
-            .iter()
-            .find(|model| model.id == id)
-            .ok_or(UNKNOWN_MODEL)?;
-        let kind = match model.format {
-            CatalogFormat::Vrm => ModelKind::Vrm,
-            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => ModelKind::Live2d,
-            CatalogFormat::SpineZip => ModelKind::Spine,
-            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
-                ModelKind::Mmd
-            }
-        };
-        let (source, value) = if !model.file.trim().is_empty() {
-            ("file", model.file.trim())
-        } else {
-            ("url", model.url.trim())
-        };
-        if value.is_empty() || source == "url" && !valid_remote(value) {
-            return Err(INVALID_MODEL);
-        }
-        return Ok(Some(Descriptor {
-            kind,
-            source: source.to_owned(),
-            value: value.to_owned(),
-            id: id.to_owned(),
-            sprite: None,
-            outfits: None,
-        }));
-    }
-    let Some(id) = fallback_model_id.filter(|id| !id.trim().is_empty()) else {
+    let Some(id) =
+        card_model_id(&document).or_else(|| fallback_model_id.filter(|id| !id.trim().is_empty()))
+    else {
         return Ok(None);
     };
     let model = catalogue
@@ -1071,6 +1119,9 @@ fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static 
 /// A platform picker can temporarily obscure its window. Cancel only on real
 /// navigation, actor replacement or shutdown, not a visibility notification.
 pub(crate) fn leave(s: &mut State) {
+    s.more = false;
+    // Folding Chat keeps the same stage and speech ticket. A real pause interrupts it.
+    s.stage.stickers.cancel_gesture();
     cancel_picker(s);
     if s.mobile {
         crate::adaptive::back(s);
@@ -1078,7 +1129,6 @@ pub(crate) fn leave(s: &mut State) {
 }
 
 fn cancel_picker(s: &mut State) {
-    s.stage.picker_revision = s.stage.picker_revision.wrapping_add(1);
     if let Some(operation) = s.stage.model_import.take() {
         operation.cancel();
     }
@@ -1089,8 +1139,23 @@ pub(crate) fn choose_model(s: &mut State, tx: &mut Tx) {
     request_model(s, tx, None);
 }
 
-pub(crate) fn cancel_model_choice(s: &mut State) {
-    s.stage.picked_model = None;
+pub(crate) fn menu_key(s: &State) -> &'static str {
+    if s.mobile {
+        "mobile-menu"
+    } else if s.stage.strip.collapsed {
+        "stage-expand"
+    } else {
+        "stage-more"
+    }
+}
+
+pub(crate) fn back(s: &mut State) -> bool {
+    if s.mobile || !(s.more || s.stage.panel) {
+        return false;
+    }
+    s.more = false;
+    s.stage.close_panel();
+    true
 }
 
 fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
@@ -1302,6 +1367,8 @@ fn add_image(s: &mut State, tx: &mut Tx) {
         return;
     }
     let card = s.card_id.clone();
+    let screen = s.screen;
+    let revision = s.stage.picker_revision;
     tx.open_file(
         FileDialogOptions {
             title: "Choose a background image".to_owned(),
@@ -1309,11 +1376,21 @@ fn add_image(s: &mut State, tx: &mut Tx) {
         }
         .add_to_recent(false)
         .filter("Images", &["png", "jpg", "jpeg", "webp"]),
-        move |s: &mut State, result, _| match result {
-            Ok(Some(path)) => {
-                s.stage.saving = true;
-                let target = card.clone();
-                s.task(
+        move |s: &mut State, result, _| {
+            if !s.interactive()
+                || s.screen != screen
+                || s.card_id != card
+                || s.stage.picker_revision != revision
+                || s.stage.saving
+                || !(s.stage.panel || crate::adaptive::background_open(s))
+            {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    s.stage.saving = true;
+                    let target = card.clone();
+                    s.task(
                     move |runtime| async move {
                         let scene = runtime.add_scene(None, Some(path)).await.map_err(|_| ())?;
                         if target.is_empty() {
@@ -1331,12 +1408,11 @@ fn add_image(s: &mut State, tx: &mut Tx) {
                     },
                     move |s, result| {
                         s.stage.saving = false;
+                        if s.stage.picker_revision != revision || s.card_id != card {
+                            return;
+                        }
                         match result {
-                            Ok(()) => {
-                                if s.card_id == card {
-                                    s.refresh();
-                                }
-                            }
+                            Ok(()) => s.refresh(),
                             Err(()) => {
                                 s.stage.message = Some(
                                     "The background image could not be saved. Please try again.",
@@ -1345,10 +1421,11 @@ fn add_image(s: &mut State, tx: &mut Tx) {
                         }
                     },
                 );
-            }
-            Ok(None) => {}
-            Err(_) => {
-                s.stage.message = Some("The file picker could not be opened. Please try again.")
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    s.stage.message = Some("The file picker could not be opened. Please try again.")
+                }
             }
         },
     );
@@ -1485,6 +1562,8 @@ fn circle(
         .focus_on_press()
         .press_on_return()
         .size(48.0, 48.0)
+        .min_w(48.0)
+        .min_h(48.0)
         .radius(24.0)
         .center()
         .fill(t.surface)
@@ -1518,6 +1597,29 @@ fn glyph(t: &theme::Theme, name: &str) -> El {
             .child(el().size(7.0, 12.0).radius(4.0).border(1.5, t.text))
             .child(line().size(12.0, 2.0))
             .child(line().size(2.0, 3.0)),
+        "caption" => text("CC").font(t.kit.ty.ui_medium).color(t.text),
+        "edit" => col()
+            .gap(4.0)
+            .child(
+                line()
+                    .size(18.0, 2.0)
+                    .child(el().absolute(4.0, -2.0).size(4.0, 6.0).fill(t.text)),
+            )
+            .child(
+                line()
+                    .size(18.0, 2.0)
+                    .child(el().absolute(11.0, -2.0).size(4.0, 6.0).fill(t.text)),
+            ),
+        "collapse" => line().size(16.0, 2.0),
+        "expand" => text("+").font(t.kit.ty.ui_medium).color(t.text),
+        // Keep Settings distinct from the More ellipsis without relying on a
+        // platform font glyph: a compact target/cog mark is stable everywhere.
+        "settings" => el()
+            .size(18.0, 18.0)
+            .radius(9.0)
+            .border(2.0, t.text)
+            .center()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(t.text)),
         "actor" => col()
             .items_center()
             .gap(3.0)
@@ -1528,8 +1630,8 @@ fn glyph(t: &theme::Theme, name: &str) -> El {
 }
 
 fn control_ids(settings: &ControlStripSettings) -> Vec<&str> {
-    if settings.buttons == anima_core::settings::default_control_strip_buttons() {
-        return ["mic", "chat"]
+    if strip::compact(settings) {
+        return strip::DEFAULT
             .into_iter()
             .filter(|id| settings.enabled_buttons.get(*id) != Some(&false))
             .collect();
@@ -1538,213 +1640,391 @@ fn control_ids(settings: &ControlStripSettings) -> Vec<&str> {
     settings
         .buttons
         .iter()
-        .filter(|button| button.enabled && settings.enabled_buttons.get(&button.id) != Some(&false))
-        .map(|button| button.id.as_str())
-        .filter(|id| {
-            matches!(
-                *id,
-                "mic"
-                    | "chat"
-                    | "actor"
-                    | "actor-characters"
-                    | "stage"
-                    | "stage-atmosphere"
-                    | "settings"
-            )
+        .filter_map(|button| {
+            let id = strip::action(&button.id)?;
+            // A disabled first occurrence must not reappear via a legacy alias.
+            (seen.insert(id)
+                && button.enabled
+                && settings.enabled_buttons.get(&button.id) != Some(&false)
+                && settings.enabled_buttons.get(id) != Some(&false))
+            .then_some(id)
         })
-        .filter(|id| seen.insert(*id))
         .collect()
 }
 
+pub(crate) fn visibility_label(s: &State) -> &'static str {
+    if s.stage.hidden {
+        "Show character"
+    } else {
+        "Hide character"
+    }
+}
+
+pub(crate) fn caption_label(s: &State) -> &'static str {
+    if caption_settings::visible(s) {
+        "Hide captions"
+    } else {
+        "Show captions"
+    }
+}
+
+pub(crate) fn toggle_visibility(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let previous_hidden = s.stage.hidden;
+    s.stage.visibility_revision = s.stage.visibility_revision.wrapping_add(1);
+    apply_hidden(s, !previous_hidden);
+    if !s.stage.visibility_saving {
+        save_visibility(s, previous_hidden);
+    }
+}
+
+fn set_collapsed(s: &mut State, collapsed: bool) {
+    if !s.ready() || s.stage.strip_saving || s.stage.strip.collapsed == collapsed {
+        return;
+    }
+    back(s);
+    s.stage.strip_saving = true;
+    s.stage.strip_revision = s.stage.strip_revision.wrapping_add(1);
+    s.task(
+        move |runtime| async move {
+            runtime
+                .update::<ControlStripSettings>(move |strip| strip.collapsed = collapsed)
+                .await
+        },
+        move |s, result| {
+            s.stage.strip_saving = false;
+            match result {
+                Ok(saved) => s.stage.strip = saved,
+                Err(_) => {
+                    s.notice =
+                        Some("Your stage controls could not be saved. Please try again.".into())
+                }
+            }
+            if s.stage.strip_pending {
+                refresh_strip(s);
+            }
+        },
+    );
+}
+
+fn backgrounds(s: &mut State) {
+    s.more = false;
+    s.stage.stickers.cancel_gesture();
+    s.stage.close_panel();
+    s.stage.panel = true;
+}
+
+fn set_more(s: &mut State, tx: &mut Tx, open: bool) {
+    s.more = open;
+    s.stage.close_panel();
+    if open {
+        s.stage.stickers.cancel_gesture();
+        tx.focus("stage-manage-character", true);
+    }
+}
+
+/// Insets within the actual stage pane, not the containing (possibly split) window.
+/// Phone chat covers the lower stage. On a tablet only its resize grip overlaps.
+fn overlay_insets(s: &State, cx: &Cx<State>) -> [f32; 4] {
+    if s.mobile {
+        if let Some([x, y, width, height]) = cx.layout("mobile-stage")
+            && let Some([chat_x, chat_y, _, _]) = cx.layout("mobile-conversation")
+        {
+            if chat_x < x + width - 0.5 {
+                return [0.0, 0.0, 0.0, (y + height - chat_y).clamp(0.0, height)];
+            }
+            if let Some([grip_x, _, _, _]) = cx.layout("mobile-chat-resize") {
+                return [0.0, 0.0, (x + width - grip_x).clamp(0.0, width), 0.0];
+            }
+        }
+        return [0.0; 4];
+    }
+    if s.screen != Screen::Stage {
+        return [0.0; 4];
+    }
+    match s.stage.strip.docked_edge {
+        ControlStripDockedEdge::Left => [72.0, 0.0, 0.0, 0.0],
+        ControlStripDockedEdge::Top => [0.0, 72.0, 0.0, 0.0],
+        ControlStripDockedEdge::Right => [0.0, 0.0, 72.0, 0.0],
+        ControlStripDockedEdge::Bottom => [0.0, 0.0, 0.0, 72.0],
+    }
+}
+
+fn overlay_height(s: &State, cx: &Cx<State>) -> f32 {
+    let [_, top, _, bottom] = overlay_insets(s, cx);
+    let height = cx
+        .layout_size("stage-backdrop")
+        .map_or_else(|| cx.window_size().1, |size| size[1]);
+    (height - top - bottom).max(0.0)
+}
+
 fn controls(s: &State) -> El {
+    use ControlStripDockedEdge::{Bottom, Left, Right, Top};
     let t = &s.theme;
-    let mut dock = col()
-        .key("stage-controls")
-        .pin(None, Some(8.0), Some(8.0), None)
-        .padding(4.0)
-        .gap(4.0)
-        .radius(28.0)
-        .fill(t.surface)
-        .border(1.0, t.border);
-    dock = dock.child(circle(
+    let edge = s.stage.strip.docked_edge;
+    let horizontal = matches!(edge, Top | Bottom);
+    let collapsed = s.stage.strip.collapsed;
+    let ids = if collapsed {
+        Vec::new()
+    } else {
+        control_ids(&s.stage.strip)
+    };
+    // Keep the drag handle and More reachable even when the custom list overflows.
+    let length = 58.0 + (ids.len() + 1) as f32 * 52.0;
+    let frame = match edge {
+        Left => el().pin(Some(8.0), Some(8.0), None, Some(8.0)).w(58.0),
+        Right => el().pin(None, Some(8.0), Some(8.0), Some(8.0)).w(58.0),
+        Top => el().pin(Some(8.0), Some(8.0), Some(8.0), None).h(58.0),
+        Bottom => el().pin(Some(8.0), None, Some(8.0), Some(8.0)).h(58.0),
+    };
+    let mut dock = if horizontal {
+        row().size(length, 58.0).max_w_full()
+    } else {
+        col().size(58.0, length).max_h_full()
+    }
+    .key("stage-controls")
+    .padding(4.0)
+    .gap(4.0)
+    .items_center()
+    .radius(28.0)
+    .fill(t.surface)
+    .border(1.0, t.border)
+    .child(circle(
         t,
         "stage-grip",
         "Move companion window",
         glyph(t, "grip"),
         |_, tx| tx.drag_window(),
     ));
-    if s.stage.strip.collapsed {
-        return dock.child(circle(
-            t,
-            "stage-expand",
-            "Expand stage controls",
-            glyph(t, "more"),
-            |s, _| {
-                if !s.ready() || s.stage.saving {
-                    return;
-                }
-                s.stage.saving = true;
-                s.task(
-                    |runtime| async move {
-                        runtime
-                            .update::<ControlStripSettings>(|strip| strip.collapsed = false)
-                            .await
-                    },
-                    |s, result| {
-                        s.stage.saving = false;
-                        match result {
-                            Ok(strip) => s.stage.strip = strip,
-                            Err(_) => {
-                                s.stage.message =
-                                    Some("Your controls could not be expanded. Please try again.")
-                            }
-                        }
-                    },
-                );
-            },
-        ));
+    if collapsed {
+        return frame.center().child(
+            dock.child(
+                circle(
+                    t,
+                    "stage-expand",
+                    "Expand stage controls",
+                    glyph(t, "expand"),
+                    |s, _| set_collapsed(s, false),
+                )
+                .disabled(s.stage.strip_saving),
+            ),
+        );
     }
-    for id in control_ids(&s.stage.strip) {
-        dock = match id {
-            "mic" => dock.child(circle(
-                t,
-                "stage-mic",
-                "Microphone settings",
-                glyph(t, "mic"),
-                |s, _| {
-                    s.more = false;
-                    s.navigate(Screen::Voice);
-                },
-            )),
-            "chat" => dock.child(circle(
-                t,
-                "stage-chat",
-                "Open conversation",
-                glyph(t, "chat"),
-                |s, _| {
-                    s.more = false;
-                    s.navigate(Screen::Chat);
-                },
-            )),
-            "actor" | "actor-characters" => dock.child(circle(
-                t,
-                "stage-actor",
-                "Choose character",
-                glyph(t, "actor"),
-                |s, _| {
-                    s.more = false;
-                    s.navigate(Screen::Cards);
-                },
-            )),
-            "stage-atmosphere" => dock.child(circle(
-                t,
-                "stage-scenes",
-                "Background",
-                glyph(t, "stage"),
-                |s, _| {
-                    s.more = false;
-                    s.stage.panel = true;
-                },
-            )),
-            "settings" => dock.child(circle(
-                t,
-                "stage-open-settings",
-                "Settings",
-                glyph(t, "more"),
-                |s, _| {
-                    s.more = false;
-                    s.navigate(Screen::Settings);
-                },
-            )),
-            "stage" => dock.child(circle(
-                t,
-                "stage-visibility",
-                if s.stage.hidden {
-                    "Show character"
-                } else {
-                    "Hide character"
-                },
-                glyph(t, "stage"),
-                |s, _| {
-                    if !s.ready() {
-                        return;
-                    }
-                    let previous_hidden = s.stage.hidden;
-                    s.stage.visibility_revision = s.stage.visibility_revision.wrapping_add(1);
-                    apply_hidden(s, !previous_hidden);
-                    if !s.stage.visibility_saving {
-                        save_visibility(s, previous_hidden);
-                    }
-                },
-            )),
-            _ => dock,
+    if !ids.is_empty() {
+        let mut actions = if horizontal { row() } else { col() }.gap(4.0);
+        for id in ids {
+            let action = match id {
+                "mic" => circle(
+                    t,
+                    "stage-mic",
+                    "Microphone settings",
+                    glyph(t, "mic"),
+                    |s, _| s.navigate(Screen::Voice),
+                ),
+                "chat" => circle(
+                    t,
+                    "stage-chat",
+                    "Open conversation",
+                    glyph(t, "chat"),
+                    |s, _| s.navigate(Screen::Chat),
+                ),
+                "actor" => circle(
+                    t,
+                    "stage-actor",
+                    "Choose character",
+                    glyph(t, "actor"),
+                    |s, _| s.navigate(Screen::Cards),
+                ),
+                "stage-atmosphere" => circle(
+                    t,
+                    "stage-scenes",
+                    "Background",
+                    glyph(t, "stage"),
+                    |s, _| backgrounds(s),
+                ),
+                "settings" => circle(
+                    t,
+                    "stage-open-settings",
+                    "Settings",
+                    glyph(t, "settings"),
+                    |s, _| s.navigate(Screen::Settings),
+                ),
+                "stage" => circle(
+                    t,
+                    "stage-visibility",
+                    visibility_label(s),
+                    glyph(t, "stage"),
+                    |s, _| toggle_visibility(s),
+                ),
+                "caption" => circle(
+                    t,
+                    "stage-caption-toggle",
+                    caption_label(s),
+                    glyph(t, "caption"),
+                    |s, _| caption_settings::toggle(s),
+                )
+                .role("switch")
+                .checked(caption_settings::visible(s))
+                .disabled(!caption_settings::can_toggle(s)),
+                "edit" => circle(
+                    t,
+                    "stage-edit",
+                    "Edit stage controls",
+                    glyph(t, "edit"),
+                    |s, _| settings::open_stage(s, StagePage::Controls),
+                ),
+                "collapse" => circle(
+                    t,
+                    "stage-collapse",
+                    "Collapse stage controls",
+                    glyph(t, "collapse"),
+                    |s, _| set_collapsed(s, true),
+                )
+                .disabled(s.stage.strip_saving),
+                _ => continue,
+            };
+            actions = actions.child(action);
+        }
+        let viewport = if horizontal {
+            row().min_w(0.0).h(48.0).scroll_x().scroll_x_wheel(true)
+        } else {
+            col().min_h(0.0).w(48.0).scroll(ScrollSpec::default())
         };
+        dock = dock.child(viewport.grow(1.0).child(actions));
     }
-    dock.child(circle(
-        t,
-        "stage-more",
-        "More",
-        glyph(t, "more"),
-        |s, tx| {
-            s.more = !s.more;
-            s.stage.close_panel();
-            if s.more {
-                tx.focus("stage-manage-character", true);
-            }
-        },
-    ))
+    frame.center().child(
+        dock.child(
+            circle(t, "stage-more", "More", glyph(t, "more"), |s, tx| {
+                set_more(s, tx, !s.more);
+            })
+            .expanded(s.more),
+        ),
+    )
 }
 
-fn more(s: &State) -> El {
+fn more(s: &State, cx: &Cx<State>) -> El {
     let t = &s.theme;
-    col()
-        .key("stage-more-menu")
-        .role("menu")
-        .label("Companion actions")
-        .w(264.0)
-        .pin(None, Some(8.0), Some(72.0), None)
-        .padding(16.0)
+    let [left, top, right, bottom] = overlay_insets(s, cx).map(|v| v.max(8.0));
+    let mut items = col()
+        .w_full()
         .gap(8.0)
-        .radius(24.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
         .child(theme::button(
             t,
             "stage-manage-character",
-            "Choose or manage character",
-            |s| {
-                s.more = false;
-                s.navigate(Screen::Cards);
-            },
+            "Characters",
+            |s| s.navigate(Screen::Cards),
         ))
         .child(
-            theme::tx_button(t, "stage-menu-model", "Choose a model file", |s, tx| {
-                request_model(s, tx, None)
-            })
-            .disabled(s.stage.saving),
+            theme::tx_button(t, "stage-menu-model", "Choose a model file", choose_model)
+                .disabled(s.stage.saving),
         )
-        .child(theme::button(t, "stage-backgrounds", "Background", |s| {
-            s.more = false;
-            s.stage.panel = true;
-        }))
+        .child(theme::button(
+            t,
+            "stage-backgrounds",
+            "Background",
+            backgrounds,
+        ))
         .child(theme::button(
             t,
             "stage-voice",
-            "Character voice and microphone",
+            "Voice and microphone",
+            |s| s.navigate(Screen::Voice),
+        ))
+        .child(theme::button(
+            t,
+            "stage-more-visibility",
+            visibility_label(s),
             |s| {
-                s.more = false;
-                s.navigate(Screen::Voice);
+                back(s);
+                toggle_visibility(s);
             },
         ))
+        .child(
+            theme::button(t, "stage-more-caption-toggle", caption_label(s), |s| {
+                back(s);
+                caption_settings::toggle(s);
+            })
+            .role("switch")
+            .checked(caption_settings::visible(s))
+            .disabled(!caption_settings::can_toggle(s)),
+        )
+        .child(theme::button(
+            t,
+            "stage-edit-captions",
+            "Caption settings",
+            |s| settings::open_stage(s, StagePage::Captions),
+        ))
+        .child(theme::button(
+            t,
+            "stage-edit-controls",
+            "Edit stage controls",
+            |s| settings::open_stage(s, StagePage::Controls),
+        ))
+        .child(theme::button(
+            t,
+            "stage-model-customizer",
+            "Model customizer",
+            |s| settings::open_stage(s, StagePage::Models),
+        ))
+        .child(theme::button(t, "stage-stickers", "Stickers", |s| {
+            settings::open_stage(s, StagePage::Stickers)
+        }))
+        .child(theme::button(
+            t,
+            "stage-user-profile",
+            "Your profile",
+            |s| settings::open_stage(s, StagePage::Profile),
+        ));
+    if !s.stage.strip.collapsed {
+        items = items.child(
+            theme::button(t, "stage-more-collapse", "Collapse controls", |s| {
+                set_collapsed(s, true)
+            })
+            .disabled(s.stage.strip_saving),
+        );
+    }
+    items = items
         .child(theme::button(t, "stage-appearance", "Appearance", |s| {
-            s.more = false;
-            s.navigate(Screen::Appearance);
+            s.navigate(Screen::Appearance)
         }))
         .child(theme::button(t, "stage-settings", "Settings", |s| {
-            s.more = false;
-            s.navigate(Screen::Settings);
+            s.navigate(Screen::Settings)
         }))
-        .child(theme::button(t, "stage-quit", "Quit Anima", |s| s.quit()))
+        .child(theme::button(t, "stage-quit", "Quit Anima", |s| s.quit()));
+    let panel = col()
+        .key("stage-more-menu")
+        .role("menu")
+        .label("Companion actions")
+        .w_full()
+        .max_w(288.0)
+        .h_full()
+        .max_h(864.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .padding(12.0)
+        .radius(24.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            col()
+                .key("stage-more-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(items),
+        );
+    let bounds = el()
+        .pin(Some(left), Some(top), Some(right), Some(bottom))
+        .items_start();
+    let bounds = if left > right {
+        bounds.justify_start()
+    } else {
+        bounds.justify_end()
+    };
+    bounds.child(panel)
 }
 
 fn portrait_view(s: &State, portrait: &Portrait) -> El {
@@ -1826,8 +2106,8 @@ fn portrait_view(s: &State, portrait: &Portrait) -> El {
     ])
 }
 
-/// Background and real character only: phone/tablet compose their own controls.
-pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
+/// All stage panes share the same artwork and overlays. The dock and chat sit above them.
+pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.theme;
     let stage = &s.stage;
     let mut root = el()
@@ -1851,66 +2131,50 @@ pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
                 .fill(rune::Color::srgb(tint & 0x00ff_ffff)),
         );
     }
-    if let Some(message) = stage.background.error {
-        root = root.child(
-            col()
-                .key("stage-background-error")
-                .role("alert")
-                .absolute(16.0, 16.0)
-                .max_w(300.0)
-                .padding(16.0)
-                .gap(8.0)
-                .radius(16.0)
-                .fill(t.surface)
-                .child(text(message).color(t.danger).wrap())
-                .child(theme::button(
-                    t,
-                    "stage-retry-background",
-                    "Retry background",
-                    refresh,
-                ))
-                .child(theme::button(
-                    t,
-                    "stage-change-background",
-                    "Choose background",
-                    |s| {
-                        if s.mobile {
-                            crate::adaptive::open_background(s);
-                        } else {
-                            s.stage.panel = true;
-                        }
-                    },
-                )),
-        );
-    }
+    let mut recovery = None;
     if !stage.hidden {
-        let model = if let Some(error) = stage.error.or(stage.player.error()) {
+        let error = stage.error.or(stage.player.error());
+        let compact = s.mobile && overlay_height(s, cx) < 280.0;
+        let model = if let Some(error) = error {
             col()
                 .key("stage-model-error")
                 .role("alert")
                 .max_w(330.0)
-                .gap(16.0)
-                .padding(20.0)
+                .gap(if compact { 8.0 } else { 16.0 })
+                .padding(if compact { 8.0 } else { 16.0 })
                 .radius(24.0)
                 .fill(t.surface)
                 .child(
                     text("Model unavailable")
+                        .hidden(compact)
                         .font(rune::tok::TextStyle::new(18.0, 600.0))
                         .color(t.text),
                 )
                 .child(text(error).color(t.danger).wrap())
                 .child(
-                    theme::tx_button(t, "stage-change-model", "Choose another model", |s, tx| {
-                        request_model(s, tx, None)
-                    })
-                    .disabled(stage.saving),
-                )
-                .child(
-                    theme::button(t, "stage-retry-model", "Retry", |s| {
-                        s.stage.descriptor = None;
-                        refresh(s);
-                    })
-                    .disabled(stage.saving),
+                    if compact { row().flex_wrap() } else { col() }
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            theme::tx_button(
+                                t,
+                                "stage-change-model",
+                                if compact {
+                                    "Change model"
+                                } else {
+                                    "Choose another model"
+                                },
+                                choose_model,
+                            )
+                            .disabled(stage.saving),
+                        )
+                        .child(
+                            theme::button(t, "stage-retry-model", "Retry", |s| {
+                                s.stage.descriptor = None;
+                                refresh(s);
+                            })
+                            .disabled(stage.saving),
+                        ),
                 )
         } else if let Some(pixels) = stage.player.pixels() {
             el().key("stage-model-frame")
@@ -1943,8 +2207,8 @@ pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
             col()
                 .key("stage-no-model")
                 .max_w(310.0)
-                .padding(24.0)
-                .gap(16.0)
+                .padding(if compact { 8.0 } else { 20.0 })
+                .gap(if compact { 8.0 } else { 16.0 })
                 .radius(28.0)
                 .fill(t.surface)
                 .child(
@@ -1953,18 +2217,22 @@ pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
                     } else {
                         "Meet your companion"
                     })
+                    .hidden(compact)
                     .font(rune::tok::TextStyle::new(22.0, 600.0))
                     .color(t.text)
                     .wrap(),
                 )
-                .child(theme::hint(
-                    t,
-                    if s.card_id.is_empty() {
-                        "Create or import a character to get started."
-                    } else {
-                        "Choose a model or portrait for your character."
-                    },
-                ))
+                .child(
+                    theme::hint(
+                        t,
+                        if s.card_id.is_empty() {
+                            "Create or import a character to get started."
+                        } else {
+                            "Choose a model or portrait for your character."
+                        },
+                    )
+                    .hidden(compact),
+                )
                 .child(
                     theme::tx_button(
                         t,
@@ -1981,37 +2249,53 @@ pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
                     .disabled(stage.saving),
                 )
         };
-        let mut actor = el()
-            .pin(Some(16.0), Some(64.0), Some(16.0), Some(24.0))
-            .center()
-            .child(
-                model
-                    .scale(stage.placement.scale.clamp(0.1, 5.0) as f32)
-                    .transform_matrix([
-                        1.0,
-                        0.0,
-                        0.0,
-                        1.0,
-                        stage.placement.x as f32,
-                        stage.placement.y as f32,
-                    ]),
-            );
-        if !stage.paused
-            && !s.theme.reduced_motion
-            && let Some(cue) = &stage.cue
-            && cue.value.kind == CueKind::Vfx
-        {
-            actor = actor.child(
-                el().key("stage-vfx-aura")
-                    .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
-                    .radius(32.0)
-                    .border(2.0, t.accent.alpha(cue.value.intensity * 0.6)),
+        if error.is_none() && (stage.player.pixels().is_some() || stage.portrait.is_some()) {
+            let mut actor = el()
+                .pin(Some(16.0), Some(64.0), Some(16.0), Some(24.0))
+                .center()
+                .child(
+                    model
+                        .scale(stage.placement.scale.clamp(0.1, 5.0) as f32)
+                        .transform_matrix([
+                            1.0,
+                            0.0,
+                            0.0,
+                            1.0,
+                            stage.placement.x as f32,
+                            stage.placement.y as f32,
+                        ]),
+                );
+            if !stage.paused
+                && !s.theme.reduced_motion
+                && let Some(cue) = &stage.cue
+                && cue.value.kind == CueKind::Vfx
+            {
+                actor = actor.child(
+                    el().key("stage-vfx-aura")
+                        .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
+                        .radius(32.0)
+                        .border(2.0, t.accent.alpha(cue.value.intensity * 0.6)),
+                );
+            }
+            root = root.child(actor);
+        } else {
+            // Placement belongs to artwork, never to a picker or error action.
+            let [left, top, right, bottom] = overlay_insets(s, cx).map(|v| v.max(8.0));
+            recovery = Some(
+                el().pin(Some(left), Some(top), Some(right), Some(bottom))
+                    .center()
+                    .child(
+                        model
+                            .w_full()
+                            .min_w(0.0)
+                            .min_h(0.0)
+                            .max_h_full()
+                            .scroll(ScrollSpec::default()),
+                    ),
             );
         }
-        root = root.child(actor);
     }
-    if !stage.paused
-        && !stage.hidden
+    if accepts_reply(s)
         && let Some(cue) = &stage.cue
         && cue.value.kind != CueKind::Emotion
     {
@@ -2020,16 +2304,67 @@ pub(crate) fn backdrop(s: &State, _: &mut Cx<State>) -> El {
             CueKind::Vfx => "VFX",
             CueKind::Emotion => unreachable!(),
         };
+        let [left, _, _, bottom] = overlay_insets(s, cx);
         root = root.child(
             text(format!("{channel} · {}", cue.value.tag))
                 .key("stage-cue")
                 .role("status")
-                .pin(Some(16.0), None, None, Some(16.0))
+                .pin(Some(left.max(16.0)), None, None, Some(bottom.max(16.0)))
                 .padding(8.0)
                 .radius(16.0)
                 .fill(t.surface)
                 .color(t.muted),
         );
+    }
+    if accepts_reply(s)
+        && let Some(layer) = stickers::overlay(s, cx)
+    {
+        root = root.child(layer);
+    }
+    // Recovery actions must remain clickable even under a placed sticker.
+    if let Some(card) = recovery {
+        root = root.child(card);
+    }
+    if let Some(message) = stage.background.error {
+        let [left, top, right, _] = overlay_insets(s, cx).map(|v| v.max(8.0));
+        root = root.child(
+            col()
+                .key("stage-background-error")
+                .role("alert")
+                .pin(Some(left), Some(top), Some(right), None)
+                .max_w(300.0)
+                .max_h(overlay_height(s, cx))
+                .padding(12.0)
+                .gap(8.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .scroll(ScrollSpec::default())
+                .child(text(message).color(t.danger).wrap())
+                .child(theme::button(
+                    t,
+                    "stage-retry-background",
+                    "Retry background",
+                    refresh,
+                ))
+                .child(theme::button(
+                    t,
+                    "stage-change-background",
+                    "Choose background",
+                    |s| {
+                        if s.mobile {
+                            crate::adaptive::open_background(s);
+                        } else {
+                            backgrounds(s);
+                        }
+                    },
+                )),
+        );
+    }
+    if let Some(layer) = captions::overlay(s, cx) {
+        root = root.child(layer);
+    }
+    if let Some(notice) = caption_settings::notice(s, cx) {
+        root = root.child(notice);
     }
     root
 }
@@ -2039,46 +2374,56 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("companion-stage")
         .w_full()
         .h_full()
-        .on_secondary_press(|s: &mut State, _, tx| {
-            s.more = true;
-            s.stage.close_panel();
-            tx.focus("stage-manage-character", true);
-        })
+        .on_secondary_press(|s: &mut State, _, tx| set_more(s, tx, true))
         .on_key(|s: &mut State, event, tx| {
-            if event.key == rune::Key::Escape && (s.more || s.stage.panel) {
-                s.more = false;
-                s.stage.close_panel();
-                tx.focus("stage-more", true);
-                true
-            } else {
-                false
+            if event.key == rune::Key::Escape && back(s) {
+                tx.focus(menu_key(s), true);
+                return true;
             }
+            false
+        })
+        .on_back_gesture(|s: &mut State, event, tx| {
+            if !s.more && !s.stage.panel {
+                return false;
+            }
+            if matches!(event, rune::BackGestureEvent::Committed) {
+                back(s);
+                tx.focus(menu_key(s), true);
+            }
+            true
         })
         .child(backdrop(s, cx));
     if !s.mobile && s.screen == Screen::Stage {
         view = view.child(controls(s));
     }
     if s.more {
-        view = view.child(more(s));
+        view = view.child(more(s, cx));
     }
-    if let Some(message) = s.stage.message.filter(|_| !s.stage.panel) {
+    if let Some(message) = s
+        .stage
+        .message
+        .or(s.stage.strip_error)
+        .filter(|_| !s.stage.panel && !s.more)
+    {
+        let [left, _, right, bottom] = overlay_insets(s, cx).map(|v| v.max(16.0));
         view = view.child(
             text(message)
                 .key("stage-feedback")
                 .role("alert")
                 .wrap()
                 .color(s.theme.danger)
-                .pin(Some(16.0), None, Some(72.0), Some(16.0))
+                .pin(Some(left), None, Some(right), Some(bottom))
                 .padding(16.0)
                 .radius(16.0)
                 .fill(s.theme.surface),
         );
     }
     if s.stage.panel {
+        let [left, top, right, bottom] = overlay_insets(s, cx).map(|v| v.max(8.0));
         let mut panel = col()
             .key("stage-background-panel")
-            .pin(Some(16.0), Some(16.0), Some(72.0), Some(16.0))
-            .padding(16.0)
+            .pin(Some(left), Some(top), Some(right), Some(bottom))
+            .padding(12.0)
             .gap(16.0)
             .radius(28.0)
             .fill(s.theme.surface)
@@ -2088,12 +2433,19 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .justify_between()
                     .center_y()
-                    .child(theme::title(&s.theme, "Background and model"))
-                    .child(theme::button(
+                    .child(
+                        theme::title(&s.theme, "Background and model")
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(theme::tx_button(
                         &s.theme,
                         "stage-close-backgrounds",
                         "Close",
-                        |s| s.stage.close_panel(),
+                        |s, tx| {
+                            back(s);
+                            tx.focus(menu_key(s), true);
+                        },
                     )),
             );
         let mut body = col().w_full().gap(16.0);
@@ -2114,9 +2466,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     let id = id.clone();
                     let card = s.card_id.clone();
                     let target = card.clone();
+                    let revision = s.stage.picker_revision;
                     s.task(move |runtime| async move { runtime.select_card_model(&target, &id).await }, move |s, result| {
                         s.stage.saving = false;
-                        match result { Ok(_) => if s.card_id == card { s.stage.panel = false; s.refresh(); }, Err(_) => s.stage.message = Some("The model selection could not be saved. Please try again.") }
+                        if s.stage.picker_revision != revision || s.card_id != card { return; }
+                        match result { Ok(_) => { s.stage.close_panel(); s.refresh(); }, Err(_) => s.stage.message = Some("The model selection could not be saved. Please try again.") }
                     });
                 }).disabled(s.stage.saving));
             }
@@ -2139,7 +2493,16 @@ pub(crate) fn seed(s: &mut State, scene: &str) {
     s.stage.actor = s.card_id.clone();
     if matches!(
         scene,
-        "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error" | "model-ready"
+        "stage"
+            | "phone"
+            | "tablet"
+            | "contacts"
+            | "drawer"
+            | "model-error"
+            | "model-ready"
+            | "caption-stage"
+            | "sticker-stage"
+            | "stickers"
     ) {
         refresh(s);
     }
@@ -2148,11 +2511,16 @@ pub(crate) fn seed(s: &mut State, scene: &str) {
 #[cfg(feature = "ui-test")]
 pub(super) fn capture_ready(s: &State, scene: &str) -> bool {
     let stage = &s.stage;
-    if stage.resolving || stage.scenes.is_none() || stage.player.loading() || stage.hidden {
+    if stage.resolving
+        || stage.strip_pending
+        || stage.scenes.is_none()
+        || stage.player.loading()
+        || stage.hidden
+    {
         return false;
     }
     match scene {
-        "model-ready" => character_visible(s),
+        "model-ready" | "caption-stage" | "sticker-stage" | "stickers" => character_visible(s),
         "model-error" => stage.descriptor.is_some() && stage.error == Some(MISSING_FILE),
         _ => stage.descriptor.is_none() && stage.error.is_none() && stage.player.error().is_none(),
     }
@@ -2217,6 +2585,18 @@ mod tests {
                 assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
             })
             .unwrap();
+        assert_eq!(runtime.state.stage.player.native_attempts(), (1, 1, 0));
+        runtime.update(|s, _| s.stage.player.clear());
+        let player = &runtime.state.stage.player;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while player.native_attempts().2 == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the mounted VRM was not disposed"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(player.native_attempts(), (1, 1, 1));
     }
 
     #[test]
@@ -2510,29 +2890,87 @@ mod tests {
         let mut runtime = crate::test_app("stage", (450.0, 600.0))
             .headless_runtime((450.0, 600.0), rune::Env::new(true, 1.0));
         settled(&mut runtime);
-        runtime.click("stage-choose-model");
         let directory = tempfile::tempdir().unwrap();
-        runtime
-            .resolve_file_dialog(Some(directory.path().join("missing.vrm")))
-            .unwrap();
+        let missing = directory.path().join("missing.vrm");
+        let reference = missing.to_str().unwrap().to_owned();
+        let h = runtime.state.runtime_handle().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                h.update::<PositioningSettings>(move |saved| {
+                    saved.models.insert(
+                        reference,
+                        PositionScale {
+                            x: -2500.0,
+                            y: 1800.0,
+                            scale: 3.0,
+                        },
+                    );
+                })
+                .await
+                .unwrap();
+                h.update::<ControlStripSettings>(|strip| {
+                    strip.docked_edge = ControlStripDockedEdge::Left
+                })
+                .await
+                .unwrap();
+            });
         let deadline = Instant::now() + Duration::from_secs(5);
-        let tree = loop {
+        loop {
             runtime.frame(0.0);
-            let tree = runtime.accessibility_json().to_string();
-            if tree.contains("stage-model-error") {
-                break tree;
+            if !runtime.state.stage.resolving
+                && runtime.state.stage.strip.docked_edge == ControlStripDockedEdge::Left
+            {
+                break;
             }
-            assert!(
-                Instant::now() < deadline,
-                "missing model error did not appear: {tree}"
-            );
+            assert!(Instant::now() < deadline, "the left dock was not restored");
             std::thread::yield_now();
-        };
-        assert!(tree.contains(MISSING_FILE));
-        assert!(tree.contains("stage-retry-model"));
-        assert!(!tree.contains("stage-model-frame"));
-        assert!(!tree.contains("stage-no-model"));
-        assert!(!character_visible(&runtime.state));
+        }
+        runtime.click("stage-choose-model");
+        runtime.resolve_file_dialog(Some(missing)).unwrap();
+        for retry in [false, true] {
+            if retry {
+                let previous = runtime.state.stage.generation;
+                runtime.click("stage-retry-model");
+                assert_ne!(runtime.state.stage.generation, previous);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                runtime.frame(0.0);
+                let stage = &runtime.state.stage;
+                let tree = runtime.accessibility_json().to_string();
+                assert_eq!(
+                    stage.player.native_attempts(),
+                    (0, 0, 0),
+                    "queued, loaded, disposed"
+                );
+                assert!(!tree.contains("stage-model-frame"));
+                assert!(!character_visible(&runtime.state));
+                if !stage.resolving
+                    && !stage.saving
+                    && stage.descriptor.is_some()
+                    && tree.contains("stage-model-error")
+                {
+                    assert_eq!(stage.error, Some(MISSING_FILE));
+                    assert_eq!(stage.placement.x, -2500.0);
+                    let (x, y) = runtime
+                        .find("stage-retry-model")
+                        .expect("retry must remain on screen");
+                    assert!((72.0..450.0).contains(&x) && (0.0..600.0).contains(&y));
+                    assert!(tree.contains(MISSING_FILE));
+                    assert!(tree.contains("stage-retry-model"));
+                    assert!(tree.contains("stage-change-model"));
+                    assert!(!tree.contains("stage-no-model"));
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing model error did not appear: {tree}"
+                );
+                std::thread::yield_now();
+            }
+        }
     }
 
     #[test]
@@ -2601,6 +3039,48 @@ mod tests {
                 .accessibility_json()
                 .to_string()
                 .contains("mobile-model-format")
+        );
+    }
+
+    #[test]
+    fn late_background_picker_cannot_modify_prior_actor_after_back() {
+        let size = (450.0, 600.0);
+        let mut ui =
+            crate::test_app("stage", size).headless_runtime(size, rune::Env::new(true, 1.0));
+        settled(&mut ui);
+        let h = ui.state.runtime_handle().unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let actor = ui.state.card_id.clone();
+        let before = executor.block_on(h.export_card(&actor)).unwrap();
+        let scenes = executor.block_on(h.scenes()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late-scene.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 14, 21, 255]))
+            .save(&late)
+            .unwrap();
+        ui.click("stage-more");
+        ui.click("stage-backgrounds");
+        ui.click("stage-add-image");
+        assert!(ui.file_dialog().is_some());
+        assert!(ui.back_gesture(rune::BackGestureEvent::Committed));
+        ui.frame(0.0);
+        assert!(ui.find("stage-background-panel").is_none());
+        // A new panel for the same actor must not grant the old answer a new lifetime.
+        ui.click("stage-more");
+        ui.click("stage-backgrounds");
+        ui.resolve_file_dialog(Some(late)).unwrap();
+        ui.frame(0.0);
+        assert!(
+            !ui.state.stage.saving,
+            "a stale picker started a background mutation"
+        );
+        assert!(ui.find("stage-add-image").is_some());
+        assert_eq!(executor.block_on(h.export_card(&actor)).unwrap(), before);
+        assert_eq!(
+            executor.block_on(h.scenes()).unwrap().entries(),
+            scenes.entries()
         );
     }
 

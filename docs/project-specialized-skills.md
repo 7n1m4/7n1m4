@@ -85,10 +85,10 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 - [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — Trace the in-process renderer through `apps/anima/src/stage/worker.rs`.
 - [airi-stage-ui-surfaces](../.agents/skills/airi-stage-ui-surfaces/SKILL.md) — Follow scene composition and overlay placement in the Rune stage.
 - [airi-scenes-backgrounds](../.agents/skills/airi-scenes-backgrounds/SKILL.md) — Trace tint and image selection through runtime `scenes.rs`.
-- [airi-controlstrip-customizer](../.agents/skills/airi-controlstrip-customizer/SKILL.md) — Compare stored control definitions against reachable stage actions.
-- [airi-caption-subsystem](../.agents/skills/airi-caption-subsystem/SKILL.md) — Separate caption settings from actual presentation.
+- [airi-controlstrip-customizer](../.agents/skills/airi-controlstrip-customizer/SKILL.md) — Edit dock order and visibility, then verify the saved actions on stage.
+- [airi-caption-subsystem](../.agents/skills/airi-caption-subsystem/SKILL.md) — Trace reply ownership, caption layout and highlighting from consumed speech.
 - [airi-live2d-dsl-interpreter](../.agents/skills/airi-live2d-dsl-interpreter/SKILL.md) — Historical interpreter only; do not recreate the retired DSL.
-- [airi-model-customizer](../.agents/skills/airi-model-customizer/SKILL.md) — Compare persisted model metadata with the runtime consumer.
+- [airi-model-customizer](../.agents/skills/airi-model-customizer/SKILL.md) — Edit catalog labels, outfit slots and effects without changing the selected character.
 
 ### First run, cards and story
 

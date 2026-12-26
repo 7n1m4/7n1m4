@@ -284,7 +284,7 @@ async fn repeated_message_ids_use_last_value_for_apply_duplicate_and_conflict() 
     let h = runtime.handle();
     let first = message("s", "m", "first", 0);
     let last = message("s", "m", "second", 0);
-    let canonical = jsonl(&session("s", 10), &[last.clone()]);
+    let canonical = jsonl(&session("s", 10), std::slice::from_ref(&last));
     assert_eq!(
         h.import_session(jsonl(&session("s", 10), &[first.clone(), last.clone()]))
             .await
@@ -666,6 +666,7 @@ async fn selection_rejects_empty_unknown_and_secret_domains_and_preserves_order(
     for domains in [
         vec![],
         vec!["providers"],
+        vec!["chats", "providers"],
         vec!["backgrounds"],
         vec!["chats", "unknown"],
         vec!["Chats"],
@@ -953,32 +954,81 @@ async fn provider_entries_are_rejected_even_when_the_manifest_denies_secrets() {
     let (_temp, paths, runtime) = fixture(seed_vault);
     let h = runtime.handle();
     let before = database_rows(&paths);
-    let providers =
-        serde_json::to_vec(&json!([{"id":"hidden-provider","config":{"api_key":"do-not-leak"}}]))
-            .unwrap();
-    for entry in [
-        "providers/providers.json",
-        "backup/providers.json",
-        "credentials/providers.json",
-    ] {
-        let bytes = pack(manifest(), vec![(entry, providers.clone())]);
-        let error = h.inspect_vault(bytes).await.unwrap_err();
-        assert!(!format!("{error:?} {error}").contains("do-not-leak"));
-        assert_eq!(database_rows(&paths), before);
-    }
+    let assert_private = |text: &str| {
+        for marker in [
+            "apiKey",
+            "api_key",
+            "hidden-provider",
+            "do-not-leak",
+            "private-provider-marker",
+            "provider-secret-marker",
+            "credential-secret-marker",
+        ] {
+            assert!(
+                !text.contains(marker),
+                "vault feedback exposed a credential field or value"
+            );
+        }
+    };
+    let export_error = ArchiveSelection::try_from_domains(&["providers"]).unwrap_err();
+    assert!(matches!(export_error, TransferError::UnsupportedDomain));
+    assert!(export_error.to_string().contains("providers"));
+    assert_private(&format!("{export_error:?} {export_error}"));
+
+    // A supported export from this same profile remains inspectable, not applied.
+    let bytes = h.collect_vault(ArchiveSelection::default()).await.unwrap();
+    let inspection = h.inspect_vault(bytes).await.unwrap();
+    let report = inspection.report();
+    assert_eq!((report.session_count, report.message_count), (1, 2));
+    assert!(!report.includes_secrets);
+    assert!(!report
+        .domains
+        .iter()
+        .any(|domain| domain["id"] == "providers"));
+    assert_private(&format!("{inspection:?} {report:?}"));
+    assert!(h
+        .apply_vault(inspection, ImportDecision::Cancel)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(database_rows(&paths), before);
+
+    // Any credential signal must withhold the confirmation token, even if
+    // valid new chat rows precede the hidden provider in the ZIP.
     let mut advertised = manifest();
     advertised["includes_secrets"] = json!(true);
-    assert!(matches!(
-        h.inspect_vault(pack(advertised, one_session_files())).await,
-        Err(TransferError::ContainsCredentials)
-    ));
+    let mut marked_only = advertised.clone();
+    marked_only["domains"] = json!([]);
     let mut provider_domain = manifest();
     provider_domain["domains"] = json!(["chats", "providers"]);
-    assert!(h
-        .inspect_vault(pack(provider_domain, one_session_files()))
-        .await
-        .is_err());
-    assert_eq!(database_rows(&paths), before);
+    let mut provider_count = manifest();
+    provider_count["counts"] = json!({"providers":1});
+    let providers = serde_json::to_vec(&json!([{
+        "id":"hidden-provider", "kind":"open-ai-compatible", "enabled":true, "updated_at":1,
+        "config":{"api_key":"do-not-leak", "apiKey":"do-not-leak"}
+    }]))
+    .unwrap();
+    let mut mixed = one_session_files();
+    mixed.push(("providers/providers.json", providers.clone()));
+    for bytes in [
+        pack(marked_only, vec![]),
+        pack(advertised, one_session_files()),
+        pack(provider_domain, one_session_files()),
+        pack(provider_count, one_session_files()),
+        pack(manifest(), mixed),
+    ] {
+        let error = h.inspect_vault(bytes).await.unwrap_err();
+        assert!(matches!(error, TransferError::ContainsCredentials));
+        assert_private(&format!("{error:?} {error}"));
+        assert_eq!(database_rows(&paths), before);
+    }
+    for entry in ["backup/providers.json", "credentials/providers.json"] {
+        let bytes = pack(manifest(), vec![(entry, providers.clone())]);
+        let error = h.inspect_vault(bytes).await.unwrap_err();
+        assert!(matches!(error, TransferError::InvalidArchive));
+        assert_private(&format!("{error:?} {error}"));
+        assert_eq!(database_rows(&paths), before);
+    }
     runtime.shutdown().await.unwrap();
 }
 
@@ -992,6 +1042,7 @@ async fn inspection_rejects_unsupported_versions_and_ambiguous_credential_marker
         ("version", json!("1")),
         ("includes_secrets", json!("true")),
         ("includes_secrets", json!(null)),
+        ("counts", json!({"providers":"1"})),
     ] {
         let mut header = manifest();
         header[field] = value;
@@ -1000,6 +1051,15 @@ async fn inspection_rejects_unsupported_versions_and_ambiguous_credential_marker
         assert!(matches!(error, TransferError::InvalidArchive));
         assert!(error.to_string().contains("airi-vault"));
     }
+    let mut clear = manifest();
+    clear["counts"] = json!({"providers":0});
+    let allowed = runtime
+        .handle()
+        .inspect_vault(pack(clear, one_session_files()))
+        .await
+        .unwrap();
+    assert_eq!(allowed.report().session_count, 1);
+    assert!(!allowed.report().includes_secrets);
     assert_eq!(database_rows(&paths), before);
     runtime.shutdown().await.unwrap();
 }
@@ -1048,14 +1108,11 @@ async fn corrupt_archives_and_late_domain_failures_leave_every_table_unchanged()
             files.push((entry, invalid));
         }
         let bytes = pack(manifest(), files);
-        match h.inspect_vault(bytes).await {
-            Ok(inspection) => {
-                assert!(h
-                    .apply_vault(inspection, ImportDecision::Confirm)
-                    .await
-                    .is_err());
-            }
-            Err(_) => {}
+        if let Ok(inspection) = h.inspect_vault(bytes).await {
+            assert!(h
+                .apply_vault(inspection, ImportDecision::Confirm)
+                .await
+                .is_err());
         }
         assert_eq!(
             database_rows(&paths),

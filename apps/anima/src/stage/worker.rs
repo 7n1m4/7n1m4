@@ -6,6 +6,8 @@ use anima_render::contract::{
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
+#[cfg(all(test, feature = "ui-test"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -152,9 +154,21 @@ impl Shared {
     }
 }
 
+// The UI may supersede a request before the worker sees it. Observe admission,
+// native loading and native disposal separately, scoped to this player only.
+#[cfg(all(test, feature = "ui-test"))]
+#[derive(Default)]
+struct Attempts {
+    queued: AtomicUsize,
+    loads: AtomicUsize,
+    disposals: AtomicUsize,
+}
+
 /// UI ownership is only a mailbox and a persistent Rune image. Every native
 /// object, callback and borrowed native page remains on the lazy worker.
 pub(super) struct Player {
+    #[cfg(all(test, feature = "ui-test"))]
+    attempts: Arc<Attempts>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     image: rune::Pixels,
@@ -166,6 +180,8 @@ pub(super) struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, feature = "ui-test"))]
+            attempts: Arc::default(),
             shared: Arc::new(Shared::default()),
             thread: None,
             image: rune::Pixels::new(),
@@ -177,6 +193,15 @@ impl Default for Player {
 }
 
 impl Player {
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(super) fn native_attempts(&self) -> (usize, usize, usize) {
+        (
+            self.attempts.queued.load(Ordering::Relaxed),
+            self.attempts.loads.load(Ordering::Relaxed),
+            self.attempts.disposals.load(Ordering::Relaxed),
+        )
+    }
+
     pub(super) fn load(
         &mut self,
         kind: BackendKind,
@@ -190,6 +215,8 @@ impl Player {
             Notice::Frame => app.wake(),
             Notice::Failed => app.update_if(|state, _| crate::stage::poll(state)),
         });
+        #[cfg(all(test, feature = "ui-test"))]
+        let attempts = self.attempts.clone();
         self.enqueue(
             Model {
                 kind,
@@ -199,7 +226,15 @@ impl Player {
                 max_fps,
             },
             notify,
-            || Arc::new(TextureBook::default()),
+            move || {
+                let book = TextureBook::default();
+                #[cfg(all(test, feature = "ui-test"))]
+                let book = TextureBook {
+                    attempts: Some(attempts.clone()),
+                    ..book
+                };
+                Arc::new(book)
+            },
         );
     }
 
@@ -209,6 +244,8 @@ impl Player {
         notify: Notify,
         make_textures: impl FnMut() -> Arc<TextureBook> + Send + 'static,
     ) {
+        #[cfg(all(test, feature = "ui-test"))]
+        self.attempts.queued.fetch_add(1, Ordering::Relaxed);
         {
             let mut control = self
                 .shared
@@ -596,6 +633,8 @@ impl Default for TextureState {
 struct TextureBook {
     state: Mutex<TextureState>,
     #[cfg(all(test, feature = "ui-test"))]
+    attempts: Option<Arc<Attempts>>,
+    #[cfg(all(test, feature = "ui-test"))]
     before_register: Option<Arc<tests::LoadGate>>,
 }
 
@@ -669,6 +708,10 @@ fn validate_options(options: &str) -> Result<(), &'static str> {
 
 impl Native {
     fn load(model: &Model, textures: Arc<TextureBook>) -> Result<Self, &'static str> {
+        #[cfg(all(test, feature = "ui-test"))]
+        if let Some(attempts) = &textures.attempts {
+            attempts.loads.fetch_add(1, Ordering::Relaxed);
+        }
         if !model.path.is_file() {
             return Err(MISSING_MODEL);
         }
@@ -752,6 +795,10 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
+            #[cfg(all(test, feature = "ui-test"))]
+            if let Some(attempts) = &self.textures.attempts {
+                attempts.disposals.fetch_add(1, Ordering::Relaxed);
+            }
             let _ = self.backend.dispose(handle);
         }
     }

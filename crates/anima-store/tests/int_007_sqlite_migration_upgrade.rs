@@ -5,11 +5,13 @@
 //! behaviour, reopen durability across `Database` drops, legacy/partial schema
 //! upgrade paths, and invalid-path failure.
 
-use anyhow::Result;
 use anima_store::{
-    CardRepo, Database, EchoChipRepo, JournalRepo, MessageRepo,
-    ProviderKind, ProviderRepo, SettingsRepo, SessionRepo, StoredEchoChip, StoredMessage,
+    CardMetadata, CardMetadataRepo, CardRepo, Database, DatingSimStateRepo, EchoChipRepo,
+    JournalRepo, JournalScope, MemoryEmbeddingRepo, MessageRepo, ProviderKind, ProviderRepo,
+    ScrubRunRepo, SessionRepo, SettingsRepo, StickerRepo, StoredEchoChip, StoredMessage,
+    StoredProvider, StoredScrubRun, StoredSummary, SummaryRepo, SummaryScope, SCHEMA_VERSION,
 };
+use anyhow::Result;
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
@@ -26,21 +28,40 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-#[test]
-fn fresh_database_init_reaches_current_schema_version() {
-    let file = NamedTempFile::new().expect("temp file");
-    let db = Database::open(file.path()).expect("open fresh db");
-
-    let version = db
-        .with_connection(current_user_version)
-        .expect("read user_version");
-    assert!(version >= 15, "expected current schema, got {version}");
+fn provider(instance: &str, model: &str) -> StoredProvider {
+    StoredProvider {
+        id: "local".into(),
+        kind: ProviderKind::LocalServer,
+        config: serde_json::json!({"model": model}),
+        enabled: true,
+        updated_at: 100,
+        instance_id: instance.into(),
+        label: model.into(),
+        is_primary: false,
+    }
 }
 
 #[test]
-fn fresh_database_creates_all_expected_core_tables() {
-    let file = NamedTempFile::new().expect("temp file");
-    let db = Database::open(file.path()).expect("open fresh db");
+fn fresh_database_init_reaches_current_schema_version() -> Result<()> {
+    let file = NamedTempFile::new()?;
+    let db = Database::open(file.path())?;
+    assert_eq!(db.with_connection(current_user_version)?, SCHEMA_VERSION);
+
+    // A version stamp alone cannot prove that the composite provider key works.
+    let providers = ProviderRepo::new(db);
+    let default = provider("", "chat");
+    let named = provider("second", "voice");
+    providers.upsert(&default)?;
+    providers.upsert(&named)?;
+    assert_eq!(providers.get_instance("local", "")?, Some(default));
+    assert_eq!(providers.get_instance("local", "second")?, Some(named));
+    Ok(())
+}
+
+#[test]
+fn fresh_database_creates_all_expected_core_tables() -> Result<()> {
+    let file = NamedTempFile::new()?;
+    let db = Database::open(file.path())?;
 
     let expected = [
         "settings",
@@ -59,14 +80,139 @@ fn fresh_database_creates_all_expected_core_tables() {
     ];
     db.with_connection(|conn| {
         for table in expected {
-            assert!(
-                table_exists(conn, table).unwrap(),
-                "missing table {table}"
-            );
+            assert!(table_exists(conn, table)?, "missing table {table}");
         }
         Ok(())
-    })
-    .expect("check tables");
+    })?;
+
+    let settings = SettingsRepo::new(db.clone());
+    settings.set("theme", &"dark")?;
+    assert_eq!(settings.get::<String>("theme")?.as_deref(), Some("dark"));
+    let providers = ProviderRepo::new(db.clone());
+    let account = provider("work", "chat");
+    providers.upsert(&account)?;
+    assert_eq!(providers.get_instance("local", "work")?, Some(account));
+
+    let cards = CardRepo::new(db.clone());
+    let card = cards.insert("hero", r#"{"name":"Hero"}"#, "Hero")?;
+    assert_eq!(cards.get("hero")?, Some(card));
+    let flags = CardMetadataRepo::new(db.clone());
+    flags.set("hero", false, true)?;
+    assert_eq!(
+        flags.get("hero")?,
+        CardMetadata {
+            liked: false,
+            bookmarked: true
+        }
+    );
+    let story = DatingSimStateRepo::new(db.clone());
+    let scene = r#"{"scene":"garden"}"#;
+    story.set("hero", scene)?;
+    assert_eq!(story.get("hero")?.as_deref(), Some(scene));
+    let stickers = StickerRepo::new(db.clone());
+    let sticker = stickers.put(
+        "star",
+        "Star",
+        b"\x00\xff",
+        Some("Gold"),
+        Some("hero"),
+        Some("image/png"),
+    )?;
+    assert_eq!(stickers.get("star")?, Some(sticker));
+
+    let sessions = SessionRepo::new(db.clone());
+    let session = sessions.create("visit", "A visit")?;
+    assert_eq!(sessions.get("visit")?, Some(session));
+    let messages = MessageRepo::new(db.clone());
+    let message = StoredMessage {
+        id: "hello".into(),
+        session_id: "visit".into(),
+        role: "user".into(),
+        content: "See you in the garden".into(),
+        created_at: 101,
+        metadata: serde_json::json!({"character": "hero"}),
+    };
+    messages.insert(&message)?;
+    assert_eq!(messages.list("visit")?, [message]);
+
+    let summaries = SummaryRepo::new(db.clone());
+    let summary = StoredSummary {
+        id: "day-one".into(),
+        day: "2026-05-01".into(),
+        content: "Planned a visit".into(),
+        source_session_ids: vec!["visit".into()],
+        token_estimate: 4,
+        created_at: 102,
+        character_id: Some("hero".into()),
+        universe_id: Some("home".into()),
+    };
+    summaries.insert(&summary)?;
+    assert_eq!(summaries.list_by_day("2026-05-01")?, [summary]);
+    let chips = EchoChipRepo::new(db.clone());
+    let chip = StoredEchoChip {
+        id: "place".into(),
+        character_id: "hero".into(),
+        universe_id: Some("home".into()),
+        chip_json: r#"{"place":"garden"}"#.into(),
+        created_at: 103,
+    };
+    chips.insert_chip(&chip)?;
+    assert_eq!(
+        chips.list_by_character_scoped("hero", Some("home"))?,
+        [chip]
+    );
+
+    // Appending a scoped note writes both the journal and its retrieval index.
+    let journal = JournalRepo::new(db.clone());
+    let scope = JournalScope {
+        character_id: Some("hero".into()),
+        universe_id: Some("home".into()),
+    };
+    let vector = [0.25, -0.5];
+    let id = journal.append_scoped("note", "Garden gate", Some(&vector), &scope)?;
+    let notes = journal.search_scoped(&scope, 1)?;
+    assert_eq!(notes[0].id, id);
+    assert_eq!(notes[0].content, "Garden gate");
+    let prompt_scope = SummaryScope {
+        character_id: scope.character_id,
+        universe_id: scope.universe_id,
+    };
+    let indexed =
+        MemoryEmbeddingRepo::new(db.clone()).list_for_prompt(1, Some("journal"), &prompt_scope)?;
+    assert_eq!(indexed[0].id, id);
+    assert_eq!(indexed[0].content, "Garden gate");
+    assert_eq!(indexed[0].vector, vector);
+
+    let run = StoredScrubRun {
+        id: "scrub".into(),
+        started_at: 104,
+        sessions_scanned: 1,
+        images_extracted: 2,
+        bytes_extracted: 300,
+        backup_path: Some("backup.zip".into()),
+    };
+    ScrubRunRepo::new(db.clone()).insert(&run)?;
+    // The scrub log is write-only through its repository.
+    let recorded: (i64, u64, u64, u64, Option<String>) =
+        db.with_connection(|conn| {
+            Ok(conn.query_row(
+            "select started_at, sessions_scanned, images_extracted, bytes_extracted, backup_path
+             from scrub_runs where id = ?1",
+            [&run.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?)
+        })?;
+    assert_eq!(
+        recorded,
+        (
+            run.started_at,
+            run.sessions_scanned,
+            run.images_extracted,
+            run.bytes_extracted,
+            run.backup_path
+        )
+    );
+    Ok(())
 }
 
 #[test]
@@ -115,7 +261,9 @@ fn reopen_durability_across_db_drop() {
     } // db dropped here; WAL checkpoint + file closed
 
     let db = Database::open(&path).expect("reopen db");
-    let theme: Option<String> = SettingsRepo::new(db.clone()).get("theme").expect("get setting");
+    let theme: Option<String> = SettingsRepo::new(db.clone())
+        .get("theme")
+        .expect("get setting");
     assert_eq!(theme, Some("dark".to_string()));
 
     let session = SessionRepo::new(db)
@@ -265,7 +413,9 @@ fn reopen_applies_migration_idempotently_and_preserves_journal_entries() {
             .with_connection(current_user_version)
             .expect("read user_version");
         assert!(version >= 15);
-        let entries = JournalRepo::new(db.clone()).list_recent(10).expect("list journal");
+        let entries = JournalRepo::new(db.clone())
+            .list_recent(10)
+            .expect("list journal");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, "persisted across reopen");
     }
@@ -395,7 +545,8 @@ fn settings_cas_write_is_rejected_after_reopen_when_stale() {
         .get_with_updated_at::<i64>("counter")
         .expect("get with stamp")
         .expect("counter exists");
-    repo.set_if_unchanged("counter", &3i64, stamp).expect("fresh CAS succeeds");
+    repo.set_if_unchanged("counter", &3i64, stamp)
+        .expect("fresh CAS succeeds");
     let val: Option<i64> = repo.get("counter").expect("get counter");
     assert_eq!(val, Some(3));
 }

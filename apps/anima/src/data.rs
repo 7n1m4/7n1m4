@@ -434,7 +434,7 @@ impl Data {
                 if let DocumentError::Transfer(TransferError::ScrubAfterBackup { backup_path }) =
                     error
                 {
-                    message.push_str(&format!(" Backup: {}", backup_path.display()));
+                    append_backup_location(&mut message, &backup_path.to_string_lossy());
                 }
                 self.error = Some(message);
             }
@@ -651,6 +651,21 @@ fn confirm(s: &mut State) {
     );
 }
 
+// Only the local receipt may show a saved path. A profile directory can contain
+// line breaks or directional controls; keep them from disguising the filename.
+fn append_backup_location(message: &mut String, path: &str) {
+    message.push_str(" Backup: ");
+    for c in path.chars() {
+        if c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            message.extend(c.escape_default());
+        } else {
+            message.push(c);
+        }
+    }
+}
+
 fn scrub(s: &mut State, decision: ScrubDecision) {
     if !s.ready() || !s.data.scrub_review {
         return;
@@ -680,7 +695,7 @@ fn scrub(s: &mut State, decision: ScrubDecision) {
                                 format_bytes(report.bytes_extracted)
                             );
                             if let Some(path) = report.backup_path {
-                                message.push_str(&format!(" Backup: {path}"));
+                                append_backup_location(&mut message, &path);
                             }
                             message
                         }
@@ -693,7 +708,7 @@ fn scrub(s: &mut State, decision: ScrubDecision) {
     );
 }
 
-pub(crate) fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let t = &s.theme;
     let mut header = row().w_full().h(44.0).center_y().gap(16.0);
     if !s.data.committing {
@@ -869,22 +884,28 @@ pub(crate) fn view(s: &State, _: &mut rune::Cx<State>) -> El {
         .gap(16.0)
         .fill(t.bg)
         .child(header);
-    if let Some(message) = s.data.error() {
-        page = page.child(
+    let receipt = if let Some(message) = s.data.error() {
+        Some(
             text(message)
                 .key("data-error")
                 .role("alert")
-                .color(t.danger)
-                .wrap(),
-        );
-    }
-    if let Some(message) = s.data.feedback() {
-        page = page.child(
+                .color(t.danger),
+        )
+    } else {
+        s.data.feedback().map(|message| {
             text(message)
                 .key("data-status")
                 .role("status")
                 .color(t.text)
-                .wrap(),
+        })
+    };
+    if let Some(receipt) = receipt {
+        page = page.child(
+            col()
+                .w_full()
+                .max_h(cx.window_size().1 / 3.0)
+                .scroll(ScrollSpec::default())
+                .child(receipt.w_full().min_w(0.0).wrap_anywhere()),
         );
     }
     page.child(

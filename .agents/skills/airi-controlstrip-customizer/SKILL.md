@@ -1,7 +1,7 @@
 ---
 name: airi-controlstrip-customizer
 description: >-
-  Trace the Rune stage control strip and typed ControlStripSettings: visible action filtering, collapse and navigation, background entry, and the remaining gap for a dedicated metadata customizer. Historical Flutter control-strip behavior is comparison evidence only.
+  Trace the Rune dock and Stage controls editor, stable button order, collapsed state, edge selection, compact reset and typed actions on desktop and mobile.
 ---
 
 # Rune stage controls
@@ -15,32 +15,25 @@ surface.
 
 ## Current path
 
-1. `Stage::refresh` reads `ControlStripSettings` with
-   `RuntimeHandle::settings` and stores a snapshot in `Stage::strip`.
-2. `control_ids` turns the stored button list into a deduplicated, supported
-   action list. Disabled rows and `enabled_buttons` false entries are removed.
-   The default legacy button shape is translated to the current `mic` and
-   `chat` controls. Unknown ids never render.
-3. `controls` builds the dock. It always provides the window drag grip. A
-   collapsed strip exposes only `stage-expand`; expanding is a typed
-   `RuntimeHandle::update::<ControlStripSettings>` that sets `collapsed = false`.
-4. Supported ids navigate directly: `mic` opens Voice, `chat` opens Chat,
-   `actor`/`actor-characters` opens Cards, `settings` opens Settings,
-   `stage-atmosphere` opens the scene panel, and `stage` hides or shows the
-   character locally. The stage visibility button pauses the render worker and
-   clears transient cue/mouth state while hidden.
-5. Background actions use `scene_controls`, which calls typed runtime scene
-   methods. It does not mutate a second local settings store.
-
-The current Rune controls do not implement a standalone catalog editor and do
-not render captions, actor panels or atmosphere presets as independent
-controls. `caption` is not a Rune action. Do not advertise an action whose
-handler does not exist.
+1. Follow the independent `ControlStripSettings` refresh in `stage/mod.rs`.
+   A failed model load must not strand navigation or hide recovery actions.
+2. Open **Stage controls** from Settings or the stage. The editor in
+   [`stage/strip.rs`](../../../apps/anima/src/stage/strip.rs) moves rows by
+   stable ID, not visible index. Inclusion, four dock edges, collapse and
+   reset are drafts until Save. Cancel and Back leave the stored strip alone.
+3. Check compact defaults separately from a sparse custom list. Canonicalize
+   aliases before filtering disabled rows. Keep unknown entries and metadata
+   on write, but never render a button with no working action.
+4. Verify the result on the actual stage. The caption action changes the
+   caption preference, not character visibility. The character action pauses
+   the renderer when hidden. Chat, Cards, Voice, Settings and the background
+   panel have their own local handlers. A collapsed dock must retain Expand;
+   short or narrow panes must keep the grip and More reachable.
 
 ## Invariants
 
-- Stored order is preserved after filtering, then duplicate ids are removed.
-  A disabled control cannot reappear because a different entry uses its id.
+- The first canonical row determines order and inclusion. A disabled control
+  cannot reappear because a second entry uses an alias.
 - Collapsing is persisted through the typed settings update; open menus and
   panel state are view-local. A failed update leaves the prior visible state and
   reports safe feedback.
@@ -72,8 +65,8 @@ runtime and no daemon, gateway, method channel or fallback client.
 ## Troubleshooting
 
 - Wrong visible buttons: inspect `ControlStripSettings.buttons`,
-  `enabled_buttons`, the default translation in `control_ids`, and duplicate
-  filtering before changing the view.
+  `enabled_buttons`, compact defaults and alias filtering before changing the
+  view. On Save, merge against the latest row, retaining other settings.
 - Expand does not persist: trace `RuntimeHandle::update` for
   `ControlStripSettings`; the update is serialized by the runtime write gate.
 - Character remains animated while hidden: inspect the `stage` handler in
@@ -85,14 +78,12 @@ runtime and no daemon, gateway, method channel or fallback client.
 
 ## Focused checks for the coordinator
 
-- `cargo test --locked -p anima-app --features ui-test --test stage`
+- `cargo test --locked -p anima-app --features ui-test --test control_strip --test stage --test settings --test adaptive`
 - `cargo test --locked -p anima-runtime --test scenes`
 - `cargo test --locked -p anima-runtime --test app-stage-legacy`
 
-The stage target covers control visibility, navigation and background editor
-mounting. The runtime scenes target covers atomic persistence and card/global
-selection. A dedicated Rune catalog-editor test is unavailable until that
-editor exists.
+Compare the `strip-settings` capture with the stage after reopening the same
+profile. The preview alone cannot establish persistence or action order.
 
 ## Related paths
 

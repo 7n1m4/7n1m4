@@ -48,8 +48,10 @@ an already visible review.
   chat counts and `VaultStatus.rows` are distinct. An unavailable overview is
   not zero storage and must not erase the session list.
 - `VAULT_MAX_BYTES` is 780,288 bytes inclusive. `airi-vault` v1 is an
-  **unencrypted**, stored ZIP. Validate manifest flags and actual member names,
-  not just `includes_secrets`. Never permit `providers/`, private rollback
+  **unencrypted**, stored ZIP. Validate flags, declared domains, provider counts
+  and actual member names, not just `includes_secrets`. A positive provider
+  count alone blocks the import before a confirmation token can be issued.
+  An omitted or zero count cannot authorize `providers/`, private rollback
   images or arbitrary files. Non-secret settings can accompany a selection;
   core sanitizes nested config and MCP arguments on export and restore. User
   messages and card text remain private content even without provider keys.
@@ -68,7 +70,10 @@ no backup. Core `scrub_session_media_after_backup` writes `data/scrubbed/` files
 replaces inline payloads with `airi-asset://` links and records `scrub_runs`.
 Explain before confirmation: chat cannot resolve those local links, later ZIPs
 and JSONL omit the extracted files, and importing a backup won't overwrite
-existing rows. Do not promise atomic media rollback. Private upgrade recovery
+existing rows. Show the actual local ZIP location if the backup succeeded,
+including when a later rewrite failed. Escape control characters and wrap long
+paths. Never show a previous location for a failed, skipped or cancelled backup.
+Do not promise atomic media rollback. Private upgrade recovery
 is a separate [profile operation](../airi-data-persistence/SKILL.md).
 
 Focused coordinator checks from root:

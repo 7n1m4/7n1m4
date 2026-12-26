@@ -230,6 +230,79 @@ fn phone_settings_keep_editable_content_above_the_keyboard_and_inside_safe_edges
 }
 
 #[test]
+fn phone_controls_replace_the_drawer_and_back_returns_to_the_same_draft() {
+    let mut ui = app("phone", (320.0, 760.0));
+    ui.set_safe_area([34.0, 4.0, 20.0, 4.0]);
+    ui.frame(DT);
+    type_text(&mut ui, "Keep the conversation here");
+    ui.click("mobile-menu");
+    ui.click("mobile-menu-view");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.find("mobile-drawer").is_none());
+    assert!(ui.find("settings-stage-scroll").is_some());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while node(&ui.accessibility_json(), "strip-edge-right").is_none() {
+        ui.frame(DT);
+        assert!(Instant::now() < deadline, "stage controls did not load");
+        std::thread::yield_now();
+    }
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    ui.frame(DT);
+    assert_eq!(ui.state.screen, Screen::Stage);
+    assert!(ui.find("mobile-drawer").is_none());
+    assert!(ui.find("settings-stage-scroll").is_none());
+    assert!(element(&ui, "mobile-menu").focused);
+    assert!(!element(&ui, "composer").focused);
+    assert_eq!(draft(&ui), "Keep the conversation here");
+}
+
+#[test]
+fn mobile_character_visibility_can_be_restored_without_a_desktop_dock() {
+    let mut ui = app("phone", (320.0, 720.0));
+    let wait = |ui: &mut Runtime<State>, key: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.find(key).is_none() {
+            ui.frame(DT);
+            assert!(Instant::now() < deadline, "missing {key}");
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut ui, "stage-choose-model");
+    let directory = tempfile::tempdir().unwrap();
+    let portrait = directory.path().join("portrait.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 14, 21, 255]))
+        .save(&portrait)
+        .unwrap();
+    let [_, y, _, h] = element(&ui, "stage-choose-model").rect;
+    assert!(y + h <= element(&ui, "mobile-conversation").rect[1]);
+    ui.click("stage-choose-model");
+    ui.resolve_file_dialog(Some(portrait)).unwrap();
+    wait(&mut ui, "stage-model-frame");
+    for (label, visible) in [("Hide character", false), ("Show character", true)] {
+        ui.click("mobile-menu");
+        ui.update(|_, tx| tx.scroll_into_view("mobile-menu-visibility"));
+        ui.frame(DT);
+        assert_eq!(
+            node(&ui.accessibility_json(), "mobile-menu-visibility")
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(label)
+        );
+        ui.click("mobile-menu-visibility");
+        ui.frame(DT);
+        assert!(ui.find("mobile-drawer").is_none());
+        assert!(ui.find("stage-controls").is_none());
+        assert_eq!(ui.find("stage-model-frame").is_some(), visible);
+        assert!(ui.find("stage-no-model").is_none());
+    }
+    assert_eq!(
+        element(&ui, "stage-model-frame").label.as_deref(),
+        Some("Portrait character")
+    );
+}
+
+#[test]
 fn only_a_committed_56_point_right_swipe_opens_contacts() {
     let mut rt = app("phone", (390.0, 844.0));
     for (dx, dy, cancelled) in [

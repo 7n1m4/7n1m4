@@ -15,7 +15,7 @@ use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
 const MAX_CONCURRENT_TURNS: usize = 4;
@@ -41,6 +41,9 @@ pub enum TurnOutcome {
 pub struct TurnSnapshot {
     /// Session that owns this generation.
     pub session_id: String,
+    /// Character at admission. Unscoped sessions inherit the then-active card;
+    /// an empty ID means there was no character, not a wildcard for a later one.
+    pub character_id: String,
     /// Stable assistant identifier returned by acceptance.
     pub message_id: String,
     /// Complete ordered text produced so far, not surviving broadcast deltas.
@@ -109,7 +112,12 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn reserve(&self, session_id: String, message_id: String) -> Result<Arc<Turn>, TurnError> {
+    fn reserve(
+        &self,
+        session_id: String,
+        message_id: String,
+        character_id: String,
+    ) -> Result<Arc<Turn>, TurnError> {
         let mut table = self.table();
         if table.closing {
             return Err(RuntimeError::Closed.into());
@@ -117,13 +125,15 @@ impl Turns {
         if table
             .sessions
             .get(&session_id)
-            .is_some_and(|turn| turn.state().outcome.is_none())
+            .is_some_and(|turn| turn.outcome.get().is_none())
         {
             return Err(TurnError::Busy);
         }
         let turn = Arc::new(Turn {
             session_id: session_id.clone(),
+            character_id,
             message_id,
+            outcome: OnceLock::new(),
             buffer: Arc::new(TurnBuffer::default()),
             cancel: Arc::new(AtomicBool::new(false)),
             wake: Notify::new(),
@@ -155,14 +165,14 @@ impl Turns {
 
     pub(crate) fn has_active(&self, id: &str) -> bool {
         self.get(id)
-            .is_some_and(|turn| turn.state().outcome.is_none())
+            .is_some_and(|turn| turn.outcome.get().is_none())
     }
 
     pub(crate) fn has_any_active(&self) -> bool {
         self.table()
             .sessions
             .values()
-            .any(|turn| turn.state().outcome.is_none())
+            .any(|turn| turn.outcome.get().is_none())
     }
 
     fn history(&self) -> MutexGuard<'_, HistoryRevisions> {
@@ -207,7 +217,15 @@ impl Turns {
     pub(crate) fn cancel_all(&self) {
         let mut table = self.table();
         table.closing = true;
-        for turn in table.sessions.values() {
+        // Do not hold the identity table while waiting for a SQLite seal.
+        let active: Vec<_> = table
+            .sessions
+            .values()
+            .filter(|turn| turn.outcome.get().is_none())
+            .cloned()
+            .collect();
+        drop(table);
+        for turn in active {
             turn.request_cancel();
         }
     }
@@ -215,7 +233,6 @@ impl Turns {
 
 #[derive(Default)]
 struct TurnState {
-    outcome: Option<TurnOutcome>,
     terminal_revision: u64,
     cues: crate::events::CueParser,
     retry: Option<Retry>,
@@ -224,6 +241,10 @@ struct TurnState {
 struct Turn {
     session_id: String,
     message_id: String,
+    character_id: String,
+    // Set once under `state`, after persistence. Table readers never need
+    // that potentially long-held lock to check ownership or admission.
+    outcome: OnceLock<TurnOutcome>,
     buffer: Arc<TurnBuffer>,
     cancel: Arc<AtomicBool>,
     wake: Notify,
@@ -238,8 +259,8 @@ impl Turn {
     }
 
     fn request_cancel(&self) -> bool {
-        let state = self.state();
-        if state.outcome.is_some() {
+        let _state = self.state();
+        if self.outcome.get().is_some() {
             return false;
         }
         self.cancel.store(true, Ordering::SeqCst);
@@ -250,16 +271,18 @@ impl Turn {
     fn snapshot(&self) -> TurnSnapshot {
         let state = self.state();
         let (text, revision) = self.buffer.snapshot();
+        let outcome = self.outcome.get().copied();
         TurnSnapshot {
             session_id: self.session_id.clone(),
+            character_id: self.character_id.clone(),
             message_id: self.message_id.clone(),
             text,
-            revision: if state.outcome.is_some() {
+            revision: if outcome.is_some() {
                 state.terminal_revision
             } else {
                 revision
             },
-            outcome: state.outcome,
+            outcome,
         }
     }
 
@@ -273,7 +296,7 @@ impl Turn {
 
     fn produced(&self, events: &broadcast::Sender<AppEvent>, delta: &str, revision: u64) {
         let mut state = self.state();
-        if state.outcome.is_some() {
+        if self.outcome.get().is_some() {
             return;
         }
         // The core appended to the shared buffer before this synchronous hook.
@@ -296,7 +319,7 @@ impl Turn {
         accepted: Accepted,
     ) -> Option<TurnOutcome> {
         let mut state = self.state();
-        if state.outcome.is_some() {
+        if self.outcome.get().is_some() {
             return None;
         }
         state.cues.feed("", true);
@@ -309,25 +332,23 @@ impl Turn {
         } else {
             outcome
         };
-        state.outcome = Some(if persist_outcome(services, self, outcome).is_ok() {
-            outcome
-        } else {
-            TurnOutcome::Failed
+        let outcome = *self.outcome.get_or_init(|| {
+            if persist_outcome(services, self, outcome).is_ok() {
+                outcome
+            } else {
+                TurnOutcome::Failed
+            }
         });
-        if matches!(
-            state.outcome,
-            Some(TurnOutcome::Failed | TurnOutcome::MissingProvider)
-        ) {
+        if matches!(outcome, TurnOutcome::Failed | TurnOutcome::MissingProvider) {
             if let Some(user_id) = accepted.user_id {
                 state.retry = Some(Retry {
                     user_id,
-                    character: accepted.character,
                     request: accepted.request,
                 });
             }
         }
         self.invalidate(&services.events, state.terminal_revision);
-        state.outcome
+        Some(outcome)
     }
 }
 
@@ -374,7 +395,6 @@ fn persist_outcome(
 /// Retained only while the failed question is the latest turn in its session.
 struct Retry {
     user_id: String,
-    character: String,
     request: ChatSendRequest,
 }
 
@@ -386,7 +406,6 @@ struct Selection {
 
 struct Accepted {
     request: ChatSendRequest,
-    character: String,
     turn: Arc<Turn>,
     user_id: Option<String>,
     provider: Option<(String, ProviderConfig, String)>,
@@ -516,15 +535,11 @@ fn accept(
             let previous = services
                 .turns
                 .get(&request.session_id)
-                .filter(|turn| turn.message_id == id)
+                .filter(|turn| turn.message_id == id && turn.character_id == card_id)
                 .ok_or(TurnError::Stale)?;
             let (original, user_id) = {
                 let state = previous.state();
-                let retry = state
-                    .retry
-                    .as_ref()
-                    .filter(|retry| retry.character == card_id)
-                    .ok_or(TurnError::Stale)?;
+                let retry = state.retry.as_ref().ok_or(TurnError::Stale)?;
                 (retry.request.clone(), retry.user_id.clone())
             };
             let matches = services.core.db.with_connection(|connection| {
@@ -586,9 +601,11 @@ fn accept(
     for attachment in &mut request.attachments {
         attachment.mime_type.make_ascii_lowercase();
     }
-    let turn = services
-        .turns
-        .reserve(request.session_id.clone(), uuid::Uuid::new_v4().to_string())?;
+    let turn = services.turns.reserve(
+        request.session_id.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        card_id,
+    )?;
     let persisted = if retry_user.is_some() {
         Ok(retry_user)
     } else if request.trigger_only {
@@ -624,7 +641,6 @@ fn accept(
     services.publish(AppEvent::SessionsChanged);
     Ok(Accepted {
         request,
-        character: card_id,
         turn,
         user_id,
         provider,
@@ -802,6 +818,30 @@ impl RuntimeHandle {
             .turns
             .get(session_id)
             .is_some_and(|turn| turn.message_id == message_id && turn.request_cancel()))
+    }
+
+    /// Snapshot just the accepted assistant ID at a visibility, Stop or session
+    /// boundary. Queued notifications for this turn are no longer live effects.
+    pub fn current_turn_id(&self, session_id: &str) -> Option<String> {
+        let permit = self.acquire().ok()?;
+        let table = permit.turns.table();
+        table
+            .sessions
+            .get(session_id)
+            .map(|turn| turn.message_id.clone())
+    }
+
+    /// Check the latest assistant and its immutable admission character without
+    /// reading text, SQLite or the terminal seal. A closed profile never matches.
+    /// Callers must also check their current session and character selection.
+    pub fn is_current_turn(&self, session_id: &str, message_id: &str, character: &str) -> bool {
+        self.acquire().is_ok_and(|permit| {
+            let table = permit.turns.table();
+            table
+                .sessions
+                .get(session_id)
+                .is_some_and(|turn| turn.message_id == message_id && turn.character_id == character)
+        })
     }
 
     /// Read the latest accepted turn directly from its authoritative buffer.

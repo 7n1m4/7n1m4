@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! Lossless transcript formatting policies used only while rendering chat.
+//! Assistant presentation policies for chat, spoken replies and captions.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -13,56 +13,120 @@ const MAX_PREVIEW_UTF16_UNITS: usize = 256 * 1024;
 const MAX_INSERTED_CLOSERS: usize = 256;
 const TRUNCATION_MARKER: &str = "\n\n… (truncated)";
 
-static LEGACY_JSON_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<\|(?i-u:ACT|STICKER)(?::|\s+)\s*\{[\s\S]*?\}>")
-        .expect("the legacy JSON marker pattern is valid")
+static ATTRIBUTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?i-u:(?:ACTOR|ACT|DELAY|STICKER)(?::|\s)|llm_[A-Za-z0-9_:-])")
+        .expect("legacy marker with body")
 });
-static LEGACY_BODY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<\|(?i-u:ACTOR|ACT|DELAY|STICKER)(?::|[ \t]+)[^\r\n|>]+>")
-        .expect("the legacy body marker pattern is valid")
-});
-static CLOSED_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    // A short literal `<|>` or `<|}` cannot open a span extending to some
-    // later marker. Empty spans still have two distinct pipes (`<||>`).
-    Regex::new(r"<\|(?:[^>}][\s\S]*?)??\|[>}]").expect("the closed marker pattern is valid")
-});
-static LEGACY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<\|(?i-u:ACTOR|ACT|DELAY|STICKER|llm_[A-Za-z0-9_:-])[^\r\n>]*>")
-        .expect("the legacy marker pattern is valid")
+static LEGACY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?i-u:ACTOR|ACT|DELAY|STICKER|llm_[A-Za-z0-9_:-])").expect("legacy marker prefix")
 });
 
-fn remove_all<'a>(text: Cow<'a, str>, pattern: &Regex) -> Cow<'a, str> {
-    match text {
-        Cow::Borrowed(source) => match pattern.replace_all(source, "") {
-            Cow::Borrowed(_) => Cow::Borrowed(source),
-            Cow::Owned(replaced) => Cow::Owned(replaced),
-        },
-        Cow::Owned(source) => {
-            let replaced = pattern.replace_all(&source, "");
-            if matches!(&replaced, Cow::Borrowed(_)) {
-                drop(replaced);
-                Cow::Owned(source)
-            } else {
-                Cow::Owned(replaced.into_owned())
+/// Lexical state only: extracting presentation spans never executes a cue.
+/// Match the core cue parser's quoting across slices without buffering a body.
+#[derive(Default)]
+pub(crate) struct Marker {
+    quote: Option<u8>,
+    escaped: bool,
+    pipe: bool,
+}
+
+impl Marker {
+    pub(crate) fn consume(&mut self, body: &str, piped_only: bool) -> Option<usize> {
+        for (index, byte) in body.bytes().enumerate() {
+            if self.escaped {
+                self.escaped = false;
+            } else if let Some(quote) = self.quote {
+                if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == quote {
+                    self.quote = None;
+                }
+            } else if matches!(byte, b'\'' | b'"') {
+                self.quote = Some(byte);
+            } else if (byte == b'>' && (!piped_only || self.pipe)) || (byte == b'}' && self.pipe) {
+                return Some(index + 1);
+            }
+            self.pipe = byte == b'|';
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Attributed,
+    Normalized,
+    Legacy,
+}
+
+fn remove_markers(text: &str, pass: Pass) -> Cow<'_, str> {
+    let mut result = String::new();
+    let mut kept = 0;
+    let mut cursor = 0;
+    while let Some(offset) = text[cursor..].find("<|") {
+        let start = cursor + offset;
+        cursor = start + 2;
+        let body = &text[cursor..];
+        // `<|>` and `<|}` are literal operators, not overlapping delimiters.
+        if body.starts_with(['>', '}'])
+            || (pass == Pass::Attributed && !ATTRIBUTED.is_match(body))
+            || (pass == Pass::Legacy && !LEGACY.is_match(body))
+        {
+            continue;
+        }
+        let mut marker = Marker::default();
+        let end = match marker.consume(body, pass == Pass::Normalized) {
+            Some(end) => end,
+            // A malformed quote with a terminal normalized closer is still
+            // hidden from display, even though it cannot execute as a cue.
+            None if pass == Pass::Normalized && (body.ends_with("|>") || body.ends_with("|}")) => {
+                body.len()
+            }
+            None => break,
+        };
+        cursor += end;
+        if pass != Pass::Normalized {
+            let body = &body[..end];
+            if body.ends_with("|>") || body.ends_with("|}") {
+                continue;
+            }
+            if body.contains(['\r', '\n']) && !body.ends_with("}>") {
+                continue;
             }
         }
+        result.push_str(&text[kept..start]);
+        kept = cursor;
+    }
+    if kept == 0 {
+        Cow::Borrowed(text)
+    } else {
+        result.push_str(&text[kept..]);
+        Cow::Owned(result)
+    }
+}
+
+fn remove_all(text: Cow<'_, str>, pass: Pass) -> Cow<'_, str> {
+    match text {
+        Cow::Borrowed(source) => remove_markers(source, pass),
+        Cow::Owned(source) => match remove_markers(&source, pass) {
+            Cow::Borrowed(_) => Cow::Owned(source),
+            Cow::Owned(replaced) => Cow::Owned(replaced),
+        },
     }
 }
 
 /// Removes display markers while preserving every non-marker character.
 ///
-/// Closed normalized markers, the historical plain-`>` ACT-family forms, and
-/// legacy `llm_*` tags are removed in the same precedence as the old display
-/// helper. Unterminated text remains visible, and unchanged input is borrowed.
+/// Strip attributed plain-`>` markers before a later normalized span can
+/// swallow the intervening prose. Bare legacy tags retain their historical
+/// lower priority. Unterminated text remains visible in the transcript.
 pub fn strip_markers(text: &str) -> Cow<'_, str> {
     if !text.contains("<|") {
         return Cow::Borrowed(text);
     }
-
-    let text = remove_all(Cow::Borrowed(text), &LEGACY_JSON_MARKER);
-    let text = remove_all(text, &LEGACY_BODY_MARKER);
-    let text = remove_all(text, &CLOSED_MARKER);
-    remove_all(text, &LEGACY_MARKER)
+    let text = remove_markers(text, Pass::Attributed);
+    let text = remove_all(text, Pass::Normalized);
+    remove_all(text, Pass::Legacy)
 }
 
 #[derive(Clone, Copy)]

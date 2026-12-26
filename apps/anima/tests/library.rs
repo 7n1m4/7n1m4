@@ -507,6 +507,317 @@ fn picked_json_import_retains_extensions_and_exports_saved_not_draft_json() {
     assert_eq!(executor.block_on(handle(&rt).cards()).unwrap().len(), 1);
 }
 
+fn library_png(document: &str) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[0], 1, 1, image::ExtendedColorType::L8)
+        .unwrap();
+    // Insert a UTF-8 card immediately after the fixed-size IHDR.
+    let text = format!("iTXtCcV3\0\0\0\0\0{document}");
+    let mut crc = u32::MAX;
+    for byte in text.bytes() {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    let length = (text.len() - 4) as u32;
+    png.splice(
+        33..33,
+        length
+            .to_be_bytes()
+            .into_iter()
+            .chain(text.bytes())
+            .chain((!crc).to_be_bytes()),
+    );
+    png
+}
+
+#[test]
+fn picked_png_opens_the_saved_character_and_exports_the_complete_embedded_json() {
+    let mut rt = start("cards");
+    let raw = serde_json::to_string_pretty(&json!({
+        "spec":"chara_card_v3", "spec_version":"3.0", "vendorEnvelope":{"nullable":null},
+        "data":{"name":"Snow", "first_mes":"雪", "extensions":{
+            "vendor":{"keep":[true,7]}, "airi":{"generation":{"known":{"future":[1,"春"]}}}
+        }}
+    }))
+    .unwrap();
+    rt.activate("library-import-file");
+    let (_, options) = rt.file_dialog().unwrap();
+    assert_eq!(options.filters.len(), 1);
+    assert_eq!(options.filters[0].1, ["json", "png"]);
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes("card.PNG", library_png(&raw))))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let cards = executor.block_on(handle(&rt).cards()).unwrap();
+    let [saved] = cards.as_slice() else {
+        panic!("one saved card expected")
+    };
+    assert_eq!(saved.name, "Snow");
+    assert_eq!(saved.document, raw);
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Snow")
+    );
+    let row = node(&tree, &format!("card-{}", saved.id)).unwrap();
+    assert_eq!(
+        row.get("description").and_then(Value::as_str),
+        Some(saved.id.as_str())
+    );
+    replace(&mut rt, "card-greeting", "unsaved replacement");
+    rt.activate("card-export");
+    let destination = FileHandle::from_bytes("saved.json", Vec::new());
+    rt.resolve_file_dialog_handle(Some(destination.clone()))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        !has(rt, "library-working") && has(rt, "library-status")
+    });
+    assert_eq!(destination.read_bytes().unwrap(), raw.as_bytes());
+
+    for bytes in [Vec::new(), library_png("{private-broken-card")] {
+        rt.activate("library-import-file");
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes("card.PnG", bytes)))
+            .unwrap();
+        wait_for(&mut rt, |rt| {
+            has(rt, "library-error") && !has(rt, "library-working")
+        });
+        let tree = rt.accessibility_json();
+        assert!(!tree.to_string().contains("private-broken-card"));
+        assert!(node(&tree, "library-status").is_none());
+        assert!(
+            node(&tree, "card-greeting")
+                .unwrap()
+                .to_string()
+                .contains("unsaved replacement")
+        );
+        assert_eq!(executor.block_on(handle(&rt).cards()).unwrap(), cards);
+    }
+}
+
+#[test]
+fn pasted_vendor_card_is_not_unwrapped_but_a_picked_transfer_envelope_is() {
+    let mut rt = start("cards");
+    let flat = r#"{ "name":"Outer", "card":{"name":"Vendor"}, "data":{"name":"Opaque"} }"#;
+    rt.activate("card-new");
+    replace(&mut rt, "card-document", flat);
+    rt.activate("card-import-json");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let outer = executor.block_on(runtime.cards()).unwrap().remove(0);
+    assert_eq!(outer.name, "Outer");
+    assert_eq!(
+        executor.block_on(runtime.export_card(&outer.id)).unwrap(),
+        flat
+    );
+
+    let inner = r#"{ "name":"Émilia — 桜", "id":18446744073709551619, "data":{"flags":[true,false,null,{"nested":["café",42,null]}]}, "card":{"name":"Vendor"} }"#;
+    let wrapped = format!(r#"{{"unrelated_outer":"do not save", "ca\u0072d":{inner}}}"#);
+    rt.activate("card-close");
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+        "wrapped.json",
+        wrapped.into_bytes(),
+    )))
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    let cards = executor.block_on(runtime.cards()).unwrap();
+    let saved = cards.iter().find(|card| card.id != outer.id).unwrap();
+    assert_eq!(saved.name, "Émilia — 桜");
+    assert_eq!(saved.document, inner);
+}
+
+struct HeldFlush {
+    bytes: Vec<u8>,
+    destination: FileHandle,
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<bool>,
+}
+
+impl std::io::Write for HeldFlush {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.entered.send(()).map_err(std::io::Error::other)?;
+        if !self
+            .release
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(std::io::Error::other)?
+        {
+            return Err(std::io::Error::other("private native write failure"));
+        }
+        self.destination.write_bytes(&self.bytes)
+    }
+}
+
+struct ExportDocument(std::sync::Mutex<Option<HeldFlush>>);
+
+impl FileHandleProvider for ExportDocument {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        Ok(Box::new(self.0.lock().unwrap().take().unwrap()))
+    }
+}
+
+#[test]
+fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let mut rt = anima_app::test_app_with_runtime("cards", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-refresh") && rt.state.runtime_handle().is_some()
+    });
+    let id = create_card(&mut rt, "Flushed");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let expected = executor.block_on(handle(&rt).export_card(&id)).unwrap();
+    let destination = FileHandle::from_bytes("saved.json", Vec::new());
+    for retry in [false, true] {
+        let (entered, flushing) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let writer = HeldFlush {
+            bytes: Vec::new(),
+            destination: destination.clone(),
+            entered,
+            release: gate,
+        };
+        rt.activate("card-export");
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_provider(
+            "saved.json",
+            ExportDocument(std::sync::Mutex::new(Some(writer))),
+        )))
+        .unwrap();
+        rt.frame(DT);
+        flushing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(destination.read_bytes().unwrap().is_empty());
+        if !retry {
+            release.send(false).unwrap();
+            wait_for(&mut rt, |rt| {
+                has(rt, "library-error") && !has(rt, "library-working")
+            });
+            assert!(!has(&rt, "library-status"));
+            assert!(
+                !rt.accessibility_json()
+                    .to_string()
+                    .contains("private native write failure")
+            );
+            continue;
+        }
+        // Replacing the editor invalidates its feedback but cannot discard the write.
+        rt.activate("card-new");
+        rt.update(|s, _| s.navigate(anima_app::Screen::About));
+        rt.request_quit(rune::QuitReason::User);
+        rt.frame(DT);
+        assert!(
+            rt.state.runtime_handle().is_some(),
+            "quit abandoned a confirmed export"
+        );
+        release.send(true).unwrap();
+    }
+    wait_for(&mut rt, |rt| rt.state.runtime_handle().is_none());
+    assert_eq!(destination.read_bytes().unwrap(), expected.as_bytes());
+    let reopened = reopen_after_quit(&mut rt, &paths);
+    assert_eq!(
+        executor
+            .block_on(reopened.handle().export_card(&id))
+            .unwrap(),
+        expected
+    );
+    executor.block_on(reopened.shutdown()).unwrap();
+}
+
+fn reopen_after_quit(rt: &mut Runtime<State>, paths: &ProfilePaths) -> Profile {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(DT);
+        if let Ok(profile) = Profile::open(paths.clone()) {
+            return profile;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "quit did not release the profile"
+        );
+        std::thread::yield_now();
+    }
+}
+
+struct PickerAccess(std::sync::mpsc::Sender<&'static str>);
+
+impl FileHandleProvider for PickerAccess {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.0.send("read").map_err(std::io::Error::other)?;
+        Ok(Box::new(std::io::Cursor::new(br#"{"name":"Stale"}"#)))
+    }
+
+    fn writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        self.0.send("write").map_err(std::io::Error::other)?;
+        Ok(Box::new(Vec::new()))
+    }
+}
+
+#[test]
+fn back_and_reentry_discard_unanswered_import_and_export_without_losing_the_draft() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Keep");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let saved = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    replace(&mut rt, "card-description", "unsaved draft");
+    for action in ["library-import-file", "card-export"] {
+        rt.activate(action);
+        let (access, opened) = std::sync::mpsc::channel();
+        let answer = FileHandle::from_provider("card.json", PickerAccess(access));
+        if action == "library-import-file" {
+            rt.key(KeyEvent::from(Key::BrowserBack));
+            rt.frame(DT);
+            assert_ne!(rt.state.screen, anima_app::Screen::Cards);
+            rt.update(|s, _| s.navigate(anima_app::Screen::Cards));
+            rt.resolve_file_dialog_handle(Some(answer)).unwrap();
+        } else {
+            // A positive native answer can already be queued for the next frame.
+            rt.resolve_file_dialog_handle(Some(answer)).unwrap();
+            rt.update(|s, _| {
+                s.navigate(anima_app::Screen::About);
+                s.navigate(anima_app::Screen::Cards);
+            });
+        }
+        wait_for(&mut rt, |rt| {
+            has(rt, "card-detail") && !has(rt, "library-working")
+        });
+        assert_eq!(
+            opened.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert!(
+            node(&rt.accessibility_json(), "card-description")
+                .unwrap()
+                .to_string()
+                .contains("unsaved draft")
+        );
+    }
+    assert_eq!(executor.block_on(runtime.cards()).unwrap(), [saved]);
+}
+
 #[test]
 fn session_search_rename_scope_fork_and_confirmed_delete_use_real_records() {
     let temp = tempfile::tempdir().unwrap();
@@ -768,6 +1079,62 @@ impl FileHandleProvider for HeldDocument {
     fn size(&self) -> Option<u64> {
         Some(self.data.len() as u64)
     }
+}
+
+#[test]
+fn quit_waits_for_a_confirmed_png_read_before_runtime_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let mut rt = anima_app::test_app_with_runtime("cards", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-refresh") && rt.state.runtime_handle().is_some()
+    });
+    // An already admitted but rejected import must release its receipt. A leak
+    // would leave the later, successful retry waiting forever during shutdown.
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+        "rejected.png",
+        library_png("{broken"),
+    )))
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    assert!(!has(&rt, "library-status"));
+    let (started, reading) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::channel();
+    let document = r#"{ "name":"Accepted", "vendor":{"before":"quit"} }"#;
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_provider(
+        "accepted.png",
+        HeldDocument {
+            data: library_png(document),
+            started,
+            release: std::sync::Mutex::new(held),
+        },
+    )))
+    .unwrap();
+    rt.frame(DT);
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| s.navigate(anima_app::Screen::About));
+    rt.request_quit(rune::QuitReason::User);
+    rt.frame(DT);
+    assert!(
+        rt.state.runtime_handle().is_some(),
+        "quit abandoned an accepted file read"
+    );
+    release.send(()).unwrap();
+    let reopened = reopen_after_quit(&mut rt, &paths);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let cards = executor.block_on(reopened.handle().cards()).unwrap();
+    let [saved] = cards.as_slice() else {
+        panic!("the accepted import must commit exactly once")
+    };
+    assert_eq!(saved.name, "Accepted");
+    assert_eq!(saved.document, document);
+    executor.block_on(reopened.shutdown()).unwrap();
 }
 
 #[test]

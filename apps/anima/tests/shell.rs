@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anima_app::{Screen, State, preview_app, test_app};
 use anima_runtime::{ProfilePaths, Runtime};
-use rune::{Env, Key, KeyEvent};
+use rune::{BackGestureEvent, Env, Key, KeyEvent};
 
 const SIZE: (f32, f32) = (450., 600.);
 
@@ -332,6 +332,43 @@ fn provider_action_in_detached_chat_restores_the_closed_companion_and_keeps_the_
                 .contains("Keep this unsent message")
         })
         .unwrap_or(false)
+    });
+}
+
+#[test]
+fn detached_back_cannot_dismiss_the_primary_tool_and_primary_back_unwinds_one_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    ui.update(|s, _| s.navigate(Screen::Settings));
+    let row = "settings-route-stage-captions";
+    settle(&mut ui, |ui| visible(ui, row));
+    ui.update(|_, tx| tx.scroll_into_view(row));
+    ui.frame(0.);
+    ui.click(row);
+    settle(&mut ui, |ui| visible(ui, "caption-enabled"));
+    ui.with_window("conversation", |chat| {
+        chat.frame(0.);
+        chat.key(KeyEvent::from(Key::BrowserBack));
+    })
+    .unwrap();
+    ui.frame(0.);
+    assert!(visible(&ui, "caption-enabled"));
+    assert!(!visible(&ui, row));
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    settle(&mut ui, |ui| visible(ui, row));
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(!visible(&ui, "caption-enabled"));
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    settle(&mut ui, |ui| {
+        ui.state.screen == Screen::Chat
+            && ui
+                .with_window("conversation", |chat| {
+                    chat.frame(0.);
+                    chat.accessibility_json()
+                        .to_string()
+                        .contains("Keep this unsent message")
+                })
+                .unwrap_or(false)
     });
 }
 

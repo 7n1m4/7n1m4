@@ -18,9 +18,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
+mod voice_profiles;
+pub(crate) use voice_profiles::valid_voice_profile_base;
+pub use voice_profiles::{
+    valid_voice_profile_id, VoiceProfile, VoiceProfileError, VoiceProfileRevision, VoiceProfiles,
+};
+
 mod sealed {
     pub trait Sealed {
         fn project(&mut self) {}
+        fn valid_for_update(&self) -> bool {
+            true
+        }
     }
 }
 
@@ -87,7 +96,6 @@ public_sections!(
     ControlStripSettings,
     CardsSettings,
     StageModelSettings,
-    CaptionsSettings,
     StageWindowSettings,
     PositioningSettings,
     SpineSettings,
@@ -100,13 +108,34 @@ public_sections!(
     DatingSimSettings,
     FactorioSettings,
     ChatWindowSettings;
-    projected: SpeechSettings,
+    projected: CaptionsSettings,
+    SpeechSettings,
     HearingSettings,
     VisionSettings,
     OnboardingSettings,
     VoiceDesignsSettings,
     ModelFavoritesSettings,
 );
+
+/// The editor can display and correct out-of-range legacy values. Never clamp
+/// them on read, or commit a partial edit over an invalid sibling field.
+pub fn valid_captions(settings: &CaptionsSettings) -> bool {
+    let offset = settings.head_tethered_caption_offset;
+    matches!(
+        settings.docking.as_str(),
+        "top" | "bottom" | "head" | "none"
+    ) && (50.0..=200.0).contains(&settings.font_size)
+        && (0.0..=100.0).contains(&settings.opacity)
+        && (0.0..=100.0).contains(&settings.head_tethered_caption_follow_strength)
+        && offset.x.is_finite()
+        && offset.y.is_finite()
+}
+
+impl sealed::Sealed for CaptionsSettings {
+    fn valid_for_update(&self) -> bool {
+        valid_captions(self)
+    }
+}
 
 // Opaque provider options are not credentials. Nevertheless, legacy blobs can
 // contain credential-shaped extras: remove them before handing an editor its
@@ -191,7 +220,7 @@ pub enum SettingsError {
     /// A stored section could not be read or a write did not commit.
     #[error("Settings could not be read or saved. Retry without discarding your changes.")]
     Storage,
-    /// An edit does not have the section's supported typed shape.
+    /// An edit or a stored user-profile field has an unsupported typed shape.
     #[error("The settings change contains an invalid value.")]
     Invalid,
     /// The profile runtime is closed or its worker is unavailable.
@@ -222,12 +251,93 @@ impl crate::RuntimeHandle {
         &self,
         change: impl FnOnce(&mut S) + Send + 'static,
     ) -> Result<S, SettingsError> {
+        self.update_checked(move |section, _| {
+            change(section);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Save the Voice editor’s touched fields. A route edit must supply the
+    /// original (provider, model, voice) from before the first edit. Recheck it
+    /// under the same writer as provider deletion: an old unqualified provider
+    /// must not undo the pin to its deleted account. `None` permits only scalar
+    /// edits outside the selector. A conflict returns [`SettingsError::Invalid`]
+    /// without committing any part of the draft or revoking playback.
+    pub async fn update_speech(
+        &self,
+        expected_route: Option<(String, String, String)>,
+        change: impl FnOnce(&mut SpeechSettings) + Send + 'static,
+    ) -> Result<SpeechSettings, SettingsError> {
+        self.update_checked::<SpeechSettings>(move |speech, before| {
+            if let Some((provider, model, voice)) = &expected_route {
+                if provider != &speech.active_provider
+                    || model != &speech.active_model
+                    || voice != &speech.voice
+                {
+                    return Err(SettingsError::Invalid);
+                }
+            }
+            change(speech);
+            if before["voiceProfiles"].as_array() != Some(&speech.voice_profiles)
+                || (expected_route.is_none()
+                    && (before["activeProvider"] != speech.active_provider
+                        || before["activeModel"] != speech.active_model
+                        || before["voice"] != speech.voice))
+            {
+                return Err(SettingsError::Invalid);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Save touched Listening fields. Supply the original (provider, model,
+    /// custom model) for a route edit. A VAD-only edit uses `None` and must
+    /// leave the latest selector, including any deletion pin, unchanged.
+    /// A stale selector returns [`SettingsError::Invalid`] before committing.
+    pub async fn update_hearing(
+        &self,
+        expected_route: Option<(String, String, String)>,
+        change: impl FnOnce(&mut HearingSettings) + Send + 'static,
+    ) -> Result<HearingSettings, SettingsError> {
+        self.update_checked::<HearingSettings>(move |hearing, before| {
+            if expected_route
+                .as_ref()
+                .is_some_and(|(provider, model, custom)| {
+                    provider != &hearing.active_provider
+                        || model != &hearing.active_model
+                        || custom != &hearing.active_custom_model
+                })
+            {
+                return Err(SettingsError::Invalid);
+            }
+            change(hearing);
+            if expected_route.is_none()
+                && (before["activeProvider"] != hearing.active_provider
+                    || before["activeModel"] != hearing.active_model
+                    || before["activeCustomModel"] != hearing.active_custom_model)
+            {
+                return Err(SettingsError::Invalid);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn update_checked<S: PublicSection>(
+        &self,
+        change: impl FnOnce(&mut S, &Value) -> Result<(), SettingsError> + Send + 'static,
+    ) -> Result<S, SettingsError> {
         self.write(move |services| {
             let store = services.core.settings();
             let mut section = saved_section::<S>(&store)?.unwrap_or_default();
             let before = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
-            change(&mut section);
+            change(&mut section, &before)?;
             section.project();
+            if !section.valid_for_update() {
+                return Err(SettingsError::Invalid);
+            }
             let after = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
             // JSON cannot represent non-finite floats; rejecting the edited
             // shape here prevents null from being mistaken for a reset patch.
@@ -275,22 +385,47 @@ impl crate::RuntimeHandle {
     }
 }
 
+// Older caption profiles used `font_size`. Resolve it before serde supplies
+// defaults, and before extension preservation can resurrect the legacy key.
+fn caption_size(fields: &mut Map<String, Value>) {
+    if let Some(size) = fields.remove("font_size") {
+        fields.entry("fontSize").or_insert(size);
+    }
+}
+
 // Serde can accept sequences for structs. Both storage reads and vault restores
 // must decode an object before applying the same section-specific field rules.
-fn decode_section<S: SettingsSection>(fields: Map<String, Value>) -> serde_json::Result<S> {
+fn decode_section<S: SettingsSection>(mut fields: Map<String, Value>) -> serde_json::Result<S> {
+    if S::KEY == CaptionsSettings::KEY {
+        caption_size(&mut fields);
+    }
     serde_json::from_value(Value::Object(fields))
 }
 
 pub(crate) fn saved_section<S: PublicSection>(
     store: &SettingsStore,
 ) -> Result<Option<S>, SettingsError> {
+    let mut section = stored_section::<S>(store)?;
+    if let Some(section) = &mut section {
+        section.project();
+    }
+    Ok(section)
+}
+
+// Only the settings worker may access unprojected fields, e.g. to bind a
+// profile revision to the original row before stripping provider options.
+fn stored_section<S: PublicSection>(store: &SettingsStore) -> Result<Option<S>, SettingsError> {
     store
         .load_opt::<Map<String, Value>>(S::KEY)
         .map_err(|_| SettingsError::Storage)?
         .map(|stored| {
-            let mut section = decode_section::<S>(stored).map_err(|_| SettingsError::Storage)?;
-            section.project();
-            Ok(section)
+            decode_section::<S>(stored).map_err(|_| {
+                if S::KEY == UserProfileSettings::KEY {
+                    SettingsError::Invalid
+                } else {
+                    SettingsError::Storage
+                }
+            })
         })
         .transpose()
 }
@@ -344,10 +479,13 @@ pub(crate) fn merged_section<S: PublicSection>(
     patch: Value,
 ) -> anyhow::Result<Value> {
     let patch = patch.as_object().ok_or(SettingsError::Invalid)?;
-    let stored = store
+    let mut stored = store
         .load_opt::<Value>(S::KEY)
         .map_err(|_| SettingsError::Storage)?
         .unwrap_or_else(|| Value::Object(Map::new()));
+    if S::KEY == CaptionsSettings::KEY {
+        caption_size(stored.as_object_mut().ok_or(SettingsError::Storage)?);
+    }
     let mut current = S::deserialize(&stored).map_err(|_| SettingsError::Storage)?;
     let editing_favorites =
         S::KEY == ModelFavoritesSettings::KEY && patch.contains_key("favorites");
@@ -356,7 +494,7 @@ pub(crate) fn merged_section<S: PublicSection>(
     }
     let stored = stored.as_object().ok_or(SettingsError::Storage)?;
     let schema = serde_json::to_value(current).map_err(|_| SettingsError::Storage)?;
-    let schema = schema.as_object().ok_or(SettingsError::Storage)?;
+    let shape = schema.as_object().ok_or(SettingsError::Storage)?;
     let mut merged = stored.clone();
     if S::KEY == OnboardingSettings::KEY {
         deep_merge(&mut merged, patch);
@@ -376,9 +514,9 @@ pub(crate) fn merged_section<S: PublicSection>(
     else {
         return Err(SettingsError::Invalid.into());
     };
-    preserve_extensions(stored, schema, &mut saved, Some(patch));
+    preserve_extensions(stored, shape, &mut saved, Some(patch));
     if S::KEY == ControlStripSettings::KEY {
-        preserve_button_extensions(stored, schema, &mut saved, patch.contains_key("buttons"));
+        preserve_button_extensions(stored, shape, &mut saved, patch.contains_key("buttons"));
     }
     if editing_favorites {
         if let (
@@ -398,7 +536,11 @@ pub(crate) fn merged_section<S: PublicSection>(
             scrub_onboarding(draft);
         }
     }
-    Ok(Value::Object(saved))
+    let saved = Value::Object(saved);
+    if S::KEY == SpeechSettings::KEY && patch.contains_key("voiceProfiles") {
+        voice_profiles::guard_replacement(store, &schema, &saved)?;
+    }
+    Ok(saved)
 }
 
 fn deep_merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {

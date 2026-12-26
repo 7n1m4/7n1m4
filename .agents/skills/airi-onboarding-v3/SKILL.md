@@ -37,9 +37,13 @@ historical comparison material, not a client to invoke.
 - `stage_preferences` maps the old Kokoro `q4` and Whisper
   `onnx-community/whisper-tiny` factory hints to native defaults, not file
   paths. `crates/anima-runtime/src/engines.rs` resolves configured assets.
-  Switching providers clears the incompatible model control. OpenAI STT uses
-  `openai-audio-transcription`. Explicit voice IDs override starter defaults;
-  Pocket and Moss preferences do not imply playback. Disabled speech turns off
+  On restore, prefer a nonblank `ttsProvider`, then the old `speechProvider`,
+  before applying factory defaults. A virtual voice ID names a local profile.
+  Switching to a direct provider must clear that ID and the incompatible model,
+  including when Launch would otherwise inherit a saved virtual voice. A voice
+  entered after switching overrides the starter. OpenAI STT uses
+  `openai-audio-transcription`. Pocket and Moss preferences do not imply playback.
+  Disabled speech turns off
   automatic playback; setup must not force it back on.
 - Thinking controls `acting.pacing.enabled`; `AiriPacingProfile` maps `deep`
   to `deep_cot`, `snappy` to itself and other presets to balanced. The old

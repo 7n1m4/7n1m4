@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use anima_core::cards::{AiriCompactionStrategy, AiriOutfit, WrappedCard};
+use anima_core::cards::{AiriCompactionStrategy, AiriOutfit, CARD_IMPORT_MAX_BYTES, WrappedCard};
 use anima_core::settings::CardsSettings;
 use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome};
 use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use crate::{Screen, State, theme};
 
 const PAGE: usize = 200;
-const CARD_FILE_MAX: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Library {
@@ -29,12 +28,22 @@ pub(crate) struct Library {
     session_next: Option<SessionCursor>,
     list_revision: u64,
     request: u64,
+    pending_picker: Option<u64>,
+    pending_transfers: usize,
     loading: bool,
     more: bool,
     busy: bool,
     error: Option<String>,
     status: Option<String>,
     deleting: Option<Delete>,
+}
+
+impl Library {
+    /// A confirmed transfer can still be reading before runtime admission or
+    /// flushing after it, even if another route or editor has since opened.
+    pub(crate) fn committing(&self) -> bool {
+        self.pending_transfers != 0
+    }
 }
 
 #[derive(Clone)]
@@ -304,6 +313,21 @@ fn begin(s: &mut State) -> Option<u64> {
     s.library.error = None;
     s.library.status = None;
     Some(s.library.request)
+}
+
+fn begin_picker(s: &mut State) -> Option<u64> {
+    let request = begin(s)?;
+    s.library.pending_picker = Some(request);
+    Some(request)
+}
+
+/// Navigation invalidates an unanswered chooser, not the editor draft, a
+/// confirmed import/export or an in-flight save. Temporary blur is not Back.
+pub(crate) fn leave(s: &mut State) {
+    if s.library.pending_picker.take() == Some(s.library.request) {
+        s.library.request = s.library.request.wrapping_add(1);
+        s.library.busy = false;
+    }
 }
 
 fn begin_write(s: &mut State) -> Option<u64> {
@@ -917,7 +941,7 @@ fn file_button(
 }
 
 fn pick_import(s: &mut State, tx: &mut Tx) {
-    let Some(request) = begin(s) else {
+    let Some(request) = begin_picker(s) else {
         return;
     };
     let cards = s.screen == Screen::Cards;
@@ -937,6 +961,7 @@ fn pick_import(s: &mut State, tx: &mut Tx) {
         if s.library.request != request {
             return;
         }
+        s.library.pending_picker = None;
         match result {
             Ok(None) => {
                 finish(s, request);
@@ -964,10 +989,11 @@ fn pick_import(s: &mut State, tx: &mut Tx) {
                     );
                     return;
                 }
+                s.library.pending_transfers += 1;
                 s.task(
                     move |runtime| async move {
                         let limit = if cards {
-                            CARD_FILE_MAX
+                            CARD_IMPORT_MAX_BYTES
                         } else {
                             anima_runtime::transfer::JSONL_MAX_BYTES
                         };
@@ -980,7 +1006,8 @@ fn pick_import(s: &mut State, tx: &mut Tx) {
                             } else {
                                 let document = String::from_utf8(bytes)
                                     .map_err(|_| "The card file is not UTF-8 JSON.".to_owned())?;
-                                CardImport::Json(import_document(document)?)
+                                CardImport::from_json_input(document)
+                                    .map_err(|error| error.to_string())?
                             };
                             let outcome = runtime
                                 .import_card(source)
@@ -1032,25 +1059,13 @@ fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn import_document(document: String) -> Result<String, String> {
-    let value: Value = serde_json::from_str(&document)
-        .map_err(|_| "The document is not valid JSON.".to_owned())?;
-    if !value.is_object() {
-        return Err("The document must be a JSON object.".into());
-    }
-    if let Some(card) = value.get("card").filter(|value| value.is_object()) {
-        serde_json::to_string(card).map_err(|_| "The card document could not be read.".into())
-    } else {
-        Ok(document)
-    }
-}
-
 enum Imported {
     Card(CardImportOutcome),
     Session(anima_core::sessions::ImportOutcome),
 }
 
 fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
+    s.library.pending_transfers -= 1;
     match result {
         Ok(Imported::Card(outcome)) => {
             let (card, renamed) = match outcome {
@@ -1099,20 +1114,21 @@ fn import_json(s: &mut State) {
     let Some(editor) = &s.library.card else {
         return;
     };
-    let document = match import_document(editor.document.text.clone()) {
-        Ok(document) => document,
-        Err(error) => {
-            s.library.error = Some(error);
-            return;
-        }
-    };
+    if editor.document.text.len() > CARD_IMPORT_MAX_BYTES {
+        s.library.error = Some(anima_runtime::cards::CardError::TooLarge.to_string());
+        return;
+    }
+    let document = editor.document.text.clone();
     let Some(request) = begin_write(s) else {
         return;
     };
+    s.library.pending_transfers += 1;
     s.task(
         move |runtime| async move {
             runtime
-                .import_card(CardImport::Json(document))
+                .import_card(
+                    CardImport::from_json_input(document).map_err(|error| error.to_string())?,
+                )
                 .await
                 .map(Imported::Card)
                 .map_err(|error| error.to_string())
@@ -1138,7 +1154,7 @@ fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
     let Some((id, name)) = selected else {
         return;
     };
-    let Some(request) = begin(s) else {
+    let Some(request) = begin_picker(s) else {
         return;
     };
     let mut options = FileDialogOptions::new().add_to_recent(false).filter(
@@ -1153,24 +1169,43 @@ fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
     options.file_name = Some(name.into());
     tx.pick_save_file(options, move |s: &mut State, result, _| {
         if s.library.request != request { return; }
+        s.library.pending_picker = None;
         match result {
             Ok(None) => { finish(s, request); }
             Err(_) => { finish(s, request); s.library.error = Some("The save picker could not open. Nothing was exported.".into()); }
-            Ok(Some(file)) => s.task(move |runtime| async move {
-                if let Some(path) = file.path().map(std::path::Path::to_path_buf) {
-                    let saved = if cards { runtime.save_card(&id, path).await } else { runtime.save_session(&id, path).await };
-                    saved.map(|_| ()).map_err(|error| error.to_string())
-                } else {
-                    let bytes = if cards { runtime.export_card(&id).await.map_err(|error| error.to_string())?.into_bytes() } else { runtime.export_session(&id).await.map_err(|error| error.to_string())? };
-                    tokio::task::spawn_blocking(move || file.write_bytes(&bytes)).await.map_err(|_| "The export could not be saved.".to_owned())?.map_err(|_| "The export could not be saved completely. Choose a destination and try again.".to_owned())
-                }
-            }, move |s, result| {
-                if !finish(s, request) { return; }
-                match result {
-                    Ok(()) => s.library.status = Some("Saved document exported. Unsaved edits were not included.".into()),
-                    Err(error) => s.library.error = Some(error),
-                }
-            }),
+            Ok(Some(file)) => {
+                s.library.pending_transfers += 1;
+                s.task(
+                    move |runtime| async move {
+                        if let Some(path) = file.path().map(std::path::Path::to_path_buf) {
+                            let saved = if cards {
+                                runtime.save_card(&id, path).await
+                            } else {
+                                runtime.save_session(&id, path).await
+                            };
+                            return saved.map(|_| ()).map_err(|error| error.to_string());
+                        }
+                        let bytes = if cards {
+                            runtime.export_card(&id).await.map_err(|error| error.to_string())?.into_bytes()
+                        } else {
+                            runtime.export_session(&id).await.map_err(|error| error.to_string())?
+                        };
+                        tokio::task::spawn_blocking(move || file.write_bytes(&bytes))
+                            .await
+                            .map_err(|_| "The export could not be saved.".to_owned())?
+                            .map_err(|_| "The export could not be saved completely. Choose a destination and try again.".to_owned())
+                    },
+                    move |s, result| {
+                        // The drain receipt is independent of the editor identity.
+                        s.library.pending_transfers -= 1;
+                        if !finish(s, request) { return; }
+                        match result {
+                            Ok(()) => s.library.status = Some("Saved document exported. Unsaved edits were not included.".into()),
+                            Err(error) => s.library.error = Some(error),
+                        }
+                    },
+                );
+            }
         }
     });
 }
@@ -1305,7 +1340,8 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
             .disabled(s.library.busy),
         );
     }
-    if let Ok(value) = serde_json::from_str::<Value>(&editor.document.text)
+    if (saved.is_some() || editor.document.text.len() <= CARD_IMPORT_MAX_BYTES)
+        && let Ok(value) = serde_json::from_str::<Value>(&editor.document.text)
         && let Some(items) = outfits(&value)
     {
         let saved_document =

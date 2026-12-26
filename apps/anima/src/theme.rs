@@ -336,6 +336,27 @@ pub fn field(
     labelled(t, key, label, input(label, value, edit).build(&t.kit))
 }
 
+/// A compact ID editor. Single-line inputs silently join pasted or composed
+/// lines, which could turn an invalid ID into a different, valid selection.
+pub(crate) fn id_field(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    value: &TextEdit,
+    edit: fn(&mut crate::State) -> &mut TextEdit,
+) -> El {
+    let control = TextArea::new(value)
+        .label(label)
+        .width(None)
+        .auto_grow(1, 2)
+        .return_inserts_newline(false)
+        .indent_with_tab(false)
+        .on_edit(edit)
+        .build(&t.kit)
+        .min_h(48.0);
+    labelled(t, key, label, control)
+}
+
 /// Change is delivered with the edited value already applied, so a pending search can be
 /// invalidated immediately rather than when an asynchronous search happens to finish.
 pub fn field_changed(

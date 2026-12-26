@@ -13,7 +13,10 @@ use anima_stt::{SttClient, SttRequest};
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
-use crate::voice::{Pcm, VoiceError, VoiceRoute};
+use crate::voice::{
+    apply_ust, caption_text, is_virtual_provider, saved_speech, selected_profile, Pcm, UstOptions,
+    VoiceError, VoiceRoute,
+};
 use crate::{RuntimeError, RuntimeHandle, Services};
 
 /// Maximum encoded clip size, retaining the former media-import limit.
@@ -247,31 +250,38 @@ impl Synthesis {
 }
 
 impl VoiceRoute {
-    pub(crate) async fn synthesis_plan(&self) -> Result<Synthesis, VoiceError> {
+    async fn synthesis_plan(&self) -> Result<(Synthesis, UstOptions), VoiceError> {
         let route = self.clone();
         // Selection, saved credentials and the revision check must see the
         // same commit. The writer gate is released before provider I/O.
         self.handle
             .write(move |services| {
                 route.check_output()?;
-                synthesis(services)
+                synthesis(services, saved_speech(services)?)
             })
             .await
     }
 
-    /// Prepare a preview using only the route authorized before the task began.
+    /// Synthesize a spoken copy with the saved profile's transform, using only
+    /// the account authorized before the preview began. No device is opened.
     pub async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
         if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
             return Err(VoiceError::InvalidAudio);
         }
         let _permit = self.handle.acquire()?;
-        let plan = self.synthesis_plan().await?;
+        let (plan, ust) = self.synthesis_plan().await?;
         self.check_output()?;
+        // The explicit playground supplies source text, not the queue's
+        // already-transformed clips. Keep both authored and generated controls
+        // out of this single preview request without applying UST twice.
+        let source = caption_text(text);
+        let transformed = ust.enabled.then(|| apply_ust(&source, Some(&ust)));
+        let spoken = transformed.as_deref().map(caption_text).unwrap_or(source);
         let mut revoked = self.output.clone();
         tokio::select! {
             biased;
             _ = revoked.changed() => Err(VoiceError::Cancelled),
-            result = plan.render(text) => {
+            result = plan.render(&spoken) => {
                 self.check_output()?;
                 result
             }
@@ -319,7 +329,7 @@ impl Transcription {
 }
 
 impl RuntimeHandle {
-    /// Synthesize bounded media on the currently selected route without playback.
+    /// Synthesize bounded media with the selected voice transform, without playback.
     pub async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
         self.voice_route()?.synthesize(text).await
     }
@@ -600,18 +610,56 @@ fn remote_speech_config(
     })
 }
 
-fn synthesis(services: &Services) -> Result<Synthesis, VoiceError> {
-    let settings = services
-        .core
-        .settings()
-        .load_section::<SpeechSettings>()
-        .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+// A virtual profile is a local selector, never a provider or a provider voice.
+// Do not inherit another account's model hint when the profile has no override.
+fn virtual_base(profile: &Value) -> Result<(&str, &str, &str), VoiceError> {
+    let provider = profile
+        .get("baseProvider")
+        .and_then(Value::as_str)
+        .ok_or(VoiceError::Unavailable)?;
+    let voice = profile
+        .get("baseVoice")
+        .and_then(Value::as_str)
+        .ok_or(VoiceError::Unavailable)?;
+    let model = match profile.get("baseModel") {
+        None => "",
+        Some(Value::String(model)) => model.as_str(),
+        _ => return Err(VoiceError::Unavailable),
+    };
+    crate::settings::valid_voice_profile_base(provider, model, voice)
+        .then_some((provider, model, voice))
+        .ok_or(VoiceError::Unavailable)
+}
+
+pub(crate) fn synthesis(
+    services: &Services,
+    mut settings: SpeechSettings,
+) -> Result<(Synthesis, UstOptions), VoiceError> {
+    let ust = if is_virtual_provider(&settings.active_provider) {
+        let profile = selected_profile(&settings).ok_or(VoiceError::Unavailable)?;
+        let (provider, model, voice) = virtual_base(profile)?;
+        let ust = UstOptions::from_profile(profile);
+        (
+            settings.active_provider,
+            settings.active_model,
+            settings.voice,
+        ) = (provider.to_owned(), model.to_owned(), voice.to_owned());
+        ust
+    } else {
+        UstOptions::from_settings(&settings)
+    };
+    Ok((engine_plan(services, settings)?, ust))
+}
+
+fn engine_plan(services: &Services, settings: SpeechSettings) -> Result<Synthesis, VoiceError> {
     let (saved_family, instance) = split_selection(&settings.active_provider);
     let family = normalize_speech(saved_family);
     if family.is_empty() || family == "speech-noop" {
         return Err(VoiceError::Unavailable);
     }
-    let local = matches!(family, "kokoro-local" | "piper-local");
+    // Only an unqualified local family can use machine-local defaults. In
+    // particular, a deleted account pinned to `family:*` stays unavailable.
+    let local = instance.is_none() && matches!(family, "kokoro-local" | "piper-local");
     let account = account(services, saved_family, instance, local)?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if family == "piper-local" {
@@ -629,7 +677,7 @@ fn synthesis(services: &Services) -> Result<Synthesis, VoiceError> {
         return Ok(Synthesis::Piper(PiperPlan::prepare(model, executable)?));
     }
     let client = if family == "kokoro-local" {
-        let spec = native_spec(services, &account)?;
+        let spec = kokoro_spec(services, &account, &settings.active_model, &settings.voice)?;
         match services.engines.prepare(&account.identity, spec)? {
             NativeClient::Speech(client) => client,
             NativeClient::Hearing(_) => return Err(VoiceError::Unavailable),
@@ -833,61 +881,71 @@ fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, Voi
             Ok(NativeSpec::Whisper(model))
         }
         "kokoro-local" => {
-            if !cfg!(feature = "kokoro") {
-                return Err(VoiceError::Unavailable);
-            }
-            let settings = services
-                .core
-                .settings()
-                .load_section::<SpeechSettings>()
-                .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
-            let selected = selected_matches(
-                services,
-                &settings.active_provider,
-                &account.identity,
-                false,
-            )?;
-            let hint = selected
-                .then(|| settings.active_model.trim())
-                .filter(|model| !model.is_empty());
-            let model = chosen_path(
-                hint,
-                &account.config,
-                &["model_path", "modelPath", "model"],
-                "AIRI_QT_KOKORO_MODEL",
-                Some(services.paths.cache.join("models/kokoro/kokoro-v1.0.onnx")),
-            )?;
-            let voices = chosen_path(
-                None,
-                &account.config,
-                &["voices_dir", "voicesDir"],
-                "AIRI_QT_KOKORO_VOICES_DIR",
-                model.parent().map(|parent| parent.join("voices")),
-            )?;
-            let voice = if selected && !settings.voice.trim().is_empty() {
-                settings.voice.trim()
+            let settings = saved_speech(services)?;
+            let selection = if is_virtual_provider(&settings.active_provider) {
+                selected_profile(&settings).and_then(|profile| virtual_base(profile).ok())
             } else {
-                text_field(&account.config, &["voice"])?.unwrap_or("af_heart")
+                Some((
+                    settings.active_provider.as_str(),
+                    settings.active_model.as_str(),
+                    settings.voice.as_str(),
+                ))
             };
-            if voice.len() > 32
-                || !voice
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-            {
-                return Err(VoiceError::Unavailable);
+            if let Some((provider, model, voice)) = selection {
+                if selected_matches(services, provider, &account.identity, false)? {
+                    return kokoro_spec(services, account, model, voice);
+                }
             }
-            present_file(&model)?;
-            present_file(&voices.join(format!("{voice}.bin")))?;
-            let espeak = optional_espeak(&account.config)?;
-            Ok(NativeSpec::Kokoro {
-                model,
-                voices,
-                voice: voice.into(),
-                espeak,
-            })
+            kokoro_spec(services, account, "", "")
         }
         _ => Err(VoiceError::Unavailable),
     }
+}
+
+fn kokoro_spec(
+    services: &Services,
+    account: &Account,
+    model: &str,
+    voice: &str,
+) -> Result<NativeSpec, VoiceError> {
+    if !cfg!(feature = "kokoro") {
+        return Err(VoiceError::Unavailable);
+    }
+    let model = chosen_path(
+        (!model.trim().is_empty()).then_some(model.trim()),
+        &account.config,
+        &["model_path", "modelPath", "model"],
+        "AIRI_QT_KOKORO_MODEL",
+        Some(services.paths.cache.join("models/kokoro/kokoro-v1.0.onnx")),
+    )?;
+    let voices = chosen_path(
+        None,
+        &account.config,
+        &["voices_dir", "voicesDir"],
+        "AIRI_QT_KOKORO_VOICES_DIR",
+        model.parent().map(|parent| parent.join("voices")),
+    )?;
+    let voice = if voice.trim().is_empty() {
+        text_field(&account.config, &["voice"])?.unwrap_or("af_heart")
+    } else {
+        voice.trim()
+    };
+    if voice.len() > 32
+        || !voice
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Err(VoiceError::Unavailable);
+    }
+    present_file(&model)?;
+    present_file(&voices.join(format!("{voice}.bin")))?;
+    let espeak = optional_espeak(&account.config)?;
+    Ok(NativeSpec::Kokoro {
+        model,
+        voices,
+        voice: voice.into(),
+        espeak,
+    })
 }
 
 fn optional_espeak(config: &Map<String, Value>) -> Result<Option<PathBuf>, VoiceError> {
@@ -1248,30 +1306,142 @@ mod tests {
             })
             .await
             .unwrap();
-        handle
-            .read(|services| -> Result<(), VoiceError> {
-                let plan = synthesis(services)?;
-                match plan {
-                    Synthesis::Client { client, voice, .. } => {
-                        assert_eq!(client.id(), "elevenlabs");
-                        assert_eq!(voice, "chosen-voice");
-                    }
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    Synthesis::Piper(_) => panic!("wrong engine family"),
-                }
-                Ok(())
-            })
+        let (plan, _) = handle
+            .voice_route()
+            .unwrap()
+            .synthesis_plan()
             .await
             .unwrap();
+        match plan {
+            Synthesis::Client { client, voice, .. } => {
+                assert_eq!(client.id(), "elevenlabs");
+                assert_eq!(voice, "chosen-voice");
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Synthesis::Piper(_) => panic!("wrong engine family"),
+        }
         handle
             .update::<SpeechSettings>(|settings| {
                 settings.active_provider = "elevenlabs:work".into()
             })
             .await
             .unwrap();
-        let result: Result<Synthesis, VoiceError> = handle.read(synthesis).await;
+        let result = handle.voice_route().unwrap().synthesis_plan().await;
         assert!(matches!(result, Err(VoiceError::Unavailable)));
         runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn virtual_synthesis_uses_the_same_id_or_name_for_the_transform_and_exact_base_account() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::ProfilePaths::preview(root.path()).unwrap();
+        let runtime = crate::Runtime::open(paths.clone()).unwrap();
+        let handle = runtime.handle();
+        for instance in ["", "chosen"] {
+            handle
+                .save_provider(crate::providers::ProviderEdit {
+                    id: "elevenlabs-native".into(),
+                    instance_id: instance.into(),
+                    primary: instance == "chosen",
+                    enabled: true,
+                    api_key: Some("fixture-only-key".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        handle.update::<SpeechSettings>(|speech| {
+            speech.active_provider = "virtual-audio-studio".into();
+            speech.voice = "pet".into();
+            speech.voice_profiles = vec![
+                json!({"id":"sibling", "name":"pet", "baseProvider":"elevenlabs-native:*",
+                    "baseVoice":"sibling-voice", "ust":{"enabled":true,"tildeReplacement":"wrong"}}),
+                json!({"id":"pet", "name":"Pet", "baseProvider":"elevenlabs-native",
+                    "baseVoice":"utterance-voice", "effects":{"opaque":42},
+                    "ust":{"enabled":true,"tildeReplacement":"nyan"}}),
+            ];
+        }).await.unwrap();
+        for selector in ["pet", "Pet"] {
+            handle
+                .update::<SpeechSettings>(move |speech| speech.voice = selector.into())
+                .await
+                .unwrap();
+            let (plan, ust) = handle
+                .voice_route()
+                .unwrap()
+                .synthesis_plan()
+                .await
+                .unwrap();
+            assert_eq!(apply_ust("a~b", Some(&ust)), "a nyan b");
+            match plan {
+                Synthesis::Client { client, voice, .. } => {
+                    assert_eq!(client.id(), "elevenlabs");
+                    assert_eq!(voice, "utterance-voice");
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                Synthesis::Piper(_) => panic!("wrong engine family"),
+            }
+        }
+        // An ambiguous legacy name, a stale named account or a malformed
+        // provider cannot select the first row or the working primary.
+        for (selector, provider) in [
+            ("Both", "elevenlabs-native"),
+            ("missing-id", "elevenlabs-native"),
+            ("Pet", "elevenlabs-native:missing"),
+            ("Pet", "elevenlabs-native:"),
+            ("Pet", "virtual-audio-studio"),
+        ] {
+            handle
+                .update::<SpeechSettings>(move |speech| {
+                    speech.voice = selector.into();
+                    speech.voice_profiles[0]["name"] = json!("Both");
+                    speech.voice_profiles[1]["name"] =
+                        json!(if selector == "Both" { "Both" } else { "Pet" });
+                    speech.voice_profiles[1]["baseProvider"] = json!(provider);
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                handle.voice_route().unwrap().synthesis_plan().await,
+                Err(VoiceError::Unavailable)
+            ));
+        }
+        handle
+            .update::<SpeechSettings>(|speech| {
+                speech.voice_profiles[1]["baseProvider"] = json!("elevenlabs-native");
+            })
+            .await
+            .unwrap();
+        let authorized = handle.voice_route().unwrap();
+        assert!(handle
+            .delete_provider("elevenlabs-native", "chosen")
+            .await
+            .unwrap());
+        assert!(matches!(
+            authorized.synthesis_plan().await,
+            Err(VoiceError::Cancelled)
+        ));
+        runtime.shutdown().await.unwrap();
+
+        let reopened = crate::Runtime::open(paths).unwrap();
+        let handle = reopened.handle();
+        let speech = handle.settings::<SpeechSettings>().await.unwrap();
+        assert_eq!(speech.active_provider, "virtual-audio-studio");
+        assert_eq!(speech.voice, "Pet");
+        assert_eq!(
+            speech.voice_profiles[0]["baseProvider"],
+            "elevenlabs-native:*"
+        );
+        assert_eq!(
+            speech.voice_profiles[1]["baseProvider"],
+            "elevenlabs-native:chosen"
+        );
+        assert_eq!(speech.voice_profiles[1]["effects"]["opaque"], 42);
+        assert!(matches!(
+            handle.voice_route().unwrap().synthesis_plan().await,
+            Err(VoiceError::Unavailable)
+        ));
+        reopened.shutdown().await.unwrap();
     }
 
     #[test]
@@ -1360,6 +1530,56 @@ mod tests {
             .engine_prepared("kokoro-local", "reader")
             .await
             .unwrap());
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[cfg(all(feature = "kokoro", not(any(target_os = "android", target_os = "ios"))))]
+    #[tokio::test]
+    async fn kokoro_preparation_reads_the_virtual_base_voice_and_model_only_for_its_account() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime =
+            crate::Runtime::open(crate::ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let selected = root.path().join("selected.onnx");
+        let sibling = root.path().join("sibling.onnx");
+        for asset in [
+            &selected,
+            &sibling,
+            &root.path().join("af_bella.bin"),
+            &root.path().join("af_heart.bin"),
+        ] {
+            std::fs::write(asset, b"asset presence only").unwrap();
+        }
+        let profile = json!({"id":"local-id", "baseProvider":"kokoro-local:reader",
+            "baseVoice":"af_bella", "baseModel":selected});
+        handle
+            .update::<SpeechSettings>(move |settings| {
+                settings.active_provider = "virtual-audio-studio".into();
+                settings.active_model = "not-the-base-model".into();
+                settings.voice = "local-id".into();
+                settings.voice_profiles = vec![profile];
+            })
+            .await
+            .unwrap();
+        let config = json!({"model_path":sibling, "voices_dir":root.path(), "voice":"af_heart", "espeak_path":sibling});
+        handle
+            .read(move |services| -> Result<(), VoiceError> {
+                for (instance, expected_model, expected_voice) in [
+                    ("reader", &selected, "af_bella"),
+                    ("other", &sibling, "af_heart"),
+                ] {
+                    let account = Account {
+                        identity: native_identity("kokoro-local", instance)?,
+                        config: config.as_object().unwrap().clone(),
+                    };
+                    let spec = native_spec(services, &account)?;
+                    assert!(matches!(&spec, NativeSpec::Kokoro { model, voice, .. }
+                    if model == expected_model && voice == expected_voice));
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
         runtime.shutdown().await.unwrap();
     }
 

@@ -215,9 +215,14 @@ fn picked_images_honor_explicit_uppercase_mime_override() {
 fn rejected_picked_images_keep_the_draft_and_existing_selection() {
     let (_directory, executor, mut rt, runtime, session) = fixture();
     let prior_notice = "Images could not be added. Use PNG, JPEG, WebP or GIF up to 128 KiB each and 384 KiB total.";
-    for (index, file) in [
-        FileHandle::from_bytes("noext", vec![1, 2, 3]),
-        FileHandle::from_bytes("x.png", vec![1, 2, 3]).with_mime("image/bmp"),
+    for (index, batch) in [
+        vec![FileHandle::from_bytes("noext", vec![1, 2, 3])],
+        vec![FileHandle::from_bytes("x.png", vec![1, 2, 3]).with_mime("image/bmp")],
+        vec![
+            FileHandle::from_bytes("valid-prefix.png", vec![5, 6, 7]),
+            FileHandle::from_bytes("misleading.png", b"hello".to_vec())
+                .with_mime("application/pdf"),
+        ],
     ]
     .into_iter()
     .enumerate()
@@ -232,7 +237,7 @@ fn rejected_picked_images_keep_the_draft_and_existing_selection() {
         .unwrap();
         wait_for(&mut rt, |tree| node(tree, "chat-image-0").is_some());
         rt.click("chat-add-image");
-        rt.resolve_file_dialog_handles(Some(vec![file])).unwrap();
+        rt.resolve_file_dialog_handles(Some(batch)).unwrap();
         wait_for(&mut rt, |tree| node(tree, "chat-draft-error").is_some());
         let tree = rt.accessibility_json();
         assert_eq!(editor(&tree), "keep me");
@@ -241,6 +246,11 @@ fn rejected_picked_images_keep_the_draft_and_existing_selection() {
         assert_eq!(
             node(&tree, "chat-draft-error").unwrap()["name"],
             format!("! {prior_notice}")
+        );
+        assert_eq!(
+            executor.block_on(runtime.history(&session)).unwrap().len(),
+            index,
+            "a rejected selection must not submit anything"
         );
         rt.update(|_, tx| tx.focus("composer", true));
         rt.click("composer");
@@ -266,13 +276,4 @@ fn rejected_picked_images_keep_the_draft_and_existing_selection() {
         assert_eq!(files[0]["data"], "AQIDBA==");
         assert!(node(&rt.accessibility_json(), "chat-image-0").is_none());
     }
-    assert_eq!(
-        executor
-            .block_on(runtime.history(&session))
-            .unwrap()
-            .iter()
-            .filter(|message| message.role == "user")
-            .count(),
-        2
-    );
 }

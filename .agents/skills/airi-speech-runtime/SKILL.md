@@ -13,11 +13,19 @@ Start at `apps/anima/src/shell.rs` for automatic speech and
 `Voice` in `crates/anima-runtime/src/voice.rs`. Follow [AGENTS.md](../../../AGENTS.md)
 for shared changes. Do not create another sink, daemon player or local media relay.
 
+## Manage a voice profile
+
+- **Voice → Profiles** opens [`voice/profiles.rs`](../../../apps/anima/src/voice/profiles.rs). Edit the ID when creating a new profile. Save the draft and select playback explicitly; typing a sample previews transformed **text** without opening the microphone, starting synthesis or changing the selected profile. Cancel an edit or back out of a deletion without writing.
+- Follow `RuntimeHandle::voice_profiles` and `voice_profile_settings` in [`settings/voice_profiles.rs`](../../../crates/anima-runtime/src/settings/voice_profiles.rs). `create_voice_profile` admits a new ID; edit, selection and deletion check the reviewed row and playback selection. An unrelated volume edit must not revert a newer selection. Reject stale changes, ambiguous names and deletion of a profile referenced by [Your profile](../airi-settings/SKILL.md).
+- Edit individual speech rules without replacing an entire array. Existing replacement lists are read-only. Keep private options out of the UI but include them in the row revision, so an old draft cannot overwrite an unseen change. A successful save invalidates the old playback route; a rejected save must not.
+- A local voice ID is not an engine voice or a Gemini voice. Check the selected base provider, instance, model and voice before synthesis. Switching from a virtual voice during setup must not send the old ID to a direct provider. Check the transformed sample separately from the production speech request: seeing the expected text is not evidence of playback.
+- If the primary account disappears during an edit, the saved route must still identify that missing account, not an available sibling. `update_speech` compares the original provider, model and voice under the writer lock. A conflict leaves the edit visible until the user discards it and successfully reloads the current route.
+
 ## Identify the path first
 
 - `AppEvent::TurnFinished` is the host's automatic trigger. Check session,
   message identity, completed outcome, visibility and `SpeechSettings.enabled`
-  before `RuntimeHandle::speak`. Never enqueue cancelled, failed, superseded or
+  before `VoiceRoute::speak_captioned`. Never enqueue cancelled, failed, superseded or
   foreign replies. This is completed-turn speech; the existence of `TtsChunker`
   does not mean chat deltas are played as they arrive. [Pacing](../airi-conversational-pacing/SKILL.md)
   preferences are not a turn timer.
@@ -27,6 +35,15 @@ for shared changes. Do not create another sink, daemon player or local media rel
 - The playground explicitly calls `synthesize` then `play_pcm`; [Gemini Live](../airi-gemini-live-api/SKILL.md)
   supplies already decoded `Pcm`. Both use the same output queue. Explicit PCM
   ignores automatic speech opt-in, **not** mute, pause or device failure.
+
+[Caption progress](../airi-caption-subsystem/SKILL.md) is private to one
+utterance. `Off` preserves ordinary chunking; `Sentences` tracks visible source
+sentences; only `Plank` requests 80-scalar subchunks. The mode is captured at
+admission. Apply UST once, keeping positions in the original visible text.
+Tiny sentences can share a clip; report its first actual source position, not
+estimated word timings. A successful synthesis or silent device callback with
+no consumed frames cannot advance playback. Revoke by ticket, not a reusable
+ID, and ignore callbacks for earlier clips.
 
 ## Diagnose a missing, reordered or stale utterance
 
@@ -61,9 +78,9 @@ preparation and playback; a provider success alone does not prove audibility.
 ## Coordinator checks
 
 ```sh
-cargo test --locked -p anima-runtime --test voice
+cargo test --locked -p anima-runtime --test voice --test voice_profiles --test engines
 cargo test --locked -p anima-runtime --test voice-legacy-c
-cargo test --locked -p anima-app --features ui-test --test voice
+cargo test --locked -p anima-app --features ui-test --test voice --test voice_profiles --test stage_studio
 ```
 
 Check ordering, late callbacks, cancellation and mute independently. Actual

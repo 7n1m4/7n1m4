@@ -539,7 +539,11 @@ fn live_config(core: &anima_core::AppCore, grounding: bool) -> Result<LiveConfig
     let persona = anima_core::prompt::PromptBuilder::new(persona)
         .user_profile(profile.as_ref())
         .build();
-    let voice = if speech.voice.trim().is_empty() {
+    // A virtual selector is local, not a Google prebuilt voice. Do not send
+    // its ID, its legacy display name or another provider's base voice.
+    let voice = if speech.voice.trim().is_empty()
+        || crate::voice::is_virtual_provider(&speech.active_provider)
+    {
         "Puck"
     } else {
         speech.voice.trim()
@@ -1407,6 +1411,49 @@ mod tests {
             "Kore"
         );
         assert!(!config.setup.contains("fixture-google-key"));
+    }
+
+    #[test]
+    fn live_setup_keeps_virtual_voice_selectors_and_foreign_base_voices_local() {
+        let (_directory, core) = core_fixture();
+        save_provider(
+            &core,
+            GOOGLE_PROVIDER,
+            "",
+            false,
+            true,
+            json!({"api_key":"fixture-google-key"}),
+        );
+        core.settings()
+            .save_section(&UserProfileSettings {
+                voice_profile_id: "private-user-id".into(),
+                ..UserProfileSettings::default()
+            })
+            .unwrap();
+        for (provider, selector) in [
+            ("virtual-audio-studio", "private-id"),
+            ("virtual-audio-studio", "private-name"),
+            (" virtual-audio-studio ", "private-missing"),
+            ("virtual-audio-studio:other", "private-id"),
+        ] {
+            core.settings()
+                .save_section(&SpeechSettings {
+                    active_provider: provider.into(),
+                    voice: selector.into(),
+                    voice_profiles: vec![json!({"id":"private-id", "name":"private-name",
+                    "baseProvider":"piper:work", "baseVoice":"private-base"})],
+                    ..SpeechSettings::default()
+                })
+                .unwrap();
+            let config = live_config(&core, false).unwrap();
+            let setup: Value = serde_json::from_str(&config.setup).unwrap();
+            assert_eq!(
+                setup["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]
+                    ["prebuiltVoiceConfig"]["voiceName"],
+                "Puck"
+            );
+            assert!(!config.setup.contains("private-"));
+        }
     }
 
     #[test]

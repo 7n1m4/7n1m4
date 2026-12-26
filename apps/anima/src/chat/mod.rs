@@ -2,7 +2,7 @@
 
 mod surfaces;
 
-use crate::{Screen, State, theme};
+use crate::{Screen, State, stage, theme};
 use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode, SpeechSettings};
 use anima_runtime::{
     chat::{TurnError, TurnOutcome, TurnSnapshot},
@@ -100,6 +100,8 @@ pub(crate) struct Chat {
     history: Vec<StoredMessage>,
     before: Option<HistoryCursor>,
     turn: Option<TurnSnapshot>,
+    caption_invalidated: bool,
+    caption_epoch: u64,
     stopping: bool,
     error: Option<&'static str>,
     settings: ChatSettings,
@@ -142,6 +144,8 @@ impl Default for Chat {
             history: Vec::new(),
             before: None,
             turn: None,
+            caption_invalidated: false,
+            caption_epoch: 0,
             stopping: false,
             error: None,
             settings: ChatSettings::default(),
@@ -181,6 +185,28 @@ impl DerefMut for Chat {
 }
 
 impl Chat {
+    /// The stage borrows the live assistant, even after history folded it into
+    /// a durable row. A lagged or superseded read cannot restore a stale prefix.
+    pub(crate) fn caption_turn(&self) -> Option<&TurnSnapshot> {
+        self.turn
+            .as_ref()
+            .filter(|turn| !self.caption_invalidated && turn.session_id == self.session)
+    }
+
+    pub(crate) fn accepts_effects(&self) -> bool {
+        // Stop can precede reservation. Until the receipt supplies an ID to
+        // retire, even the first cue from an otherwise current turn is stale.
+        !self.cancel_requested && !self.stopping
+    }
+
+    pub(crate) fn automatic_speech(&self) -> Option<bool> {
+        (!self.refresh_busy
+            && !self.refresh_again
+            && self.submitting.is_none()
+            && self.accepts_effects())
+        .then_some(self.speech.enabled)
+    }
+
     fn busy(&self) -> bool {
         self.submitting.is_some()
             || self
@@ -199,6 +225,7 @@ impl Chat {
         self.history.clear();
         self.before = None;
         self.turn = None;
+        self.caption_invalidated = false;
         self.stopping = false;
         self.paging = false;
         self.creating = false;
@@ -220,11 +247,12 @@ impl Chat {
         if turn.session_id != self.session {
             return false;
         }
-        if self
-            .turn
-            .as_ref()
-            .is_some_and(|old| old.message_id == turn.message_id && old.revision >= turn.revision)
-        {
+        if self.turn.as_ref().is_some_and(|old| {
+            old.message_id == turn.message_id
+                && (old.character_id != turn.character_id
+                    || old.outcome.is_some()
+                    || old.revision >= turn.revision)
+        }) {
             return false;
         }
         self.stopping = false;
@@ -470,6 +498,35 @@ fn history_revision(s: &State) -> Option<u64> {
     s.runtime_handle()?.history_revision(&s.chat.session).ok()
 }
 
+pub(crate) fn invalidate_caption(s: &mut State) {
+    s.chat.caption_epoch = s.chat.caption_epoch.wrapping_add(1);
+    s.chat.caption_invalidated = true;
+    stage::captions::refresh(s);
+}
+
+fn commit_turn(s: &mut State, turn: TurnSnapshot, current_read: bool) {
+    // The chat still needs the busy state from a delayed send receipt. Only a
+    // post-invalidation read may reveal its prefix again, even at equal revision.
+    let repaired =
+        current_read && s.chat.caption_invalidated && s.chat.turn.as_ref() == Some(&turn);
+    if s.chat.apply_turn(Some(turn)) || repaired {
+        if current_read {
+            s.chat.caption_invalidated = false;
+        }
+        stage::captions::refresh(s);
+    }
+}
+
+fn accept_turn(s: &mut State, turn: TurnSnapshot, current_read: bool) {
+    // The admission response and a transcript read can cross. Revisions only
+    // order updates within a message, never two different message IDs.
+    if s.runtime_handle()
+        .is_some_and(|h| h.is_current_turn(&turn.session_id, &turn.message_id, &turn.character_id))
+    {
+        commit_turn(s, turn, current_read);
+    }
+}
+
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() {
         return;
@@ -483,12 +540,15 @@ pub(crate) fn refresh(s: &mut State) {
     };
     if revision != s.chat.history_revision {
         s.chat.reset_history(revision);
+        s.cancel_pending_speech();
+        stage::captions::refresh(s);
     }
     if s.chat.refresh_busy {
         s.chat.refresh_again = true;
         return;
     }
     s.chat.refresh_busy = true;
+    let caption_epoch = s.chat.caption_epoch;
     let generation = s.chat.generation;
     let request = s.chat.request;
     let id = s.chat.session.clone();
@@ -499,28 +559,38 @@ pub(crate) fn refresh(s: &mut State) {
     let restore = !s.chat.restored && s.chat.version == 0 && s.chat.input.text.is_empty();
     s.task(
         move |runtime| async move {
-            let settings = runtime.settings::<ChatSettings>().await.map_err(|_| ())?;
-            let speech = runtime.settings::<SpeechSettings>().await.map_err(|_| ())?;
-            let draft = if restore {
-                Some(runtime.draft(&id).await.map_err(|_| ())?)
+            // Read the terminal snapshot before history so its durable row can
+            // replace a prefix. A failed draft/settings read must not conceal
+            // cancellation or leave the old caption mounted.
+            let turn = if id.is_empty() {
+                Ok(None)
             } else {
-                None
+                runtime.turn(&id).await
             };
-            let (history, turn) = if id.is_empty() {
-                (None, None)
-            } else {
-                // Read history after the turn snapshot. A terminal snapshot follows its storage
-                // commit, so the same read replaces partial text by its durable row.
-                let turn = runtime.turn(&id).await.map_err(|_| ())?;
-                let history = runtime
-                    .history_page(&id, PageSize::default(), None)
-                    .await
-                    .map_err(|_| ())?;
-                (Some(history), turn)
-            };
-            Ok::<_, ()>((settings, speech, draft, history, turn))
+            let data = async {
+                let settings = runtime.settings::<ChatSettings>().await.map_err(|_| ())?;
+                let speech = runtime.settings::<SpeechSettings>().await.map_err(|_| ())?;
+                let draft = if restore {
+                    Some(runtime.draft(&id).await.map_err(|_| ())?)
+                } else {
+                    None
+                };
+                let history = if id.is_empty() {
+                    None
+                } else {
+                    Some(
+                        runtime
+                            .history_page(&id, PageSize::default(), None)
+                            .await
+                            .map_err(|_| ())?,
+                    )
+                };
+                Ok::<_, ()>((settings, speech, draft, history))
+            }
+            .await;
+            (turn, data)
         },
-        move |s, result| {
+        move |s, (turn, result)| {
             if s.chat.generation != generation {
                 return;
             }
@@ -531,8 +601,20 @@ pub(crate) fn refresh(s: &mut State) {
                 return;
             }
             s.chat.loading = false;
+            let current_read = caption_epoch == s.chat.caption_epoch;
+            match turn {
+                Ok(Some(turn)) => accept_turn(s, turn, current_read),
+                Ok(None) => {}
+                Err(_) => {
+                    invalidate_caption(s);
+                    s.cancel_pending_speech();
+                    s.chat.error = Some(
+                        "The latest reply could not be loaded. Try reopening the conversation.",
+                    );
+                }
+            }
             match result {
-                Ok((settings, speech, draft, page, turn)) => {
+                Ok((settings, speech, draft, page)) => {
                     s.chat.settings = settings;
                     s.chat.speech = speech;
                     if let Some(draft) = draft {
@@ -549,9 +631,12 @@ pub(crate) fn refresh(s: &mut State) {
                         }
                         s.chat.merge_latest(page.messages);
                     }
-                    s.chat.apply_turn(turn);
+                    s.admit_completed_speech();
                 }
                 Err(()) => {
+                    if !s.chat.refresh_again {
+                        s.cancel_pending_speech();
+                    }
                     s.chat.error =
                         Some("Conversation could not be loaded. Your unsent message is still here.")
                 }
@@ -741,6 +826,7 @@ fn send(s: &mut State, trigger_only: bool) {
     s.chat.clear_suggestions();
     s.chat.enter = EnterPolicy::default();
     let character = s.chat_card_id.clone();
+    let speech_generation = s.speech_generation();
     s.task(
         move |runtime| async move {
             let mut request = request;
@@ -776,9 +862,11 @@ fn send(s: &mut State, trigger_only: bool) {
                     let stop_message = reply.message_id.clone();
                     if owns {
                         s.chat.submitting = None;
-                        if s.chat.session.is_empty() {
+                        let first = s.chat.session.is_empty();
+                        if first {
                             s.chat.session.clone_from(&reply.session_id);
                             s.session_id.clone_from(&reply.session_id);
+                            stage::stickers::scope_changed(s);
                         }
                         s.chat.draft.accept(&sent);
                         if !sent.trigger_only {
@@ -789,7 +877,20 @@ fn send(s: &mut State, trigger_only: bool) {
                             s.chat.queue_save(reply.session_id, value);
                         }
                         if history_revision(s) == Some(revision) {
-                            s.chat.apply_turn(turn);
+                            if let Some(turn) = turn {
+                                accept_turn(s, turn, false);
+                            }
+                            if first && !cancel {
+                                // The original boundary could not retire this ID:
+                                // the composer did not know its session yet.
+                                if speech_generation == s.speech_generation() {
+                                    s.first_reply(&reply.message_id);
+                                } else if s.runtime_handle().is_some_and(|h| h.is_current_turn(
+                                    &stop_session, &stop_message, &s.chat_card_id,
+                                )) {
+                                    s.cancel_pending_speech();
+                                }
+                            }
                             s.chat.reply = None;
                         }
                         refresh(s);
@@ -806,6 +907,9 @@ fn send(s: &mut State, trigger_only: bool) {
                     if cancel {
                         if owns {
                             s.chat.stopping = false;
+                            if s.runtime_handle().is_some_and(|h| h.is_current_turn(&stop_session, &stop_message, &s.chat_card_id)) {
+                                s.cancel_pending_speech();
+                            }
                         }
                         s.task(
                             move |runtime| async move {
@@ -832,6 +936,7 @@ fn send(s: &mut State, trigger_only: bool) {
                         if !target_session.is_empty() && s.chat.session.is_empty() {
                             s.chat.session.clone_from(&target_session);
                             s.session_id.clone_from(&target_session);
+                            stage::stickers::scope_changed(s);
                             s.chat.queue_save(sent.session, String::new());
                             let value = s.chat.input.text.clone();
                             s.chat.queue_save(target_session, value);
@@ -855,6 +960,7 @@ fn stop(s: &mut State) {
         return;
     }
     if s.chat.submitting.is_some() {
+        s.cancel_pending_speech();
         s.chat.draft.cancel_requested = true;
         s.chat.stopping = true;
         return;
@@ -865,6 +971,7 @@ fn stop(s: &mut State) {
     let session = turn.session_id.clone();
     let message = turn.message_id.clone();
     let generation = s.chat.generation;
+    s.cancel_pending_speech();
     s.chat.stopping = true;
     s.task(
         move |runtime| async move { runtime.stop(&session, &message).await },
@@ -1107,6 +1214,9 @@ fn mute(s: &mut State) {
         return;
     }
     let enabled = !s.chat.speech.enabled;
+    if !enabled {
+        s.cancel_pending_speech();
+    }
     s.chat.muted_busy = true;
     s.task(
         move |runtime| async move {
@@ -2060,18 +2170,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 #[cfg(feature = "ui-test")]
+pub(crate) fn seed_turn(s: &mut State, turn: TurnSnapshot) {
+    commit_turn(s, turn, true);
+}
+
+#[cfg(feature = "ui-test")]
 pub(crate) fn seed(s: &mut State, scene: &str) {
     s.chat.settings.suggest_mode = ChatSuggestMode::Disabled;
-    if scene == "missing-provider" {
-        s.chat.session.clone_from(&s.session_id);
-        s.chat.turn = Some(TurnSnapshot {
-            session_id: s.session_id.clone(),
-            message_id: "preview-missing-provider".into(),
-            text: String::new(),
-            revision: 1,
-            outcome: Some(TurnOutcome::MissingProvider),
-        });
-    }
+    let (message, text, outcome) = match scene {
+        "missing-provider" => ("preview-missing-provider", "", TurnOutcome::MissingProvider),
+        "caption-stage" => (
+            "preview-caption",
+            crate::stage_fixtures::CAPTION,
+            TurnOutcome::Complete,
+        ),
+        _ => return,
+    };
+    let turn = TurnSnapshot {
+        session_id: s.session_id.clone(),
+        character_id: s.chat_card_id.clone(),
+        message_id: message.into(),
+        text: text.into(),
+        revision: 1,
+        outcome: Some(outcome),
+    };
+    seed_turn(s, turn);
 }
 
 #[cfg(test)]
@@ -2086,6 +2209,7 @@ mod tests {
     ) -> TurnSnapshot {
         TurnSnapshot {
             session_id: "a".into(),
+            character_id: "aria".into(),
             message_id: message.into(),
             revision,
             text: text.into(),
@@ -2157,6 +2281,66 @@ mod tests {
                 "{key} lost its touch target"
             );
         }
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn a_pre_lag_receipt_does_not_relight_an_invalidated_caption_or_release_stop() {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("caption-stage", size).headless_runtime(size, rune::Env::default());
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            if ui.state.studio_ready("caption-stage") && !ui.state.chat.refresh_busy {
+                break;
+            }
+            assert!(Instant::now() < deadline, "caption stage did not settle");
+            std::thread::yield_now();
+        }
+        let mut partial = ui.state.chat.caption_turn().unwrap().clone();
+        partial.message_id = "pending".into();
+        partial.outcome = None;
+        partial.text = "Partial thought".into();
+        ui.update(|s, _| seed_turn(s, partial.clone()));
+        ui.frame(0.);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Partial thought")
+        );
+        ui.update(|s, _| {
+            invalidate_caption(s);
+            partial.revision += 1;
+            partial.text.push_str(" continued");
+            commit_turn(s, partial.clone(), false);
+        });
+        ui.frame(0.);
+        assert!(ui.find("stage-captions").is_none());
+        assert!(ui.state.chat.busy(), "the active turn still needs Stop");
+        ui.update(|s, _| commit_turn(s, partial.clone(), true));
+        ui.frame(0.);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Partial thought continued")
+        );
+        ui.update(|s, _| {
+            invalidate_caption(s);
+            commit_turn(
+                s,
+                TurnSnapshot {
+                    revision: partial.revision + 1,
+                    outcome: Some(TurnOutcome::Cancelled),
+                    ..partial.clone()
+                },
+                true,
+            );
+            commit_turn(s, partial, false);
+        });
+        ui.frame(0.);
+        assert!(ui.find("stage-captions").is_none());
+        assert!(!ui.state.chat.busy());
     }
 
     #[test]

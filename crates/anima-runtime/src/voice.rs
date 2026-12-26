@@ -10,14 +10,22 @@ use anima_core::settings::{AudioDeviceSettings, HearingSettings, SettingsSection
 use async_trait::async_trait;
 use regex::{Captures, Regex, RegexBuilder};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
-use tokio::sync::{watch, Notify, OnceCell};
+use tokio::sync::{watch, Notify};
+
+mod captions;
+use captions::SentenceCuts;
+pub use captions::{
+    caption_chunks, caption_sentences, caption_text, CaptionMode, CAPTION_CHUNK_CHARS,
+};
 
 /// Maximum interleaved samples accepted in one decoded clip (64 MiB).
 pub const MAX_PCM_SAMPLES: usize = 16_777_216;
 const MAX_PENDING: usize = 128;
 const MAX_TEXT_CHARS: usize = 65_536;
+// Allow a full utterance of four-byte scalars but never unbounded rule expansion.
+const MAX_TRANSFORM_BYTES: usize = 4 * MAX_TEXT_CHARS;
 
 /// A safe, actionable failure from speech preparation or audio output.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -230,8 +238,12 @@ struct Progress {
     outcome: Option<Result<SpeechReceipt, VoiceError>>,
 }
 
+type CaptionMeter = dyn Fn(usize, usize, f32) + Send + Sync + 'static;
+type ReplyMeter = Option<(CaptionMode, Box<CaptionMeter>)>;
+type ClipMeter<'a> = Option<(&'a CaptionMeter, usize, usize)>;
+
 enum Input {
-    Text(Arc<str>),
+    Text(Arc<str>, ReplyMeter),
     Pcm(Pcm),
 }
 
@@ -351,9 +363,24 @@ impl SpeechIntent {
 
     /// Cancel this exact submission without affecting a newer duplicate ID.
     pub fn cancel(&self) {
-        if let Some(inner) = self.inner.upgrade() {
-            let mut queue = lock(&inner.queue);
-            cancel_identity(&mut queue, &self.job);
+        Self::revoke(&self.inner, &self.job);
+    }
+
+    /// Keep exact cancellation authority while moving this ticket into `wait`.
+    /// The revoker neither prolongs playback nor targets a reused intent ID.
+    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
+        let owner = self.inner.clone();
+        let job = Arc::downgrade(&self.job);
+        move || {
+            if let Some(job) = job.upgrade() {
+                Self::revoke(&owner, &job);
+            }
+        }
+    }
+
+    fn revoke(owner: &Weak<Inner>, job: &Arc<Job>) {
+        if let Some(inner) = owner.upgrade() {
+            cancel_identity(&mut lock(&inner.queue), job);
         }
     }
 
@@ -470,7 +497,26 @@ impl Voice {
         input: SpeechInput,
         options: IntentOptions,
     ) -> Result<SpeechIntent, VoiceError> {
-        self.enqueue_bound(backend, input, options, None)
+        self.enqueue_bound(backend, input, options, None, None)
+    }
+
+    /// Queue one complete reply with a private, playback-driven caption meter.
+    /// See [`VoiceRoute::speak_captioned`] for the progress contract.
+    pub fn enqueue_captioned(
+        &self,
+        backend: Arc<dyn VoiceBackend>,
+        text: String,
+        options: IntentOptions,
+        mode: CaptionMode,
+        on_progress: impl Fn(usize, usize, f32) + Send + Sync + 'static,
+    ) -> Result<SpeechIntent, VoiceError> {
+        self.enqueue_bound(
+            backend,
+            SpeechInput::Text(text),
+            options,
+            None,
+            Some((mode, Box::new(on_progress))),
+        )
     }
 
     fn enqueue_bound(
@@ -479,6 +525,7 @@ impl Voice {
         input: SpeechInput,
         options: IntentOptions,
         route: Option<&VoiceRoute>,
+        on_progress: ReplyMeter,
     ) -> Result<SpeechIntent, VoiceError> {
         let input = match input {
             SpeechInput::Pcm(pcm) => {
@@ -489,7 +536,7 @@ impl Voice {
                 if text.trim().is_empty() || text.chars().count() > MAX_TEXT_CHARS {
                     return Err(VoiceError::Failed);
                 }
-                Input::Text(Arc::from(text))
+                Input::Text(Arc::from(text), on_progress)
             }
         };
         let executor =
@@ -521,7 +568,7 @@ impl Voice {
             cancel_identity(&mut queue, &existing);
         }
         let text = match &input {
-            Input::Text(text) => Some(Arc::clone(text)),
+            Input::Text(text, _) => Some(Arc::clone(text)),
             Input::Pcm(_) => None,
         };
         let job = Arc::new(Job {
@@ -723,26 +770,37 @@ impl Voice {
         }
         let input = lock(&job.input).take().ok_or(VoiceError::Failed)?;
         match input {
-            Input::Pcm(pcm) => self.play(job, &*backend, pcm, &settings).await,
-            Input::Text(text) => {
+            Input::Pcm(pcm) => self.play(job, &*backend, pcm, &settings, None).await,
+            Input::Text(text, on_progress) => {
                 if !settings.speech_enabled {
                     return Err(VoiceError::Denied);
                 }
-                let transformed = apply_ust(&text, Some(&settings.ust));
+                let mode = on_progress.as_ref().map(|(mode, _)| *mode);
+                let (spoken, cuts) = SentenceCuts::prepare(&text, &settings.ust, mode);
                 let mut chunker = TtsChunker::default();
-                let mut chunks = chunker.push(&transformed);
-                chunks.extend(chunker.flush());
-                if chunks.is_empty() {
-                    return Err(VoiceError::InvalidAudio);
+                let mut played = false;
+                for (sentence, subchunk, part) in cuts.split(&spoken, chunker.min) {
+                    if job.cancel.load(Ordering::Acquire) {
+                        return Err(VoiceError::Cancelled);
+                    }
+                    let normalized = settings.ust.enabled.then(|| normalize_whitespace(part));
+                    let part = normalized.as_deref().unwrap_or(part);
+                    let progress = on_progress
+                        .as_ref()
+                        .map(|(_, report)| (&**report, sentence, subchunk));
+                    for chunk in chunker.finish_part(part) {
+                        let pcm = tokio::select! {
+                            biased;
+                            _ = cancelled(job) => return Err(VoiceError::Cancelled),
+                            pcm = backend.synthesize(&chunk) => pcm?,
+                        };
+                        pcm.validate()?;
+                        self.play(job, &*backend, pcm, &settings, progress).await?;
+                        played = true;
+                    }
                 }
-                for text in chunks {
-                    let pcm = tokio::select! {
-                        biased;
-                        _ = cancelled(job) => return Err(VoiceError::Cancelled),
-                        pcm = backend.synthesize(&text) => pcm?,
-                    };
-                    pcm.validate()?;
-                    self.play(job, &*backend, pcm, &settings).await?;
+                if !played {
+                    return Err(VoiceError::InvalidAudio);
                 }
                 Ok(())
             }
@@ -755,6 +813,7 @@ impl Voice {
         backend: &dyn VoiceBackend,
         generation: u64,
         last: &mut u64,
+        progress: ClipMeter<'_>,
     ) {
         let queue = lock(&self.inner.queue);
         let state = job.meter_state.load(Ordering::Acquire);
@@ -768,7 +827,17 @@ impl Voice {
             && state != *last
         {
             *last = state;
-            backend.event(VoiceEvent::Level(f32::from_bits(state as u32)));
+            let level = f32::from_bits(state as u32);
+            if let Some((report, sentence, subchunk)) = progress {
+                // A private meter replaces the unowned Level event. Never call
+                // application code under the queue lock or on the audio thread.
+                drop(queue);
+                if !job.cancel.load(Ordering::Acquire) {
+                    report(sentence, subchunk, level);
+                }
+            } else {
+                backend.event(VoiceEvent::Level(level));
+            }
         }
     }
 
@@ -778,6 +847,7 @@ impl Voice {
         backend: &dyn VoiceBackend,
         pcm: Pcm,
         settings: &VoiceSettings,
+        progress: ClipMeter<'_>,
     ) -> Result<(), VoiceError> {
         {
             let queue = lock(&self.inner.queue);
@@ -829,10 +899,10 @@ impl Voice {
                 biased;
                 _ = cancelled(job) => return Err(VoiceError::Cancelled),
                 result = &mut playback => break result,
-                _ = job.level_changed.notified() => self.emit_level(job, backend, generation, &mut last_level),
+                _ = job.level_changed.notified() => self.emit_level(job, backend, generation, &mut last_level, progress),
             }
         };
-        self.emit_level(job, backend, generation, &mut last_level);
+        self.emit_level(job, backend, generation, &mut last_level, progress);
         if result.is_ok() {
             let queue = lock(&self.inner.queue);
             if queue
@@ -871,40 +941,67 @@ async fn cancelled(job: &Job) {
 struct RuntimeBackend {
     route: VoiceRoute,
     permit: crate::Operation,
-    plan: OnceCell<crate::engines::Synthesis>,
+    // Only text jobs need a plan. The queue asks for settings once, before
+    // transforming the complete reply and synthesizing its individual clips.
+    plan: Option<OnceLock<crate::engines::Synthesis>>,
+}
+
+pub(crate) fn saved_speech(services: &crate::Services) -> Result<SpeechSettings, VoiceError> {
+    crate::settings::saved_section::<SpeechSettings>(&services.core.settings())
+        .map(Option::unwrap_or_default)
+        .map_err(settings_error)
 }
 
 #[async_trait]
 impl VoiceBackend for RuntimeBackend {
     async fn settings(&self) -> Result<VoiceSettings, VoiceError> {
         let route = self.route.clone();
-        self.route
+        let text = self.plan.is_some();
+        let (settings, plan) = self
+            .route
             .handle
             .write(move |services| {
                 route.check_output()?;
-                let store = services.core.settings();
-                let speech = crate::settings::saved_section::<SpeechSettings>(&store)
-                    .map_err(settings_error)?
-                    .unwrap_or_default();
-                let devices = crate::settings::saved_section::<AudioDeviceSettings>(&store)
-                    .map_err(settings_error)?
-                    .unwrap_or_default();
-                Ok(VoiceSettings {
+                let speech = saved_speech(services)?;
+                let devices = crate::settings::saved_section::<AudioDeviceSettings>(
+                    &services.core.settings(),
+                )
+                .map_err(settings_error)?
+                .unwrap_or_default();
+                let mut settings = VoiceSettings {
                     output: devices.selected_output_device,
                     volume: speech.output_volume as f32,
                     speech_enabled: speech.enabled,
-                    ust: UstOptions::from_settings(&speech),
-                })
+                    ust: UstOptions::disabled(),
+                };
+                // Resolve the transform and account against the same committed row.
+                // Explicit PCM, disabled speech and mute never need a speech engine.
+                let plan =
+                    if text && speech.enabled && settings.volume > 0.0 && settings.volume <= 1.0 {
+                        let (plan, ust) = crate::engines::synthesis(services, speech)?;
+                        settings.ust = ust;
+                        Some(plan)
+                    } else {
+                        None
+                    };
+                Ok::<_, VoiceError>((settings, plan))
             })
-            .await
+            .await?;
+        self.route.check_output()?;
+        if let (Some(slot), Some(plan)) = (&self.plan, plan) {
+            slot.set(plan).map_err(|_| VoiceError::Failed)?;
+        }
+        Ok(settings)
     }
 
     async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
+        self.route.check_output()?;
         let plan = self
             .plan
-            .get_or_try_init(|| self.route.synthesis_plan())
-            .await?;
-        self.route.check_output()?;
+            .as_ref()
+            .and_then(OnceLock::get)
+            .ok_or(VoiceError::Failed)?;
+        // `Voice::process` has already transformed the source, before chunking.
         plan.render(text).await
     }
 
@@ -943,15 +1040,16 @@ impl VoiceRoute {
         &self,
         input: SpeechInput,
         options: IntentOptions,
+        on_progress: ReplyMeter,
     ) -> Result<SpeechIntent, VoiceError> {
         let permit = self.handle.acquire()?;
         let voice = permit.voice.clone();
         let backend = RuntimeBackend {
             route: self.clone(),
             permit,
-            plan: OnceCell::new(),
+            plan: matches!(input, SpeechInput::Text(_)).then(OnceLock::new),
         };
-        voice.enqueue_bound(Arc::new(backend), input, options, Some(self))
+        voice.enqueue_bound(Arc::new(backend), input, options, Some(self), on_progress)
     }
 
     /// Admit an utterance only if the route captured at the start of the turn is current.
@@ -960,13 +1058,36 @@ impl VoiceRoute {
         text: String,
         options: IntentOptions,
     ) -> Result<SpeechIntent, VoiceError> {
-        self.enqueue_voice(SpeechInput::Text(text), options)
+        self.enqueue_voice(SpeechInput::Text(text), options, None)
+    }
+
+    /// Admit one complete source reply on this route. Each consumed meter
+    /// update carries the zero-based [`caption_sentences`] and [`caption_chunks`]
+    /// indices (after [`caption_text`]) and RMS instead of a global `Level`.
+    /// Only [`CaptionMode::Plank`] uses subchunks; both indices stay zero when
+    /// off. Muted spans can be skipped and successive clips can share an index.
+    ///
+    /// Keep the callback nonblocking, e.g. replace a per-turn watch value.
+    /// Bind it to the turn at admission and recheck that identity at display:
+    /// cancellation cannot retract a value already delivered to the caller.
+    pub fn speak_captioned(
+        &self,
+        text: String,
+        options: IntentOptions,
+        mode: CaptionMode,
+        on_progress: impl Fn(usize, usize, f32) + Send + Sync + 'static,
+    ) -> Result<SpeechIntent, VoiceError> {
+        self.enqueue_voice(
+            SpeechInput::Text(text),
+            options,
+            Some((mode, Box::new(on_progress))),
+        )
     }
 
     /// Play a clip on the original route or reject it after a stop or route change.
     pub async fn play_pcm(&self, pcm: Pcm) -> Result<(), VoiceError> {
         let receipt = self
-            .enqueue_voice(SpeechInput::Pcm(pcm), IntentOptions::default())?
+            .enqueue_voice(SpeechInput::Pcm(pcm), IntentOptions::default(), None)?
             .wait()
             .await?;
         if receipt.aborted {
@@ -1267,7 +1388,7 @@ pub enum ReplacementKind {
 }
 
 /// One bounded ordered speech substitution, not a modification to display text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplacementRule {
     /// Literal or regex pattern interpretation.
     pub kind: ReplacementKind,
@@ -1282,7 +1403,7 @@ pub struct ReplacementRule {
 }
 
 /// Vendor-independent UST options from one selected existing voice profile.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UstOptions {
     /// Disabled transforms preserve source text byte for byte.
     pub enabled: bool,
@@ -1364,51 +1485,85 @@ fn bracket(value: &serde_json::Value) -> Option<BracketAction> {
     }
 }
 
+/// Whether a provider field denotes a local profile selector rather than a
+/// direct engine voice. A malformed suffix still cannot authorize sending
+/// the local ID to an external provider.
+pub fn is_virtual_provider(provider: &str) -> bool {
+    provider
+        .split(':')
+        .next()
+        .is_some_and(|family| family.trim() == "virtual-audio-studio")
+}
+
+// The editor, UST and engine must agree on one identity. A legacy display
+// name is usable only when it denotes a unique row with a unique stable ID.
+pub(crate) fn selected_profile(settings: &SpeechSettings) -> Option<&serde_json::Value> {
+    use serde_json::Value;
+    let profiles = &settings.voice_profiles;
+    let voice = settings.voice.as_str();
+    if is_virtual_provider(&settings.active_provider) {
+        if settings.active_provider.trim() != "virtual-audio-studio" || voice.trim().is_empty() {
+            return None;
+        }
+        let mut ids = profiles
+            .iter()
+            .filter(|p| p.get("id").and_then(Value::as_str) == Some(voice));
+        if let Some(profile) = ids.next() {
+            return (ids.next().is_none() && crate::settings::valid_voice_profile_id(voice))
+                .then_some(profile);
+        }
+        let mut names = profiles
+            .iter()
+            .filter(|p| p.get("name").and_then(Value::as_str) == Some(voice));
+        let profile = names.next()?;
+        let id = profile.get("id")?.as_str()?;
+        return (names.next().is_none()
+            && crate::settings::valid_voice_profile_id(id)
+            && !profiles.iter().any(|other| {
+                !std::ptr::eq(other, profile) && other.get("id").and_then(Value::as_str) == Some(id)
+            }))
+        .then_some(profile);
+    }
+    // Old direct-provider rows can predate profile IDs. Match both fields,
+    // including the account suffix, without borrowing a sibling's transform.
+    let mut matching = profiles.iter().filter(|profile| {
+        profile.get("baseVoice").and_then(Value::as_str) == Some(voice)
+            && profile.get("baseProvider").and_then(Value::as_str)
+                == Some(settings.active_provider.as_str())
+    });
+    let profile = matching.next()?;
+    matching.next().is_none().then_some(profile)
+}
+
 impl UstOptions {
-    /// Resolve virtual identity or matching base provider/voice, never an arbitrary
-    /// first profile. Missing/malformed/enabled-absent UST is exact passthrough.
-    pub fn from_settings(settings: &SpeechSettings) -> Self {
-        let disabled = || Self {
+    fn disabled() -> Self {
+        Self {
             enabled: false,
             ..Self::default()
-        };
+        }
+    }
+
+    /// Resolve a unique virtual identity or exact base provider/voice pair.
+    /// Missing, ambiguous or disabled options leave the spoken copy untouched.
+    pub fn from_settings(settings: &SpeechSettings) -> Self {
         if matches!(
-            settings.active_provider.as_str(),
-            "chatterbox" | "airi-audio-server"
+            settings.active_provider.split(':').next().map(str::trim),
+            Some("chatterbox" | "airi-audio-server")
         ) {
-            return disabled();
+            return Self::disabled();
         }
-        let virtual_profile = (settings.active_provider == "virtual-audio-studio"
-            && !settings.voice.is_empty())
-        .then(|| {
-            settings.voice_profiles.iter().find(|profile| {
-                profile.get("id").and_then(serde_json::Value::as_str)
-                    == Some(settings.voice.as_str())
-                    || profile.get("name").and_then(serde_json::Value::as_str)
-                        == Some(settings.voice.as_str())
-            })
-        })
-        .flatten();
-        let profile = virtual_profile.or_else(|| {
-            settings.voice_profiles.iter().find(|profile| {
-                profile.get("baseVoice").and_then(serde_json::Value::as_str)
-                    == Some(settings.voice.as_str())
-                    && profile
-                        .get("baseProvider")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(settings.active_provider.as_str())
-            })
-        });
-        let Some(ust) = profile
-            .and_then(|profile| profile.get("ust"))
-            .and_then(serde_json::Value::as_object)
-        else {
-            return disabled();
+        selected_profile(settings).map_or_else(Self::disabled, Self::from_profile)
+    }
+
+    // Editing a disabled transform must not erase its configured fields.
+    pub(crate) fn from_profile(profile: &serde_json::Value) -> Self {
+        let Some(ust) = profile.get("ust").and_then(serde_json::Value::as_object) else {
+            return Self::disabled();
         };
-        if ust.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
-            return disabled();
-        }
-        let mut result = Self::default();
+        let mut result = Self {
+            enabled: ust.get("enabled").and_then(serde_json::Value::as_bool) == Some(true),
+            ..Self::default()
+        };
         let null = serde_json::Value::Null;
         let value = |key: &str| ust.get(key).unwrap_or(&null);
         result.asterisks = bracket(value("asterisks"));
@@ -1511,35 +1666,43 @@ fn protect(store: &mut Vec<String>, prefix: &str, value: &str) -> String {
 
 /// Transform a spoken copy only. Absent/disabled options are exact passthrough.
 /// The queue separately removes control markers and fenced content before TTS.
+/// An oversized substitution rejects the whole spoken copy rather than
+/// forwarding a partial or untransformed version to the provider.
 pub fn apply_ust(text: &str, options: Option<&UstOptions>) -> String {
     let Some(options) = options.filter(|options| options.enabled) else {
         return text.to_owned();
     };
-    let mut transformed = regex!(r"!\[.*?\]\(.*?\)")
-        .replace_all(text, "")
+    normalize_whitespace(&transform_ust(text, options, &mut SentenceCuts::default()))
+}
+
+fn transform_ust(text: &str, options: &UstOptions, cuts: &mut SentenceCuts) -> String {
+    let mut transformed = cuts
+        .replace_all(regex!(r"!\[.*?\]\(.*?\)"), text, "")
         .into_owned();
     if options.code_blocks == CodeBlockAction::Mute {
-        transformed = regex!(r"(?s)```.*?```")
-            .replace_all(&transformed, "")
+        transformed = cuts
+            .replace_all(regex!(r"(?s)```.*?```"), &transformed, "")
             .into_owned();
     }
     if options.strip_html {
-        transformed = regex!(r"(?i)</?[a-z][^>]*>")
-            .replace_all(&transformed, "")
+        transformed = cuts
+            .replace_all(regex!(r"(?i)</?[a-z][^>]*>"), &transformed, "")
             .into_owned();
     }
     transformed = match options.links {
-        LinkMode::ExtractText => regex!(r"\[([^\]]+)\]\([^)]+\)")
-            .replace_all(&transformed, "$1")
-            .into_owned(),
-        LinkMode::Mute => regex!(r"\[[^\]]+\]\([^)]+\)")
-            .replace_all(&transformed, "")
+        LinkMode::ExtractText => cuts.link_labels(regex!(r"\[([^\]]+)\]\([^)]+\)"), &transformed),
+        LinkMode::Mute => cuts
+            .replace_all(regex!(r"\[[^\]]+\]\([^)]+\)"), &transformed, "")
             .into_owned(),
         LinkMode::Raw => transformed,
     };
     if options.normalize_block_pauses {
-        transformed = regex!(r"(?m)^(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)")
-            .replace_all(&transformed, "")
+        transformed = cuts
+            .replace_all(
+                regex!(r"(?m)^(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)"),
+                &transformed,
+                "",
+            )
             .into_owned();
     }
     // An input-disjoint, alphanumeric sentinel survives symbol/bracket cleanup.
@@ -1553,21 +1716,27 @@ pub fn apply_ust(text: &str, options: Option<&UstOptions>) -> String {
         nonce += 1;
     };
     let mut protected = Vec::new();
-    transformed = regex!(r"<\|[^<>]*\|>")
-        .replace_all(&transformed, |capture: &Captures<'_>| {
-            protect(&mut protected, &prefix, &capture[0])
-        })
+    transformed = cuts
+        .replace_all(
+            regex!(r"<\|[^<>]*\|>"),
+            &transformed,
+            |capture: &Captures<'_>| protect(&mut protected, &prefix, &capture[0]),
+        )
         .into_owned();
     if options.preserve_math_operators {
-        transformed = regex!(r"(?i)(\d+\s*\*{2}\s*\d+|\b\w+\s+\*{2}\s+\w+\b|\b[a-z]\*{2}\d+\b)")
-            .replace_all(&transformed, |capture: &Captures<'_>| {
-                protect(&mut protected, &prefix, &capture[0])
-            })
+        transformed = cuts
+            .replace_all(
+                regex!(r"(?i)(\d+\s*\*{2}\s*\d+|\b\w+\s+\*{2}\s+\w+\b|\b[a-z]\*{2}\d+\b)"),
+                &transformed,
+                |capture: &Captures<'_>| protect(&mut protected, &prefix, &capture[0]),
+            )
             .into_owned();
-        transformed = regex!(r"(\d+\s*\*\s*\d+|\b\w+\s+\*\s+\w+\b)")
-            .replace_all(&transformed, |capture: &Captures<'_>| {
-                protect(&mut protected, &prefix, &capture[0])
-            })
+        transformed = cuts
+            .replace_all(
+                regex!(r"(\d+\s*\*\s*\d+|\b\w+\s+\*\s+\w+\b)"),
+                &transformed,
+                |capture: &Captures<'_>| protect(&mut protected, &prefix, &capture[0]),
+            )
             .into_owned();
     }
     let configured = options.asterisks.is_some()
@@ -1600,6 +1769,7 @@ pub fn apply_ust(text: &str, options: Option<&UstOptions>) -> String {
             resolve(action),
             &prefix,
             &mut protected,
+            cuts,
         );
     }
     if options.custom_bracket_enabled {
@@ -1610,23 +1780,26 @@ pub fn apply_ust(text: &str, options: Option<&UstOptions>) -> String {
             options.custom_bracket_action,
             &prefix,
             &mut protected,
+            cuts,
         );
     }
     if options.legacy_mode == Some(LegacyMode::Custom) {
-        transformed.retain(|ch| !options.legacy_custom_strip_chars.contains(ch));
+        cuts.retain(&mut transformed, |ch| {
+            !options.legacy_custom_strip_chars.contains(ch)
+        });
     }
     if options.strip_emojis {
-        transformed.retain(|ch| !emoji(ch));
+        cuts.retain(&mut transformed, |ch| !emoji(ch));
     }
     if options.strip_symbols {
-        transformed = regex!(r#"[^\p{L}\p{M}\p{N}\s.,!?;:"'-]"#)
-            .replace_all(&transformed, "")
+        transformed = cuts
+            .replace_all(regex!(r#"[^\p{L}\p{M}\p{N}\s.,!?;:"'-]"#), &transformed, "")
             .into_owned();
     }
     if !protected.is_empty() {
         let sentinel = Regex::new(&format!("{prefix}([0-9]+)End")).expect("alphanumeric sentinel");
-        transformed = sentinel
-            .replace_all(&transformed, |capture: &Captures<'_>| {
+        transformed = cuts
+            .replace_all(&sentinel, &transformed, |capture: &Captures<'_>| {
                 capture[1]
                     .parse::<usize>()
                     .ok()
@@ -1636,19 +1809,11 @@ pub fn apply_ust(text: &str, options: Option<&UstOptions>) -> String {
             })
             .into_owned();
     }
-    if let Some(tilde) = &options.tilde_replacement {
-        let tilde = tilde.trim();
-        transformed = transformed.replace(
-            '~',
-            &if tilde.is_empty() {
-                String::new()
-            } else {
-                format!(" {tilde} ")
-            },
-        );
-    }
-    transformed = replacements(transformed, &options.custom_replacements);
-    normalize_whitespace(&transformed)
+    substitutions(transformed, options, cuts).unwrap_or_else(|| {
+        // A rejected utterance has no remaining caption positions either.
+        *cuts = SentenceCuts::default();
+        String::new()
+    })
 }
 
 fn process_brackets(
@@ -1658,6 +1823,7 @@ fn process_brackets(
     action: BracketAction,
     prefix: &str,
     protected: &mut Vec<String>,
+    cuts: &mut SentenceCuts,
 ) -> String {
     if start.is_empty()
         || end.is_empty()
@@ -1666,7 +1832,10 @@ fn process_brackets(
         return input;
     }
     match action {
-        BracketAction::Flatten => input.replace(start, "").replace(end, ""),
+        BracketAction::Flatten => {
+            let flattened = cuts.literal(&input, start, "");
+            cuts.literal(&flattened, end, "")
+        }
         BracketAction::Mute | BracketAction::Token => {
             let Ok(pattern) = Regex::new(&format!(
                 "{}(.*?){}",
@@ -1676,16 +1845,14 @@ fn process_brackets(
                 return input;
             };
             if action == BracketAction::Mute {
-                pattern
-                    .replace_all(&input, "")
-                    .replace(start, "")
-                    .replace(end, "")
+                let muted = cuts.replace_all(&pattern, &input, "");
+                let muted = cuts.literal(&muted, start, "");
+                cuts.literal(&muted, end, "")
             } else {
-                pattern
-                    .replace_all(&input, |capture: &Captures<'_>| {
-                        protect(protected, prefix, &format!("<|{}|>", &capture[1]))
-                    })
-                    .into_owned()
+                cuts.replace_all(&pattern, &input, |capture: &Captures<'_>| {
+                    protect(protected, prefix, &format!("<|{}|>", &capture[1]))
+                })
+                .into_owned()
             }
         }
         BracketAction::PassThrough | BracketAction::Ignore => input,
@@ -1719,12 +1886,32 @@ fn normalize_whitespace(text: &str) -> String {
     result.trim().to_owned()
 }
 
-fn replacements(mut text: String, rules: &[ReplacementRule]) -> String {
-    let long_input = text.chars().count() > 4096;
-    for rule in rules.iter().take(32) {
+fn substitutions(
+    mut text: String,
+    options: &UstOptions,
+    cuts: &mut SentenceCuts,
+) -> Option<String> {
+    if text.len() > MAX_TRANSFORM_BYTES {
+        return None;
+    }
+    if let Some(tilde) = options.tilde_replacement.as_deref().map(str::trim) {
+        let count = text.matches('~').count();
+        if count > 0 {
+            if tilde.is_empty() {
+                text = cuts.literal(&text, "~", "");
+            } else {
+                let extra = count.checked_mul(tilde.len() + 1)?;
+                if extra > MAX_TRANSFORM_BYTES - text.len() {
+                    return None;
+                }
+                text = cuts.literal(&text, "~", &format!(" {tilde} "));
+            }
+        }
+    }
+    for rule in options.custom_replacements.iter().take(32) {
         if rule.pattern.is_empty()
-            || rule.pattern.chars().count() > 128
-            || (long_input && rule.kind == ReplacementKind::Regex)
+            || rule.pattern.chars().nth(128).is_some()
+            || (rule.kind == ReplacementKind::Regex && text.chars().nth(4096).is_some())
         {
             continue;
         }
@@ -1769,61 +1956,72 @@ fn replacements(mut text: String, rules: &[ReplacementRule]) -> String {
         let Ok(regex) = builder.build() else {
             continue;
         };
-        let replace =
-            |capture: &Captures<'_>| expand_replacement(&rule.replacement, &text, capture);
-        text = if global {
-            regex.replace_all(&text, replace).into_owned()
-        } else {
-            regex.replace(&text, replace).into_owned()
+        let replace = Expansion {
+            replacement: &rule.replacement,
+            input: &text,
         };
+        text = cuts.replace(&regex, &text, replace, global).into_owned();
+        if text.len() > MAX_TRANSFORM_BYTES {
+            return None;
+        }
     }
-    text
+    Some(text)
 }
 
-fn expand_replacement(replacement: &str, input: &str, captures: &Captures<'_>) -> String {
-    let mut result = String::new();
-    let mut chars = replacement.chars().peekable();
-    let matched = captures.get(0).expect("whole match");
-    while let Some(ch) = chars.next() {
-        if ch != '$' {
-            result.push(ch);
-            continue;
-        }
-        match chars.peek().copied() {
-            Some('$') => {
-                chars.next();
-                result.push('$');
+struct Expansion<'a> {
+    replacement: &'a str,
+    input: &'a str,
+}
+
+impl regex::Replacer for Expansion<'_> {
+    fn replace_append(&mut self, captures: &Captures<'_>, result: &mut String) {
+        let mut chars = self.replacement.chars().peekable();
+        let matched = captures.get(0).expect("whole match");
+        while let Some(ch) = chars.next() {
+            // Check during expansion, not merely after a global replacement:
+            // each $` or $' reference can repeat nearly the entire source.
+            if result.len() > MAX_TRANSFORM_BYTES {
+                return;
             }
-            Some('&') => {
-                chars.next();
-                result.push_str(matched.as_str());
+            if ch != '$' {
+                result.push(ch);
+                continue;
             }
-            Some('`') => {
-                chars.next();
-                result.push_str(&input[..matched.start()]);
-            }
-            Some('\'') => {
-                chars.next();
-                result.push_str(&input[matched.end()..]);
-            }
-            Some(first @ '1'..='9') => {
-                chars.next();
-                let mut index = first.to_digit(10).expect("digit") as usize;
-                if let Some(second @ '0'..='9') = chars.peek().copied() {
-                    let combined = index * 10 + second.to_digit(10).expect("digit") as usize;
-                    if combined < captures.len() {
-                        chars.next();
-                        index = combined;
+            match chars.peek().copied() {
+                Some('$') => {
+                    chars.next();
+                    result.push('$');
+                }
+                Some('&') => {
+                    chars.next();
+                    result.push_str(matched.as_str());
+                }
+                Some('`') => {
+                    chars.next();
+                    result.push_str(&self.input[..matched.start()]);
+                }
+                Some('\'') => {
+                    chars.next();
+                    result.push_str(&self.input[matched.end()..]);
+                }
+                Some(first @ '1'..='9') => {
+                    chars.next();
+                    let mut index = first.to_digit(10).expect("digit") as usize;
+                    if let Some(second @ '0'..='9') = chars.peek().copied() {
+                        let combined = index * 10 + second.to_digit(10).expect("digit") as usize;
+                        if combined < captures.len() {
+                            chars.next();
+                            index = combined;
+                        }
+                    }
+                    if let Some(group) = captures.get(index) {
+                        result.push_str(group.as_str());
                     }
                 }
-                if let Some(group) = captures.get(index) {
-                    result.push_str(group.as_str());
-                }
+                _ => result.push('$'),
             }
-            _ => result.push('$'),
         }
     }
-    result
 }
 
 /// Incremental, Unicode-safe speech segmentation with split-control filtering.
@@ -1836,7 +2034,7 @@ pub struct TtsChunker {
     wire: String,
     text: String,
     fence: Option<&'static str>,
-    marker: bool,
+    marker: Option<crate::display::Marker>,
 }
 
 impl Default for TtsChunker {
@@ -1855,7 +2053,7 @@ impl TtsChunker {
             wire: String::new(),
             text: String::new(),
             fence: None,
-            marker: false,
+            marker: None,
         }
     }
 
@@ -1868,10 +2066,17 @@ impl TtsChunker {
 
     /// Release a short prose tail once and discard any incomplete control tail.
     pub fn flush(&mut self) -> Vec<String> {
-        self.sanitize(true);
-        let chunks = self.extract(true);
+        let chunks = self.finish_part("");
         self.reset();
         chunks
+    }
+
+    // A caption boundary releases even a short tail without ending the job
+    // or reopening a control region introduced by a spoken replacement.
+    fn finish_part(&mut self, part: &str) -> Vec<String> {
+        self.wire.push_str(part);
+        self.sanitize(true);
+        self.extract(true)
     }
 
     /// Start a new turn without carrying unspoken text or partial delimiters.
@@ -1879,20 +2084,20 @@ impl TtsChunker {
         self.wire.clear();
         self.text.clear();
         self.fence = None;
-        self.marker = false;
+        self.marker = None;
     }
 
     fn sanitize(&mut self, flushing: bool) {
         let mut index = 0;
         while index < self.wire.len() {
             let tail = &self.wire[index..];
-            if self.marker {
-                if let Some(end) = tail.find("|>") {
-                    self.marker = false;
-                    index += end + 2;
+            if let Some(marker) = &mut self.marker {
+                if let Some(consumed) = marker.consume(tail, false) {
+                    self.marker = None;
+                    index += consumed;
                     continue;
                 }
-                index = self.wire.len() - usize::from(!flushing && tail.ends_with('|'));
+                index = self.wire.len();
                 break;
             }
             if let Some(fence) = self.fence {
@@ -1915,7 +2120,15 @@ impl TtsChunker {
                 break;
             }
             if tail.starts_with("<|") {
-                self.marker = true;
+                if tail.len() == 2 && !flushing {
+                    break;
+                }
+                if tail.starts_with("<|>") || tail.starts_with("<|}") {
+                    self.text.push_str(&tail[..3]);
+                    index += 3;
+                    continue;
+                }
+                self.marker = Some(crate::display::Marker::default());
                 index += 2;
                 continue;
             }
@@ -1941,24 +2154,7 @@ impl TtsChunker {
     fn extract(&mut self, flushing: bool) -> Vec<String> {
         let mut chunks = Vec::new();
         while !self.text.is_empty() {
-            let mut end = None;
-            for (count, (index, ch)) in self.text.char_indices().take(self.max).enumerate() {
-                if !self.boundary(index, ch, flushing) {
-                    continue;
-                }
-                let mut candidate = index + ch.len_utf8();
-                let remaining = self.max - (count + 1);
-                for next in self.text[candidate..].chars().take(remaining) {
-                    if !".!?。！？…\"'”’)]".contains(next) {
-                        break;
-                    }
-                    candidate += next.len_utf8();
-                }
-                if self.text[..candidate].trim().chars().count() >= self.min {
-                    end = Some(candidate);
-                    break;
-                }
-            }
+            let mut end = Self::sentence_end(&self.text, self.min, self.max, flushing);
             if end.is_none() && self.text.chars().nth(self.max).is_some() {
                 end = Some(self.soft_split());
             }
@@ -1984,9 +2180,41 @@ impl TtsChunker {
         chunks
     }
 
-    fn boundary(&self, index: usize, ch: char, flushing: bool) -> bool {
-        let before = &self.text[..index];
-        let after = &self.text[index + ch.len_utf8()..];
+    fn sentence_end(text: &str, min: usize, max: usize, flushing: bool) -> Option<usize> {
+        // A visible sentence has no speech-length cap. Track URL context as
+        // we scan instead of rescanning a long query for every '?' or '.'.
+        let mut token = 0;
+        let mut url = false;
+        for (count, (index, ch)) in text.char_indices().take(max).enumerate() {
+            if ch.is_whitespace() {
+                token = index + ch.len_utf8();
+                url = false;
+            } else if (ch == '/' && text[..index].ends_with(":/"))
+                || (ch == '.' && &text[token..index] == "www")
+            {
+                url = true;
+            }
+            if !Self::boundary(text, index, ch, flushing, url) {
+                continue;
+            }
+            let mut candidate = index + ch.len_utf8();
+            let remaining = max - (count + 1);
+            for next in text[candidate..].chars().take(remaining) {
+                if !".!?。！？…\"'”’)]」』】".contains(next) {
+                    break;
+                }
+                candidate += next.len_utf8();
+            }
+            if text[..candidate].trim().chars().nth(min - 1).is_some() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn boundary(text: &str, index: usize, ch: char, flushing: bool, url: bool) -> bool {
+        let before = &text[..index];
+        let after = &text[index + ch.len_utf8()..];
         if ch == '\n' {
             return before.ends_with('\n');
         }
@@ -1994,31 +2222,21 @@ impl TtsChunker {
             return false;
         }
         if ch == '.' {
-            if regex!(r"(?i)(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|no|inc)|\be\.g|\bi\.e|\b[a-z])\.$").is_match(&self.text[..index + 1]) { return false; }
-            if before
-                .chars()
-                .next_back()
-                .is_some_and(|ch| ch.is_ascii_digit())
-                && after
-                    .chars()
-                    .next()
-                    .map_or(!flushing, |ch| ch.is_ascii_digit())
-            {
-                return false;
-            }
             if after
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric())
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                || (!flushing
+                    && after.is_empty()
+                    && before.as_bytes().last().is_some_and(u8::is_ascii_digit))
             {
                 return false;
             }
+            // Longest abbreviation plus the preceding word boundary.
+            let start = text.floor_char_boundary(index.saturating_sub(24));
+            if regex!(r"(?i)(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|no|inc)|\be\.g|\bi\.e|\b[a-z])\.$").is_match(&text[start..index + 1]) { return false; }
         }
-        let token = before
-            .rsplit(char::is_whitespace)
-            .next()
-            .unwrap_or_default();
-        if token.contains("://") || token.starts_with("www.") {
+        if url {
             return ch == '.' && after.chars().next().is_some_and(char::is_whitespace);
         }
         true

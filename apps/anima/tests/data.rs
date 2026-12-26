@@ -12,7 +12,9 @@ use anima_app::data::{
     read_document, save_export,
 };
 use anima_core::vault;
-use anima_runtime::transfer::{ArchiveDomain, ArchiveSelection, JSONL_MAX_BYTES, VAULT_MAX_BYTES};
+use anima_runtime::transfer::{
+    ArchiveDomain, ArchiveSelection, ImportDecision, JSONL_MAX_BYTES, VAULT_MAX_BYTES,
+};
 use anima_runtime::{ProfilePaths, Runtime};
 use rune::{FileHandle, FileHandleProvider};
 use serde_json::json;
@@ -263,6 +265,105 @@ fn leaving_data_discards_late_picker_and_review_but_keeps_confirmed_import() {
     );
 }
 
+fn choose_scrub(ui: &mut rune::Runtime<anima_app::State>, choice: &str) -> rune::ElementInfo {
+    ui.frame(0.);
+    ui.update(|_, tx| tx.scroll_into_view("data-scrub-history"));
+    ui.frame(0.);
+    ui.settle_all();
+    ui.click("data-scrub-history");
+    ui.frame(1. / 60.);
+    let warning = ui.accessibility_json().to_string();
+    assert!(warning.contains("Chat cannot display these links"));
+    assert!(warning.contains("not the image files"));
+    assert!(warning.contains("does not overwrite existing messages"));
+    assert!(!warning.contains("Backup: "));
+    ui.click(choice);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        ui.frame(1. / 60.);
+        if let Some(receipt) = ui.elements().into_iter().find(|element| {
+            !element.exiting && matches!(element.key.as_deref(), Some("data-status" | "data-error"))
+        }) {
+            return receipt;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing scrub receipt"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn confirmed_scrub_displays_the_recoverable_zip_only_for_the_backup_decision() {
+    // An unbroken directory name still has to fit a narrow receipt.
+    let root = tempfile::Builder::new()
+        .prefix(&"x".repeat(80))
+        .tempdir()
+        .unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let handle = runtime.handle();
+    let original = snapshot(7, &format!("data:image/png;base64,{}", "A".repeat(128)));
+    executor
+        .block_on(handle.import_session(original.clone()))
+        .unwrap();
+    let size = (420., 1200.);
+    let mut ui = anima_app::test_app_with_runtime("data", size, runtime)
+        .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+    let receipt = choose_scrub(&mut ui, "data-scrub-backup");
+    assert_eq!(receipt.key.as_deref(), Some("data-status"));
+    let directory = paths.data.join("scrub-backups");
+    let mut files = std::fs::read_dir(&directory).unwrap();
+    let archive = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none());
+    let text = receipt.text.as_deref().unwrap();
+    assert!(text.ends_with(&format!(" Backup: {}", archive.display())));
+    assert!(!text.contains("base64"));
+    let [width, height] = receipt.text_size.unwrap();
+    assert!(
+        !receipt.text_cut && width <= receipt.visible[2] + 1. && height <= receipt.visible[3] + 1.
+    );
+    assert!(
+        executor.block_on(handle.history("session-1")).unwrap()[0]
+            .content
+            .starts_with("![image](airi-asset://")
+    );
+
+    // Restore into an empty profile: an import intentionally keeps existing messages.
+    let (_restore_root, restore) = profile();
+    let destination = restore.handle();
+    let inspection = executor
+        .block_on(destination.inspect_vault_file(archive))
+        .unwrap();
+    assert!(!inspection.report().includes_secrets);
+    executor
+        .block_on(destination.apply_vault(inspection, ImportDecision::Confirm))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        executor
+            .block_on(destination.export_session("session-1"))
+            .unwrap(),
+        original
+    );
+    executor.block_on(restore.shutdown()).unwrap();
+
+    // A second decision must neither reuse the previous receipt nor silently cancel.
+    let fresh = snapshot(8, &format!("new data:image/png;base64,{}", "B".repeat(128)));
+    executor.block_on(handle.import_session(fresh)).unwrap();
+    let without = choose_scrub(&mut ui, "data-scrub-no-backup");
+    assert_eq!(without.key.as_deref(), Some("data-status"));
+    assert!(!without.text.as_deref().unwrap().contains("Backup: "));
+    assert!(
+        executor.block_on(handle.history("session-1")).unwrap()[0]
+            .content
+            .starts_with("new ![image](airi-asset://")
+    );
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+}
+
 #[test]
 fn cancelling_after_the_scrub_warning_preserves_inline_images() {
     let (root, runtime) = profile();
@@ -275,20 +376,10 @@ fn cancelling_after_the_scrub_warning_preserves_inline_images() {
     let size = (960., 1200.);
     let mut ui = anima_app::test_app_with_runtime("data", size, runtime)
         .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
-    ui.frame(0.);
-    ui.click("data-scrub-history");
-    ui.frame(1. / 60.);
-    let warning = ui.accessibility_json().to_string();
-    assert!(warning.contains("Chat cannot display these links"));
-    assert!(warning.contains("not the image files"));
-    assert!(warning.contains("does not overwrite existing messages"));
-    ui.click("data-cancel-scrub");
-    ui.frame(1. / 60.);
-    assert!(
-        ui.accessibility_json()
-            .to_string()
-            .contains("Cancelled; nothing was changed")
-    );
+    let receipt = choose_scrub(&mut ui, "data-cancel-scrub");
+    let text = receipt.text.as_deref().unwrap();
+    assert!(text.contains("Cancelled; nothing was changed"));
+    assert!(!text.contains("Backup: "));
     assert_eq!(
         executor
             .block_on(handle.export_session("session-1"))
@@ -301,7 +392,10 @@ fn cancelling_after_the_scrub_warning_preserves_inline_images() {
 
 #[test]
 fn failed_scrub_shows_saved_backup_location_without_claiming_success() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("line\u{2028}break")
+        .tempdir()
+        .unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();
     let db = anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap();
     db.with_connection(|conn| {
@@ -319,30 +413,36 @@ fn failed_scrub_shows_saved_backup_location_without_claiming_success() {
     let size = (960., 1200.);
     let mut ui = anima_app::test_app_with_runtime("data", size, runtime)
         .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
-    ui.frame(0.);
-    ui.click("data-scrub-history");
-    ui.frame(1. / 60.);
-    ui.click("data-scrub-backup");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let tree = loop {
-        ui.frame(1. / 60.);
-        let tree = ui.accessibility_json().to_string();
-        if tree.contains("Could not scrub session media") {
-            break tree;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "scrub failure was not displayed"
-        );
-        std::thread::yield_now();
-    };
-    let archive = std::fs::read_dir(paths.data.join("scrub-backups"))
+    let directory = paths.data.join("scrub-backups");
+    std::fs::write(&directory, b"not a directory").unwrap();
+    let failed = choose_scrub(&mut ui, "data-scrub-backup");
+    assert_eq!(failed.key.as_deref(), Some("data-error"));
+    let error = failed.text.as_deref().unwrap();
+    assert!(error.contains("Could not scrub session media"));
+    assert!(!error.contains("saved") && !error.contains("Backup: "));
+    assert_eq!(
+        executor
+            .block_on(handle.export_session("session-1"))
+            .unwrap(),
+        original
+    );
+
+    // The retry can save the ZIP but the trigger rejects the later rewrite.
+    std::fs::remove_file(&directory).unwrap();
+    let failed = choose_scrub(&mut ui, "data-scrub-backup");
+    assert_eq!(failed.key.as_deref(), Some("data-error"));
+    let error = failed.text.as_deref().unwrap();
+    let archive = std::fs::read_dir(directory)
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .path();
-    assert!(tree.contains(archive.file_name().unwrap().to_str().unwrap()));
+    let location = archive.to_string_lossy().replace('\u{2028}', "\\u{2028}");
+    assert!(error.contains("Could not scrub session media"));
+    assert!(error.contains("pre-scrub backup was saved"));
+    assert!(error.ends_with(&format!(" Backup: {location}")));
+    let tree = ui.accessibility_json().to_string();
     assert!(!tree.contains("private SQL diagnostic"));
     assert!(!tree.contains("Scrubbed "));
     assert_eq!(

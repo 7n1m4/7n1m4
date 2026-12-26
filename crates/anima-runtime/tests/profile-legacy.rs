@@ -207,13 +207,13 @@ async fn user_profile_malformed_persisted_values_fail_closed_without_echoing_val
         let original = document.to_string();
         seed(&paths, UserProfileSettings::KEY, &original, 0);
         let read_error = handle.settings::<UserProfileSettings>().await.unwrap_err();
-        assert!(matches!(read_error, SettingsError::Storage), "{key}: {bad}");
+        assert!(matches!(read_error, SettingsError::Invalid), "{key}: {bad}");
         let saved_error = handle
             .saved_settings::<UserProfileSettings>()
             .await
             .unwrap_err();
         assert!(
-            matches!(saved_error, SettingsError::Storage),
+            matches!(saved_error, SettingsError::Invalid),
             "{key}: {bad}"
         );
         let update_error = handle
@@ -221,7 +221,7 @@ async fn user_profile_malformed_persisted_values_fail_closed_without_echoing_val
             .await
             .unwrap_err();
         assert!(
-            matches!(update_error, SettingsError::Storage),
+            matches!(update_error, SettingsError::Invalid),
             "{key}: {bad}"
         );
         for error in [&read_error, &saved_error, &update_error] {

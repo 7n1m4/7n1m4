@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use anima_store::{Database, SCHEMA_VERSION};
+use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider, SCHEMA_VERSION};
 use anyhow::Result;
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
@@ -145,11 +145,27 @@ fn older_version_migrates_and_preserves_existing_rows() -> Result<()> {
     drop(conn);
 
     let db = Database::open(file.path())?;
+    // The v14 key allowed only one row per provider. A new default account
+    // must now coexist with the named account without rewriting its legacy kind.
+    let providers = ProviderRepo::new(db.clone());
+    let default = StoredProvider {
+        id: "provider-1".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        config: serde_json::json!({"model": "model-b"}),
+        enabled: true,
+        updated_at: 104,
+        instance_id: String::new(),
+        label: "Default".into(),
+        is_primary: false,
+    };
+    providers.upsert(&default)?;
+    assert_eq!(providers.get_instance("provider-1", "")?, Some(default));
+
     db.with_connection(|conn| {
         assert_eq!(user_version(conn)?, SCHEMA_VERSION);
 
         let provider: (String, String, String, String) = conn.query_row(
-            "SELECT id, instance_id, kind, config FROM providers",
+            "SELECT id, instance_id, kind, config FROM providers WHERE instance_id = 'named'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;

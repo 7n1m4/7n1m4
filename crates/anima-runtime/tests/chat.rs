@@ -953,8 +953,16 @@ async fn replacement_refuses_active_generation_and_retires_previous_turn_cursor_
 #[tokio::test]
 async fn decoded_attachment_limits_reject_before_creating_any_state() {
     let temporary = tempfile::tempdir().unwrap();
-    let runtime = Runtime::open(ProfilePaths::preview(temporary.path()).unwrap()).unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(
+        ProfilePaths::preview(temporary.path()).unwrap(),
+        provider.clone(),
+    );
     let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
     for text in ["", "   \n  "] {
         assert!(matches!(
             handle.send(request("invalid", text)).await,
@@ -962,13 +970,21 @@ async fn decoded_attachment_limits_reject_before_creating_any_state() {
         ));
     }
     let max = anima_types::CHAT_ATTACHMENT_MAX_BYTES;
-    let mut invalid = vec![
+    let exact_name = "é".repeat(128);
+    let exact_url = format!("https://example.invalid/{}", "é".repeat(1012));
+    let mut long_url = attachment("image/png", vec![0; 1], None);
+    long_url.url = Some(format!("{exact_url}x"));
+    let invalid = [
         (
-            vec![attachment("image/png", vec![0; 1], None); 5],
+            vec![attachment("image/png", b"hello".to_vec(), None); 5],
             "too many attachments",
         ),
         (
-            vec![attachment("application/pdf", vec![0; 1], None)],
+            vec![attachment(
+                "application/pdf",
+                b"hello".to_vec(),
+                Some("a.png"),
+            )],
             "unsupported attachment MIME type",
         ),
         (
@@ -1000,14 +1016,12 @@ async fn decoded_attachment_limits_reject_before_creating_any_state() {
             vec![attachment(
                 "image/png",
                 vec![0; 1],
-                Some(&format!("{}x", "é".repeat(128))),
+                Some(&format!("{exact_name}x")),
             )],
             "attachment file name too long",
         ),
+        (vec![long_url], "attachment URL too long"),
     ];
-    let mut long_url = attachment("image/png", vec![0; 1], None);
-    long_url.url = Some("x".repeat(2049));
-    invalid.push((vec![long_url], "attachment URL too long"));
     for (attachments, expected_error) in invalid {
         let mut send = request("invalid", "retain this input");
         send.attachments = attachments;
@@ -1019,12 +1033,31 @@ async fn decoded_attachment_limits_reject_before_creating_any_state() {
         assert!(handle.history("invalid").await.unwrap().is_empty());
     }
     assert!(handle.sessions().await.unwrap().is_empty());
+    assert!(calls.try_recv().is_err(), "rejected input reached chat");
+    assert!(
+        provider.non_chat.lock().unwrap().is_empty(),
+        "rejected input reached vision"
+    );
+
+    // The same selected provider must receive an ordinary text-only turn.
+    let plain = handle.send(request("plain", "hi")).await.unwrap();
+    assert!(plain.accepted);
+    let forwarded = call(&mut calls).await;
+    assert_eq!(forwarded.request.messages.last().unwrap().content, "hi");
+    finish(
+        forwarded,
+        [ChatChunk::text("hello"), ChatChunk::finish("stop")],
+    );
+    let text_only = terminal(&handle, "plain").await;
+    assert_eq!(text_only.message_id, plain.message_id);
+    assert!(text_only.character_id.is_empty());
+    handle.select_provider("", "").await.unwrap();
 
     let mut exact = request("exact", " ");
-    exact.attachments =
-        vec![attachment("Image/PNG", vec![0; 96 * 1024], Some(&"é".repeat(128))); 4];
-    exact.attachments[0].url = Some("x".repeat(2048));
-    handle.send(exact).await.unwrap();
+    exact.attachments = vec![attachment("Image/PNG", vec![0; 96 * 1024], Some(&exact_name)); 4];
+    exact.attachments[0].mime_type = "IMAGE/PNG".into();
+    exact.attachments[0].url = Some(exact_url.clone());
+    assert!(handle.send(exact).await.unwrap().accepted);
     assert_eq!(
         terminal(&handle, "exact").await.outcome,
         Some(TurnOutcome::MissingProvider)
@@ -1032,28 +1065,15 @@ async fn decoded_attachment_limits_reject_before_creating_any_state() {
     let history = handle.history("exact").await.unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].content, " ");
-    assert_eq!(
-        history[0].metadata["attachments"].as_array().unwrap().len(),
-        4
-    );
-    assert_eq!(
-        history[0].metadata["attachments"][0]["mimeType"],
-        "image/png"
-    );
-    assert_eq!(
-        history[0].metadata["attachments"][0]["fileName"]
-            .as_str()
-            .unwrap()
-            .len(),
-        256
-    );
-    assert_eq!(
-        history[0].metadata["attachments"][0]["url"]
-            .as_str()
-            .unwrap()
-            .len(),
-        2048
-    );
+    let files = history[0].metadata["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    for file in files {
+        assert_eq!(file["mimeType"], "image/png");
+        assert_eq!(file["fileName"], exact_name);
+    }
+    assert_eq!(files[0]["fileName"].as_str().unwrap().len(), 256);
+    assert_eq!(files[0]["url"], exact_url);
+    assert_eq!(files[0]["url"].as_str().unwrap().len(), 2048);
 
     let png = base64::engine::general_purpose::STANDARD.decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -1097,6 +1117,16 @@ async fn decoded_attachment_limits_reject_before_creating_any_state() {
         3
     );
     runtime.shutdown().await.unwrap();
+    assert!(calls.is_empty(), "only the text-only turn may reach chat");
+    assert!(provider
+        .non_chat
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|request| request
+            .messages
+            .iter()
+            .all(|message| message.images.is_empty())));
 }
 
 #[tokio::test]
@@ -1209,8 +1239,10 @@ async fn accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_c
         .unwrap(),
     );
     send.attachments
-        .push(attachment("image/png", b"hello".to_vec(), Some("shot.png")));
+        .push(attachment("Image/PNG", b"hello".to_vec(), Some("shot.png")));
     let reply = handle.send(send).await.unwrap();
+    assert!(reply.accepted);
+    assert_eq!(reply.session_id, "vision");
     let primary = call(&mut calls).await;
     let system = primary.request.system.as_deref().unwrap();
     assert!(system.starts_with("PERSONA-FIRST\nNickname: Nova\n"));
@@ -1234,6 +1266,19 @@ async fn accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_c
     let completed = terminal(&handle, "vision").await;
     assert_eq!(completed.outcome, Some(TurnOutcome::Complete));
     assert_eq!(completed.text, "image unavailable");
+
+    let mut forbidden = request("vision", "bad type");
+    forbidden.attachments.push(attachment(
+        "image/svg+xml",
+        b"hello".to_vec(),
+        Some("a.svg"),
+    ));
+    assert!(matches!(
+        handle.send(forbidden).await,
+        Err(TurnError::Invalid("unsupported attachment MIME type"))
+    ));
+    assert_eq!(handle.turn("vision").await.unwrap(), Some(completed));
+    assert!(calls.try_recv().is_err());
     {
         let rejected = provider.non_chat.lock().unwrap();
         assert_eq!(
@@ -1258,6 +1303,10 @@ async fn accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_c
     let history = handle.history("vision").await.unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].content, "look");
+    assert_eq!(
+        history[0].metadata["attachments"][0]["mimeType"],
+        "image/png"
+    );
     assert_eq!(history[0].metadata["attachments"][0]["data"], "aGVsbG8=");
     assert_eq!(
         history[0].metadata["attachments"][0]["fileName"],
@@ -1494,6 +1543,79 @@ async fn explicit_chat_selection_outranks_the_stored_card_account_and_model() {
     assert_eq!(history[1].metadata["providerId"], "controlled");
     assert_eq!(handle.export_card(&card.id).await.unwrap(), saved);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn current_turn_keeps_its_admitted_actor_across_stage_switch_and_session_retag() {
+    use anima_core::settings::CardsSettings;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    let alpha = handle
+        .create_card("Alpha", r#"{"name":"Alpha","description":"First"}"#.into())
+        .await
+        .unwrap();
+    let beta = handle
+        .create_card("Beta", r#"{"name":"Beta","description":"Second"}"#.into())
+        .await
+        .unwrap();
+    let stage = alpha.id.clone();
+    handle
+        .update::<CardsSettings>(move |settings| settings.active_card_id = stage)
+        .await
+        .unwrap();
+    let session = handle.create_session("Unscoped").await.unwrap().id;
+    let first = handle.send(request(&session, "for Alpha")).await.unwrap();
+    let running = call(&mut calls).await;
+    assert!(handle.is_current_turn(&session, &first.message_id, &alpha.id));
+    assert!(!handle.is_current_turn(&session, &first.message_id, &beta.id));
+    assert!(!handle.is_current_turn("other", &first.message_id, &alpha.id));
+
+    let stage = beta.id.clone();
+    handle
+        .update::<CardsSettings>(move |settings| settings.active_card_id = stage)
+        .await
+        .unwrap();
+    assert!(handle.is_current_turn(&session, &first.message_id, &alpha.id));
+    assert!(!handle.is_current_turn(&session, &first.message_id, &beta.id));
+    assert_eq!(
+        handle.turn(&session).await.unwrap().unwrap().character_id,
+        alpha.id
+    );
+    finish(
+        running,
+        [ChatChunk::text("Alpha reply"), ChatChunk::finish("stop")],
+    );
+    let completed = terminal(&handle, &session).await;
+    assert_eq!(completed.text, "Alpha reply");
+    assert_eq!(completed.character_id, alpha.id);
+    handle
+        .set_session_character(&session, &beta.id)
+        .await
+        .unwrap();
+    assert_eq!(handle.turn(&session).await.unwrap(), Some(completed));
+    assert!(handle.is_current_turn(&session, &first.message_id, &alpha.id));
+    assert!(!handle.is_current_turn(&session, &first.message_id, &beta.id));
+
+    let next = handle.send(request(&session, "for Beta")).await.unwrap();
+    assert!(!handle.is_current_turn(&session, &first.message_id, &alpha.id));
+    assert!(!handle.is_current_turn(&session, &first.message_id, &beta.id));
+    assert!(handle.is_current_turn(&session, &next.message_id, &beta.id));
+    finish(
+        call(&mut calls).await,
+        [ChatChunk::text("Beta reply"), ChatChunk::finish("stop")],
+    );
+    let replacement = terminal(&handle, &session).await;
+    assert_eq!(replacement.text, "Beta reply");
+    assert_eq!(replacement.character_id, beta.id);
+    runtime.shutdown().await.unwrap();
+    assert!(!handle.is_current_turn(&session, &next.message_id, &beta.id));
 }
 
 #[tokio::test]

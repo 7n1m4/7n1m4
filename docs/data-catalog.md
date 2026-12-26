@@ -12,6 +12,21 @@ A comprehensive inventory of every persisted store, namespace, and key in the AI
 
 This is the step-1 contract, not a new store implementation or a successful-upgrade report. The shipped/coexistence inventory follows under **Storage Layer Architecture**; historical sections remain below it. Ownership moves to `anima-runtime` only with the corresponding implementation and parity evidence, tracked in [the feature checklist](./feature-parity-checklist.md) and [the architecture contract](../ARCHITECTURE.md). Preserve existing SQLite rows, identifiers, serialized formats, settings keys, user files and cache mappings; do not reseed or change schema solely for the UI port. There is no new RPC exposure, sync service or automatic device migration.
 
+### Stage library and per-window overlays
+
+The native preview reuses `airi.sqlite`’s `stickers` table, not the retired
+web keys in §3.3. Each row holds `id`, `name`, image bytes in `data`,
+`created_at` and `updated_at` in milliseconds, and optional `label`,
+`character_id` and `mime_type`. Placing one image twice creates two temporary
+instances, not two library rows. Coordinates, rotation, scale and expiry do
+not survive a restart. Removing an instance does not delete its source image.
+
+The same profile owns `settings/captions`, `settings/control-strip`,
+`settings/stage-model` and `settings/user-profile` (fields in §4.22). The
+caption text, active sentence and speech progress are not saved settings.
+Editing a catalog label does not rename the model’s raw key, change a card’s
+wardrobe or confer permission to load a file.
+
 ### Local-only `settings/chat-window`
 
 Register one future `SettingsSection` key, **`settings/chat-window`**, in the existing SQLite `settings` table. Its owner is the in-process runtime; only local view actions update it. It is **not implemented at the baseline**, is **not** another member of the 27 legacy RPC-registered sections in §4.22, and must stay outside the legacy `settings.get`/`settings.set` allowlist. Do not add transport adapters, an internal JSON-RPC dispatcher or a duplicate preference file for it. These are device-local window preferences, not chat content or a manual-transfer domain.
@@ -170,7 +185,9 @@ reference lane, not mirrors.
 
 ### Mobile release notice packaging (airi-kji9)
 
-Notices must travel inside the AAB/IPA. Authoritative source is repo-root `THIRD_PARTY_NOTICES.md` + `LICENSES/`. Byte-identical copies live at `apps/flutter/assets/notices/THIRD_PARTY_NOTICES.md` and `apps/flutter/assets/notices/LICENSES/*.txt`, declared as Flutter assets in `apps/flutter/pubspec.yaml`. In-app path: About tab → "Third-party notices" (Settings → About AIRI is the same `AboutScreen`), read via `rootBundle` from `apps/flutter/lib/features/about/third_party_notices.dart`. Regeneration = re-copy from repo root (`cp THIRD_PARTY_NOTICES.md apps/flutter/assets/notices/ && cp LICENSES/*.txt apps/flutter/assets/notices/LICENSES/`), verified with `cmp`. Live2D/Cubism notices deliberately absent. No daemon-owned state is involved — notices are static assets shipped in the bundle, not persisted by the daemon.
+Rune **Settings → About Anima → Third-party notices** embeds the repository's [distribution notice](../THIRD_PARTY_NOTICES.md) and [license texts](../LICENSES/) at build time. These are not profile data. Distribution of Cubism Core is not authorized by the presence of a notice.
+
+The retained Flutter AAB/IPA also needs its own notices. The About tab in `apps/flutter/lib/legacy/about/` displays the notice path and opens individual license texts through `rootBundle`. The hidden Settings catalog record is not another route. `apps/flutter/pubspec.yaml` declares verbatim copies of the license texts and a Markdown copy with two links rebased. Use the [bundle refresh instructions](../apps/flutter/assets/notices/README.md); do not edit a bundled license independently.
 
 ---
 
@@ -1133,12 +1150,14 @@ and `modelSearchQuery` are plain refs that reset on reload.
 
 ### 4.4 Speech (TTS)
 
-The primary persisted keys below are now **daemon-backed** in one typed blob,
-`settings/speech` (`SpeechSettings`, fields in camelCase). `voice-profiles`
-is stored as opaque JSON objects so nested effects/UST details stay
-client-owned. Playground text (`settings/speech/playground-test-text`) and
-runtime voice metadata remain client-local; no credentials live in this
-section.
+The keys below describe the historical web store. The Rust app uses one
+profile-owned `settings/speech` section (`SpeechSettings`, camelCase fields).
+Voice edits the existing `voiceProfiles` array, not a second profile database.
+`activeProvider` and `voice` select playback. The separate `voiceProfileId`
+in `settings/user-profile` is an identity reference; changing it does not
+switch the active voice. Preserve unedited options and unknown fields in
+storage without exposing them to the editor. Playground text is a draft,
+not a setting or a reason to open a device.
 
 | Key | Type | Default | File |
 | :--- | :--- | :--- | :--- |
@@ -1630,7 +1649,7 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 | `settings/mmd` | `MmdSettings` | `mmdIdleAnimationEnabled`, `mmdRenderScale` | `true`, `1.0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `mmd`) |
 | `settings/live2d` | `Live2dSettings` | `live2dDisableFocus`, `live2dFollowSpeed`, `live2dIdleAnimationEnabled`, `live2dAutoBlinkEnabled`, `live2dForceAutoBlinkEnabled`, `live2dShadowEnabled`, `live2dMaxFps` | `false`, `0.5`, `true`, `true`, `false`, `true`, `0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `live2d`) |
 | `settings/audio-device` | `AudioDeviceSettings` | `selectedInputDevice`, `selectedOutputDevice`, `inputEnabled` | `''`, `''`, `false` | `modules_screen.dart:62` (section `audio-device`); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
-| `settings/user-profile` | `UserProfileSettings` | `name`, `description`, `prompt`, `voiceProfileId` | `"Richy"`, seeded description, `''`, `''` | `settings_screen.dart:55` (enum `userProfile`), read/write at `:243`, `:456`; `user_profile_values.dart:3` |
+| `settings/user-profile` | `UserProfileSettings` | `name`, `description`, `prompt`, `voiceProfileId` | `"Richy"`, seeded description, `''`, `''` | `settings_screen.dart` owns the section and pending writes. The retained fields and validation are under `apps/flutter/lib/legacy/user_profile/`. Rune edits the section in `apps/anima/src/settings/profile.rs`. |
 | `settings/local-llm` | `LocalLlmSettings` | `modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers` | `''`, `2048`, `0.8`, `512`, `0` | `modules_screen.dart` (section `local-llm`) and `audio_llm_settings_screen.dart` (section `local-llm`) exist as Flutter surfaces, but the section is **not registered** in `settings_sections!` (see intro above), so daemon `settings.get` / `settings.set("local-llm")` fails closed as unknown in builds without anima-core's `local-llm` feature |
 | `settings/consciousness` | `ConsciousnessSettings` | `activeProvider`, `activeModel`, `activeCustomModel` | `''` ×3 | `modules_screen.dart:108` (section `consciousness`, §4.3); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
 | `settings/chat-provider` | `ChatProviderSettings` | `activeProvider`, `activeModel` | `''` ×2 | `providers_screen.dart:91` (section `chat-provider`), write at `:314`; read `chat_composer_controller.dart:338` (§4.2c) |

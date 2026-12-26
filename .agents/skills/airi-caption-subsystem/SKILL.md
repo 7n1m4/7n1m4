@@ -1,88 +1,59 @@
 ---
 name: airi-caption-subsystem
 description: >-
-  Trace and migrate stage captions in the in-process Rune app: typed caption settings, missing stage rendering, turn and voice ownership, and the historical Flutter sentence-sync contract. Use this guide to preserve caption behavior without reintroducing a daemon, wire event, or plugin path.
+  Trace the Rune stage caption bar and floating text, settings preview, terminal sentence segmentation, cancellation and highlighting from consumed audio. Distinguish the fixed stage anchor from an unavailable head pose.
 ---
 
 # Caption subsystem
 
-The Rune application currently has a typed `CaptionsSettings` section, but the
-stage surface does not yet render a caption overlay. Treat that as an explicit
-migration gap. Do not restore the old `token.delta` transport or copy Flutter
-widgets into Rune.
+The stage displays the current reply, not a second transcript. To diagnose a
+missing or stale caption, follow the reply from admission to the visible pane.
 
-## Current owners
+## Follow one reply
 
-- Settings are read and updated through `RuntimeHandle::settings` and
-  `RuntimeHandle::update` in [`crates/anima-runtime/src/settings.rs`](../../../crates/anima-runtime/src/settings.rs).
-  `CaptionsSettings` is a registered public section; updates are serialized and
-  emit the normal typed core invalidation.
-- Rune stage state and composition live in
-  [`apps/anima/src/stage/mod.rs`](../../../apps/anima/src/stage/mod.rs).
-  `Stage::refresh` rereads settings, cards, scenes and model placement. The
-  module paints the backdrop, model, cue status and controls, but has no
-  caption state or caption element.
-- Turn text and voice playback are separate runtime outputs. The shell handles
-  `AppEvent::Turn`/`TurnFinished` and `AppEvent::Voice` in
-  [`apps/anima/src/shell.rs`](../../../apps/anima/src/shell.rs); voice level is
-  forwarded to `stage::spoken_level` for native mouth animation. A caption
-  implementation must consume authoritative turn text and the shared playback
-  clock, not synthesize text from PCM levels.
-- `StoryState.subtitle` is a story-specific subtitle in
-  [`apps/anima/src/story.rs`](../../../apps/anima/src/story.rs). It is not the
-  stage caption overlay and must not be used as a general chat caption source.
+1. [`chat.rs`](../../../crates/anima-runtime/src/chat.rs) binds the character at
+   turn admission. In [`shell.rs`](../../../apps/anima/src/shell.rs) check the
+   selected session, actor, assistant message and current revision. Switching
+   away and back must not reactivate queued speech or captions. Recover the
+   transcript from a snapshot after lag; do not replay the missed effects.
+2. [`captions.rs`](../../../apps/anima/src/stage/captions.rs) shows partial
+   prose as one segment. Completion splits visible text into sentences with
+   punctuation intact. A new message replaces the buffer; cancellation, failure
+   and empty or control-only replies clear it. Quoted delimiters in ACT data and
+   incomplete markers must never leak into the text. Do not modify stored prose.
+3. [`voice/captions.rs`](../../../crates/anima-runtime/src/voice/captions.rs)
+   matches spoken clips to visible source positions. The first segment starts
+   active. Only consumed samples of the current job advance emphasis or page
+   the floating text. A queued clip, a general meter event or elapsed time is
+   not evidence that a word played. Stop must revoke late callbacks.
+4. [`caption_settings.rs`](../../../apps/anima/src/stage/caption_settings.rs)
+   previews draft changes. Save updates `CaptionsSettings` through the typed
+   profile writer. Rebase untouched fields, preserve dirty inputs on rejection,
+   and offer retry rather than publishing defaults on a read failure. The
+   stage switch preserves the chosen edge when disabling. Enabling from `none`
+   selects the bottom edge.
 
-## Behavior to retain from the legacy comparison
+## Layout and availability
 
-The old Flutter implementation under
-[`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage)
-remains a read-only comparison until cutover. Preserve these semantics when a
-Rune caption view is implemented:
+Global disable and docking `none` suppress the overlay. Check single versus
+multiple sentences, top versus bottom, font percentage, opacity, follow-stage
+visibility, the dock and the chat inset. Head docking and a separate floating
+plank are distinct. The anchor is **fixed to the visible stage**, with saved
+signed offsets and clamping. There is no renderer head pose. A saved tracking
+strength is not evidence of rotation or motion. Keep the overlay transparent
+to pointer input. Story subtitles belong to `story.rs`, not the caption buffer.
 
-- A caption is visible only when captions are enabled and docking is not
-  `none`; head docking and the independent head-tethered plank are distinct
-  states.
-- Sentence splitting occurs on terminal turn text, retains punctuation, and
-  marks only the first sentence active initially. Cancellation and error
-  outcomes clear the turn. A new message id replaces the prior buffer.
-- Actor/session selection follows the active card and session. Replayed or
-  stale updates cannot replace newer authoritative text.
-- Playback highlighting follows actually played voice levels. It must stop on
-  pause, cancellation, disconnect or a failed turn. Do not advance by wall
-  clock alone.
-- Head pose is unavailable from the current native runtime. A future head
-  anchor must be an explicit Rune view input, never an invented renderer pose.
-
-The legacy `stage_caption_overlay.dart`, `head_tethered_caption.dart` and
-`stage_overlay_state.dart` are behavior references only. Their Flutter event
-and daemon dependencies are not replacement APIs.
-
-## Practical tracing
-
-1. Confirm `CaptionsSettings` can be read and updated through the typed runtime.
-2. Trace the selected session/card in `apps/anima/src/shell.rs` before adding a
-   view subscriber. The runtime event stream is invalidation plus typed cue and
-   voice events; it is not a text transport.
-3. Keep caption view state in the Rune host and reread the authoritative turn
-   snapshot after invalidation or lag. Never put captions in `Runtime` as a
-   second transcript store.
-4. Keep the stage overlay ordering in `Stage::backdrop`: background, model,
-   cue status, then future captions and controls. A caption error should be an
-   actionable local view state, not a hidden fallback.
-
-Read [`../../../AGENTS.md`](../../../AGENTS.md) and
-[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing the
-ownership boundary. The old caption skill's daemon/event instructions are
-retired for Rune work.
+See [AGENTS.md](../../../AGENTS.md) and [the architecture](../../../ARCHITECTURE.md).
+The old Flutter overlay and tether are read-only comparisons, not runtime
+inputs. Do not reinstate a timer, daemon event or separate audio player.
 
 ## Focused checks for the coordinator
 
-- `cargo test --locked -p anima-app --features ui-test --test stage`
-- `cargo test --locked -p anima-runtime --test scenes`
+- `cargo test --locked -p anima-app --features ui-test --lib --test captions --test caption_settings --test stage_studio --test shell`
+- `cargo test --locked -p anima-runtime --test chat --test settings --test voice --test transcript_display`
 
-Those targets cover the current stage and scene surfaces. Caption-specific
-coverage is not present in the Rune app yet; add behavior coverage with the
-view implementation rather than claiming the old Flutter tests prove it.
+Compare `caption-stage` and `caption-settings` in a [PNG and tree](../../../docs/agents/hillclimb-runbook.md).
+A static capture cannot prove device playback or cancellation timing.
 
 ## Related paths
 

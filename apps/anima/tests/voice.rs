@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app};
 use anima_core::settings::{AudioDeviceSettings, HearingSettings, SpeechSettings};
+use anima_runtime::providers::ProviderEdit;
 use rune::{Env, Key, KeyEvent, Runtime, rune_json::Value};
 
 const SIZE: (f32, f32) = (960.0, 1800.0);
@@ -204,6 +205,146 @@ fn hearing_save_keeps_existing_provider_options_and_never_auto_sends_dictation()
         rt.accessibility_json()
             .to_string()
             .contains("Final words go to your draft, never send automatically.")
+    );
+}
+
+const TRANSCRIPTION: &str = "openai-compatible-audio-transcription";
+
+fn listening_with_primary() -> Runtime<State> {
+    let mut rt = app();
+    let h = rt.state.runtime_handle().unwrap();
+    for instance in ["", "work"] {
+        run(h.save_provider(ProviderEdit {
+            id: TRANSCRIPTION.into(),
+            label: instance.into(),
+            instance_id: instance.into(),
+            enabled: true,
+            primary: instance == "work",
+            ..Default::default()
+        }))
+        .unwrap();
+    }
+    run(h.update::<HearingSettings>(|hearing| {
+        hearing.active_provider = TRANSCRIPTION.into();
+        hearing.active_model = "catalog".into();
+        hearing.active_custom_model = "studio".into();
+        hearing.vad_threshold = 0.5;
+        hearing.transcription_provider_settings = serde_json::json!({"language":"ja"});
+    }))
+    .unwrap();
+    rt.click("voice-refresh");
+    rt.click("voice-tab-listening");
+    pump_until(&mut rt, |rt| rt.find("voice-loading").is_none());
+    assert_eq!(value(&rt, "voice-hearing-model"), "catalog");
+    rt
+}
+
+#[test]
+fn listening_reload_and_discard_show_the_model_used_by_each_transcription_route() {
+    let mut rt = listening_with_primary();
+    let h = rt.state.runtime_handle().unwrap();
+    for (provider, model, custom, shown) in [
+        (TRANSCRIPTION, " custom ", " studio ", "studio"),
+        (
+            "deepgram-transcription:work",
+            "catalog",
+            " studio ",
+            "studio",
+        ),
+        ("deepgram-transcription:work", "catalog", "  ", "catalog"),
+        (TRANSCRIPTION, "catalog", "studio", "catalog"),
+    ] {
+        let stored = run(h.update::<HearingSettings>(move |s| {
+            s.active_provider = provider.into();
+            s.active_model = model.into();
+            s.active_custom_model = custom.into();
+        }))
+        .unwrap();
+        rt.click("voice-refresh");
+        pump_until(&mut rt, |rt| rt.find("voice-loading").is_none());
+        assert_eq!(value(&rt, "voice-hearing-model"), shown);
+        type_into(&mut rt, "voice-hearing-model", "temporary");
+        rt.click("voice-reset-hearing");
+        pump_until(&mut rt, |rt| rt.find("voice-loading").is_none());
+        assert_eq!(value(&rt, "voice-hearing-model"), shown);
+        assert_eq!(run(h.settings::<HearingSettings>()).unwrap(), stored);
+    }
+}
+
+#[test]
+fn vad_only_save_after_provider_deletion_keeps_the_exact_pin_and_both_model_fields() {
+    let mut rt = listening_with_primary();
+    let h = rt.state.runtime_handle().unwrap();
+    type_into(&mut rt, "voice-vad-threshold", "0.72");
+    rt.click("voice-tab-speech");
+    rt.click("voice-providers");
+    let edit = format!("provider-edit-{TRANSCRIPTION}:work");
+    pump_until(&mut rt, |rt| rt.find(&edit).is_some());
+    rt.click(&edit);
+    rt.click("provider-delete");
+    rt.click("provider-delete-confirm");
+    pump_until(&mut rt, |rt| {
+        rt.find("provider-editor").is_none() && rt.find("providers-loading").is_none()
+    });
+    let pinned = run(h.settings::<HearingSettings>()).unwrap();
+    assert_eq!(pinned.active_provider, format!("{TRANSCRIPTION}:work"));
+    rt.click("back");
+    rt.click("voice-tab-listening");
+    pump_until(&mut rt, |rt| rt.find("voice-loading").is_none());
+    assert_eq!(value(&rt, "voice-hearing-provider"), pinned.active_provider);
+    assert_eq!(value(&rt, "voice-vad-threshold"), "0.72");
+    rt.click("voice-save-hearing");
+    pump_until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Listening settings saved.")
+    });
+    assert_eq!(
+        run(h.settings::<HearingSettings>()).unwrap(),
+        HearingSettings {
+            vad_threshold: 0.72,
+            ..pinned
+        }
+    );
+    assert!(rt.find("voice-mic-consent").is_none());
+    assert!(rt.find("voice-mic-capturing").is_none());
+}
+
+#[test]
+fn stale_listening_model_is_rejected_before_refresh_and_discard_keeps_the_vad_edit() {
+    let mut rt = listening_with_primary();
+    let h = rt.state.runtime_handle().unwrap();
+    type_into(&mut rt, "voice-hearing-model", "unsaved");
+    type_into(&mut rt, "voice-vad-threshold", "0.75");
+    assert!(run(h.delete_provider(TRANSCRIPTION, "work")).unwrap());
+    let pinned = run(h.settings::<HearingSettings>()).unwrap();
+    rt.click("voice-save-hearing");
+    pump_until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("saved listening account changed")
+    });
+    assert_eq!(value(&rt, "voice-hearing-model"), "unsaved");
+    assert_eq!(run(h.settings::<HearingSettings>()).unwrap(), pinned);
+    rt.click("voice-reset-hearing");
+    pump_until(&mut rt, |rt| value(rt, "voice-hearing-model") == "catalog");
+    assert_eq!(value(&rt, "voice-vad-threshold"), "0.75");
+    assert_eq!(
+        value(&rt, "voice-hearing-provider"),
+        format!("{TRANSCRIPTION}:work")
+    );
+    rt.click("voice-save-hearing");
+    pump_until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Listening settings saved.")
+    });
+    assert_eq!(
+        run(h.settings::<HearingSettings>()).unwrap(),
+        HearingSettings {
+            vad_threshold: 0.75,
+            ..pinned
+        }
     );
 }
 

@@ -9,15 +9,15 @@ use crate::{
 use anima_core::{
     CoreEvent,
     settings::{
-        CardsSettings, ControlStripSettings, GeneralSettings, OnboardingSettings, SpeechSettings,
-        ThemeSettings,
+        CaptionsSettings, CardsSettings, ChatSettings, ControlStripSettings, GeneralSettings,
+        OnboardingSettings, SettingsSection, SpeechSettings, StageModelSettings, ThemeSettings,
     },
 };
 use anima_runtime::{
     AppEvent, OpenError, Runtime, RuntimeHandle,
     chat::TurnOutcome,
     settings::{ChatWindowMode, ChatWindowPlacement, ChatWindowSettings},
-    voice::VoiceEvent,
+    voice::{CaptionMode, VoiceError, VoiceEvent, VoiceRoute},
 };
 use anima_store::{StoredCard, StoredSession};
 use rune::{
@@ -28,7 +28,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Screen {
@@ -163,6 +163,19 @@ struct WindowChange {
     cancelled: bool,
 }
 
+/// The ticket belongs to the runtime. This window retains only an exact stop
+/// handle and the latest consumed position, never a second reply or audio queue.
+enum ReplySpeech {
+    Pending(VoiceRoute),
+    Playing {
+        route: VoiceRoute,
+        cancel: Box<dyn Fn() + Send + Sync>,
+        progress: watch::Receiver<(usize, usize, f32)>,
+        mode: CaptionMode,
+        position: Option<(usize, usize)>,
+    },
+}
+
 /// One shared state across the primary companion and optional chat window.
 pub struct State {
     pub screen: Screen,
@@ -210,6 +223,7 @@ pub struct State {
     task_epoch: u64,
     first_run: bool,
     hidden: bool,
+    primary_width: std::cell::Cell<f32>,
     system_reduced_motion: std::cell::Cell<bool>,
     next_color: f64,
     activation: u64,
@@ -217,6 +231,7 @@ pub struct State {
     cue_message: Option<String>,
     speech_generation: u64,
     spoken_message: Option<String>,
+    speech: Option<ReplySpeech>,
     #[cfg(feature = "ui-test")]
     temp: Option<tempfile::TempDir>,
     #[cfg(feature = "ui-test")]
@@ -289,6 +304,7 @@ impl State {
             task_epoch: 0,
             first_run: false,
             hidden: false,
+            primary_width: std::cell::Cell::new(0.),
             system_reduced_motion: std::cell::Cell::new(false),
             next_color: 0.,
             activation: 0,
@@ -296,6 +312,7 @@ impl State {
             cue_message: None,
             speech_generation: 0,
             spoken_message: None,
+            speech: None,
             #[cfg(feature = "ui-test")]
             temp: None,
             #[cfg(feature = "ui-test")]
@@ -365,15 +382,23 @@ impl State {
             loop {
                 let first = match events.recv().await {
                     Ok(event) => event,
-                    Err(broadcast::error::RecvError::Lagged(_)) => AppEvent::CoreResyncRequired,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // The surviving tail cannot establish a live admission.
+                        events = events.resubscribe();
+                        AppEvent::CoreResyncRequired
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
                 let mut pending = vec![first];
-                while pending.len() < 256 {
+                while pending.len() < 256
+                    && !matches!(pending.last(), Some(AppEvent::CoreResyncRequired))
+                {
                     match events.try_recv() {
                         Ok(event) => pending.push(event),
                         Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                            pending.push(AppEvent::CoreResyncRequired)
+                            events = events.resubscribe();
+                            pending.clear();
+                            pending.push(AppEvent::CoreResyncRequired);
                         }
                         Err(_) => break,
                     }
@@ -432,102 +457,301 @@ impl State {
         });
     }
 
-    pub(crate) fn cancel_pending_speech(&mut self) {
-        self.speech_generation = self.speech_generation.wrapping_add(1);
+    pub(crate) fn window_hidden(&self) -> bool {
+        self.hidden || self.primary_closed
     }
 
-    fn speak_completed(&mut self, session_id: String, message_id: String) {
-        if self.spoken_message.as_deref() == Some(message_id.as_str()) {
+    fn side_by_side(&self) -> bool {
+        self.screen == Screen::Chat
+            && !self.mobile
+            && self.window.mode == ChatWindowMode::Floating
+            && self.primary_width.get() >= 840.
+    }
+
+    pub(crate) fn stage_visible(&self) -> bool {
+        !self.window_hidden()
+            && stage::accepts_reply(self)
+            && (self.screen == Screen::Stage
+                || (self.screen == Screen::Chat
+                    && (self.mobile || self.detached.is_some() || self.side_by_side())))
+    }
+
+    pub(crate) fn speech_generation(&self) -> u64 {
+        self.speech_generation
+    }
+
+    pub(crate) fn cancel_pending_speech(&mut self) {
+        self.retire_speech();
+        // Even an intact Turn(0) + TurnFinished pair can have queued while
+        // hidden, or before A → B → A. Retire effects, not the chat snapshot.
+        self.spoken_message = self
+            .runtime_handle()
+            .and_then(|h| h.current_turn_id(&self.session_id));
+    }
+
+    fn retire_speech(&mut self) {
+        self.speech_generation = self.speech_generation.wrapping_add(1);
+        if let Some(message) = self.cue_message.take() {
+            self.spoken_message = Some(message);
+        }
+        if let Some(ReplySpeech::Playing { cancel, .. }) = self.speech.take() {
+            cancel();
+            self.stage.captions.stop();
+            stage::spoken_level(self, 0.);
+        }
+    }
+
+    fn owns_reply(&self, message: &str) -> bool {
+        self.interactive()
+            && !self.window_hidden()
+            && matches!(self.screen, Screen::Stage | Screen::Chat)
+            && stage::accepts_reply(self)
+            && self.chat.accepts_effects()
+            && !self.card_id.is_empty()
+            && !self.card_name.trim().is_empty()
+            && self.chat_card_id == self.card_id
+            && self
+                .runtime_handle()
+                .is_some_and(|h| h.is_current_turn(&self.session_id, message, &self.card_id))
+    }
+
+    fn begin_reply(&mut self, message: String) {
+        if self.cue_message.as_ref() == Some(&message)
+            || self.spoken_message.as_ref() == Some(&message)
+            || !self.owns_reply(&message)
+        {
             return;
         }
-        self.cancel_pending_speech();
-        let generation = self.speech_generation;
-        self.spoken_message = Some(message_id.clone());
-        let Some(h) = self.runtime_handle() else {
+        self.retire_speech();
+        self.cue_message = Some(message);
+    }
+
+    fn prepare_speech(&mut self, message: String) {
+        if self.spoken_message.as_ref() == Some(&message) || !self.owns_reply(&message) {
+            return;
+        }
+        self.spoken_message = Some(message);
+        self.speech = self
+            .runtime_handle()
+            .and_then(|h| h.voice_route().ok())
+            .map(ReplySpeech::Pending);
+    }
+
+    /// A brand-new chat may learn its ID after both admission and completion.
+    /// Only the still-owned submit receipt (not a snapshot replay) arms speech.
+    pub(crate) fn first_reply(&mut self, message: &str) {
+        self.begin_reply(message.to_owned());
+        if self.cue_message.as_deref() == Some(message) {
+            self.prepare_speech(message.to_owned());
+        }
+    }
+
+    /// Wait for both independent reads: a session can change speaker without
+    /// changing ID, and a terminal notification does not carry reply text.
+    pub(crate) fn admit_completed_speech(&mut self) {
+        if !matches!(self.speech, Some(ReplySpeech::Pending(_))) || self.refresh_busy {
+            return;
+        }
+        let Some(enabled) = self.chat.automatic_speech() else {
             return;
         };
-        let route = h.voice_route();
+        let Some(turn) = self.chat.caption_turn() else {
+            return;
+        };
+        if turn.outcome.is_none() {
+            return;
+        }
+        if !enabled
+            || turn.outcome != Some(TurnOutcome::Complete)
+            || turn.text.trim().is_empty()
+            || self.spoken_message.as_ref() != Some(&turn.message_id)
+            || turn.session_id != self.session_id
+            || turn.character_id != self.card_id
+            || !self.owns_reply(&turn.message_id)
+        {
+            self.retire_speech();
+            return;
+        }
+        let Some(ReplySpeech::Pending(route)) = self.speech.take() else {
+            return;
+        };
+        let message_id = turn.message_id.clone();
+        let generation = self.speech_generation;
+        let mode = stage::captions::mode(self);
+        let (sender, progress) = watch::channel((0, 0, 0.));
+        let app = self.app.clone();
+        let ticket = {
+            // Admission is synchronous: a subsequent Stop owns the exact
+            // canceller before the executor can deliver anything to Rune.
+            let _entered = self.executor.enter();
+            route.speak_captioned(
+                turn.text.clone(),
+                Default::default(),
+                mode,
+                move |index, chunk, level| {
+                    sender.send_replace((index, chunk, level));
+                    app.wake();
+                },
+            )
+        };
+        let ticket = match ticket {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.speech_finished(generation, Some(error));
+                return;
+            }
+        };
+        self.speech = Some(ReplySpeech::Playing {
+            route,
+            cancel: Box::new(ticket.canceller()),
+            progress,
+            mode,
+            position: None,
+        });
+        if mode != CaptionMode::Off {
+            stage::captions::start(self, &message_id);
+        }
         self.task(
-            move |h| async move {
-                if !h.settings::<SpeechSettings>().await.ok()?.enabled {
-                    return None;
+            move |_| async move {
+                match ticket.wait().await {
+                    Ok(receipt) if receipt.aborted => Some(VoiceError::Cancelled),
+                    result => result.err(),
                 }
-                let turn = h.turn(&session_id).await.ok()??;
-                (turn.message_id == message_id
-                    && turn.outcome == Some(TurnOutcome::Complete)
-                    && !turn.text.is_empty())
-                .then_some(turn)
             },
-            move |s, turn| {
-                let Some(turn) = turn else { return };
-                if s.phase != Phase::Ready
-                    || s.hidden
-                    || s.speech_generation != generation
-                    || s.session_id != turn.session_id
-                {
-                    return;
-                }
-                // Register synchronously with the queue so a subsequent Stop
-                // cannot run between validating this result and admitting it.
-                let ticket = {
-                    let _entered = s.executor.enter();
-                    route.and_then(|route| route.speak_intent(turn.text, Default::default()))
-                };
-                s.task(
-                    move |_| async move { ticket?.wait().await },
-                    move |s, result| {
-                        if s.speech_generation == generation
-                            && result.is_err_and(|error| {
-                                !matches!(error, anima_runtime::voice::VoiceError::Cancelled)
-                            })
-                        {
-                            s.notice =
-                                Some("Voice output is unavailable. Check Voice settings.".into());
-                        }
-                    },
-                );
-            },
+            move |s, error| s.speech_finished(generation, error),
         );
+    }
+
+    fn speech_finished(&mut self, generation: u64, error: Option<VoiceError>) {
+        if generation != self.speech_generation {
+            return;
+        }
+        if error.is_none() {
+            // A short last clip can close the sender before the next poll.
+            self.poll_speech(true);
+        }
+        if matches!(self.speech.take(), Some(ReplySpeech::Playing { .. })) {
+            self.stage.captions.stop();
+            stage::spoken_level(self, 0.);
+        }
+        if error.is_some_and(|e| !matches!(e, VoiceError::Cancelled))
+            && self
+                .spoken_message
+                .as_deref()
+                .is_some_and(|id| self.owns_reply(id))
+        {
+            self.notice = Some("Voice output is unavailable. Check Voice settings.".into());
+        }
+    }
+
+    fn poll_speech(&mut self, completed: bool) -> bool {
+        let Some(ReplySpeech::Playing {
+            route,
+            progress,
+            position,
+            mode,
+            ..
+        }) = self.speech.as_mut()
+        else {
+            return false;
+        };
+        if route.output_changed() {
+            self.retire_speech();
+            return true;
+        }
+        if !completed && !progress.has_changed().unwrap_or(false) {
+            return false;
+        }
+        let (index, chunk, level) = {
+            let latest = progress.borrow_and_update();
+            if !latest.has_changed() {
+                return false;
+            }
+            *latest
+        };
+        let advanced =
+            *mode != CaptionMode::Off && position.is_none_or(|last| last < (index, chunk));
+        if advanced {
+            *position = Some((index, chunk));
+        }
+        let Some(message) = self
+            .spoken_message
+            .as_deref()
+            .filter(|id| self.owns_reply(id))
+        else {
+            self.retire_speech();
+            return true;
+        };
+        if advanced {
+            let message = message.to_owned();
+            stage::captions::progress(self, &message, index, chunk);
+        }
+        stage::spoken_level(self, level);
+        true
     }
 
     fn apply_events(&mut self, events: Vec<AppEvent>) {
         let mut full = false;
         let mut transcript = false;
         let mut actor = false;
+        let mut captions = false;
+        let mut speech = false;
+        let mut strip = false;
+        let mut stickers = false;
         let mut integrations = false;
         let mut providers = false;
         let mut story_cards = false;
         let mut memory_changed = false;
         let mut meter = None;
+        let resync = events
+            .iter()
+            .any(|event| matches!(event, AppEvent::CoreResyncRequired));
         for event in events {
+            // Apply all durable invalidations, but never replay side effects
+            // from a batch whose admission/effect ordering was lost.
+            if resync
+                && matches!(
+                    event,
+                    AppEvent::Turn { .. }
+                        | AppEvent::TurnFinished { .. }
+                        | AppEvent::Cue { .. }
+                        | AppEvent::Voice(_)
+                )
+            {
+                continue;
+            }
             match event {
                 AppEvent::CoreResyncRequired => {
                     full = true;
                     transcript = true;
                     actor = true;
+                    speech = true;
                     integrations = true;
                     providers = true;
                     story_cards = true;
                     memory_changed = true;
-                    self.cue_message = None;
+                    stickers = true;
+                    stage::interrupt(self);
+                    chat::invalidate_caption(self);
                     meter = Some(0.);
                 }
                 AppEvent::Core(CoreEvent::SettingsChanged { key }) => {
                     full = true;
-                    transcript |= matches!(key.as_str(), "settings/speech" | "settings/chat");
+                    speech |= key == SpeechSettings::KEY;
+                    transcript |= matches!(key.as_str(), SpeechSettings::KEY | ChatSettings::KEY);
                     integrations |=
                         matches!(key.as_str(), "settings/mcp" | "settings/discord" | "acp");
+                    captions |= key == CaptionsSettings::KEY;
+                    strip |= key == ControlStripSettings::KEY;
                     actor |= matches!(
                         key.as_str(),
-                        "settings/cards"
+                        CardsSettings::KEY
                             | "settings/positioning"
-                            | "settings/stage-model"
+                            | StageModelSettings::KEY
                             | "settings/stage-window"
                             | "settings/live2d"
                             | "settings/mmd"
                             | "settings/spine"
-                            | "settings/control-strip"
-                            | "settings/captions"
                     );
                 }
                 AppEvent::Core(CoreEvent::MessageAppended { session_id, .. })
@@ -537,20 +761,23 @@ impl State {
                 AppEvent::Turn {
                     session_id,
                     message_id,
-                    ..
+                    revision,
                 } => {
                     if session_id == self.session_id {
                         transcript = true;
-                        if self
-                            .spoken_message
-                            .as_ref()
-                            .is_some_and(|last| *last != message_id)
-                        {
-                            self.cancel_pending_speech();
+                        // Only a fresh admission starts live effects. Later
+                        // invalidations repair text, never re-arm a stopped turn.
+                        if revision == 0 {
+                            if self
+                                .chat
+                                .caption_turn()
+                                .is_some_and(|old| old.message_id != message_id)
+                                && self.owns_reply(&message_id)
+                            {
+                                chat::invalidate_caption(self);
+                            }
+                            self.begin_reply(message_id);
                         }
-                        // The producer invalidates the current turn immediately
-                        // before publishing any cues parsed from its delta.
-                        self.cue_message = Some(message_id);
                     }
                 }
                 AppEvent::Core(CoreEvent::SessionCreated { .. }) | AppEvent::SessionsChanged => {
@@ -565,6 +792,7 @@ impl State {
                     story_cards = true;
                 }
                 AppEvent::ScenesChanged => actor = true,
+                AppEvent::StickersChanged => stickers = true,
                 AppEvent::Cue {
                     session_id,
                     message_id,
@@ -572,8 +800,7 @@ impl State {
                 } => {
                     if session_id == self.session_id
                         && self.cue_message.as_ref() == Some(&message_id)
-                        && !self.card_id.is_empty()
-                        && self.chat_card_id == self.card_id
+                        && self.owns_reply(&message_id)
                     {
                         stage::cue(self, cue);
                     }
@@ -587,18 +814,22 @@ impl State {
                         continue;
                     }
                     transcript = true;
+                    if outcome != TurnOutcome::Complete
+                        && self.runtime_handle().is_some_and(|h| {
+                            h.is_current_turn(&session_id, &message_id, &self.chat_card_id)
+                        })
+                    {
+                        // Fence a partial read even when its caption was already
+                        // hidden by lag or a preceding admission invalidation.
+                        chat::invalidate_caption(self);
+                    }
                     if self.cue_message.as_ref() == Some(&message_id) {
-                        self.cue_message = None;
-                    }
-                    if self.hidden {
-                        continue;
-                    }
-                    if outcome == TurnOutcome::Complete {
-                        self.speak_completed(session_id, message_id);
-                    } else {
-                        self.cancel_pending_speech();
-                        if let Some(h) = self.runtime_handle() {
-                            let _ = h.stop_speech();
+                        if outcome == TurnOutcome::Complete {
+                            self.cue_message = None;
+                            self.prepare_speech(message_id);
+                            full = true;
+                        } else {
+                            self.retire_speech();
                         }
                     }
                 }
@@ -617,7 +848,11 @@ impl State {
                 }
             }
         }
-        if let Some(value) = meter {
+        // Ordinary PCM carries no reply identity. It cannot move or reset a
+        // captioned ticket, including a late Stopped from an earlier clip.
+        if let Some(value) = meter
+            && !matches!(self.speech, Some(ReplySpeech::Playing { .. }))
+        {
             stage::spoken_level(self, value);
         }
         // A session can be retagged without changing its ID. Invalidate the
@@ -637,8 +872,21 @@ impl State {
         if providers && matches!(self.screen, Screen::Settings | Screen::Providers) {
             providers::refresh(self);
         }
+        if speech && self.screen == Screen::Voice && !self.window_hidden() {
+            voice::speech_changed(self);
+        }
+        if stickers {
+            stage::stickers::invalidate(self);
+        }
         if actor {
             stage::refresh(self);
+        } else {
+            if captions {
+                stage::caption_settings::refresh(self);
+            }
+            if strip {
+                stage::refresh_strip(self);
+            }
         }
         if transcript {
             chat::refresh(self);
@@ -670,6 +918,7 @@ impl State {
                 match result {
                     Ok(snapshot) => s.apply(snapshot, false),
                     Err(_) => {
+                        s.cancel_pending_speech();
                         s.notice = Some(
                             "Could not refresh the profile. Your last view is still here.".into(),
                         )
@@ -721,11 +970,12 @@ impl State {
             let selected = snapshot.session.map(|r| r.id).unwrap_or_default();
             self.choose_session(selected);
         } else {
-            self.bind_speaker();
+            self.bind_speaker(previous_card != self.card_id);
         }
         if !initial && self.card_id != previous_card {
             stage::refresh(self);
         }
+        self.admit_completed_speech();
         settings::apply_snapshot(self, snapshot.general);
         if self.screen == Screen::Memory {
             memory::refresh(self);
@@ -740,7 +990,7 @@ impl State {
             .unwrap_or_default()
     }
 
-    fn bind_speaker(&mut self) {
+    fn bind_speaker(&mut self, scope_changed: bool) {
         // Match runtime admission: only unscoped conversations inherit the stage.
         let card = self
             .sessions
@@ -752,19 +1002,18 @@ impl State {
             .filter(|id| !id.is_empty())
             .unwrap_or(&self.card_id);
         self.chat_name = self.name(card);
-        if self.chat_card_id != card {
-            self.cue_message = None;
+        if scope_changed || self.chat_card_id != card {
             card.clone_into(&mut self.chat_card_id);
+            stage::interrupt(self);
+            stage::stickers::scope_changed(self);
+            stage::captions::refresh(self);
         }
     }
 
     fn choose_session(&mut self, id: String) {
-        if self.session_id != id {
-            self.cancel_pending_speech();
-            self.cue_message = None;
-        }
+        let changed = self.session_id != id;
         chat::switch_session(self, id);
-        self.bind_speaker();
+        self.bind_speaker(changed);
     }
 
     pub(crate) fn open_created_session(&mut self, row: StoredSession) {
@@ -845,6 +1094,8 @@ impl State {
         }
         match self.screen {
             Screen::Stage | Screen::Chat => stage::leave(self),
+            Screen::Settings => settings::leave(self),
+            Screen::Cards | Screen::Sessions => library::leave(self),
             Screen::Voice => voice::stop(self),
             Screen::Story => story::stop(self),
             Screen::Memory => memory::leave(self),
@@ -860,6 +1111,7 @@ impl State {
         }
         if target != Screen::Chat && std::mem::take(&mut self.primary_closed) {
             // A detached chat cannot display a settings or library route.
+            self.cancel_pending_speech();
             self.app.open();
         }
         self.screen = target;
@@ -867,12 +1119,15 @@ impl State {
         self.notice = None;
         stage::pause(
             self,
-            self.hidden || !matches!(target, Screen::Stage | Screen::Chat),
+            self.hidden
+                || adaptive::obscured(self)
+                || !matches!(target, Screen::Stage | Screen::Chat),
         );
         match target {
-            Screen::Chat => {
+            Screen::Stage | Screen::Chat => {
+                // The conversation, not its panel, owns the authoritative turn.
                 chat::refresh(self);
-                if self.free_chat() {
+                if target == Screen::Chat && self.free_chat() {
                     self.open_detached();
                 }
             }
@@ -926,8 +1181,13 @@ impl State {
     }
 
     pub(crate) fn back(&mut self) {
-        if self.more {
-            self.more = false;
+        if self.screen == Screen::Settings && settings::back(self) {
+            return;
+        }
+        if self.screen == Screen::Voice && voice::back(self) {
+            return;
+        }
+        if matches!(self.screen, Screen::Stage | Screen::Chat) && stage::back(self) {
             return;
         }
         if self.mobile && adaptive::back(self) {
@@ -975,7 +1235,7 @@ impl State {
         let spec = SharedWindowSpec::new("conversation", "Conversation", size, chat_window)
             .min_size(if legacy { (760., 480.) } else { (440., 360.) })
             .poll(|s, _, _| chat::poll(s))
-            .on_key(key)
+            .on_key(|s, event, tx| s.screen == Screen::Chat && key(s, event, tx))
             .on_ready(move |_| app.wake())
             .on_close(|s, _| {
                 // Rune calls this before the handle is marked closed. Wait for
@@ -1026,6 +1286,7 @@ impl State {
     fn detached_failed(&mut self) {
         self.window.placement = ChatWindowPlacement::Attached;
         if std::mem::take(&mut self.primary_closed) {
+            self.cancel_pending_speech();
             self.app.open();
         }
         self.resize_primary();
@@ -1035,6 +1296,7 @@ impl State {
     fn close_detached(&mut self) {
         if let Some(window) = self.detached.take() {
             if std::mem::take(&mut self.primary_closed) {
+                self.cancel_pending_speech();
                 self.app.show();
             }
             self.retire_window(window);
@@ -1198,7 +1460,9 @@ impl State {
         self.hidden = !visible;
         stage::pause(
             self,
-            !visible || !matches!(self.screen, Screen::Stage | Screen::Chat),
+            !visible
+                || adaptive::obscured(self)
+                || !matches!(self.screen, Screen::Stage | Screen::Chat),
         );
         if !self.ready() {
             return;
@@ -1206,9 +1470,12 @@ impl State {
         if visible {
             self.refresh();
             chat::refresh(self);
+            stage::stickers::invalidate(self);
+            stage::refresh(self);
             match self.screen {
                 Screen::Integrations => integrations::refresh(self),
                 Screen::Settings | Screen::Providers => providers::refresh(self),
+                Screen::Voice if self.interactive() => voice::refresh(self),
                 _ => {}
             }
         } else {
@@ -1239,6 +1506,9 @@ impl State {
                 .is_some_and(|w| !w.is_closed() && w.failure().is_none())
         {
             self.primary_closed = true;
+            // AppHandle::hide queues a primary-only request. A detached chat
+            // can keep delivering updates before any visibility notification.
+            stage::interrupt(self);
             self.app.hide();
             return false;
         }
@@ -1254,8 +1524,13 @@ impl State {
         if self.phase != Phase::Ready && self.phase != Phase::RetryClose {
             return false;
         }
-        self.leave();
+        // A failed save can keep Voice open, but never keep Live, capture or
+        // microphone consent alive across the user's request to quit.
         voice::stop(self);
+        if self.interactive() && self.recover_failed_profile() {
+            return false;
+        }
+        self.leave();
         stage::pause(self, true);
         if self
             .changing
@@ -1273,9 +1548,20 @@ impl State {
             return;
         }
         chat::poll(self);
-        // A confirmed export can still be flushing a native document after
-        // its runtime read permit ended, even if the user left the Data page.
-        if chat::pending_saves(self) || self.data.committing() || self.changing.is_some() {
+        // Confirmed writes may still be acquiring a runtime permit or flushing
+        // an external document after their originating editor has closed.
+        if chat::pending_saves(self)
+            || self.data.committing()
+            || self.library.committing()
+            || settings::committing(self)
+            || voice::committing(self)
+            || stage::committing(self)
+            || self.stage.stickers.committing()
+            || self.changing.is_some()
+        {
+            return;
+        }
+        if self.recover_failed_profile() {
             return;
         }
         let mut drafts = chat::unsaved(self);
@@ -1311,6 +1597,48 @@ impl State {
         });
     }
 
+    // Check the editors' current results, not a latched shell error that can
+    // outlive a successful retry or an explicit cancellation. Only retire the
+    // task epoch after all accepted writes have delivered their callbacks.
+    fn recover_failed_profile(&mut self) -> bool {
+        let user = self.settings.profile_failed();
+        if !user {
+            if !voice::profile_failed(self) {
+                return false;
+            }
+            voice::recover_profiles(self);
+        }
+        if self.phase == Phase::Draining {
+            self.keep_editing();
+        }
+        if user {
+            if !self.settings.editing_profile() {
+                settings::open_stage(self, settings::StagePage::Profile);
+            }
+        } else if self.screen != Screen::Voice {
+            self.navigate(Screen::Voice);
+        }
+        self.primary_closed = false;
+        self.app.show();
+        true
+    }
+
+    fn keep_editing(&mut self) {
+        // A snapshot may have finished while shutdown was ignoring reads.
+        // Retire old callbacks before restarting the authoritative snapshots.
+        self.task_epoch = self.task_epoch.wrapping_add(1);
+        self.refresh_busy = false;
+        self.refresh_again = false;
+        self.cue_message = None;
+        self.phase = Phase::Ready;
+        chat::recover_after_close(self);
+        stage::stickers::recover_after_close(self);
+        self.visible(true);
+        if self.screen == Screen::Story {
+            story::cards_changed(self);
+        }
+    }
+
     #[cfg(feature = "ui-test")]
     pub(super) fn fixture(
         &mut self,
@@ -1331,22 +1659,40 @@ impl State {
             return;
         }
         self.scene = Some(scene.to_owned());
+        use settings::StagePage;
+        let page = match scene {
+            "caption-settings" => Some(StagePage::Captions),
+            "strip-settings" => Some(StagePage::Controls),
+            "model-customizer" => Some(StagePage::Models),
+            "stickers" => Some(StagePage::Stickers),
+            "user-profile" => Some(StagePage::Profile),
+            _ => None,
+        };
+        if let Some(page) = page {
+            stage::seed(self, scene);
+            settings::open_stage(self, page);
+            return;
+        }
         let screen = match scene {
             "floating" | "legacy" | "missing-provider" => Screen::Chat,
             "settings" => Screen::Settings,
             "providers" => Screen::Providers,
             "onboarding" => Screen::Onboarding,
-            "about" => Screen::About,
+            "about" | "about-notices" => Screen::About,
             "appearance" => Screen::Appearance,
             "cards" => Screen::Cards,
             "sessions" => Screen::Sessions,
             "memory" => Screen::Memory,
             "data" => Screen::Data,
             "voice" => Screen::Voice,
+            "voice-profiles" => {
+                voice::open_profiles(self);
+                Screen::Voice
+            }
             "story" => Screen::Story,
             "integrations" => Screen::Integrations,
             "stage" | "model-ready" | "model-error" | "phone" | "tablet" | "contacts"
-            | "drawer" => Screen::Stage,
+            | "drawer" | "caption-stage" | "sticker-stage" => Screen::Stage,
             _ => panic!("unknown scene {scene}"),
         };
         if scene == "legacy" {
@@ -1356,10 +1702,31 @@ impl State {
         stage::seed(self, scene);
         chat::seed(self, scene);
         adaptive::seed(self, scene);
+        match scene {
+            "sticker-stage" => stage::stickers::seed_stage(self),
+            "about-notices" => settings::open_notices(self),
+            _ => {}
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn studio_ready(&self, scene: &str) -> bool {
+        self.scene.as_deref() == Some(scene)
+            && match scene {
+                "caption-stage" => {
+                    stage::capture_ready(self, scene) && stage::captions::showing(self)
+                }
+                "sticker-stage" => {
+                    stage::capture_ready(self, scene) && self.stage.stickers.ready(scene)
+                }
+                "voice-profiles" => voice::profiles_ready(self),
+                "about-notices" => settings::notices_ready(self),
+                _ => settings::studio_ready(self),
+            }
     }
 }
 
-pub(crate) fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.phase == Phase::Draining {
         s.drain();
         return s.phase != Phase::Draining;
@@ -1367,7 +1734,11 @@ pub(crate) fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
     if s.phase != Phase::Ready {
         return false;
     }
-    let mut changed = chat::poll(s) | stage::poll(s) | s.advance_window();
+    let mut changed = chat::poll(s)
+        | stage::poll(s)
+        | s.stage.stickers.expire(tx)
+        | s.poll_speech(false)
+        | s.advance_window();
     if s.screen == Screen::Integrations {
         changed |= integrations::poll(s);
     }
@@ -1402,8 +1773,8 @@ pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
     if s.mobile && adaptive::back(s) {
         return true;
     }
-    if s.more {
-        s.more = false;
+    if matches!(s.screen, Screen::Stage | Screen::Chat) && stage::back(s) {
+        tx.focus(stage::menu_key(s), true);
         return true;
     }
     if tx.text_focused() {
@@ -1458,21 +1829,7 @@ fn status(s: &State) -> El {
                 "Check that the profile is writable. You can retry or keep editing. Stopped sessions won't restart automatically.",
             ))
             .child(theme::primary(t, "retry-close", "Retry save", State::quit))
-            .child(theme::button(t, "keep-editing", "Keep editing", |s| {
-                // Work that finished while Closing was intentionally not
-                // applied. Retire those reads before restarting both snapshots.
-                s.task_epoch = s.task_epoch.wrapping_add(1);
-                s.refresh_busy = false;
-                s.refresh_again = false;
-                s.cue_message = None;
-                s.phase = Phase::Ready;
-                chat::recover_after_close(s);
-                s.visible(true);
-                stage::refresh(s);
-                if s.screen == Screen::Story {
-                    story::cards_changed(s);
-                }
-            }))
+            .child(theme::button(t, "keep-editing", "Keep editing", State::keep_editing))
             .child(theme::button(
                 t,
                 "discard-edits",
@@ -1493,14 +1850,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.theme_settings.hue_dynamic && !s.theme.reduced_motion && !cx.system_reduced_motion() {
         cx.wake_at_unix(cx.unix_ms() + 1000);
     }
-    let (width, _) = cx.window_size();
-    let side = s.screen == Screen::Chat
-        && s.window.mode == ChatWindowMode::Floating
-        && width >= 840.
-        && !s.mobile;
-    let stage_visible = s.mobile || s.screen == Screen::Stage || side || s.detached.is_some();
+    s.primary_width.set(cx.window_size().0);
+    let side = s.side_by_side();
     s.launch.character.store(
-        stage_visible && stage::character_visible(s),
+        s.stage_visible() && stage::character_visible(s),
         Ordering::Relaxed,
     );
     let body = match s.screen {
@@ -1559,8 +1912,21 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 #[cfg(all(test, feature = "ui-test"))]
 mod tests {
     use super::*;
-    use anima_runtime::{ProfilePaths, events::ActCue};
-    use anima_types::CueKind;
+    use anima_runtime::{ProfilePaths, chat::TurnSnapshot, events::ActCue};
+    use anima_types::{ChatSendRequest, CueKind};
+
+    fn request(session: &str, question: &str) -> ChatSendRequest {
+        ChatSendRequest {
+            session_id: session.into(),
+            content: question.into(),
+            attachments: Vec::new(),
+            gen_ui: false,
+            persona: None,
+            tools_enabled: false,
+            trigger_only: false,
+            scene_hint: None,
+        }
+    }
 
     fn until(ui: &mut rune::Runtime<State>, ready: impl Fn(&State) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1572,6 +1938,95 @@ mod tests {
             assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn quit_after_voice_back_keeps_a_rejected_profile_edit_and_drains_its_retry() {
+        let size = (450., 600.);
+        let mut ui = crate::test_app("voice-profiles", size)
+            .headless_runtime(size, rune::Env::new(true, 1.));
+        until(&mut ui, |s| s.studio_ready("voice-profiles"));
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        let press = |ui: &mut rune::Runtime<State>, key: &str| {
+            ui.update(|_, tx| tx.scroll_into_view(key));
+            ui.frame(0.);
+            ui.click(key);
+        };
+        ui.click("voice-back");
+        press(&mut ui, "voice-tab-listening");
+        press(&mut ui, "voice-listen");
+        press(&mut ui, "voice-tab-profiles");
+        press(&mut ui, "voice-profile-edit-cafe");
+        press(&mut ui, "voice-profile-ust");
+        db.execute_batch(
+            "CREATE TRIGGER reject_voice BEFORE UPDATE ON settings WHEN NEW.key = 'settings/speech'
+             BEGIN SELECT RAISE(ABORT, 'private voice diagnostic'); END;",
+        )
+        .unwrap();
+        press(&mut ui, "voice-profile-save");
+        until(&mut ui, |s| {
+            s.studio_ready("voice-profiles") && voice::profile_failed(s)
+        });
+        assert!(ui.find("voice-mic-consent").is_some());
+        // The failure is already visible: Quit must stop audio even though it
+        // stays on this same editor without entering the drain or leaving Voice.
+        ui.request_quit(rune::QuitReason::User);
+        ui.frame(0.);
+        assert!(ui.find("voice-mic-consent").is_none());
+        assert!(ui.find("voice-profile-error").is_some());
+
+        // Hold the actual SQLite writer through Back and Quit. No callback can
+        // report either outcome until we release the transaction.
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        press(&mut ui, "voice-profile-save");
+        ui.click("voice-back");
+        assert_eq!(ui.state.screen, Screen::Stage);
+        ui.request_quit(rune::QuitReason::User);
+        ui.frame(0.);
+        assert!(
+            ui.state.runtime_handle().is_some(),
+            "abandoned a hidden profile save"
+        );
+        db.execute_batch("COMMIT").unwrap();
+        until(&mut ui, |s| {
+            s.interactive() && s.studio_ready("voice-profiles") && voice::profile_failed(s)
+        });
+        assert!(ui.find("voice-profile-error").is_some());
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("private voice diagnostic")
+        );
+        ui.request_quit(rune::QuitReason::User);
+        ui.frame(0.);
+        assert!(ui.find("voice-profile-error").is_some());
+        assert!(matches!(
+            Runtime::open(paths.clone()),
+            Err(OpenError::InUse)
+        ));
+
+        db.execute_batch("DROP TRIGGER reject_voice; BEGIN IMMEDIATE;")
+            .unwrap();
+        press(&mut ui, "voice-profile-save");
+        ui.request_quit(rune::QuitReason::User);
+        ui.frame(0.);
+        assert!(
+            ui.state.runtime_handle().is_some(),
+            "abandoned a confirmed retry"
+        );
+        db.execute_batch("COMMIT").unwrap();
+        drop(db);
+        until(&mut ui, |s| s.phase == Phase::Closed);
+        let reopened = Runtime::open(paths).unwrap();
+        ui.state.executor.block_on(async {
+            let saved = reopened.handle().voice_profiles().await.unwrap();
+            assert_eq!(saved.selected_id.as_deref(), Some("cafe"));
+            let cafe = saved.profiles.iter().find(|p| p.id == "cafe").unwrap();
+            assert!(!cafe.ust.enabled, "the retry discarded the original toggle");
+            assert_eq!(cafe.ust.tilde_replacement.as_deref(), Some("meow"));
+            reopened.shutdown().await.unwrap();
+        });
     }
 
     #[test]
@@ -1620,6 +2075,249 @@ mod tests {
     }
 
     #[test]
+    fn folded_stage_rebinds_sessions_and_never_relabels_an_unscoped_reply() {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("caption-stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| s.studio_ready("caption-stage"));
+        let handle = ui.state.runtime_handle().unwrap();
+        let first = ui.state.chat.caption_turn().unwrap().clone();
+        let (second, other) = ui.state.executor.block_on(async {
+            let session = handle.create_session("Unscoped").await.unwrap();
+            let card = handle
+                .create_card("June", r#"{"name":"June"}"#.into())
+                .await
+                .unwrap();
+            (session, card.id)
+        });
+        let id = second.id.clone();
+        let actor = first.character_id.clone();
+        let partial = TurnSnapshot {
+            session_id: id.clone(),
+            message_id: "second".into(),
+            character_id: actor.clone(),
+            text: "Second conversation only.".into(),
+            revision: 1,
+            outcome: None,
+        };
+        ui.update(|s, _| {
+            s.open_created_session(second);
+            s.navigate(Screen::Stage);
+            assert!(!stage::captions::showing(s));
+            chat::seed_turn(s, partial.clone());
+            chat::seed_turn(
+                s,
+                TurnSnapshot {
+                    message_id: "foreign".into(),
+                    text: "Late first reply".into(),
+                    ..first
+                },
+            );
+        });
+        ui.frame(0.);
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("Second conversation only."));
+        assert!(!tree.contains("Late first reply") && !tree.contains("Good night!"));
+        let select =
+            |card: String| handle.update::<CardsSettings>(move |c| c.active_card_id = card);
+        ui.state.executor.block_on(select(other.clone())).unwrap();
+        until(&mut ui, |s| s.card_id == other && s.chat_card_id == other);
+        assert!(ui.find("stage-captions").is_none());
+        ui.update(|s, _| {
+            chat::seed_turn(
+                s,
+                TurnSnapshot {
+                    revision: 2,
+                    outcome: Some(TurnOutcome::Complete),
+                    ..partial
+                },
+            );
+            s.visible(false);
+            s.visible(true);
+        });
+        until(&mut ui, |s| {
+            !s.refresh_busy && stage::capture_ready(s, "stage")
+        });
+        assert!(ui.find("stage-captions").is_none());
+        ui.state.executor.block_on(select(actor.clone())).unwrap();
+        until(&mut ui, |s| {
+            s.card_id == actor && stage::captions::showing(s)
+        });
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Second conversation only.")
+        );
+        // Retagging changes the speaker without deleting or replacing history.
+        ui.state
+            .executor
+            .block_on(handle.set_session_character(&id, &other))
+            .unwrap();
+        until(&mut ui, |s| s.chat_card_id == other);
+        assert!(ui.find("stage-captions").is_none());
+        ui.state.executor.block_on(select(other.clone())).unwrap();
+        until(&mut ui, |s| {
+            s.card_id == other && stage::capture_ready(s, "stage")
+        });
+        assert!(ui.find("stage-captions").is_none());
+        assert_eq!(ui.state.chat.caption_turn().unwrap().character_id, actor);
+    }
+
+    #[test]
+    fn folded_resync_retires_a_prefix_and_reads_the_actual_failed_turn_without_replaying_it() {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("caption-stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| s.studio_ready("caption-stage"));
+        let handle = ui.state.runtime_handle().unwrap();
+        let id = ui.state.session_id.clone();
+        let reply = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&id, "One question")))
+            .unwrap();
+        let old_generation = ui.state.speech_generation();
+        ui.state.apply_events(vec![
+            AppEvent::CoreResyncRequired,
+            AppEvent::Turn {
+                session_id: id.clone(),
+                message_id: reply.message_id.clone(),
+                revision: 0,
+            },
+            AppEvent::TurnFinished {
+                session_id: id.clone(),
+                message_id: reply.message_id.clone(),
+                outcome: TurnOutcome::Complete,
+            },
+        ]);
+        assert!(!stage::captions::showing(&ui.state));
+        until(&mut ui, |s| {
+            s.chat.caption_turn().is_some_and(|turn| {
+                turn.message_id == reply.message_id
+                    && turn.outcome == Some(TurnOutcome::MissingProvider)
+            })
+        });
+        ui.update(|s, _| {
+            s.speech_finished(old_generation, Some(VoiceError::Failed));
+            s.apply_events(vec![AppEvent::Voice(VoiceEvent::Level(0.8))]);
+        });
+        ui.frame(0.);
+        assert!(ui.find("stage-captions").is_none());
+        assert!(ui.find("app-notice").is_none());
+        assert_eq!(ui.state.screen, Screen::Stage);
+        let rows = ui.state.executor.block_on(handle.history(&id)).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.content.as_str())
+                .collect::<Vec<_>>(),
+            ["One question"]
+        );
+    }
+
+    #[test]
+    fn stop_before_reservation_rejects_cues_and_speech_before_the_submit_receipt() {
+        let size = (970., 640.);
+        let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| stage::capture_ready(s, "stage"));
+        ui.update(|s, _| s.navigate(Screen::Chat));
+        until(&mut ui, |s| s.chat.automatic_speech().is_some());
+        ui.click("composer");
+        ui.key(KeyEvent::from(Key::Text("Hold this question".into())));
+        ui.frame(0.);
+        let handle = ui.state.runtime_handle().unwrap();
+        let mut events = handle.subscribe();
+        let session_id = ui.state.session_id.clone();
+        let writer = handle.clone();
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let write = ui.state.executor.spawn(async move {
+            writer
+                .update::<anima_core::settings::ChatSettings>(move |_| {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(timeout).unwrap();
+                })
+                .await
+        });
+        ready.recv_timeout(timeout).unwrap();
+        ui.click("send");
+        ui.frame(0.);
+        assert!(ui.find("stop").is_some());
+        ui.click("stop");
+        assert_eq!(handle.current_turn_id(&session_id), None);
+        release.send(()).unwrap();
+        // Do not pump Rune until the real reservation is observable. Its
+        // queued receipt must not be what prevents the cue or deferred speech.
+        let message_id = ui.state.executor.block_on(async {
+            write.await.unwrap().unwrap();
+            tokio::time::timeout(timeout, async {
+                loop {
+                    if let AppEvent::Turn {
+                        session_id: id,
+                        message_id,
+                        revision: 0,
+                    } = events.recv().await.unwrap()
+                        && id == session_id
+                    {
+                        break message_id;
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        });
+        let admission = AppEvent::Turn {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+            revision: 0,
+        };
+        let cue = AppEvent::Cue {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+            cue: ActCue {
+                actor_id: "default".into(),
+                kind: CueKind::Motion,
+                tag: "unwanted".into(),
+                intensity: 1.,
+                duration_ms: Some(60_000),
+            },
+        };
+        let finish = AppEvent::TurnFinished {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+            outcome: TurnOutcome::Complete,
+        };
+        ui.state
+            .apply_events(vec![admission.clone(), cue.clone(), finish.clone()]);
+        assert!(
+            ui.state.speech.is_none(),
+            "Stop must not arm deferred speech"
+        );
+        until(&mut ui, |s| {
+            s.chat.automatic_speech().is_some()
+                && s.chat
+                    .caption_turn()
+                    .is_some_and(|t| t.message_id == message_id && t.outcome.is_some())
+        });
+        ui.update(|s, _| s.apply_events(vec![admission, cue, finish]));
+        ui.frame(0.);
+        assert!(ui.find("stage-cue").is_none());
+        assert!(ui.state.speech.is_none());
+        let history = ui
+            .state
+            .executor
+            .block_on(handle.history(&session_id))
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|row| row.content.as_str())
+                .collect::<Vec<_>>(),
+            ["Hold this question"]
+        );
+    }
+
+    #[test]
     fn a_delayed_same_character_session_or_old_message_cannot_replace_the_selected_cue() {
         let size = (450., 600.);
         let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
@@ -1635,10 +2333,20 @@ mod tests {
             ))
             .unwrap();
         let selected = second.id.clone();
+        ui.update(|s, _| {
+            s.open_created_session(second);
+            s.navigate(Screen::Stage);
+        });
+        let current = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&selected, "Wave")))
+            .unwrap()
+            .message_id;
         let turn = |session: &str, message: &str| AppEvent::Turn {
             session_id: session.into(),
             message_id: message.into(),
-            revision: 1,
+            revision: 0,
         };
         let cue = |session: &str, message: &str, tag: &str| AppEvent::Cue {
             session_id: session.into(),
@@ -1652,19 +2360,109 @@ mod tests {
             },
         };
         ui.update(|s, _| {
-            s.open_created_session(second);
-            s.navigate(Screen::Stage);
             s.apply_events(vec![
-                turn(&selected, "current"),
-                cue(&selected, "current", "wave"),
+                turn(&selected, &current),
+                cue(&selected, &current, "wave"),
                 turn(&first, "other"),
                 cue(&first, "other", "dance"),
+                turn(&selected, "previous"),
                 cue(&selected, "previous", "nod"),
-            ]);
+            ])
         });
         ui.frame(0.);
         let tree = ui.accessibility_json().to_string();
         assert!(tree.contains("Motion · wave"), "{tree}");
         assert!(!tree.contains("Motion · dance") && !tree.contains("Motion · nod"));
+
+        until(&mut ui, |s| {
+            s.chat
+                .caption_turn()
+                .is_some_and(|t| t.message_id == current && t.outcome.is_some())
+        });
+        // A whole admission/effect pair can queue while the companion is
+        // hidden. The ID is current at delivery, but its effects are spent.
+        ui.state.visible(false);
+        let hidden = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&selected, "While hidden")))
+            .unwrap()
+            .message_id;
+        ui.state.visible(true);
+        ui.state.apply_events(vec![
+            turn(&selected, &hidden),
+            cue(&selected, &hidden, "hidden"),
+            AppEvent::TurnFinished {
+                session_id: selected.clone(),
+                message_id: hidden.clone(),
+                outcome: TurnOutcome::Complete,
+            },
+        ]);
+        until(&mut ui, |s| {
+            s.chat
+                .caption_turn()
+                .is_some_and(|t| t.message_id == hidden && t.outcome.is_some())
+        });
+        assert!(ui.find("stage-cue").is_none());
+        assert!(ui.state.speech.is_none());
+
+        ui.state.choose_session(first.clone());
+        let away = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&selected, "While away")))
+            .unwrap()
+            .message_id;
+        ui.state.choose_session(selected.clone());
+        ui.state
+            .apply_events(vec![turn(&selected, &away), cue(&selected, &away, "away")]);
+        until(&mut ui, |s| {
+            s.chat
+                .caption_turn()
+                .is_some_and(|t| t.message_id == away && t.outcome.is_some())
+        });
+        assert!(ui.find("stage-cue").is_none());
+
+        let stopped = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&selected, "Stop this")))
+            .unwrap()
+            .message_id;
+        voice::stop(&mut ui.state);
+        ui.state.apply_events(vec![
+            turn(&selected, &stopped),
+            cue(&selected, &stopped, "stopped"),
+        ]);
+        until(&mut ui, |s| {
+            s.chat
+                .caption_turn()
+                .is_some_and(|t| t.message_id == stopped && t.outcome.is_some())
+        });
+        assert!(ui.find("stage-cue").is_none());
+
+        let fresh = ui
+            .state
+            .executor
+            .block_on(handle.send(request(&selected, "Fresh turn")))
+            .unwrap()
+            .message_id;
+        ui.update(|s, _| {
+            s.apply_events(vec![
+                turn(&selected, &fresh),
+                AppEvent::TurnFinished {
+                    session_id: selected.clone(),
+                    message_id: stopped,
+                    outcome: TurnOutcome::Cancelled,
+                },
+                cue(&selected, &fresh, "fresh"),
+            ])
+        });
+        ui.frame(0.);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Motion · fresh")
+        );
     }
 }

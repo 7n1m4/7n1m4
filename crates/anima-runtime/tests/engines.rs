@@ -406,6 +406,263 @@ async fn deleted_primary_cannot_redirect_speech_or_recordings_to_the_default_aft
     reopened.shutdown().await.unwrap();
 }
 
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+mod profile_speech {
+    use super::*;
+    use anima_core::settings::{ChatSettings, ThemeSettings};
+    use anima_runtime::settings::{VoiceProfile, VoiceProfileError};
+    use anima_runtime::voice::{CaptionMode, IntentOptions, VoiceRoute};
+    use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    // Observe the exact bytes at Piper's external boundary, not a parallel
+    // implementation of the queue. An empty output file deliberately fails
+    // decoding before any real playback; no process-wide environment edits.
+    fn fixture() -> (TempDir, Runtime) {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        let script = directory.path().join("capture-stdin");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >> \"$2.spoken\"\nprintf '\\n' >> \"$2.spoken\"\n: > \"$4\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(directory.path().join("pet.onnx"), b"asset presence only").unwrap();
+        std::fs::write(directory.path().join("pet.onnx.json"), b"{}").unwrap();
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch("CREATE TABLE speech_commits (edits INTEGER);
+                INSERT INTO speech_commits VALUES (0);
+                CREATE TRIGGER speech_edits AFTER UPDATE ON settings WHEN NEW.key = 'settings/speech'
+                BEGIN UPDATE speech_commits SET edits = edits + 1; END;")?;
+            Ok(())
+        }).unwrap();
+        ProviderRepo::new(db)
+            .upsert_instance(&StoredProvider {
+                id: "piper-local".into(),
+                instance_id: "reader".into(),
+                kind: ProviderKind::LocalServer,
+                config: json!({"executable":script, "model": directory.path().join("other.onnx")}),
+                enabled: true,
+                updated_at: 0,
+                label: String::new(),
+                is_primary: false,
+            })
+            .unwrap();
+        (directory, Runtime::open(paths).unwrap())
+    }
+
+    async fn captioned(route: &VoiceRoute, raw: &str) {
+        let job = route
+            .speak_captioned(
+                raw.into(),
+                IntentOptions::default(),
+                CaptionMode::Sentences,
+                |_, _, _| panic!("invalid media cannot drive captions"),
+            )
+            .unwrap();
+        assert!(matches!(job.wait().await, Err(VoiceError::InvalidAudio)));
+    }
+
+    fn recorded(directory: &TempDir) -> String {
+        std::fs::read_to_string(directory.path().join("pet.onnx.spoken")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn saved_profile_replaces_tilde_once_in_captioned_speech_and_preview_without_writeback() {
+        let (directory, runtime) = fixture();
+        let handle = runtime.handle();
+        let model = directory.path().join("pet.onnx");
+        handle.update::<SpeechSettings>(move |speech| {
+            speech.voice_profiles = vec![json!({
+                "id":"pet-voice", "name":"Pet", "baseProvider":"piper-local:reader",
+                "baseVoice":"kitten", "baseModel":model, "ust":{
+                    "enabled":true, "customReplacements":[{"pattern":"say", "replacement":"say once"}]
+                }
+            })];
+        }).await.unwrap();
+        let profiles = handle.voice_profiles().await.unwrap();
+        let selected = handle
+            .select_voice_profile(profiles.profiles[0].clone())
+            .await
+            .unwrap();
+        let original = selected.profiles[0].clone();
+        let startup = handle.voice_route().unwrap();
+        handle
+            .update::<ThemeSettings>(|theme| theme.dark = !theme.dark)
+            .await
+            .unwrap();
+        assert!(handle
+            .update::<SpeechSettings>(|speech| speech.rate = f64::NAN)
+            .await
+            .is_err());
+        captioned(&startup, "a~b").await;
+        assert_eq!(recorded(&directory), "a~b\n");
+
+        let delayed = startup.synthesize("stale preview");
+        let mut nyan = original.clone();
+        nyan.ust.tilde_replacement = Some("nyan".into());
+        let saved = handle
+            .edit_voice_profile(original.clone(), nyan)
+            .await
+            .unwrap();
+        let current = handle.voice_route().unwrap();
+        assert!(matches!(delayed.await, Err(VoiceError::Cancelled)));
+        assert!(matches!(
+            startup.speak_intent("stale reply".into(), IntentOptions::default()),
+            Err(VoiceError::Cancelled)
+        ));
+        captioned(&current, "a~b").await;
+        captioned(&current, "say a~b").await;
+        assert!(matches!(
+            current.synthesize("say a~b").await,
+            Err(VoiceError::InvalidAudio)
+        ));
+        assert_eq!(
+            recorded(&directory),
+            "a~b\na nyan b\nsay once a nyan b\nsay once a nyan b\n"
+        );
+
+        // A late write from the initial load cannot replace the active profile
+        // or revoke its route. Later valid edits still reach the very next job.
+        assert_eq!(
+            handle
+                .edit_voice_profile(original.clone(), original)
+                .await
+                .unwrap_err(),
+            VoiceProfileError::Conflict
+        );
+        captioned(&current, "a~b").await;
+        let nyan = saved.profiles[0].clone();
+        let mut meow = nyan.clone();
+        meow.ust.tilde_replacement = Some("meow".into());
+        handle.edit_voice_profile(nyan, meow).await.unwrap();
+        assert!(matches!(
+            current.synthesize("late nyan").await,
+            Err(VoiceError::Cancelled)
+        ));
+        captioned(&handle.voice_route().unwrap(), "a~b").await;
+        assert_eq!(
+            recorded(&directory),
+            "a~b\na nyan b\nsay once a nyan b\nsay once a nyan b\na nyan b\na meow b\n"
+        );
+        runtime.shutdown().await.unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        let conn = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        let updates: i64 = conn
+            .query_row("SELECT edits FROM speech_commits", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            updates, 3,
+            "only selection and the two explicit edits may write speech"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_profile_reload_keeps_the_selected_transform_and_a_later_edit_recovers() {
+        let (directory, runtime) = fixture();
+        let handle = runtime.handle();
+        let mut pet = VoiceProfile {
+            id: "pet-voice".into(),
+            name: "Pet".into(),
+            base_provider: "piper-local:reader".into(),
+            base_model: directory
+                .path()
+                .join("pet.onnx")
+                .to_string_lossy()
+                .into_owned(),
+            base_voice: "kitten".into(),
+            ..VoiceProfile::default()
+        };
+        pet.ust.tilde_replacement = Some("nyan".into());
+        let created = handle.create_voice_profile(pet).await.unwrap();
+        handle
+            .select_voice_profile(created.profiles[0].clone())
+            .await
+            .unwrap();
+        captioned(&handle.voice_route().unwrap(), "a~b").await;
+
+        // A malformed legacy sibling makes the editor's reload fail. It must
+        // neither replace the valid selection nor turn the next reply raw.
+        handle
+            .update::<SpeechSettings>(|speech| {
+                speech
+                    .voice_profiles
+                    .push(json!({"id":"broken", "ust":true}));
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.voice_profiles().await.unwrap_err(),
+            VoiceProfileError::Malformed
+        );
+        captioned(&handle.voice_route().unwrap(), "a~b").await;
+        handle
+            .update::<SpeechSettings>(|speech| speech.voice_profiles.truncate(1))
+            .await
+            .unwrap();
+        let nyan = handle.voice_profiles().await.unwrap().profiles.remove(0);
+        let mut meow = nyan.clone();
+        meow.ust.tilde_replacement = Some("meow".into());
+        handle.edit_voice_profile(nyan, meow).await.unwrap();
+        captioned(&handle.voice_route().unwrap(), "a~b").await;
+        assert_eq!(recorded(&directory), "a nyan b\na nyan b\na meow b\n");
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn speech_changes_before_first_turn_revoke_old_work_and_use_the_latest_transform() {
+        let (directory, runtime) = fixture();
+        let handle = runtime.handle();
+        let before = handle.voice_route().unwrap();
+        handle
+            .update::<ChatSettings>(|chat| chat.stream_idle_timeout_ms += 1)
+            .await
+            .unwrap();
+        assert!(!before.output_changed());
+        let profiles = handle
+            .create_voice_profile(VoiceProfile {
+                id: "pet-voice".into(),
+                name: "Pet".into(),
+                base_provider: "piper-local:reader".into(),
+                base_model: directory
+                    .path()
+                    .join("pet.onnx")
+                    .to_string_lossy()
+                    .into_owned(),
+                base_voice: "kitten".into(),
+                ..VoiceProfile::default()
+            })
+            .await
+            .unwrap();
+        handle
+            .select_voice_profile(profiles.profiles[0].clone())
+            .await
+            .unwrap();
+        let selected = handle.voice_route().unwrap();
+        let change = || {
+            handle.update::<SpeechSettings>(|speech| {
+                speech.rate += 0.25;
+                speech.voice_profiles[0]["ust"]["tildeReplacement"] = json!("nyan");
+            })
+        };
+        tokio::try_join!(change(), change(), change()).unwrap();
+        for stale in [before, selected] {
+            assert!(matches!(
+                stale.speak_intent("late".into(), IntentOptions::default()),
+                Err(VoiceError::Cancelled)
+            ));
+        }
+        captioned(&handle.voice_route().unwrap(), "a~b").await;
+        assert_eq!(recorded(&directory), "a nyan b\n");
+        runtime.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn piper_missing_explicit_model_is_unavailable_without_spawning() {
     let (directory, runtime) = runtime().await;

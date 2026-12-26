@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Card behavior through the real, profile-scoped runtime and SQLite store.
 
-use anima_core::cards::CardSpec;
+use anima_core::cards::{CardSpec, CARD_IMPORT_MAX_BYTES};
 use anima_runtime::cards::{parse_document, CardError, CardImport, CardImportOutcome};
 use anima_runtime::{ProfilePaths, Runtime, RuntimeError};
 use anima_store::{CardMetadata, CardRepo, Database};
@@ -52,7 +52,10 @@ async fn full_documents_remain_available_after_restart_without_metadata() {
     let handle = runtime.handle();
     let document = lain();
     let created = handle.create_card("Lain", document.clone()).await.unwrap();
-    assert_eq!(handle.cards().await.unwrap(), [created.clone()]);
+    assert_eq!(
+        handle.cards().await.unwrap(),
+        std::slice::from_ref(&created)
+    );
     let aria_document = json!({
         "spec": "chara_card_v2",
         "data": {
@@ -503,7 +506,7 @@ async fn deletion_is_explicit_idempotent_and_removes_only_target_metadata() {
             CardMetadata::default()
         );
         assert_eq!(handle.card_metadata(&keeper.id).await.unwrap(), flags);
-        assert_eq!(handle.cards().await.unwrap(), [keeper.clone()]);
+        assert_eq!(handle.cards().await.unwrap(), std::slice::from_ref(&keeper));
         assert!(handle.delete_card(&keeper.id).await.unwrap());
         assert!(handle.cards().await.unwrap().is_empty());
     }
@@ -557,7 +560,10 @@ async fn failed_writes_do_not_claim_success_or_replace_persisted_state() {
         handle.card(&original.id).await.unwrap(),
         Some(original.clone())
     );
-    assert_eq!(handle.cards().await.unwrap(), [original.clone()]);
+    assert_eq!(
+        handle.cards().await.unwrap(),
+        std::slice::from_ref(&original)
+    );
     assert_eq!(handle.card_metadata(&original.id).await.unwrap(), flags);
     runtime.shutdown().await.unwrap();
     drop(runtime);
@@ -588,7 +594,10 @@ async fn failed_delete_rolls_back_card_and_metadata_and_can_be_retried() {
         handle.card(&original.id).await.unwrap(),
         Some(original.clone())
     );
-    assert_eq!(handle.cards().await.unwrap(), [original.clone()]);
+    assert_eq!(
+        handle.cards().await.unwrap(),
+        std::slice::from_ref(&original)
+    );
     assert_eq!(handle.card_metadata(&original.id).await.unwrap(), flags);
     runtime.shutdown().await.unwrap();
     drop(runtime);
@@ -1237,29 +1246,228 @@ async fn failed_stage_selection_writes_leave_saved_models_and_backgrounds_unchan
     runtime.shutdown().await.unwrap();
 }
 
-// A real one-pixel PNG with a pre-IDAT iTXt chunk; no image library or file picker.
-// iTXt (not tEXt) because the keyword's text is UTF-8 by definition, so card
-// documents that carry non-Latin scripts survive the chunk verbatim.
-fn card_png(document: &str) -> Vec<u8> {
-    let base = base64::engine::general_purpose::STANDARD
-        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jNcoAAAAASUVORK5CYII=")
-        .unwrap();
-    // keyword \0 compression-flag compression-method language-tag \0 translated-keyword \0 text
-    let payload = format!("ccv3\0\0\0\0\0{document}");
+fn png_chunk(png: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     let mut crc = u32::MAX;
-    for byte in b"iTXt".iter().copied().chain(payload.bytes()) {
+    for &byte in kind.iter().chain(payload) {
         crc ^= u32::from(byte);
         for _ in 0..8 {
             crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
         }
     }
-    let mut png = base[..33].to_vec();
     png.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    png.extend_from_slice(b"iTXt");
-    png.extend_from_slice(payload.as_bytes());
+    png.extend_from_slice(kind);
+    png.extend_from_slice(payload);
     png.extend_from_slice(&(!crc).to_be_bytes());
-    png.extend_from_slice(&base[33..]);
+}
+
+// One RGB pixel, with the requested metadata before the compressed scanline.
+fn metadata_png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png_chunk(&mut png, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    for &(kind, payload) in chunks {
+        png_chunk(&mut png, kind, payload);
+    }
+    png_chunk(
+        &mut png,
+        b"IDAT",
+        &[0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0, 0, 3, 1, 1, 0],
+    );
+    png_chunk(&mut png, b"IEND", &[]);
     png
+}
+
+fn card_png(document: &str) -> Vec<u8> {
+    metadata_png(&[(b"iTXt", format!("ccv3\0\0\0\0\0{document}").as_bytes())])
+}
+
+#[tokio::test]
+async fn png_collisions_keep_distinct_opaque_wrapped_and_flat_documents_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let first =
+        r#"{ "spec":"chara_card_v2", "data":{"name":"Lain","description":"wired"}, "x":1 }"#;
+    let legacy = format!(
+        "chara\0{}",
+        base64::engine::general_purpose::STANDARD.encode(first)
+    );
+    let CardImportOutcome::Imported(original) = handle
+        .import_card(CardImport::Png(metadata_png(&[(
+            b"tEXt",
+            legacy.as_bytes(),
+        )])))
+        .await
+        .unwrap()
+    else {
+        panic!("the legacy name was free")
+    };
+    assert_eq!(original.name, "Lain");
+    let mut wrapped = json!({
+        "spec":"chara_card_v3", "name":"envelope owner", "x":{"source":"second"},
+        "data":{"name":"Lain", "description":"wired", "extensions":{
+            "opaque":[true,null,7], "airi":{"generation":{"known":{"future":["雪", null]}}}
+        }}
+    });
+    let preferred = format!("CcV3\0\0\0\0\0{wrapped}");
+    let CardImportOutcome::Renamed(second) = handle
+        .import_card(CardImport::Png(metadata_png(&[
+            (b"tEXt", legacy.as_bytes()),
+            (b"iTXt", preferred.as_bytes()),
+        ])))
+        .await
+        .unwrap()
+    else {
+        panic!("the wrapped name must collide")
+    };
+    assert_eq!(second.name, "Lain (2)");
+    assert_ne!(original.id, second.id);
+    wrapped["data"]["name"] = json!("Lain (2)");
+    let mut flat = json!({
+        "name":"Lain", "data":{"name":"vendor", "extension":null},
+        "extensions":{"vendor":{"name":"unchanged"}}, "x":{"source":"third"}
+    });
+    let CardImportOutcome::Renamed(third) = handle
+        .import_card(CardImport::Png(card_png(&flat.to_string())))
+        .await
+        .unwrap()
+    else {
+        panic!("the flat name must collide")
+    };
+    assert_eq!(third.name, "Lain (3)");
+    assert_ne!(original.id, third.id);
+    assert_ne!(second.id, third.id);
+    flat["name"] = json!("Lain (3)");
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert_eq!(handle.export_card(&original.id).await.unwrap(), first);
+    for (card, expected) in [(second, wrapped), (third, flat)] {
+        assert_eq!(
+            handle
+                .card_document(&card.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .name(),
+            card.name
+        );
+        let exported = handle.export_card(&card.id).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), expected);
+    }
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn png_rename_changes_only_the_escaped_name_token_not_opaque_numeric_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let source = r#"{ "spec":"chara_card_v3", "name":"vendor", "id":18446744073709551619, "d\u0061ta": { "tags":["雪"], "n\u0061me":"桜 \"A\" \\" } }"#;
+    let CardImportOutcome::Imported(first) = handle
+        .import_card(CardImport::Png(card_png(source)))
+        .await
+        .unwrap()
+    else {
+        panic!("free name must survive intact")
+    };
+    let CardImportOutcome::Renamed(copy) = handle
+        .import_card(CardImport::Png(card_png(source)))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a collision")
+    };
+    assert_eq!(copy.name, "桜 \"A\" \\ (2)");
+    assert_eq!(handle.export_card(&first.id).await.unwrap(), source);
+    assert_eq!(
+        handle.export_card(&copy.id).await.unwrap(),
+        r#"{ "spec":"chara_card_v3", "name":"vendor", "id":18446744073709551619, "d\u0061ta": { "tags":["雪"], "n\u0061me":"桜 \"A\" \\ (2)" } }"#
+    );
+    assert!(matches!(
+        CardImport::from_json_input(r#"{"card":{"name":"one"},"ca\u0072d":{"name":"two"}}"#.into()),
+        Err(CardError::InvalidDocument)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn damaged_or_invalid_png_metadata_never_imports_a_fallback_or_partial_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let original = handle.create_card("Keep", v2("Keep")).await.unwrap();
+    let mut bad_crc = card_png(&v2("Readable"));
+    // Change only the metadata CRC, not the JSON bytes.
+    let idat = bad_crc.windows(4).position(|w| w == b"IDAT").unwrap();
+    bad_crc[idat - 5] ^= 1;
+    let mut truncated = card_png(&v2("Incomplete"));
+    truncated.truncate(truncated.len() - 12);
+    for png in [
+        bad_crc,
+        truncated,
+        metadata_png(&[]),
+        card_png("{broken PRIVATE-PAYLOAD"),
+        card_png(r#"{"spec":"chara_card_v3","data":{"name":4}}"#),
+        card_png(r#"["chara_card_v2","2.0",{"name":"Not an object"}]"#),
+        metadata_png(&[
+            (b"tEXt", b"chara\0{\"name\":\"Fallback\"}"),
+            (b"zTXt", b"ccv3\0\0not zlib"),
+        ]),
+    ] {
+        assert!(matches!(
+            handle.import_card(CardImport::Png(png)).await,
+            Err(CardError::InvalidPng)
+        ));
+    }
+    assert!(matches!(
+        handle
+            .import_card(CardImport::Png(card_png(r#"{"name":"   "}"#)))
+            .await,
+        Err(CardError::MissingName)
+    ));
+    assert_eq!(handle.cards().await.unwrap(), [original]);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn card_import_bounds_apply_to_both_sources_and_the_final_collision_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let mut png = card_png(&v2("Too big"));
+    png.resize(CARD_IMPORT_MAX_BYTES + 1, 0);
+    assert!(matches!(
+        handle.import_card(CardImport::Png(png)).await,
+        Err(CardError::TooLarge)
+    ));
+    let mut document = String::from(r#"{"name":"Sized","opaque":""#);
+    document.extend(std::iter::repeat_n(
+        'x',
+        CARD_IMPORT_MAX_BYTES - document.len() - 2,
+    ));
+    document.push_str("\"}");
+    let mut oversized = document.clone();
+    oversized.push(' ');
+    assert!(matches!(
+        handle.import_card(CardImport::Json(oversized)).await,
+        Err(CardError::TooLarge)
+    ));
+    let CardImportOutcome::Imported(first) = handle
+        .import_card(CardImport::Json(document.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("an exact-limit document must be accepted")
+    };
+    assert_eq!(first.document, document);
+    assert!(matches!(
+        handle.import_card(CardImport::Json(document)).await,
+        Err(CardError::TooLarge)
+    ));
+    assert_eq!(handle.cards().await.unwrap(), [first]);
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

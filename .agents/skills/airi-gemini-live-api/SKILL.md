@@ -23,7 +23,8 @@ raw frames, provider errors, prompts or audio.
    Live alone never opens a microphone.
 2. `live_config` requires an enabled primary/default `google-generative-ai`
    account and a saved, unmasked key. No arbitrary sibling. Setup includes the
-   saved character and user profile, the speech voice (empty → `Puck`),
+   saved character and user text, the direct speech voice (`Puck` for an empty
+   voice or a virtual profile; never send a local selector as a Gemini voice),
    `models/gemini-3.1-flash-live-preview`, `responseModalities: ["AUDIO"]` and
    both transcription requests. Only explicit grounding adds `google_search`.
    A missing key is unavailable, not a reason to activate another provider.

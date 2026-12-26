@@ -196,7 +196,7 @@ pub enum TransferError {
     #[error("Select at least one vault domain.")]
     EmptySelection,
     /// A domain is not part of secret-free manual transfer.
-    #[error("Unsupported vault archive domain.")]
+    #[error("Unsupported vault archive domain. Select characters, chats or memory; providers are never transferred.")]
     UnsupportedDomain,
     /// An explicit session identifier is required, or the session does not exist.
     #[error("Choose an existing session to export.")]
@@ -573,6 +573,14 @@ struct ArchiveManifest {
     includes_secrets: bool,
     #[serde(default)]
     domains: Vec<String>,
+    #[serde(default)]
+    counts: ArchiveCounts,
+}
+
+#[derive(Default, Deserialize)]
+struct ArchiveCounts {
+    #[serde(default)]
+    providers: u64,
 }
 
 fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
@@ -603,7 +611,7 @@ fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
             .map_err(|_| TransferError::InvalidArchive)?,
     )
     .map_err(|_| TransferError::InvalidArchive)?;
-    if manifest.includes_secrets || report.includes_secrets {
+    if manifest.includes_secrets || manifest.counts.providers > 0 || report.includes_secrets {
         return Err(TransferError::ContainsCredentials);
     }
     if manifest.version != 1 {

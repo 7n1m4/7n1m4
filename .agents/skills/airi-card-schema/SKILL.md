@@ -11,7 +11,7 @@ description: >-
 The Rune library (`apps/anima/src/library.rs`) passes one `CardImport` to
 `crates/anima-runtime/src/cards.rs`. Use `crates/anima-core/src/cards.rs` for
 `CharacterCard`, `CardData`, `Extensions`, `AiriExtension`, `parse_card_json`
-and `extract_card_from_png`. Follow [AGENTS.md](../../../AGENTS.md). These are
+and the PNG document extractor. Follow [AGENTS.md](../../../AGENTS.md). These are
 durable file formats, not a reason to introduce a second internal protocol.
 
 ## Pick the right representation
@@ -39,8 +39,13 @@ durable file formats, not a reason to introduce a second internal protocol.
 Pass the original bytes, not a string. Core inspects `tEXt`, `zTXt` and `iTXt`
 before the first `IDAT`. The case-insensitive `ccv3` keyword wins over `chara`.
 The embedded payload may be standard or URL-safe base64, padded or unpadded,
-or raw JSON if base64 decoding fails. Successful PNG extraction is serialized
-through `card_to_json_bytes`; there is no PNG export. Keep parser detail,
+or raw JSON if base64 decoding fails. The library keeps the validated embedded
+JSON, not just the `CharacterCard` projection. Re-serializing the projection
+would discard unknown envelope and nested fields. A collision may rewrite the
+canonical name. Keep the original JSON tokens elsewhere: re-encoding a large
+numeric vendor ID can round it. Validate CRCs, reject corrupt preferred
+metadata and enforce 8 MiB on the source, expanded text and final renamed
+document. Export is JSON only. Keep parser detail,
 paths and private document contents out of user errors. Imported extensions
 are data, never permission to load a model or invoke a tool.
 
