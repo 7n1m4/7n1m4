@@ -117,7 +117,7 @@ The coordinator alone formats, builds, runs tests and accepts changes. Use the s
 
 ## 11. Peer-led execution
 
-One coordinator organizes the work. **Up to 10 `task` lane leads by default; expand to 20 when needed** for genuinely independent work. Leads are equal engineering peers. Each lead may delegate to **up to 20 `smol` workers only**. These are ceilings, not quotas. Before scaling, check capacity, publish the extra disjoint assignments and keep existing ownership intact. Respect lower host/provider limits. No recursive delegation below workers. Where the host restricts dispatch, the coordinator launches the lead's requested workers on their behalf and counts them against that lane, not a second pool.
+One coordinator organizes the work. **Up to 50 `task` lane leads** for genuinely independent work. Leads are equal engineering peers. Each lead may delegate to **up to 20 `smol` workers only**. These are ceilings, not quotas. Before scaling, check capacity, publish the extra disjoint assignments and keep existing ownership intact. Respect lower host/provider limits. No recursive delegation below workers. Where the host restricts dispatch, the coordinator launches the lead's requested workers on their behalf and counts them against that lane, not a second pool.
 
 ### Roles and ownership
 
