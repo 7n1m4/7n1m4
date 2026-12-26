@@ -2,7 +2,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/settings/chat_values.dart';
+import 'package:anima_control/legacy/settings/chat_values.dart';
 
 void main() {
   group('defaults', () {

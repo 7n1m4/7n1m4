@@ -51,6 +51,10 @@ programs as diagnostics without explicit permission.
   bounded WAVE file; timeout or cancellation must not leave a child running.
   It is not a retained native client. Pocket and Moss catalog entries are not
   working inference adapters. Never substitute synthesized silence.
+- **GGUF preferences:** `apps/anima/src/settings/local_inference.rs` saves
+  model options separately from the selected chat account. Confirm availability
+  in this build before diagnosing a model path. A successful save does not
+  prepare a client or start generation.
 - **GGUF chat:** `crates/anima-core/src/chat.rs::resolve_provider` selects
   `llama-cpp-local` with `local-llm`. `AIRI_QT_LLAMA_MODEL` overrides the
   `LocalLlmSettings` path. `crates/anima-local-llm/src/lib.rs` owns

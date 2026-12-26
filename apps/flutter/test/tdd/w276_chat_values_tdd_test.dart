@@ -1,4 +1,6 @@
-import 'package:anima_control/features/settings/chat_values.dart';
+// SPDX-License-Identifier: MIT
+
+import 'package:anima_control/legacy/settings/chat_values.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

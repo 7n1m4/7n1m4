@@ -15,7 +15,7 @@ use anima_core::settings::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -39,6 +39,9 @@ pub enum IntegrationError {
     /// A required value or supported choice is invalid.
     #[error("Check the integration settings and required fields.")]
     Invalid,
+    /// Another edit committed after the editor read its settings.
+    #[error("These settings changed. Review the latest values before saving.")]
+    Stale,
     /// An Add request cannot replace an existing peer or inherit its credentials.
     #[error("An integration with this name already exists.")]
     AlreadyExists,
@@ -116,6 +119,9 @@ pub struct PeerView {
     pub has_secrets: bool,
     /// MCP transport, absent for ACP agents.
     pub transport: Option<McpTransport>,
+    /// Admitted tools from this running MCP peer's last successful discovery.
+    /// An empty list is distinct from no current discovery.
+    pub discovered_tools: Option<usize>,
 }
 
 /// Write-only replacement of a private string; Debug never prints its value.
@@ -221,6 +227,25 @@ pub struct DiscordEdit {
     pub token: SecretUpdate,
 }
 
+impl DiscordEdit {
+    /// Saved execution choices, not a grant to start the integration.
+    pub const EXECUTION_MODES: &'static [&'static str] = &["local", "remote"];
+    /// Inbound chat policies.
+    pub const CHAT_MODES: &'static [&'static str] = &["followup", "steer", "collect"];
+    /// Voice response policies.
+    pub const VOICE_MODES: &'static [&'static str] = &["puppet", "voicenote", "none"];
+    /// Voice call policies.
+    pub const VOICE_CALLS: &'static [&'static str] = &["classic", "gemini", "off"];
+
+    /// All four selections must match the editor's exact, field-specific values.
+    pub fn choices_valid(settings: &DiscordSettingsView) -> bool {
+        Self::EXECUTION_MODES.contains(&settings.execution_mode.as_str())
+            && Self::CHAT_MODES.contains(&settings.chat_mode.as_str())
+            && Self::VOICE_MODES.contains(&settings.voice_mode.as_str())
+            && Self::VOICE_CALLS.contains(&settings.voice_call.as_str())
+    }
+}
+
 impl Default for DiscordEdit {
     fn default() -> Self {
         Self {
@@ -237,7 +262,7 @@ impl std::fmt::Debug for DiscordEdit {
 }
 
 /// Actual Discord availability; a stored enabled flag is not a live connection.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq)]
 pub struct DiscordStatus {
     /// Always false: this build has no Discord connectivity library.
     pub running: bool,
@@ -245,6 +270,40 @@ pub struct DiscordStatus {
     pub has_token: bool,
     /// Always false until a real connectivity implementation exists.
     pub available: bool,
+    // The revision detects private-only changes. The public base also detects
+    // imported preferences without retaining a credential or its fingerprint.
+    revision: uuid::Uuid,
+    base: DiscordSettingsView,
+}
+
+impl DiscordStatus {
+    fn for_settings(
+        services: &crate::Services,
+        base: DiscordSettingsView,
+    ) -> Result<Self, IntegrationError> {
+        let revision = *services
+            .integrations
+            .lock()?
+            .discord_revision
+            .get_or_insert_with(uuid::Uuid::new_v4);
+        Ok(Self {
+            running: false,
+            has_token: base.has_token,
+            available: false,
+            revision,
+            base,
+        })
+    }
+}
+
+impl std::fmt::Debug for DiscordStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscordStatus")
+            .field("running", &self.running)
+            .field("has_token", &self.has_token)
+            .field("available", &self.available)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Sanitized MCP discovery result.
@@ -332,6 +391,9 @@ pub struct Integrations {
 struct IntegrationState {
     epoch: u64,
     revisions: HashMap<Target, u64>,
+    // Independent of start consent: stopping or re-saving unchanged preferences
+    // must not invalidate another editor's base.
+    discord_revision: Option<uuid::Uuid>,
     mcp: HashMap<String, Arc<McpHandle>>,
     acp: HashMap<String, Arc<AgentHandle>>,
 }
@@ -450,6 +512,22 @@ fn valid_name(name: &str) -> Result<(), IntegrationError> {
 
 fn store_error<T>(result: anyhow::Result<T>) -> Result<T, IntegrationError> {
     result.map_err(|_| IntegrationError::Storage)
+}
+
+fn discord_document(services: &crate::Services) -> Result<Value, IntegrationError> {
+    let stored = store_error(
+        services
+            .core
+            .settings()
+            .load_opt::<Map<String, Value>>(DiscordSettings::KEY),
+    )?;
+    Ok(Value::Object(stored.unwrap_or_default()))
+}
+
+fn discord_view(services: &crate::Services) -> Result<DiscordSettingsView, IntegrationError> {
+    let settings: DiscordSettings = serde_json::from_value(discord_document(services)?)
+        .map_err(|_| IntegrationError::Storage)?;
+    Ok(settings.public_view())
 }
 
 fn mcp_document(services: &crate::Services) -> Result<Map<String, Value>, IntegrationError> {
@@ -597,16 +675,19 @@ impl RuntimeHandle {
             let mut peers = Vec::with_capacity(document.len());
             for (name, value) in document {
                 let config = decode_config(value)?;
+                let peer = state.mcp.get(&name);
+                let status = peer.map_or(PeerState::Stopped, |peer| peer.control.state());
+                let discovered_tools = peer
+                    .filter(|_| status == PeerState::Running)
+                    .map(|peer| peer.discovered_tools.load(Ordering::Acquire))
+                    .filter(|count| *count != UNLISTED);
                 peers.push(PeerView {
-                    name: name.clone(),
+                    name,
                     enabled: config.enabled,
-                    state: state
-                        .mcp
-                        .get(&name)
-                        .map(|peer| peer.control.state())
-                        .unwrap_or(PeerState::Stopped),
+                    state: status,
                     has_secrets: has_private_config(&config),
                     transport: Some(transport(&config)?),
+                    discovered_tools,
                 });
             }
             peers.sort_by(|a, b| a.name.cmp(&b.name));
@@ -694,6 +775,7 @@ impl RuntimeHandle {
                     state: status,
                     has_secrets: has_private_config(&config),
                     transport: None,
+                    discovered_tools: None,
                 });
             }
             peers.sort_by(|a, b| a.name.cmp(&b.name));
@@ -753,68 +835,112 @@ impl RuntimeHandle {
 
     /// Read the established, token-free Discord settings projection.
     pub async fn discord_settings(&self) -> Result<DiscordSettingsView, IntegrationError> {
-        self.read(|services| {
-            let value = store_error(
-                services
-                    .core
-                    .settings()
-                    .load_opt::<Value>(DiscordSettings::KEY),
-            )?
-            .unwrap_or_else(|| Value::Object(Map::new()));
-            if !value.is_object() {
-                return Err(IntegrationError::Storage);
-            }
-            let settings: DiscordSettings =
-                serde_json::from_value(value).map_err(|_| IntegrationError::Storage)?;
-            Ok(settings.public_view())
-        })
-        .await
+        self.read(discord_view).await
+    }
+
+    /// Read preferences and the corresponding status from a single committed row.
+    pub async fn discord_snapshot(
+        &self,
+    ) -> Result<(DiscordSettingsView, DiscordStatus), IntegrationError> {
+        let status = self.discord_status().await?;
+        Ok((status.base.clone(), status))
     }
 
     /// Save Discord settings without changing unspecified credentials or initiating connectivity.
     pub async fn save_discord(&self, edit: DiscordEdit) -> Result<(), IntegrationError> {
+        self.commit_discord(None, edit).await.map(drop)
+    }
+
+    /// Commit only against the same profile and preferences the editor observed.
+    /// The receipt identifies this commit even if another save precedes readback.
+    pub async fn save_discord_if_current(
+        &self,
+        base: DiscordStatus,
+        edit: DiscordEdit,
+    ) -> Result<DiscordStatus, IntegrationError> {
+        self.commit_discord(Some(base), edit).await
+    }
+
+    async fn commit_discord(
+        &self,
+        base: Option<DiscordStatus>,
+        edit: DiscordEdit,
+    ) -> Result<DiscordStatus, IntegrationError> {
         self.write(move |services| {
-            let view = edit.settings;
-            if !["local", "remote"].contains(&view.execution_mode.as_str())
-                || !["followup", "steer", "collect"].contains(&view.chat_mode.as_str())
-                || !["puppet", "voicenote", "none"].contains(&view.voice_mode.as_str())
-                || !["classic", "gemini", "off"].contains(&view.voice_call.as_str())
-            {
+            let mut view = edit.settings;
+            if !DiscordEdit::choices_valid(&view) {
                 return Err(IntegrationError::Invalid);
             }
-            let mut value = store_error(
-                services
-                    .core
-                    .settings()
-                    .load_opt::<Value>(DiscordSettings::KEY),
-            )?
-            .unwrap_or_else(|| Value::Object(Map::new()));
-            let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
-            let public = serde_json::to_value(view).map_err(|_| IntegrationError::Invalid)?;
-            for (key, value) in public.as_object().ok_or(IntegrationError::Invalid)? {
-                if key != "hasToken" {
-                    object.insert(key.clone(), value.clone());
+            // Validate before overlaying edits. A malformed stored field must
+            // not be silently repaired (or a malformed credential overwritten).
+            let mut document = discord_document(services)?;
+            let stored: DiscordSettings = serde::Deserialize::deserialize(&document)
+                .map_err(|_| IntegrationError::Storage)?;
+            let current = stored.public_view();
+            if let Some(base) = base {
+                if base.base != current
+                    || Some(base.revision) != services.integrations.lock()?.discord_revision
+                {
+                    return Err(IntegrationError::Stale);
                 }
             }
-            edit.token.apply(object, "token");
-            let _: DiscordSettings =
-                serde_json::from_value(value.clone()).map_err(|_| IntegrationError::Invalid)?;
-            store_error(services.core.settings().save(DiscordSettings::KEY, &value))?;
+            let row = document.as_object_mut().ok_or(IntegrationError::Storage)?;
+            let mut changed = row.remove("hasToken").is_some();
+            view.has_token = current.has_token;
+            if view != current {
+                // Only changed public fields belong in the stored row. A
+                // partial record keeps both its omissions and its extensions.
+                let before =
+                    serde_json::to_value(current).map_err(|_| IntegrationError::Invalid)?;
+                let Value::Object(fields) =
+                    serde_json::to_value(&view).map_err(|_| IntegrationError::Invalid)?
+                else {
+                    return Err(IntegrationError::Invalid);
+                };
+                for (key, value) in fields {
+                    if before.get(&key) != Some(&value) {
+                        row.insert(key, value);
+                    }
+                }
+                changed = true;
+            }
+            if !matches!(edit.token, SecretUpdate::Clear) || !stored.token.is_empty() {
+                edit.token.apply(row, "token");
+            }
+            let token = row.get("token").and_then(Value::as_str).unwrap_or_default();
+            if token != stored.token {
+                // Only a nonblank Set or an explicit Clear changes the token.
+                view.has_token = !token.is_empty();
+                changed = true;
+            }
+            if changed {
+                // Re-encoding an oversized opaque ID as a float can silently
+                // change it, even when only the private token is being saved.
+                if crate::models::ambiguous_number(&document) {
+                    return Err(IntegrationError::Storage);
+                }
+                store_error(
+                    services
+                        .core
+                        .settings()
+                        .save(DiscordSettings::KEY, &document),
+                )?;
+                services.integrations.lock()?.discord_revision = None;
+            }
             services
                 .integrations
-                .invalidate(IntegrationKind::Discord, "discord")
+                .invalidate(IntegrationKind::Discord, "discord")?;
+            DiscordStatus::for_settings(services, view)
         })
         .await
     }
 
     /// Report actual Discord availability without treating a persisted flag as a connection.
     pub async fn discord_status(&self) -> Result<DiscordStatus, IntegrationError> {
-        let settings = self.discord_settings().await?;
-        Ok(DiscordStatus {
-            running: false,
-            has_token: settings.has_token,
-            available: false,
-        })
+        // Serialize the read with commits so a projection cannot receive the
+        // revision of a different row, including a private-only rotation.
+        self.write(|services| DiscordStatus::for_settings(services, discord_view(services)?))
+            .await
     }
 
     /// Consume explicit confirmation and report that no Discord engine is compiled.
@@ -963,9 +1089,14 @@ impl Control {
     }
 }
 
+// No in-memory tool collection can have this many entries. Zero is a
+// successful empty discovery, not an unknown count.
+const UNLISTED: usize = usize::MAX;
+
 struct McpHandle {
     control: Arc<Control>,
     commands: mpsc::SyncSender<McpCommand>,
+    discovered_tools: AtomicUsize,
 }
 struct AgentHandle {
     control: Arc<Control>,
@@ -1269,6 +1400,7 @@ impl RuntimeHandle {
         let peer = Arc::new(McpHandle {
             control: Arc::clone(&control),
             commands,
+            discovered_tools: AtomicUsize::new(UNLISTED),
         });
         tokio::task::spawn_blocking(move || {
             let _completion = Completion(control, Arc::downgrade(&permit.integrations.state));
@@ -1641,12 +1773,13 @@ fn run_mcp(
                 if reply.is_closed() {
                     continue;
                 }
+                peer.discovered_tools.store(UNLISTED, Ordering::Release);
                 tools.clear();
                 let result = client.tools().map(|descriptors| {
                     let mut views = Vec::with_capacity(descriptors.len());
                     for descriptor in descriptors {
                         let name = private.scrub(&descriptor.name);
-                        if tools.contains_key(&name) {
+                        if name.trim().is_empty() || tools.contains_key(&name) {
                             continue;
                         }
                         tools.insert(name.clone(), descriptor.name);
@@ -1661,6 +1794,9 @@ fn run_mcp(
                 let result = if peer.control.stop.load(Ordering::Acquire) {
                     Err(IntegrationError::Expired)
                 } else {
+                    if result.is_ok() {
+                        peer.discovered_tools.store(tools.len(), Ordering::Release);
+                    }
                     result
                 };
                 let teardown = matches!(

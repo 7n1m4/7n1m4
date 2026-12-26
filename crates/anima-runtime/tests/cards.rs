@@ -1381,6 +1381,118 @@ async fn dream_preferences_merge_into_the_latest_wrapped_card_without_replaying_
 }
 
 #[tokio::test]
+async fn dream_edits_cannot_move_from_the_envelope_to_a_new_canonical_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let mut doc = json!({
+        "spec":"chara_card_v3", "data":{"name":"A"},
+        "extensions":{"airi":{"dreamState":{"enabled":true}}}
+    });
+    let card = handle.create_card("A", doc.to_string()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.dream_preferences().await.unwrap().unwrap();
+    assert!(before.settings.enabled);
+    let mut edit = before.settings;
+    edit.enabled = false;
+    doc["data"]["extensions"]["airi"]["dreamState"] = json!({"enabled":true});
+    let newer = handle
+        .update_card(&card.id, None, doc.to_string())
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.save_dream_preferences(before, edit).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(newer));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opaque_envelope_metadata_never_blocks_or_receives_a_new_dream_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    for vendor in [json!("private-extension"), json!({"airi":null})] {
+        let mut doc = json!({
+            "spec":"chara_card_v3", "data":{"name":"A"}, "extensions":vendor
+        });
+        let card = handle.create_card("A", doc.to_string()).await.unwrap();
+        activate(&runtime, &card.id).await;
+        let before = handle.dream_preferences().await.unwrap().unwrap();
+        let mut edit = before.settings;
+        edit.enabled = true;
+        handle.save_dream_preferences(before, edit).await.unwrap();
+        let raw = handle.export_card(&card.id).await.unwrap();
+        doc["data"]["extensions"]["airi"]["dreamState"] = json!({"enabled":true});
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), doc);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unknown_thresholds_remain_distinct_revisions_and_do_not_mask_invalid_card_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let card = handle.create_card("A", v2("A")).await.unwrap();
+    activate(&runtime, &card.id).await;
+    // Legacy data already in the profile, not permission to import a bad card.
+    let dense = r#"{"spec":"chara_card_v2","data":{"name":"A","extensions":{"airi":{
+        "dreamState":{"journalingThreshold":"dense","pendingDreamChips":["moon"]}
+    }}}}"#;
+    assert!(matches!(
+        parse_document(dense),
+        Err(CardError::InvalidDocument)
+    ));
+    fixture(&paths, &format!("UPDATE cards SET document='{dense}'"));
+    let before = handle.dream_preferences().await.unwrap().unwrap();
+    assert_eq!(
+        before.settings.journaling_threshold,
+        AiriJournalingThreshold::Balanced
+    );
+    let mut edit = before.settings;
+    edit.journaling_threshold = AiriJournalingThreshold::Lush;
+    let newer = dense
+        .replace("dense", "sparse")
+        .replace(r#","pendingDreamChips":["moon"]"#, "");
+    fixture(&paths, &format!("UPDATE cards SET document='{newer}'"));
+    assert!(matches!(
+        handle.save_dream_preferences(before, edit).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(
+        handle.card(&card.id).await.unwrap().unwrap().document,
+        newer
+    );
+    let latest = handle.dream_preferences().await.unwrap().unwrap();
+    handle.save_dream_preferences(latest, edit).await.unwrap();
+    let saved = handle.card(&card.id).await.unwrap().unwrap();
+    let doc: Value = serde_json::from_str(&saved.document).unwrap();
+    assert_eq!(
+        doc["data"]["extensions"]["airi"]["dreamState"],
+        json!({"journalingThreshold":"lush"})
+    );
+    for invalid in [
+        dense.replace(r#""dense""#, "17"),
+        dense.replace(r#"["moon"]"#, "false"),
+        dense.replace(r#""dense""#, r#""dense","enabled":7"#),
+    ] {
+        fixture(&paths, &format!("UPDATE cards SET document='{invalid}'"));
+        assert!(matches!(
+            handle.dream_preferences().await,
+            Err(CardError::InvalidDocument)
+        ));
+        assert_eq!(
+            handle.card(&card.id).await.unwrap().unwrap().document,
+            invalid
+        );
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn dream_preferences_reject_touched_and_queued_collisions_even_at_the_displayed_default() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(paths(&dir)).unwrap();
@@ -1409,6 +1521,7 @@ async fn dream_preferences_reject_touched_and_queued_collisions_even_at_the_disp
         .save_dream_preferences(before.clone(), sent)
         .await
         .unwrap();
+    assert!(!before.matches_submission(sent, &saved));
     assert!(!before.can_rebase(sent, queued, &saved));
     let mut independent = sent;
     independent.strict_afk_gating = false;
@@ -1476,6 +1589,73 @@ async fn emotion_preferences_mirror_only_edited_slots_without_selecting_a_model(
 }
 
 #[tokio::test]
+async fn a_vendor_name_cannot_redirect_malformed_wrapped_calibration_to_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    // Without a spec this data is opaque and the flat draft is legitimate.
+    let mut doc = json!({"name":"vendor","data":{"name":"Kira","extensions":{"airi":{
+        "acting":{"modelExpressionPrompt":5}
+    }}}});
+    let card = handle.create_card("Kira", doc.to_string()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.emotion_preferences().await.unwrap().unwrap();
+    let mut edit = before.settings.clone();
+    edit.model_expression_prompt = "Only for the flat card".into();
+    doc["spec"] = json!("chara_card_v2");
+    fixture(&paths, &format!("UPDATE cards SET document='{doc}'"));
+    let malformed = handle.card(&card.id).await.unwrap().unwrap();
+    assert!(matches!(
+        handle.emotion_preferences().await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert!(matches!(
+        handle.save_emotion_preferences(before, edit).await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(malformed));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn canonical_model_ownership_excludes_envelope_calibration_and_invalidates_a_root_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let mut doc = json!({
+        "spec":"chara_card_v2", "data":{"name":"A","extensions":{"airi":{
+            "modules":{"speech":{"enabled":true}}
+        }}},
+        "extensions":{"airi":{"displayModelId":"old", "emotionMappings":{"smile":"Old smile"},
+            "acting":{"modelExpressionPrompt":"Old prompt"}}}
+    });
+    let card = handle.create_card("A", doc.to_string()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.emotion_preferences().await.unwrap().unwrap();
+    assert_eq!(before.settings.model_id, "old");
+    assert_eq!(before.settings.mappings[0], "Old smile");
+    assert_eq!(before.settings.model_expression_prompt, "Old prompt");
+    let mut edited = before.settings.clone();
+    edited.mappings[0] = "New smile".to_owned();
+    doc["data"]["extensions"]["airi"]["modules"]["displayModelId"] = json!("canonical");
+    let newer = handle
+        .update_card(&card.id, None, doc.to_string())
+        .await
+        .unwrap();
+    let latest = handle.emotion_preferences().await.unwrap().unwrap();
+    assert_eq!(latest.settings.model_id, "canonical");
+    assert!(latest.settings.mappings[0].is_empty());
+    assert!(latest.settings.model_expression_prompt.is_empty());
+    assert!(matches!(
+        handle.save_emotion_preferences(before, edited).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(newer));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn emotion_preferences_refuse_shadow_only_mapping_conflicts_and_stage_switches() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Runtime::open(paths(&dir)).unwrap();
@@ -1486,6 +1666,12 @@ async fn emotion_preferences_refuse_shadow_only_mapping_conflicts_and_stage_swit
     let card = handle.create_card("First", doc.to_string()).await.unwrap();
     activate(&runtime, &card.id).await;
     let before = handle.emotion_preferences().await.unwrap().unwrap();
+    handle
+        .update_card(&card.id, Some("Renamed"), doc.to_string())
+        .await
+        .unwrap();
+    let renamed = handle.emotion_preferences().await.unwrap().unwrap();
+    assert!(before.same_calibration(&renamed));
     let mut edited = before.settings.clone();
     edited.mappings[0] = "Edit".into();
     edited.model_expression_prompt = "must not be applied".into();
@@ -1494,6 +1680,9 @@ async fn emotion_preferences_refuse_shadow_only_mapping_conflicts_and_stage_swit
         .update_card(&card.id, None, doc.to_string())
         .await
         .unwrap();
+    let shadowed = handle.emotion_preferences().await.unwrap().unwrap();
+    assert_eq!(renamed.settings, shadowed.settings);
+    assert!(!renamed.same_calibration(&shadowed));
     assert!(matches!(
         handle
             .save_emotion_preferences(before, edited.clone())

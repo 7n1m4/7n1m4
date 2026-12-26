@@ -638,11 +638,17 @@ async fn mcp_started_peer_lists_tools_with_descriptions() {
         .confirm_integration_start(IntegrationKind::Mcp, "filesystem")
         .unwrap();
     handle.mcp_start("filesystem", consent).await.unwrap();
+    assert_eq!(handle.mcp_peers().await.unwrap()[0].discovered_tools, None);
     let tools = handle.mcp_tools("filesystem").await.unwrap();
     assert_eq!(tools.len(), 3);
+    assert_eq!(
+        handle.mcp_peers().await.unwrap()[0].discovered_tools,
+        Some(3)
+    );
     let read = tools.iter().find(|tool| tool.name == "read_file").unwrap();
     assert_eq!(read.description, "Read a file from disk");
     handle.mcp_stop("filesystem").await.unwrap();
+    assert_eq!(handle.mcp_peers().await.unwrap()[0].discovered_tools, None);
     runtime.shutdown().await.unwrap();
 }
 
@@ -663,10 +669,17 @@ async fn failed_rediscovery_revokes_previously_listed_tools_on_the_same_peer() {
         .unwrap()
         .iter()
         .any(|tool| tool.name == "read_file"));
+    assert_eq!(
+        handle.mcp_peers().await.unwrap()[0].discovered_tools,
+        Some(3)
+    );
     assert!(matches!(
         handle.mcp_tools("filesystem").await,
         Err(IntegrationError::Unavailable)
     ));
+    let peer = handle.mcp_peers().await.unwrap().remove(0);
+    assert_eq!(peer.state, PeerState::Running);
+    assert_eq!(peer.discovered_tools, None);
     assert!(matches!(
         handle
             .mcp_call("filesystem", "read_file", json!({"path": "/x"}))
@@ -1078,6 +1091,481 @@ async fn acp_prompt_accumulates_streamed_chunks_without_event_buffer() {
     runtime.shutdown().await.unwrap();
 }
 
+fn discord_base() -> Value {
+    json!({
+        "enabled": true, "ownerUsername": "alice", "ownerUserId": "12345",
+        "executionMode": "local", "chatMode": "followup", "voiceMode": "puppet",
+        "voiceCall": "off",
+    })
+}
+
+#[tokio::test]
+async fn discord_sparse_rows_keep_opaque_extensions_and_exact_text_when_clearing_owner() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    for text in ["   ", ""] {
+        let mut original = json!({
+            "executionMode": "remote", "ownerUsername": "alice", "hasToken": true,
+            "futureSiblingKey": ["a", "b"], "someNumber": 42, "someBool": false,
+            "someString": text, "futureFlag": 42, "nested": {"a": 1},
+            "list": [1, "two", true], "privateExtension": {"hasToken": false, "token": SECRET},
+            "a": false, "b": 0, "c": 3.5, "d": null, "e": "",
+        });
+        write_setting(&directory, DiscordSettings::KEY, original.clone());
+        let (mut settings, base) = handle.discord_snapshot().await.unwrap();
+        assert!(!settings.has_token && !base.has_token);
+        assert!(!format!("{settings:?} {base:?}").contains(SECRET));
+        settings.owner_username = text.into();
+        settings.has_token = true;
+        handle
+            .save_discord_if_current(
+                base,
+                DiscordEdit {
+                    settings,
+                    token: SecretUpdate::Keep,
+                },
+            )
+            .await
+            .unwrap();
+        original.as_object_mut().unwrap().remove("hasToken");
+        original["ownerUsername"] = json!(text);
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+        let saved = handle.discord_settings().await.unwrap();
+        assert_eq!(saved.owner_username, text);
+        assert_eq!(saved.execution_mode, "remote");
+        assert!(!saved.has_token);
+    }
+    write_setting(&directory, DiscordSettings::KEY, json!({"hasToken": false}));
+    handle.save_discord(DiscordEdit::default()).await.unwrap();
+    assert_eq!(
+        stored_setting(&directory, DiscordSettings::KEY),
+        Some(json!({}))
+    );
+    let mut masked = discord_base();
+    masked["hasToken"] = json!(true);
+    write_setting(&directory, DiscordSettings::KEY, masked);
+    let view = handle.discord_settings().await.unwrap();
+    assert!(!view.has_token);
+    handle
+        .save_discord(DiscordEdit {
+            settings: view.clone(),
+            token: SecretUpdate::Keep,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_setting(&directory, DiscordSettings::KEY),
+        Some(discord_base())
+    );
+    let mut other: DiscordSettings = serde_json::from_value(discord_base()).unwrap();
+    other.token = "X".into();
+    let mut ordinary = other.public_view();
+    ordinary.has_token = false;
+    handle
+        .save_discord(DiscordEdit {
+            settings: ordinary,
+            token: SecretUpdate::Keep,
+        })
+        .await
+        .unwrap();
+    assert_eq!(handle.discord_settings().await.unwrap(), view);
+    assert_eq!(
+        stored_setting(&directory, DiscordSettings::KEY),
+        Some(discord_base())
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_only_fresh_token_input_can_rotate_a_credential() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut remote = json!({"executionMode": "remote"});
+    write_setting(&directory, DiscordSettings::KEY, remote.clone());
+    let (view, base) = handle.discord_snapshot().await.unwrap();
+    for token in [
+        SecretUpdate::Keep,
+        SecretUpdate::Set("".into()),
+        SecretUpdate::Set(" ".into()),
+    ] {
+        let unchanged = handle
+            .save_discord_if_current(
+                base.clone(),
+                DiscordEdit {
+                    settings: view.clone(),
+                    token,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(unchanged, base);
+        assert_eq!(
+            stored_setting(&directory, DiscordSettings::KEY).unwrap(),
+            remote
+        );
+    }
+    let set = handle
+        .save_discord_if_current(
+            base,
+            DiscordEdit {
+                settings: view,
+                token: SecretUpdate::Set("my-secret-token".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(set.has_token);
+    assert_eq!(set, handle.discord_status().await.unwrap());
+    remote["token"] = json!("my-secret-token");
+    assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == remote);
+    for (saved, ordinary, fresh) in [
+        (
+            "stale-masked-value",
+            "MT-EDIT-SHOULD-BE-IGNORED",
+            "MT-FRESH-TOKEN",
+        ),
+        ("old", "editval", "new"),
+        ("SECRET", "SECRET2", "my-secret-token"),
+    ] {
+        let mut original = discord_base();
+        original["token"] = json!(saved);
+        original["hasToken"] = json!(true);
+        write_setting(&directory, DiscordSettings::KEY, original.clone());
+        let stale = handle.discord_settings().await.unwrap();
+        assert!(stale.has_token);
+        assert!(serde_json::to_value(&stale).unwrap().get("token").is_none());
+        let mut other: DiscordSettings = serde_json::from_value(discord_base()).unwrap();
+        other.token = ordinary.into();
+        let mut public_edit = other.public_view();
+        public_edit.has_token = false;
+        let edit = DiscordEdit {
+            settings: public_edit.clone(),
+            token: SecretUpdate::Keep,
+        };
+        let debug = format!("{stale:?} {public_edit:?} {edit:?}");
+        assert!(!debug.contains(saved) && !debug.contains(ordinary));
+        handle.save_discord(edit).await.unwrap();
+        original.as_object_mut().unwrap().remove("hasToken");
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+        assert_eq!(handle.discord_settings().await.unwrap(), stale);
+        handle
+            .save_discord(DiscordEdit {
+                settings: public_edit,
+                token: SecretUpdate::Set(fresh.into()),
+            })
+            .await
+            .unwrap();
+        original["token"] = json!(fresh);
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+        // Replaying the old view with blank or masked input cannot bring the old token back.
+        let padded_mask = format!(" {MCP_SECRET_MASK} ");
+        for token in ["", " ", " \t\n ", MCP_SECRET_MASK, padded_mask.as_str()] {
+            handle
+                .save_discord(DiscordEdit {
+                    settings: stale.clone(),
+                    token: SecretUpdate::Set(token.into()),
+                })
+                .await
+                .unwrap();
+            assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+        }
+        let (view, status) = handle.discord_snapshot().await.unwrap();
+        assert_eq!(view, stale);
+        assert!(status.has_token && !status.available && !status.running);
+        let projection = serde_json::to_value(&view).unwrap();
+        assert!(projection.get("token").is_none());
+        for private in [saved, ordinary, fresh] {
+            assert!(!projection.to_string().contains(private));
+        }
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_guarded_edit_preserves_new_extensions_but_conflicts_on_visible_changes() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut document = discord_base();
+    document.as_object_mut().unwrap().remove("ownerUsername");
+    write_setting(&directory, DiscordSettings::KEY, document.clone());
+    let original_view = handle.discord_settings().await.unwrap();
+    let (mut draft, base) = handle.discord_snapshot().await.unwrap();
+    assert!(draft.owner_username.is_empty());
+    draft.owner_username = "alice".into();
+    draft.last_registered_version = 7;
+    draft.enabled = false;
+    document["newKey"] = json!(7);
+    document["nested"] = json!({"later": [1, true]});
+    write_setting(&directory, DiscordSettings::KEY, document.clone());
+    assert!(handle.discord_settings().await.unwrap().enabled);
+    let committed = handle
+        .save_discord_if_current(
+            base,
+            DiscordEdit {
+                settings: draft.clone(),
+                token: SecretUpdate::Keep,
+            },
+        )
+        .await
+        .unwrap();
+    document["enabled"] = json!(false);
+    document["ownerUsername"] = json!("alice");
+    document["lastRegisteredVersion"] = json!(7);
+    assert_eq!(
+        stored_setting(&directory, DiscordSettings::KEY).unwrap(),
+        document
+    );
+    assert!(original_view.enabled && original_view.owner_username.is_empty());
+    let (mut later, base) = handle.discord_snapshot().await.unwrap();
+    assert_eq!(committed, base);
+    later.enabled = true;
+    document["ownerUsername"] = json!("bob");
+    write_setting(&directory, DiscordSettings::KEY, document.clone());
+    assert_ne!(handle.discord_status().await.unwrap(), committed);
+    assert!(matches!(
+        handle
+            .save_discord_if_current(
+                base,
+                DiscordEdit {
+                    settings: later,
+                    token: SecretUpdate::Set(SECRET.into()),
+                },
+            )
+            .await,
+        Err(IntegrationError::Stale)
+    ));
+    assert_eq!(
+        stored_setting(&directory, DiscordSettings::KEY).unwrap(),
+        document
+    );
+    assert_eq!(draft.owner_username, "alice");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_valid_choices_and_repeated_token_edits_preserve_exact_ordinary_fields() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut expected = discord_base();
+    write_setting(&directory, DiscordSettings::KEY, expected.clone());
+    for (execution, chat, voice, call, token) in [
+        ("remote", "steer", "none", "gemini", "tok"),
+        ("local", "collect", "voicenote", "classic", "  tok  "),
+        ("local", "followup", "puppet", "classic", "abc123"),
+        ("local", "followup", "puppet", "off", "t"),
+    ] {
+        let original = handle.discord_settings().await.unwrap();
+        let mut ordinary: DiscordSettings = serde_json::from_value(expected.clone()).unwrap();
+        ordinary.token = "x".into();
+        let mut draft = ordinary.public_view();
+        draft.has_token = original.has_token;
+        draft.execution_mode = execution.into();
+        draft.chat_mode = chat.into();
+        draft.voice_mode = voice.into();
+        draft.voice_call = call.into();
+        let draft_before = draft.clone();
+        let original_before = original.clone();
+        assert_eq!(handle.discord_settings().await.unwrap(), original);
+        expected["executionMode"] = json!(execution);
+        expected["chatMode"] = json!(chat);
+        expected["voiceMode"] = json!(voice);
+        expected["voiceCall"] = json!(call);
+        expected["token"] = json!(token);
+        for _ in 0..2 {
+            handle
+                .save_discord(DiscordEdit {
+                    settings: draft.clone(),
+                    token: SecretUpdate::Set(token.into()),
+                })
+                .await
+                .unwrap();
+            assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == expected);
+            let saved = handle.discord_settings().await.unwrap();
+            assert_eq!(
+                saved,
+                serde_json::from_value::<DiscordSettings>(expected.clone())
+                    .unwrap()
+                    .public_view()
+            );
+        }
+        assert_eq!(draft, draft_before);
+        assert_eq!(original, original_before);
+        assert_eq!(ordinary.token, "x");
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_bad_selections_cannot_commit_valid_siblings_or_rotate_a_token() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut original = discord_base();
+    original["token"] = json!("MT-READ-ECHO-LEAK");
+    original["nested"] = json!({"rules": [1, {"label": "kept"}]});
+    write_setting(&directory, DiscordSettings::KEY, original.clone());
+    let (view, status) = handle.discord_snapshot().await.unwrap();
+    for (execution, chat, voice, call) in [
+        ("magic", "steer", "sideways", "gemini"),
+        ("magic", "followup", "puppet", "off"),
+        ("not-a-mode", "steer", "puppet", "classic"),
+        ("local", "nope", "puppet", "off"),
+        ("local", "remote", "puppet", "off"),
+        ("steer", "followup", "puppet", "off"),
+        ("LOCAL", "followup", "puppet", "off"),
+        ("Local", "followup", "puppet", "off"),
+        (" local", "followup", "puppet", "off"),
+        ("local ", "followup", "puppet", "off"),
+        ("", "followup", "puppet", "off"),
+    ] {
+        let mut draft = view.clone();
+        draft.enabled = false;
+        draft.execution_mode = execution.into();
+        draft.chat_mode = chat.into();
+        draft.voice_mode = voice.into();
+        draft.voice_call = call.into();
+        let error = handle
+            .save_discord_if_current(
+                status.clone(),
+                DiscordEdit {
+                    settings: draft.clone(),
+                    token: SecretUpdate::Set("MT-FRESH-TOKEN".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, IntegrationError::Invalid));
+        assert!(!format!("{error:?} {error}").contains("MT-"));
+        assert!(!draft.enabled && view.enabled);
+        assert_eq!(draft.execution_mode, execution);
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+    }
+    assert_eq!(
+        handle.discord_snapshot().await.unwrap(),
+        (view.clone(), status.clone())
+    );
+    let mut repaired = view;
+    repaired.voice_call = "classic".into();
+    let receipt = handle
+        .save_discord_if_current(
+            status,
+            DiscordEdit {
+                settings: repaired.clone(),
+                token: SecretUpdate::Keep,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(handle.discord_settings().await.unwrap(), repaired);
+    repaired.chat_mode = "steer".into();
+    repaired.voice_call = "gemini".into();
+    handle
+        .save_discord_if_current(
+            receipt,
+            DiscordEdit {
+                settings: repaired.clone(),
+                token: SecretUpdate::Keep,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(handle.discord_settings().await.unwrap(), repaired);
+    original["chatMode"] = json!("steer");
+    original["voiceCall"] = json!("gemini");
+    assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_unknown_stored_choices_require_explicit_repair_before_clear() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    for key in ["executionMode", "chatMode", "voiceMode", "voiceCall"] {
+        let mut broken = discord_base();
+        broken[key] = json!("bogus");
+        broken["token"] = json!(SECRET);
+        write_setting(&directory, DiscordSettings::KEY, broken.clone());
+        let (settings, base) = handle.discord_snapshot().await.unwrap();
+        assert_eq!(serde_json::to_value(&settings).unwrap()[key], "bogus");
+        assert!(matches!(
+            handle
+                .save_discord_if_current(
+                    base.clone(),
+                    DiscordEdit {
+                        settings,
+                        token: SecretUpdate::Clear,
+                    },
+                )
+                .await,
+            Err(IntegrationError::Invalid)
+        ));
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == broken);
+        let repaired: DiscordSettings = serde_json::from_value(discord_base()).unwrap();
+        let receipt = handle
+            .save_discord_if_current(
+                base,
+                DiscordEdit {
+                    settings: repaired.public_view(),
+                    token: SecretUpdate::Clear,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!receipt.has_token);
+        assert_eq!(handle.discord_status().await.unwrap(), receipt);
+        let mut expected = discord_base();
+        expected["token"] = json!("");
+        assert_eq!(
+            stored_setting(&directory, DiscordSettings::KEY).unwrap(),
+            expected
+        );
+        assert!(!handle.discord_status().await.unwrap().has_token);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_unreadable_rows_cannot_be_overwritten_by_an_already_open_editor() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    write_setting(&directory, DiscordSettings::KEY, discord_base());
+    let (settings, base) = handle.discord_snapshot().await.unwrap();
+    for (key, malformed) in [
+        ("voiceCall", json!(1)),
+        ("voiceCall", json!(0)),
+        ("voiceCall", json!(true)),
+        ("voiceCall", json!(false)),
+        ("voiceCall", Value::Null),
+        ("voiceCall", json!(["local"])),
+        ("voiceCall", json!({"x": 1})),
+        ("voiceMode", json!(3)),
+        ("ownerUsername", Value::Null),
+        ("token", json!({"private": SECRET})),
+    ] {
+        let mut document = discord_base();
+        document["token"] = json!(SECRET);
+        document[key] = malformed;
+        write_setting(&directory, DiscordSettings::KEY, document.clone());
+        assert!(matches!(
+            handle.discord_snapshot().await,
+            Err(IntegrationError::Storage)
+        ));
+        let error = handle
+            .save_discord_if_current(
+                base.clone(),
+                DiscordEdit {
+                    settings: settings.clone(),
+                    token: SecretUpdate::Set("replacement".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, IntegrationError::Storage));
+        assert!(!format!("{error:?} {error}").contains(SECRET));
+        assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == document);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn discord_blank_token_save_preserves_existing_token_and_local_mode() {
     let (_directory, runtime) = profile().await;
@@ -1411,7 +1899,19 @@ async fn discord_save_preserves_unrelated_stored_keys_while_editing_enabled_and_
     let handle = runtime.handle();
     let mut view = handle.discord_settings().await.unwrap();
     assert!(view.has_token);
+    let original = stored_setting(&directory, DiscordSettings::KEY).unwrap();
+    let mut expected = original.clone();
     view.enabled = false;
+    handle
+        .save_discord(DiscordEdit {
+            settings: view.clone(),
+            token: SecretUpdate::Keep,
+        })
+        .await
+        .unwrap();
+    expected["enabled"] = json!(false);
+    assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == expected);
+    write_setting(&directory, DiscordSettings::KEY, original);
     view.owner_username = "bob".into();
     handle
         .save_discord(DiscordEdit {
@@ -1421,6 +1921,8 @@ async fn discord_save_preserves_unrelated_stored_keys_while_editing_enabled_and_
         .await
         .unwrap();
     let stored = stored_setting(&directory, DiscordSettings::KEY).unwrap();
+    expected["ownerUsername"] = json!("bob");
+    assert!(stored == expected);
     assert_eq!(stored["enabled"], false);
     assert_eq!(stored["ownerUsername"], "bob");
     assert_eq!(stored["ownerUserId"], "12345");

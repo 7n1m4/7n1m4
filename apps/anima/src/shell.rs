@@ -10,9 +10,10 @@ use anima_core::{
     CoreEvent,
     settings::{
         AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
-        ControlStripSettings, DatingSimSettings, GeneralSettings, HearingSettings,
-        OnboardingSettings, SettingsSection, SpeechSettings, StageModelSettings, ThemeSettings,
-        UserProfileSettings, VisionSettings,
+        ConsciousnessSettings, ControlStripSettings, DatingSimSettings, GeneralSettings,
+        HearingSettings, Live2dSettings, LocalLlmSettings, MmdSettings, OnboardingSettings,
+        PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
+        StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
     },
 };
 use anima_runtime::{
@@ -913,7 +914,11 @@ impl State {
         let mut profile_editor = false;
         let mut model_editor = false;
         let mut vision_editor = false;
+        let mut chat_settings = false;
+        let mut inference_editor = false;
+        let mut render_editor = false;
         let mut setup_profile = false;
+        let mut setup_tools = false;
         let mut audio = false;
         let mut selection = false;
         let mut transcript = false;
@@ -968,7 +973,23 @@ impl State {
                         matches!(key.as_str(), UserProfileSettings::KEY | SpeechSettings::KEY);
                     model_editor |= key == StageModelSettings::KEY;
                     vision_editor |= key == VisionSettings::KEY;
+                    chat_settings |= key == ChatSettings::KEY;
+                    inference_editor |= matches!(
+                        key.as_str(),
+                        LocalLlmSettings::KEY
+                            | ConsciousnessSettings::KEY
+                            | ChatProviderSettings::KEY
+                    );
+                    render_editor |= matches!(
+                        key.as_str(),
+                        PositioningSettings::KEY
+                            | StageWindowSettings::KEY
+                            | Live2dSettings::KEY
+                            | MmdSettings::KEY
+                            | SpineSettings::KEY
+                    );
                     setup_profile |= key == UserProfileSettings::KEY;
+                    setup_tools |= key == "settings/mcp";
                     selection |= matches!(
                         key.as_str(),
                         ChatProviderSettings::KEY | ModelFavoritesSettings::KEY
@@ -985,16 +1006,8 @@ impl State {
                     strip |= key == ControlStripSettings::KEY;
                     story_cards |=
                         matches!(key.as_str(), CardsSettings::KEY | DatingSimSettings::KEY);
-                    actor |= matches!(
-                        key.as_str(),
-                        CardsSettings::KEY
-                            | "settings/positioning"
-                            | StageModelSettings::KEY
-                            | "settings/stage-window"
-                            | "settings/live2d"
-                            | "settings/mmd"
-                            | "settings/spine"
-                    );
+                    actor |= render_editor
+                        || matches!(key.as_str(), CardsSettings::KEY | StageModelSettings::KEY);
                 }
                 AppEvent::Core(CoreEvent::MessageAppended { session_id, .. })
                 | AppEvent::DraftChanged { session_id } => {
@@ -1102,6 +1115,18 @@ impl State {
         if memory_changed && self.screen == Screen::Memory {
             memory::refresh(self);
         }
+        if chat_settings || resync {
+            chat::invalidate_settings(self);
+        }
+        if resync
+            || (chat_settings && self.settings.editing(settings::StagePage::ChatPreferences))
+            || ((inference_editor || providers)
+                && self.settings.editing(settings::StagePage::LocalInference))
+            || ((render_editor || model_editor)
+                && self.settings.editing(settings::StagePage::RenderOptions))
+        {
+            settings::refresh_editor(self);
+        }
         requested.stage = actor && requested.profile;
         if requested.pending() {
             self.reload(requested);
@@ -1121,6 +1146,9 @@ impl State {
         }
         if (setup_profile || resync) && self.screen == Screen::Onboarding {
             onboarding::refresh_profile(self);
+        }
+        if (setup_tools || resync) && self.screen == Screen::Onboarding {
+            onboarding::tools_changed(self);
         }
         if story_cards && self.screen == Screen::Story {
             story::cards_changed(self);
@@ -1160,6 +1188,7 @@ impl State {
 
     /// Re-read the current profile and preferences without replacing local drafts.
     pub fn refresh(&mut self) {
+        settings::refresh_editor(self);
         self.reload(Reload::ALL);
     }
 
@@ -1885,14 +1914,19 @@ impl State {
             stage::stickers::invalidate(self);
             match self.screen {
                 Screen::Integrations => integrations::refresh(self),
-                Screen::Settings | Screen::Providers => providers::refresh(self),
+                Screen::Settings => {
+                    settings::refresh_runtime_status(self);
+                    settings::refresh_editor(self);
+                    providers::refresh(self);
+                }
+                Screen::Providers => providers::refresh(self),
                 Screen::Voice if self.interactive() => voice::refresh(self),
-                Screen::Onboarding if self.interactive() => onboarding::refresh_profile(self),
+                Screen::Onboarding if self.interactive() => onboarding::resume(self),
                 _ => {}
             }
         } else {
             if self.screen == Screen::Onboarding {
-                onboarding::interrupt(self);
+                onboarding::suspend(self);
             }
             settings::flush(self);
             voice::stop(self);
@@ -1984,6 +2018,8 @@ impl State {
             || self.data.committing()
             || self.library.committing()
             || settings::committing(self)
+            || providers::committing(self)
+            || integrations::committing(self)
             || voice::committing(self)
             || stage::committing(self)
             || self.stage.stickers.committing()
@@ -2051,19 +2087,27 @@ impl State {
     // task epoch after all accepted writes have delivered their callbacks.
     fn recover_failed_editor(&mut self) -> bool {
         let page = settings::failed_editor(self);
-        if page.is_none() {
-            if !voice::profile_failed(self) {
-                return false;
-            }
+        let target = if page.is_some() {
+            Screen::Settings
+        } else if voice::profile_failed(self) {
             voice::recover_profiles(self);
-        }
+            Screen::Voice
+        } else if voice::device_failed(self) {
+            voice::recover_devices(self);
+            Screen::Voice
+        } else if integrations::discord_failed(self) {
+            integrations::recover_discord(self);
+            Screen::Integrations
+        } else {
+            return false;
+        };
         if self.phase == Phase::Draining {
             self.keep_editing();
         }
         if let Some(page) = page {
             settings::recover_editor(self, page);
-        } else if self.screen != Screen::Voice {
-            self.navigate(Screen::Voice);
+        } else if self.screen != target {
+            self.navigate(target);
         }
         self.primary_closed = false;
         self.app.show();
@@ -2101,13 +2145,9 @@ impl State {
         self.present_scene(scene);
     }
     #[cfg(feature = "ui-test")]
-    pub(super) fn present_scene(&mut self, scene: &str) {
-        if self.scene.as_deref() == Some(scene) {
-            return;
-        }
-        self.scene = Some(scene.to_owned());
+    fn scene_page(scene: &str) -> Option<settings::StagePage> {
         use settings::StagePage;
-        let page = match scene {
+        match scene {
             "caption-settings" => Some(StagePage::Captions),
             "strip-settings" => Some(StagePage::Controls),
             "model-customizer" => Some(StagePage::Models),
@@ -2118,9 +2158,20 @@ impl State {
             "emotion-settings" => Some(StagePage::Emotions),
             "signal-settings" => Some(StagePage::Signals),
             "vision-settings" => Some(StagePage::Vision),
+            "chat-preferences" => Some(StagePage::ChatPreferences),
+            "local-inference" => Some(StagePage::LocalInference),
+            "render-options" => Some(StagePage::RenderOptions),
             _ => None,
-        };
-        if let Some(page) = page {
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(super) fn present_scene(&mut self, scene: &str) {
+        if self.scene.as_deref() == Some(scene) {
+            return;
+        }
+        self.scene = Some(scene.to_owned());
+        if let Some(page) = Self::scene_page(scene) {
             stage::seed(self, scene);
             settings::open_stage(self, page);
             return;
@@ -2136,13 +2187,13 @@ impl State {
             "sessions" => Screen::Sessions,
             "memory" => Screen::Memory,
             "data" => Screen::Data,
-            "voice" => Screen::Voice,
+            "voice" | "voice-devices" => Screen::Voice,
             "voice-profiles" => {
                 voice::open_profiles(self);
                 Screen::Voice
             }
             "story" | "story-rooftop" => Screen::Story,
-            "integrations" => Screen::Integrations,
+            "integrations" | "discord" => Screen::Integrations,
             "stage" | "model-ready" | "model-error" | "phone" | "tablet" | "contacts"
             | "drawer" | "caption-stage" | "sticker-stage" => Screen::Stage,
             _ => panic!("unknown scene {scene}"),
@@ -2159,19 +2210,28 @@ impl State {
             "about-notices" => settings::open_notices(self),
             "local-health" => settings::check_health(self),
             "settings-search" => self.settings.set_search("dating sim"),
+            "voice-devices" => voice::open_devices(self),
+            "discord" => integrations::show_discord(self),
+            "onboarding-tools-check" | "onboarding-vessel-library" => {
+                onboarding::preview_step(self, scene);
+            }
             _ => {}
         }
     }
 
     #[cfg(feature = "ui-test")]
     pub(crate) fn studio_ready(&self, scene: &str) -> bool {
-        if self.scene.as_deref() != Some(scene) || !self.interactive() {
+        if self.scene.as_deref() != Some(scene)
+            || !self.interactive()
+            || self.window_hidden()
+            || self.notice.is_some()
+        {
             return false;
         }
         if let Some(step) = crate::stage_fixtures::setup_step(scene) {
             return self.screen == Screen::Onboarding
                 && self.first_run == FirstRun::Required
-                && self.setup.capture_ready(step);
+                && self.setup.capture_ready(step, scene);
         }
         match scene {
             "settings-search" => self.screen == Screen::Settings && self.settings.search_ready(),
@@ -2182,9 +2242,11 @@ impl State {
                 stage::capture_ready(self, scene) && self.stage.stickers.ready(scene)
             }
             "voice-profiles" => voice::profiles_ready(self),
+            "voice-devices" => self.screen == Screen::Voice && voice::devices_ready(self),
+            "discord" => self.screen == Screen::Integrations && self.integrations.discord_ready(),
             "about-notices" => settings::notices_ready(self),
             "local-health" => settings::health_ready(self),
-            _ => settings::studio_ready(self),
+            _ => Self::scene_page(scene).is_some_and(|page| settings::studio_ready(self, page)),
         }
     }
 }
@@ -2215,6 +2277,13 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
 pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.phase != Phase::Ready || (s.screen == Screen::Settings && s.window_hidden()) {
         return false;
+    }
+    // One held Back may blur a field, but must not also discard its draft.
+    if s.screen == Screen::Settings
+        && tx.key_repeat()
+        && matches!(event.key, Key::Escape | Key::BrowserBack)
+    {
+        return true;
     }
     if settings::key(s, event, tx) {
         return true;
@@ -3108,6 +3177,84 @@ mod tests {
         ui.update(|s, _| s.back());
         wait_for(&mut ui, "composer");
         assert_eq!(chat::persist(&ui.state), Some((session, text.into())));
+    }
+
+    #[test]
+    fn quit_waits_for_provider_save_after_general_is_rejected() {
+        let size = (960., 1200.);
+        let mut ui = crate::test_app("settings", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        let h = ui.state.runtime_handle().unwrap();
+        ui.state
+            .executor
+            .block_on(h.save_provider(anima_runtime::providers::ProviderEdit {
+                id: "openai".into(),
+                instance_id: "work".into(),
+                label: "Work".into(),
+                model: "work-model".into(),
+                enabled: false,
+                ..Default::default()
+            }))
+            .unwrap();
+        until(&mut ui, |s| !providers::accounts(s).is_empty());
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_general BEFORE INSERT ON settings WHEN NEW.key = 'settings/general'
+             BEGIN SELECT RAISE(ABORT, 'private preference denial'); END;",
+        )
+        .unwrap();
+        let press = |ui: &mut rune::Runtime<State>, key: &str| {
+            ui.update(|_, tx| tx.scroll_into_view(key));
+            ui.frame(0.);
+            ui.click(key);
+        };
+        // Each real submission gets its own parked worker. Release General first,
+        // without relying on SQLite lock acquisition order or callback timing.
+        let submit = |ui: &mut rune::Runtime<State>, key: &str| {
+            let worker = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let active = std::mem::replace(&mut ui.state.executor, worker.handle().clone());
+            press(ui, key);
+            ui.state.executor = active;
+            worker
+        };
+        press(&mut ui, "general-reduce-motion");
+        let general = submit(&mut ui, "general-save");
+        press(&mut ui, "settings-route-area-providers");
+        press(&mut ui, "provider-edit-openai:work");
+        press(&mut ui, "provider-enabled");
+        let account = submit(&mut ui, "provider-save");
+        assert!(ui.find("provider-saving").is_some());
+        ui.request_quit(rune::QuitReason::User);
+        until(&mut ui, |s| {
+            general.block_on(tokio::task::yield_now());
+            !settings::saving_preferences(s)
+        });
+        ui.frame(1. / 60.);
+        assert!(
+            ui.elements().iter().any(|row| {
+                !row.exiting && row.text.as_deref() == Some("Saving your changes…")
+            })
+        );
+        assert!(!ui.state.executor.block_on(h.providers()).unwrap()[0].enabled);
+        until(&mut ui, |s| {
+            account.block_on(tokio::task::yield_now());
+            s.interactive()
+                && providers::accounts(s).iter().any(|row| row.enabled)
+                && matches!(
+                    s.providers.account_status,
+                    providers::AccountStatus::Ready { enabled: 1, .. }
+                )
+        });
+        assert!(ui.find("general-error").is_some());
+        assert!(ui.find_by_role("status", "Providers: 1 enabled").is_ok());
+        assert!(ui.state.executor.block_on(h.providers()).unwrap()[0].enabled);
+        press(&mut ui, "settings-route-area-providers");
+        press(&mut ui, "provider-edit-openai:work");
+        assert!(ui.find_by_role("button", "Account enabled").is_ok());
     }
 
     #[test]

@@ -27,6 +27,20 @@ fn catalog() -> Value {
     json!({"modelId":"vrm-1", "catalog":[entry("vrm-1", "vrm"),sibling], "sectionExtra":"keep"})
 }
 
+// Profile catalog metadata, not bundled models or playable assets.
+fn named(id: &str, format: &str, name: &str) -> Value {
+    let mut row = entry(id, format);
+    row["name"] = json!(name);
+    row
+}
+
+fn saved_vrm() -> Value {
+    json!({"modelId":"preset-vrm-1", "catalog":[
+        named("preset-vrm-1", "vrm", "VRM preset 1"),
+        named("preset-live2d-1", "live2d-zip", "Live2D preset 1")
+    ], "vendor":{"keep":true}})
+}
+
 fn find<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
     if node.get("key").and_then(Node::as_str) == Some(key) {
         return Some(node);
@@ -83,6 +97,22 @@ impl Panel {
     fn display(&mut self) {
         self.press("settings-route-mdl-display-models");
         self.until(|p| p.has("display-models-reload") && !p.has("display-models-busy"));
+    }
+
+    fn refresh_display(&mut self) {
+        self.press("display-models-reload");
+        self.until(|p| !p.has("display-models-busy"));
+    }
+
+    fn hold(&mut self, key: &str) -> (f32, f32) {
+        self.focus(key);
+        self.ui.settle_all();
+        self.ui.frame(FRAME);
+        let (x, y) = self.ui.find(key).unwrap();
+        self.ui.pointer_down(x, y);
+        self.ui.frame(FRAME);
+        assert!(self.ui.pressing());
+        (x, y)
     }
 
     fn stage_choice(&mut self, key: &str, id: &str) {
@@ -297,6 +327,10 @@ fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_resu
     let mut p = Panel::hub(json!({"catalog":[]}));
     p.display();
     assert!(p.has("display-models-empty") && !p.has("display-models-error"));
+    p.press("display-models-filter-spine");
+    assert!(p.has("display-models-no-match") && !p.has("display-models-empty"));
+    p.press("display-models-reset");
+    assert!(p.has("display-models-empty"));
     p.replace_section(json!({"catalog":"PRIVATE-invalid"}));
     p.press("display-models-reload");
     p.wait("display-models-error");
@@ -314,6 +348,430 @@ fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_resu
     p.display();
     assert!(p.state("display-model-select-0", "checked") && !p.has("display-models-review"));
     assert_eq!(p.raw(), (section, 0));
+}
+
+#[test]
+fn display_search_intersects_format_and_preserves_the_original_row_identity() {
+    let section = json!({"catalog":[
+        named("vrm-default", "vrm", "Default VRM"),
+        named("preset-live2d-1", "live2d-zip", "Live2D preset 1"),
+        named("preset-vrm-1", "vrm", "VRM preset 1"),
+        named("preset-vrm-2", "vrm", "VRM preset 2"),
+        named("preset-live2d-2", "live2d-directory", "Live2D preset 2"),
+        named("d-vrm", "vrm", "Alpha Vrm"),
+        named("d-live", "live2d-zip", "Beta Live"),
+        named("d-spine", "spine-zip", "Gamma Spine"),
+        named("d-pmx", "pmx-zip", "Delta PMX"),
+        named("d-pmd", "pmd", "Echo PMD")
+    ]});
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    let rows = |p: &Panel, expected: &[usize]| {
+        let tree = p.ui.accessibility_json();
+        for (index, row) in section["catalog"].as_array().unwrap().iter().enumerate() {
+            let button = find(&tree, &format!("display-model-select-{index}"));
+            assert_eq!(button.is_some(), expected.contains(&index), "{row}");
+            if let Some(button) = button {
+                let label = button.to_string();
+                assert!(
+                    label.contains(row["name"].as_str().unwrap())
+                        && label.contains(row["id"].as_str().unwrap())
+                );
+            }
+        }
+    };
+    assert!(p.state("display-models-filter-all", "checked"));
+    p.input("display-model-search", "Default");
+    rows(&p, &[0]);
+    p.input("display-model-search", "ALPHA");
+    rows(&p, &[5]);
+    p.input("display-model-search", "  d-spine  ");
+    rows(&p, &[7]);
+    p.input("display-model-search", "preset 2");
+    rows(&p, &[3, 4]);
+    p.input("display-model-search", "no such avatar");
+    assert!(p.has("display-models-no-match"));
+    p.input("display-model-search", "");
+    rows(&p, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    p.press("display-models-filter-vrm");
+    assert!(
+        p.state("display-models-filter-vrm", "checked")
+            && !p.state("display-models-filter-all", "checked")
+    );
+    rows(&p, &[0, 2, 3, 5]);
+    p.input("display-model-search", "beta");
+    rows(&p, &[]);
+    assert!(p.has("display-models-no-match") && !p.visible("Beta Live") && !p.visible("Alpha Vrm"));
+    p.input("display-model-search", "");
+    p.press("display-models-filter-live2d");
+    rows(&p, &[1, 4, 6]);
+    p.press("display-models-filter-spine");
+    rows(&p, &[7]);
+    p.press("display-models-filter-mmd");
+    rows(&p, &[8, 9]);
+    assert!(p.visible("MMD · PMX ZIP") && p.visible("MMD · PMD"));
+    p.press("display-models-filter-all");
+    rows(&p, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(p.raw(), (section.clone(), 0));
+    let mut unsupported = section;
+    unsupported["catalog"][9]["format"] = json!("fbx");
+    p.replace_section(unsupported.clone());
+    p.refresh_display();
+    assert!(p.has("display-models-error") && p.state("display-model-select-9", "disabled"));
+    assert_eq!(p.raw(), (unsupported, 0));
+}
+
+#[test]
+fn display_does_not_infer_a_selection_for_missing_blank_unknown_or_malformed_ids() {
+    let mut section = saved_vrm();
+    section.as_object_mut().unwrap().remove("modelId");
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    for id in [
+        None,
+        Some(json!("")),
+        Some(json!("ghost-model")),
+        Some(json!(42)),
+    ] {
+        if let Some(id) = id {
+            section["modelId"] = id;
+            p.replace_section(section.clone());
+            p.refresh_display();
+        }
+        assert!(p.visible("VRM preset 1"));
+        assert!(
+            !p.state("display-model-select-0", "checked")
+                && !p.state("display-model-select-1", "checked")
+        );
+        let malformed = section["modelId"] == 42;
+        assert_eq!(p.has("display-models-error"), malformed);
+        assert_eq!(p.state("display-model-select-0", "disabled"), malformed);
+        assert!(!p.has("display-models-save"));
+        assert_eq!(p.raw(), (section.clone(), 0));
+    }
+}
+
+#[test]
+fn failed_display_reload_preserves_only_a_read_only_snapshot_and_retry_replaces_it() {
+    let mut section = json!({"modelId":"preset-live2d-2", "catalog":[
+        named("preset-live2d-2", "live2d-zip", "Live2D preset 2"),
+        named("vrm-default", "vrm", "Default VRM")
+    ]});
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    p.press("display-model-select-1");
+    p.replace_section(json!({"catalog":"hunter2"}));
+    p.refresh_display();
+    assert!(
+        p.has("display-models-error") && p.has("display-models-stale") && !p.visible("hunter2")
+    );
+    assert!(p.visible("Live2D preset 2") && p.state("display-model-select-0", "checked"));
+    assert!(!p.state("display-model-select-1", "checked") && p.visible("Review: Default VRM"));
+    for key in [
+        "display-models-save",
+        "display-model-select-0",
+        "display-model-customize-1",
+    ] {
+        assert!(p.state(key, "disabled"));
+    }
+    assert!(!p.state("display-models-reload", "disabled"));
+    section["catalog"][0]["name"] = json!("Fresh Model");
+    p.replace_section(section.clone());
+    p.refresh_display();
+    assert!(p.visible("Fresh Model") && !p.visible("Live2D preset 2"));
+    assert!(!p.has("display-models-error") && !p.has("display-models-stale"));
+    assert!(
+        p.state("display-model-select-1", "checked") && !p.state("display-models-save", "disabled")
+    );
+    assert_eq!(p.raw(), (section.clone(), 0));
+    p.press("settings-back");
+    p.replace_section(json!({"catalog":"hunter2"}));
+    p.display();
+    assert!(
+        p.has("display-models-error") && !p.has("display-models-stale") && !p.visible("hunter2")
+    );
+    assert!(!p.has("display-model-select-1"));
+    p.replace_section(section);
+    p.refresh_display();
+    assert!(p.visible("Default VRM") && !p.has("display-models-error"));
+}
+
+#[test]
+fn display_refused_throwing_and_unreadable_writes_keep_the_committed_choice_and_safe_draft() {
+    for failure in ["refusal", "storage", "reread", "lost_target"] {
+        let mut section = saved_vrm();
+        let mut p = Panel::hub(section.clone());
+        p.display();
+        p.press("display-model-select-1");
+        if failure == "reread" {
+            // Keep the reviewed row and saved ID intact so the guarded write
+            // reaches the typed section read, which must reject its sibling.
+            section["catalog"][0]["format"] = json!({"private":"hunter2"});
+            p.replace_section(section.clone());
+        } else if failure == "lost_target" {
+            section["catalog"] = json!("hunter2");
+            p.replace_section(section.clone());
+        } else {
+            let reject = if failure == "refusal" {
+                "IGNORE"
+            } else {
+                "ABORT,'hunter2'"
+            };
+            p.db.execute_batch(&format!("CREATE TRIGGER reject_default BEFORE UPDATE ON settings
+                WHEN NEW.key='settings/stage-model' AND json_extract(NEW.value, '$.modelId')='preset-live2d-1'
+                BEGIN SELECT RAISE({reject}); END;")).unwrap();
+        }
+        p.press("display-models-save");
+        p.wait("display-models-error");
+        assert!(
+            p.state("display-model-select-0", "checked")
+                && !p.state("display-model-select-1", "checked")
+        );
+        assert!(p.visible("Review: Live2D preset 1") && !p.visible("hunter2"));
+        assert!(!p.has("display-models-saved") && !p.state("display-models-reload", "disabled"));
+        assert_eq!(p.raw(), (section.clone(), 0));
+        match failure {
+            "refusal" => assert!(
+                p.state("display-models-save", "disabled") && p.visible("Discard this choice")
+            ),
+            "storage" => {
+                assert!(p.visible("not saved") && !p.state("display-models-save", "disabled"));
+                p.db.execute_batch("DROP TRIGGER reject_default").unwrap();
+                p.press("display-models-save");
+                p.wait("display-models-saved");
+                assert_eq!(p.raw().0["modelId"], "preset-live2d-1");
+            }
+            "lost_target" => {
+                // The save must locate the reviewed row before it can decode
+                // the section. Only an explicit reload diagnoses its shape.
+                assert!(p.visible("Discard this choice"));
+                assert!(p.state("display-models-save", "disabled"));
+                assert!(!p.has("display-models-stale"));
+                p.refresh_display();
+                assert!(p.visible("malformed") && p.has("display-models-stale"));
+                assert!(p.state("display-model-select-0", "checked"));
+                assert!(p.visible("Review: Live2D preset 1") && !p.visible("hunter2"));
+                assert!(p.state("display-models-save", "disabled"));
+                assert!(!p.has("display-models-saved"));
+                assert_eq!(p.raw(), (section, 0));
+            }
+            _ => assert!(p.visible("malformed") && !p.has("display-models-saved")),
+        }
+    }
+}
+
+#[test]
+fn pending_display_save_locks_the_review_until_its_exact_model_is_acknowledged() {
+    let mut section = saved_vrm();
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    p.press("display-model-select-1");
+    p.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    p.press("display-models-save");
+    p.wait("display-models-busy");
+    for key in [
+        "display-models-reload",
+        "display-model-select-0",
+        "display-model-customize-0",
+        "display-models-save",
+        "display-models-discard",
+    ] {
+        assert!(p.state(key, "disabled"));
+    }
+    p.press("display-model-select-0");
+    p.press("display-models-reload");
+    assert!(p.visible("Review: Live2D preset 1") && !p.has("display-models-saved"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+    p.db.execute_batch("COMMIT").unwrap();
+    p.until(|p| p.has("display-models-saved") && !p.has("display-models-busy"));
+    assert!(p.visible("Selected Live2D preset 1") && p.state("display-model-select-1", "checked"));
+    assert!(!p.state("display-models-reload", "disabled") && !p.has("display-models-review"));
+    section["modelId"] = json!("preset-live2d-1");
+    assert_eq!(p.raw().0, section);
+}
+
+#[test]
+fn reselecting_the_saved_display_model_requires_review_and_acknowledges_a_real_write() {
+    let section = saved_vrm();
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    assert!(p.state("display-model-select-0", "checked"));
+    p.press("display-model-select-0");
+    assert!(p.visible("Review: VRM preset 1") && !p.state("display-models-save", "disabled"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+    p.press("display-models-save");
+    p.wait("display-models-saved");
+    assert!(p.visible("Selected VRM preset 1") && !p.has("display-models-error"));
+    let (saved, stamp) = p.raw();
+    assert_eq!(saved, section);
+    assert!(stamp > 0);
+}
+
+#[test]
+fn display_customizes_exact_filtered_rows_without_switching_the_profile_or_an_existing_review() {
+    let mut section = saved_vrm();
+    section["catalog"][1]["expressionCapabilities"] = json!([{"rawKey":"Live Wink"}]);
+    let mut alpha = named("d1", "vrm", "Alpha VRM");
+    alpha["expressionCapabilities"] = json!([{"rawKey":"Alpha Bow"}]);
+    let rows = section["catalog"].as_array_mut().unwrap();
+    rows.push(alpha);
+    rows.push(named("vrm-default", "vrm", "Default VRM"));
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    p.press("display-model-select-1");
+    p.press("display-models-filter-vrm");
+    p.input("display-model-search", "Alpha");
+    p.press("display-model-customize-2");
+    p.settle();
+    assert!(p.visible("Alpha VRM · d1") && p.visible("Alpha Bow") && !p.visible("Live Wink"));
+    assert!(!p.has("display-models") && !p.has("model-stage-default") && !p.has("model-choose"));
+    p.press("settings-back");
+    p.until(|p| p.ui.presented_focus_key() == Some("display-model-customize-2"));
+    assert_eq!(p.field("display-model-search"), "Alpha");
+    assert!(
+        p.state("display-models-filter-vrm", "checked") && p.visible("Review: Live2D preset 1")
+    );
+    assert!(!p.has("model-customizer") && p.visible("Alpha VRM"));
+    p.press("display-models-reset");
+    p.press("display-model-customize-1");
+    p.settle();
+    assert!(
+        p.visible("Live2D preset 1 · preset-live2d-1")
+            && p.visible("Live Wink")
+            && !p.visible("Alpha Bow")
+    );
+    p.press("settings-back");
+    p.wait("display-model-customize-3");
+    p.until(|p| !p.has("display-models-busy"));
+    p.press("display-model-customize-3");
+    p.settle();
+    assert!(
+        p.visible("Default VRM · vrm-default") && p.visible("Happy") && !p.visible("Live Wink")
+    );
+    p.save("model-use-0");
+    section["catalog"][3]["expressionCapabilities"][0]["usable"] = json!(false);
+    p.reload();
+    assert!(p.visible("Default VRM · vrm-default") && p.visible("Emotions (0/2)"));
+    p.press("settings-back");
+    p.until(|p| p.ui.presented_focus_key() == Some("display-model-customize-3"));
+    assert!(p.visible("Review: Live2D preset 1") && !p.state("display-models-save", "disabled"));
+    assert_eq!(p.raw().0, section);
+}
+
+#[test]
+fn a_held_display_action_cannot_select_customize_or_save_a_replacement() {
+    let mut section = saved_vrm();
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    for key in ["display-model-select-1", "display-model-customize-1"] {
+        let (x, y) = p.hold(key);
+        let replacement = if key == "display-model-select-1" {
+            "Next"
+        } else {
+            "Last"
+        };
+        section["catalog"][1]["name"] = json!(replacement);
+        p.replace_section(section.clone());
+        p.refresh_display();
+        assert!(p.visible(replacement));
+        p.ui.pointer_up(x, y);
+        p.ui.frame(FRAME);
+        assert!(!p.has("model-customizer") && !p.has("display-models-review"));
+        assert!(p.state("display-model-select-0", "checked"));
+    }
+    p.press("display-model-select-1");
+    let (x, y) = p.hold("display-models-save");
+    p.press("display-model-select-0");
+    assert!(p.visible("Review: VRM preset 1"));
+    p.ui.pointer_up(x, y);
+    p.ui.frame(FRAME);
+    assert!(!p.has("display-models-busy") && !p.has("display-models-saved"));
+    assert!(p.visible("Review: VRM preset 1"));
+    assert_eq!(p.raw(), (section, 0));
+}
+
+#[test]
+fn display_customizer_rejects_a_same_id_substitution_on_entry_and_reload_and_does_not_focus_it_on_back()
+ {
+    let mut section = saved_vrm();
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    section["catalog"][1]["file"] = json!("hunter2.zip");
+    section["catalog"][1]["expressionCapabilities"] = json!([{"rawKey":"Replacement"}]);
+    p.replace_section(section.clone());
+    p.press("display-model-customize-1");
+    p.settle();
+    assert!(p.has("model-customizer-error") && p.visible("changed or was removed"));
+    p.reload();
+    assert!(p.has("model-customizer-error") && !p.has("model-choose") && !p.has("model-browse"));
+    assert!(!p.has("model-use-0") && !p.visible("Replacement") && !p.visible("hunter2"));
+    p.press("settings-back");
+    p.until(|p| p.has("display-model-customize-1") && !p.has("display-models-busy"));
+    assert_ne!(
+        p.ui.presented_focus_key(),
+        Some("display-model-customize-1")
+    );
+    p.press("display-model-customize-1");
+    p.settle();
+    assert!(p.visible("Replacement") && !p.has("model-customizer-error"));
+    assert_eq!(p.raw(), (section, 0));
+}
+
+#[test]
+fn an_intentional_no_body_does_not_inherit_a_default_but_an_explicit_card_pick_takes_effect() {
+    let mut p = Panel::hub(catalog());
+    let h = p.ui.state.runtime_handle().unwrap();
+    let card = p._workers.block_on(async {
+        h.skip_onboarding().await.unwrap();
+        let document = json!({"spec":"chara_card_v3", "spec_version":"3.0", "data":{
+            "name":"Companion", "creator":"Anima Onboarding", "extensions":{"airi":{
+                "active_state":{"displayModelId":""}, "modules":{"displayModelId":""}
+            }}
+        }});
+        let card = h
+            .create_card("Companion", document.to_string())
+            .await
+            .unwrap();
+        let active = card.id.clone();
+        h.update::<CardsSettings>(move |settings| settings.active_card_id = active)
+            .await
+            .unwrap();
+        card
+    });
+    p.display();
+    p.stage_choice("display-models-no-body", "Choose a model");
+    p.press("display-model-select-1");
+    p.press("display-models-save");
+    p.wait("display-models-saved");
+    p.stage_choice("display-models-no-body", "Choose a model");
+    assert_eq!(p.raw().0["modelId"], "vrm-2");
+    assert_eq!(
+        p._workers
+            .block_on(h.card(&card.id))
+            .unwrap()
+            .unwrap()
+            .document,
+        card.document
+    );
+    p.press("settings-back");
+    p.press("settings-route-stage-models");
+    p.settle();
+    assert!(
+        p.has("model-customizer-empty")
+            && !p.has("model-customizer-selected")
+            && !p.visible("Bravo")
+    );
+    p.press("settings-back");
+    p._workers
+        .block_on(h.select_card_model(&card.id, "vrm-1"))
+        .unwrap();
+    p.display();
+    p.stage_choice("display-models-override", "vrm-1");
+    assert!(!p.has("display-models-no-body") && p.state("display-model-select-1", "checked"));
+    p.press("settings-back");
+    p.press("settings-route-stage-models");
+    p.settle();
+    assert!(p.visible("Aria · vrm-1") && p.visible("Happy") && !p.visible("Bravo"));
 }
 
 #[test]

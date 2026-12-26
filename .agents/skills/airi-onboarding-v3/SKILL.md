@@ -43,6 +43,10 @@ historical comparison material, not a client to invoke.
   switch to another row. Discovery, filter changes and review are read-only.
   Preserve both `modules.displayModelId`
   and `active_state.displayModelId` in the [card](../airi-card-schema/SKILL.md).
+- Import is a separate, explicit library write. Desktop paths stay local;
+  provider documents are copied into the profile. An available file is not
+  proof a renderer can load it. Resetting the draft does not delete the import.
+  Recheck routing, interests and the reviewed model on Launch.
 - Clearing a provider or model control removes its draft override. Match exact
   account IDs, never engine names embedded in custom IDs. `initial_provider`
   in `onboarding/selection.rs`
@@ -66,6 +70,8 @@ historical comparison material, not a client to invoke.
   other presets to balanced. Thinking gates `acting.pacing.enabled`.
 - Interest in screen awareness isn’t a capture grant. Check `onboarding/tools.rs`
   for saved account and server status. Enabled servers are not running tools.
+  A discovered count describes the current running sessions only. Refreshing
+  setup must not start a server, discover tools or authorize their execution.
   Testing listening or playing a sample is a separate action on the relevant
   step. Cancel that work on a change, navigation, hiding or shutdown.
   Launch alone must not start the microphone, run tools or download models.

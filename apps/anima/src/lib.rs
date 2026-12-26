@@ -178,7 +178,8 @@ fn launch() -> Result<App<State>, &'static str> {
             | "stickers" | "sticker-stage" | "user-profile" | "voice-profiles"
             | "about-notices" | "settings-search" | "story-rooftop" | "chat-markdown"
             | "display-settings" | "discover-avatars" | "emotion-settings" | "signal-settings"
-            | "vision-settings" | "local-health" => Some(State::studio_ready),
+            | "vision-settings" | "local-health" | "chat-preferences" | "local-inference"
+            | "render-options" | "discord" | "voice-devices" => Some(State::studio_ready),
             name if stage_fixtures::setup_step(name).is_some() => Some(State::studio_ready),
             _ => None,
         };
@@ -418,15 +419,20 @@ mod scene {
         "emotion-settings",
         "signal-settings",
         "vision-settings",
+        "chat-preferences",
+        "local-inference",
+        "render-options",
         "local-health",
         "onboarding",
         "onboarding-experience",
         "onboarding-vessel",
+        "onboarding-vessel-library",
         "onboarding-persona",
         "onboarding-reasoning",
         "onboarding-hearing",
         "onboarding-speech",
         "onboarding-tools",
+        "onboarding-tools-check",
         "onboarding-vision",
         "onboarding-review",
         "onboarding-quick-review",
@@ -447,8 +453,10 @@ mod scene {
         "story",
         "story-rooftop",
         "integrations",
+        "discord",
         "data",
         "voice",
+        "voice-devices",
         "voice-profiles"
     );
 }

@@ -2,15 +2,17 @@
 //! Offscreen inputs only. Provision the disposable profile before the shell subscribes.
 
 use std::io::Cursor;
+use std::path::PathBuf;
 
 use anima_core::settings::{
-    CaptionLayoutMode, CaptionsSettings, CardsSettings, ControlStripButton, ControlStripDockedEdge,
-    ControlStripSettings, OnboardingSettings, StageModelSettings, UserProfileSettings,
-    onboarding_module_preset,
+    AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings, CardsSettings, ChatSendMode,
+    ChatSettings, ChatSuggestMode, ControlStripButton, ControlStripDockedEdge,
+    ControlStripSettings, LocalLlmSettings, OnboardingSettings, SpineSettings, StageModelSettings,
+    UserProfileSettings, onboarding_module_preset,
 };
 use anima_runtime::{
-    RuntimeHandle, models::ModelImport, settings::VoiceProfile, stickers::StickerPut,
-    voice::UstOptions,
+    RuntimeHandle, integrations::DiscordEdit, models::ModelImport, settings::VoiceProfile,
+    stickers::StickerPut, voice::UstOptions,
 };
 use anima_types::{CatalogDescriptor, CatalogFormat};
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -89,15 +91,35 @@ pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
     match scene {
         "onboarding" => Some("welcome"),
         "onboarding-experience" => Some("experience"),
-        "onboarding-vessel" => Some("vessel"),
+        "onboarding-vessel" | "onboarding-vessel-library" => Some("vessel"),
         "onboarding-persona" => Some("persona"),
         "onboarding-reasoning" => Some("consciousness"),
         "onboarding-hearing" => Some("hearing"),
         "onboarding-speech" => Some("speech"),
-        "onboarding-tools" => Some("tools"),
+        "onboarding-tools" | "onboarding-tools-check" => Some("tools"),
         "onboarding-vision" => Some("vision"),
         "onboarding-review" | "onboarding-quick-review" => Some("finale"),
         _ => None,
+    }
+}
+
+fn vrm(id: &str, name: &str, file: PathBuf) -> CatalogDescriptor {
+    CatalogDescriptor {
+        id: id.into(),
+        name: name.into(),
+        format: CatalogFormat::Vrm,
+        source: "file".into(),
+        file: file.into_os_string().into_string().unwrap(),
+        url: String::new(),
+        preview_image: None,
+        tags: None,
+        groups: None,
+        nsfw: None,
+        external_catalog_id: None,
+        expression_capabilities: None,
+        motion_capabilities: None,
+        outfits: None,
+        vfx_mappings: None,
     }
 }
 
@@ -207,6 +229,58 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
     }
     match scene {
         "story-rooftop" => rooftop(h).await,
+        "chat-preferences" => {
+            h.update::<ChatSettings>(|s| {
+                s.send_mode = ChatSendMode::CtrlEnter;
+                s.suggest_mode = ChatSuggestMode::Disabled;
+                s.stream_idle_timeout_ms = 90_000;
+            })
+            .await
+            .unwrap();
+        }
+        "local-inference" => {
+            let expected = h.local_inference().await.unwrap();
+            let draft = LocalLlmSettings {
+                context_size: 8192,
+                temperature: 0.7,
+                max_tokens: 1024,
+                ..Default::default()
+            };
+            h.update_local_inference(expected, draft).await.unwrap();
+        }
+        "render-options" => {
+            h.update::<SpineSettings>(|s| s.render_scale = 1.25)
+                .await
+                .unwrap();
+        }
+        "discord" => {
+            let mut edit = DiscordEdit::default();
+            edit.settings.owner_username = "Starling".into();
+            edit.settings.chat_mode = "collect".into();
+            edit.settings.voice_mode = "none".into();
+            h.save_discord(edit).await.unwrap();
+        }
+        "voice-devices" => {
+            h.update::<AudioDeviceSettings>(|s| {
+                s.selected_input_device = "USB-Mic-1".into();
+                s.selected_output_device = "Studio-Out".into();
+                s.input_enabled = false;
+            })
+            .await
+            .unwrap();
+        }
+        "onboarding-vessel-library" => {
+            let installed = std::fs::canonicalize(SAMPLE_VRM).unwrap();
+            let missing = h.cache_directory().unwrap().join("lupin.vrm");
+            h.update::<StageModelSettings>(move |s| {
+                s.catalog = vec![
+                    vrm("aria", "Aria", installed),
+                    vrm("lupin", "Lupin", missing),
+                ];
+            })
+            .await
+            .unwrap();
+        }
         "caption-stage" | "caption-settings" => {
             h.update::<CaptionsSettings>(|s| {
                 s.enabled = true;
@@ -236,24 +310,12 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
             h.update::<StageModelSettings>(|s| {
                 s.model_id = "aria".into();
                 s.catalog = vec![CatalogDescriptor {
-                    id: s.model_id.clone(),
-                    name: "Aria".into(),
-                    format: CatalogFormat::Vrm,
-                    source: "file".into(),
-                    file: SAMPLE_VRM.into(),
-                    url: String::new(),
-                    preview_image: None,
-                    tags: None,
-                    groups: None,
-                    nsfw: None,
-                    external_catalog_id: None,
                     expression_capabilities: Some(vec![
                         json!({"rawKey":"Joy", "label":"Happy", "usable":true}),
                         json!({"rawKey":"Blink", "usable":false}),
                     ]),
                     motion_capabilities: Some(vec![json!({"rawKey":"Wave"})]),
-                    outfits: None,
-                    vfx_mappings: None,
+                    ..vrm(&s.model_id, "Aria", SAMPLE_VRM.into())
                 }];
             })
             .await

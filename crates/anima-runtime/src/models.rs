@@ -83,6 +83,16 @@ fn limit(kind: &str, extension: &str) -> Result<u64, ModelImportError> {
     }
 }
 
+fn catalog_format(kind: &str) -> Result<CatalogFormat, ModelImportError> {
+    match kind {
+        "vrm" => Ok(CatalogFormat::Vrm),
+        "live2d" => Ok(CatalogFormat::Live2dZip),
+        "spine" => Ok(CatalogFormat::SpineZip),
+        "mmd" => Ok(CatalogFormat::PmxZip),
+        _ => Err(ModelImportError::Unsupported),
+    }
+}
+
 fn directory(support: &Path) -> Result<PathBuf, RuntimeError> {
     let root = support.join("models");
     if profile::resolve_directory(&root).map_err(|_| RuntimeError::Store)? != root {
@@ -151,9 +161,85 @@ impl RuntimeHandle {
         operation: ModelImport,
         open: impl FnOnce() -> io::Result<(Option<u64>, R)> + Send + 'static,
     ) -> Result<(), ModelImportError> {
+        let card_kind = kind.to_owned();
+        self.import_document(
+            kind,
+            extension,
+            operation,
+            open,
+            move |services, file, _| {
+                crate::cards::save_card_model(services, &card, &card_kind, file)
+                    .map(|_| ())
+                    .map_err(|_| ModelImportError::Save)
+            },
+        )
+        .await
+    }
+
+    /// Copy a chosen, self-contained provider document into this profile and
+    /// add it to the library. Selection is a separate, revision-bound action.
+    pub async fn import_catalog_model<R: Read + Send + 'static>(
+        &self,
+        kind: &str,
+        extension: &str,
+        operation: ModelImport,
+        open: impl FnOnce() -> io::Result<(Option<u64>, R)> + Send + 'static,
+    ) -> Result<ModelEntry, ModelImportError> {
+        let format = catalog_format(kind)?;
+        self.import_document(
+            kind,
+            extension,
+            operation,
+            open,
+            move |services, file, op| append_model(services, format, "Imported model", file, op),
+        )
+        .await
+    }
+
+    /// Keep an explicitly chosen desktop file in place. Neither its path nor
+    /// its filename becomes a display label or a catalog identity.
+    pub async fn add_catalog_model(
+        &self,
+        kind: &str,
+        path: PathBuf,
+        operation: ModelImport,
+    ) -> Result<ModelEntry, ModelImportError> {
+        let format = catalog_format(kind)?;
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .ok_or(ModelImportError::Unsupported)?;
+        let max = limit(kind, &extension.to_ascii_lowercase())?;
+        self.write(move |services| {
+            operation.check()?;
+            let file = path.to_str().ok_or(ModelImportError::Unsupported)?;
+            if !path.is_absolute() || file.trim() != file || !local_reference(file) {
+                return Err(ModelImportError::Unsupported);
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(|_| ModelImportError::Incomplete)?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(ModelImportError::Incomplete);
+            }
+            if metadata.len() > max {
+                return Err(ModelImportError::TooLarge);
+            }
+            append_model(services, format, "Local model", file, &operation)
+        })
+        .await
+    }
+
+    async fn import_document<R: Read + Send + 'static, T: Send + 'static>(
+        &self,
+        kind: &str,
+        extension: &str,
+        operation: ModelImport,
+        open: impl FnOnce() -> io::Result<(Option<u64>, R)> + Send + 'static,
+        publish: impl FnOnce(&crate::Services, &str, &ModelImport) -> Result<T, ModelImportError>
+            + Send
+            + 'static,
+    ) -> Result<T, ModelImportError> {
         let extension = extension.to_ascii_lowercase();
         let limit = limit(kind, &extension)?;
-        let kind = kind.to_owned();
         let permit = self.acquire()?;
         tokio::task::spawn_blocking(move || {
             operation.check()?;
@@ -181,9 +267,7 @@ impl RuntimeHandle {
                     .and_then(|dir| dir.sync_all())
                     .map_err(|_| ModelImportError::Save)?;
                 operation.check()?;
-                crate::cards::save_card_model(&permit, &card, &kind, &reference)
-                    .map(|_| ())
-                    .map_err(|_| ModelImportError::Save)
+                publish(&permit, &reference, &operation)
             })();
             if result.is_err() {
                 fs::remove_file(path).map_err(|_| ModelImportError::Save)?;
@@ -201,31 +285,165 @@ impl RuntimeHandle {
         kind: &str,
         reference: &str,
     ) -> Result<PathBuf, RuntimeError> {
-        let name = reference
-            .strip_prefix(MODEL_ASSET_PREFIX)
-            .ok_or(RuntimeError::Store)?;
-        let (id, extension) = name.split_once('.').ok_or(RuntimeError::Store)?;
-        let uuid = Uuid::parse_str(id).map_err(|_| RuntimeError::Store)?;
-        if uuid.get_version_num() != 4
-            || uuid.get_variant() != uuid::Variant::RFC4122
-            || uuid.to_string() != id
-        {
-            return Err(RuntimeError::Store);
-        }
-        let limit = limit(kind, extension).map_err(|_| RuntimeError::Store)?;
+        let (name, max) = imported_reference(kind, reference)?;
         let name = name.to_owned();
-        self.read(move |services| {
-            let path = directory(&services.paths.support)?.join(name);
-            let metadata = profile::checked_file(&path, false)
-                .map_err(|_| RuntimeError::Store)?
-                .ok_or(RuntimeError::Store)?;
-            if metadata.len() == 0 || metadata.len() > limit {
-                return Err(RuntimeError::Store);
-            }
-            Ok(path)
-        })
-        .await
+        self.read(move |services| imported_path(&services.paths.support, &name, max))
+            .await
     }
+}
+
+fn imported_reference<'a>(kind: &str, reference: &'a str) -> Result<(&'a str, u64), RuntimeError> {
+    let name = reference
+        .strip_prefix(MODEL_ASSET_PREFIX)
+        .ok_or(RuntimeError::Store)?;
+    let (id, extension) = name.split_once('.').ok_or(RuntimeError::Store)?;
+    let uuid = Uuid::parse_str(id).map_err(|_| RuntimeError::Store)?;
+    if uuid.get_version_num() != 4
+        || uuid.get_variant() != uuid::Variant::RFC4122
+        || uuid.to_string() != id
+    {
+        return Err(RuntimeError::Store);
+    }
+    Ok((
+        name,
+        limit(kind, extension).map_err(|_| RuntimeError::Store)?,
+    ))
+}
+
+fn imported_path(support: &Path, name: &str, max: u64) -> Result<PathBuf, RuntimeError> {
+    let path = directory(support)?.join(name);
+    let metadata = profile::checked_file(&path, false)
+        .map_err(|_| RuntimeError::Store)?
+        .ok_or(RuntimeError::Store)?;
+    if metadata.len() == 0 || metadata.len() > max {
+        return Err(RuntimeError::Store);
+    }
+    Ok(path)
+}
+
+const MISSING_FILE: &str = "The model file does not exist on this device.";
+const OFFLINE_MODEL: &str = "This model is not available offline. Choose a local model file.";
+const INVALID_MODEL: &str =
+    "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
+
+/// A remote reference is only a cache identity. It never authorizes a download.
+pub fn valid_remote(value: &str) -> bool {
+    value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.starts_with('/')
+                && !rest.chars().any(char::is_whitespace)
+                && reqwest::Url::parse(value).is_ok_and(|parsed| parsed.has_host())
+        })
+}
+
+// Match the legacy URL-keyed model-cache mapping. This is a filename, not a security hash.
+fn cache_key(value: &str) -> String {
+    let mut a = 0xcbf29ce484222325_u64;
+    let mut b = 0x9e3779b97f4a7c15_u64;
+    for unit in value.encode_utf16() {
+        a = (a ^ u64::from(unit)).wrapping_mul(0x100000001b3);
+        b = b
+            .wrapping_add(u64::from(unit))
+            .wrapping_add(b << 6)
+            .wrapping_add(b >> 2);
+    }
+    format!("{a:016x}{b:016x}")
+}
+
+fn local_reference(value: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let path = Path::new(value);
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                || !path.is_absolute()
+            {
+                return false;
+            }
+        } else if path.has_root() {
+            return false;
+        }
+    }
+    #[cfg(not(windows))]
+    if value.starts_with("//") || value.starts_with(r"\\") {
+        return false;
+    }
+    !value.contains('\0')
+        && !value.contains("://")
+        && !value.starts_with(MODEL_ASSET_PREFIX)
+        && !value.trim().is_empty()
+}
+
+/// Decode a local file URI or plain path without dereferencing a provider,
+/// network share or profile-owned model token.
+pub fn local_path(value: &str) -> Result<PathBuf, &'static str> {
+    if let Some(file) = value.strip_prefix("file://") {
+        let file = file.strip_prefix("localhost").unwrap_or(file);
+        if !file.starts_with('/') {
+            return Err(INVALID_MODEL);
+        }
+        let bytes = file.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = bytes.get(i + 1..i + 3).ok_or(INVALID_MODEL)?;
+                let hex = std::str::from_utf8(hex).map_err(|_| INVALID_MODEL)?;
+                decoded.push(u8::from_str_radix(hex, 16).map_err(|_| INVALID_MODEL)?);
+                i += 3;
+            } else {
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let path = String::from_utf8(decoded).map_err(|_| INVALID_MODEL)?;
+        #[cfg(windows)]
+        let path = path.strip_prefix('/').ok_or(INVALID_MODEL)?;
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !local_reference(path.to_str().ok_or(INVALID_MODEL)?) {
+            return Err(INVALID_MODEL);
+        }
+        return Ok(path);
+    }
+    if !local_reference(value) {
+        return Err(INVALID_MODEL);
+    }
+    Ok(PathBuf::from(value))
+}
+
+/// Resolve exactly the reference chosen by Stage, without opening the model or
+/// searching other locations. The cache argument is the profile's cache root.
+pub fn resolve_asset(value: &str, source: &str, cache: &Path) -> Result<PathBuf, &'static str> {
+    if source == "url" {
+        if !valid_remote(value) {
+            return Err(INVALID_MODEL);
+        }
+        let root = cache.join("model-cache");
+        if profile::resolve_directory(&root).map_err(|_| OFFLINE_MODEL)? != root {
+            return Err(OFFLINE_MODEL);
+        }
+        let path = root.join(format!("{}.bin", cache_key(value)));
+        let metadata = profile::checked_file(&path, false)
+            .map_err(|_| OFFLINE_MODEL)?
+            .ok_or(OFFLINE_MODEL)?;
+        if metadata.len() == 0 {
+            return Err(OFFLINE_MODEL);
+        }
+        return Ok(path);
+    }
+    // Explicit local selections can be relative to a model bundle. Unlike
+    // cache keys and profile tokens, they are not joined to a trusted root.
+    let path = local_path(value)?
+        .canonicalize()
+        .map_err(|_| MISSING_FILE)?;
+    let metadata = fs::metadata(&path).map_err(|_| MISSING_FILE)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(MISSING_FILE);
+    }
+    Ok(path)
 }
 
 /// The saved stage default and editable metadata, without paths or opaque
@@ -241,7 +459,20 @@ pub struct ModelCatalog {
     pub selected: Option<ModelMappings>,
 }
 
-/// Selectable catalog references, not an installation or playback report.
+/// Asset presence, independent of decoding, licensing and renderer support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelAvailability {
+    /// A local file at the recorded location.
+    Local,
+    /// A validated private file in this profile's durable model store.
+    Imported,
+    /// A file for this exact URL in this profile's disposable cache.
+    Cached,
+    /// Absent, unreadable or unsafe to resolve on this device.
+    Missing,
+}
+
+/// Selectable catalog references, not a playback report.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ModelInventory {
     /// Unique, locally recorded choices in catalog order. No asset is opened.
@@ -259,6 +490,8 @@ pub struct ModelEntry {
     pub name: String,
     /// Stored asset format, independent of backend availability and licensing.
     pub format: CatalogFormat,
+    /// Presence at the time this inventory was read, not part of the revision.
+    pub availability: ModelAvailability,
     /// The reviewed descriptor and default required for an explicit selection.
     pub target: ModelTarget,
 }
@@ -493,7 +726,7 @@ impl From<RuntimeError> for ModelEditError {
 
 // serde_json falls back to f64 outside its integer range. Two distinct
 // oversized vendor IDs can then have the same serialized representation.
-fn ambiguous_number(value: &Value) -> bool {
+pub(crate) fn ambiguous_number(value: &Value) -> bool {
     match value {
         Value::Number(n) if n.is_f64() => n
             .as_f64()
@@ -641,7 +874,7 @@ fn safe_id(id: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | ' '))
 }
 
-fn saved_id(section: &Value) -> Option<&str> {
+pub(crate) fn saved_id(section: &Value) -> Option<&str> {
     section
         .get("modelId")
         .map_or(Some(""), Value::as_str)
@@ -688,8 +921,8 @@ fn catalog_rows(section: &Value) -> Result<&[Value], ModelEditError> {
     Ok(rows)
 }
 
-// Stage prefers a nonblank file to a URL. This checks only the reference:
-// resolution in the current profile, cache access and decoding belong to Stage.
+// An offline reference stays selectable. A reviewed choice pins its descriptor,
+// not the transient availability of a removable file or cache entry.
 fn has_reference(row: &Value) -> bool {
     let file = row["file"].as_str().unwrap_or_default().trim();
     if !file.is_empty() {
@@ -698,14 +931,32 @@ fn has_reference(row: &Value) -> bool {
                 || file.starts_with("file:///")
                 || file.starts_with("file://localhost/"));
     }
-    let url = row["url"].as_str().unwrap_or_default().trim();
-    url.strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .is_some_and(|rest| {
-            !rest.starts_with('/')
-                && !rest.chars().any(char::is_whitespace)
-                && reqwest::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
-        })
+    valid_remote(row["url"].as_str().unwrap_or_default().trim())
+}
+
+fn availability(paths: &crate::ProfilePaths, model: &CatalogDescriptor) -> ModelAvailability {
+    let file = model.file.trim();
+    if file.is_empty() {
+        if resolve_asset(model.url.trim(), "url", &paths.cache).is_ok() {
+            return ModelAvailability::Cached;
+        }
+    } else if file.starts_with(MODEL_ASSET_PREFIX) {
+        let kind = match model.format {
+            CatalogFormat::Vrm => "vrm",
+            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => "live2d",
+            CatalogFormat::SpineZip => "spine",
+            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => "mmd",
+        };
+        if imported_reference(kind, file)
+            .and_then(|(name, max)| imported_path(&paths.support, name, max))
+            .is_ok()
+        {
+            return ModelAvailability::Imported;
+        }
+    } else if resolve_asset(file, "file", &paths.cache).is_ok() {
+        return ModelAvailability::Local;
+    }
+    ModelAvailability::Missing
 }
 
 fn model_snapshot(services: &crate::Services) -> Result<Option<(String, i64)>, ModelEditError> {
@@ -757,7 +1008,28 @@ fn visit_inventory(
     Ok(())
 }
 
+fn model_entry(
+    paths: &crate::ProfilePaths,
+    row: &Value,
+    model: &CatalogDescriptor,
+    observed_default: Arc<str>,
+) -> Result<ModelEntry, ModelEditError> {
+    Ok(ModelEntry {
+        name: display_name(row, &model.id).to_owned(),
+        id: model.id.clone(),
+        format: model.format.clone(),
+        availability: availability(paths, model),
+        target: ModelTarget {
+            id: model.id.clone(),
+            format: model.format.clone(),
+            revision: revision(row)?,
+            observed_default,
+        },
+    })
+}
+
 fn inventory(
+    paths: &crate::ProfilePaths,
     section: &Value,
     settings: &StageModelSettings,
 ) -> Result<ModelInventory, ModelEditError> {
@@ -765,17 +1037,12 @@ fn inventory(
     let observed_default: Arc<str> = Arc::from(saved);
     let mut entries = Vec::with_capacity(settings.catalog.len());
     visit_inventory(section, settings, |row, model| {
-        entries.push(ModelEntry {
-            name: display_name(row, &model.id).to_owned(),
-            id: model.id.clone(),
-            format: model.format.clone(),
-            target: ModelTarget {
-                id: model.id.clone(),
-                format: model.format.clone(),
-                revision: revision(row)?,
-                observed_default: Arc::clone(&observed_default),
-            },
-        });
+        entries.push(model_entry(
+            paths,
+            row,
+            model,
+            Arc::clone(&observed_default),
+        )?);
         Ok(())
     })?;
     Ok(ModelInventory {
@@ -948,12 +1215,120 @@ fn apply_change(
     Ok(())
 }
 
+// The caller holds the profile writer. Never promote an import to the default,
+// even on a brand-new profile or when the saved ID currently has no descriptor.
+fn append_model(
+    services: &crate::Services,
+    format: CatalogFormat,
+    name: &str,
+    file: &str,
+    operation: &ModelImport,
+) -> Result<ModelEntry, ModelImportError> {
+    let before = model_snapshot(services).map_err(|_| ModelImportError::Save)?;
+    let raw = before.as_ref().map_or("{}", |(text, _)| text.as_str());
+    let section: Value = serde_json::from_str(raw).map_err(|_| ModelImportError::Save)?;
+    let mut expected = stage_settings(raw).map_err(|_| ModelImportError::Save)?;
+    let saved = saved_id(&section).ok_or(ModelImportError::Save)?;
+    visit_inventory(&section, &expected, |row, _| {
+        if ambiguous_number(row) {
+            return Err(ModelEditError::Catalog);
+        }
+        Ok(())
+    })
+    .map_err(|_| ModelImportError::Save)?;
+    let id = format!("model-{}", Uuid::new_v4());
+    if saved == id || expected.catalog.iter().any(|model| model.id == id) {
+        return Err(ModelImportError::Save);
+    }
+    let row =
+        json!({"id":id, "name":name, "format":format, "source":"file", "file":file, "url":""});
+    let model = CatalogDescriptor::deserialize(&row).map_err(|_| ModelImportError::Save)?;
+    let entry = model_entry(&services.paths, &row, &model, Arc::from(saved))
+        .map_err(|_| ModelImportError::Save)?;
+    if entry.availability == ModelAvailability::Missing {
+        return Err(ModelImportError::Incomplete);
+    }
+    expected.catalog.push(model);
+    let (path, patch) = if section.get("catalog").is_some() {
+        ("$.catalog[#]", row)
+    } else {
+        ("$.catalog", Value::Array(vec![row]))
+    };
+    operation.check()?;
+    if save_model_patch(services, before, path, &patch, &expected, Some(operation)).is_err() {
+        operation.check()?;
+        return Err(ModelImportError::Save);
+    }
+    Ok(entry)
+}
+
+fn save_model_patch(
+    services: &crate::Services,
+    before: Option<(String, i64)>,
+    path: &str,
+    patch: &Value,
+    expected: &StageModelSettings,
+    operation: Option<&ModelImport>,
+) -> Result<(), ModelEditError> {
+    let encoded = serde_json::to_string(patch).map_err(|_| ModelEditError::Storage)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let committed = services
+        .core
+        .db
+        .with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let written = if let Some((original, stamp)) = before {
+                tx.execute(
+                    "UPDATE settings SET value = json_set(value, ?1, json(?2)), updated_at = ?3
+                     WHERE key = ?4 AND value = ?5 AND updated_at = ?6 AND updated_at <= ?3",
+                    params![path, encoded, now, StageModelSettings::KEY, original, stamp],
+                )?
+            } else {
+                tx.execute(
+                    "INSERT INTO settings(key, value, updated_at)
+                     VALUES (?1, json_set('{}', ?2, json(?3)), ?4) ON CONFLICT(key) DO NOTHING",
+                    params![StageModelSettings::KEY, path, encoded, now],
+                )?
+            };
+            if written != 1 {
+                return Ok(false);
+            }
+            // SQLite path lookup may not match an escaped JSON member name.
+            // Require the stage's actual typed read before publishing success.
+            let stored: String = tx.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [StageModelSettings::KEY],
+                |row| row.get(0),
+            )?;
+            let Ok(saved) = stage_settings(&stored) else {
+                return Ok(false);
+            };
+            if &saved != expected || operation.is_some_and(|op| op.check().is_err()) {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+        .map_err(|_| ModelEditError::Storage)?;
+    if !committed {
+        return Err(ModelEditError::Conflict);
+    }
+    services
+        .core
+        .settings()
+        .notify_changed(StageModelSettings::KEY);
+    Ok(())
+}
+
 impl RuntimeHandle {
     /// Browse the saved catalog without opening, downloading or selecting an asset.
     pub async fn model_inventory(&self) -> Result<ModelInventory, ModelEditError> {
         self.read(|services| {
             let (section, settings) = inventory_snapshot(services)?;
-            inventory(&section, &settings)
+            inventory(&services.paths, &section, &settings)
         })
         .await
     }
@@ -967,7 +1342,7 @@ impl RuntimeHandle {
         self.change_model(
             target,
             ModelChange::SetStageDefault,
-            |section, settings, _| inventory(section, settings),
+            |paths, section, settings, _| inventory(paths, section, settings),
         )
         .await
     }
@@ -1000,15 +1375,22 @@ impl RuntimeHandle {
         target: ModelTarget,
         change: ModelChange,
     ) -> Result<ModelCatalog, ModelEditError> {
-        self.change_model(target, change, |section, _, id| catalog(section, Some(id)))
-            .await
+        self.change_model(target, change, |_, section, _, id| {
+            catalog(section, Some(id))
+        })
+        .await
     }
 
     async fn change_model<T: Send + 'static>(
         &self,
         target: ModelTarget,
         change: ModelChange,
-        project: fn(&Value, &StageModelSettings, String) -> Result<T, ModelEditError>,
+        project: fn(
+            &crate::ProfilePaths,
+            &Value,
+            &StageModelSettings,
+            String,
+        ) -> Result<T, ModelEditError>,
     ) -> Result<T, ModelEditError> {
         self.write(move |services| {
             // Retain the original bytes as well as the stamp. The profile gate
@@ -1047,13 +1429,14 @@ impl RuntimeHandle {
                 expected.catalog[index] =
                     CatalogDescriptor::deserialize(&*row).map_err(|_| ModelEditError::Catalog)?;
             }
-            let updated = project(&section, &expected, target.id).map_err(|error| {
-                if rename && error == ModelEditError::Mappings {
-                    ModelEditError::Alias
-                } else {
-                    error
-                }
-            })?;
+            let updated =
+                project(&services.paths, &section, &expected, target.id).map_err(|error| {
+                    if rename && error == ModelEditError::Mappings {
+                        ModelEditError::Alias
+                    } else {
+                        error
+                    }
+                })?;
             // Patch only the intended JSON location. In particular a selection
             // must never rewrite unrelated vendor numbers through f64.
             let row_path;
@@ -1063,48 +1446,14 @@ impl RuntimeHandle {
                 row_path = format!("$.catalog[{index}]");
                 (row_path.as_str(), &section["catalog"][index])
             };
-            let encoded = serde_json::to_string(patch).map_err(|_| ModelEditError::Storage)?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
-            let committed = services
-                .core
-                .db
-                .with_connection(|conn| {
-                    let tx = conn.unchecked_transaction()?;
-                    let written = tx.execute(
-                        "UPDATE settings SET value = json_set(value, ?1, json(?2)), updated_at = ?3
-                     WHERE key = ?4 AND value = ?5 AND updated_at = ?6 AND updated_at <= ?3",
-                        params![path, encoded, now, StageModelSettings::KEY, original, stamp],
-                    )?;
-                    if written != 1 {
-                        return Ok(false);
-                    }
-                    // SQLite path lookup may not match an escaped JSON member name.
-                    // Require the stage's actual typed read before publishing success.
-                    let stored: String = tx.query_row(
-                        "SELECT value FROM settings WHERE key = ?1",
-                        [StageModelSettings::KEY],
-                        |row| row.get(0),
-                    )?;
-                    let Ok(saved) = stage_settings(&stored) else {
-                        return Ok(false);
-                    };
-                    if saved.model_id != expected.model_id || saved.catalog != expected.catalog {
-                        return Ok(false);
-                    }
-                    tx.commit()?;
-                    Ok(true)
-                })
-                .map_err(|_| ModelEditError::Storage)?;
-            if !committed {
-                return Err(ModelEditError::Conflict);
-            }
-            services
-                .core
-                .settings()
-                .notify_changed(StageModelSettings::KEY);
+            save_model_patch(
+                services,
+                Some((original, stamp)),
+                path,
+                patch,
+                &expected,
+                None,
+            )?;
             Ok(updated)
         })
         .await

@@ -376,7 +376,7 @@ fn stored_instance(id: &str, instance: &str) -> String {
     }
 }
 
-fn validation_identity(id: &str, instance: &str) -> String {
+pub(crate) fn validation_identity(id: &str, instance: &str) -> String {
     format!("{id}:{}", if instance.is_empty() { "*" } else { instance })
 }
 
@@ -393,7 +393,7 @@ fn settings_object(
 
 /// Resolve the selected account before selecting an adapter. A bare family only
 /// addresses its primary/default, not the repository's newest named fallback.
-fn chat_target(
+pub(crate) fn chat_target(
     core: &AppCore,
     selected: &str,
 ) -> Result<Option<(String, Option<StoredProvider>)>, ProviderError> {

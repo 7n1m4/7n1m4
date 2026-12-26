@@ -593,7 +593,19 @@ fn accept(
         }
         (card_id.clone(), extension)
     });
-    let chat = services.core.chat.with_turn_context(context, scope);
+    // Capture the policy at acceptance, but do not start the clock in the
+    // queue. Malformed shortcuts disable keyboard actions, not explicit Send;
+    // use the normal deadline without modifying the damaged row.
+    let preferences = match crate::settings::effective_chat(&settings) {
+        Ok(preferences) => preferences,
+        Err(crate::settings::SettingsError::Invalid) => Default::default(),
+        Err(_) => return Err(RuntimeError::Store.into()),
+    };
+    let chat =
+        services
+            .core
+            .chat
+            .with_turn_context(context, scope, preferences.stream_idle_timeout_ms);
     if request.session_id.is_empty() {
         request.session_id = uuid::Uuid::new_v4().to_string();
     }

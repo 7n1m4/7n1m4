@@ -58,6 +58,10 @@ const THRESHOLD: u8 = 1 << 2;
 const VAD: u8 = 1 << 3;
 const TAP: u8 = 1 << 4;
 
+const INPUT: u8 = 1;
+const OUTPUT: u8 = 1 << 1;
+const INPUT_ENABLED: u8 = 1 << 2;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Panel {
     #[default]
@@ -292,13 +296,15 @@ pub struct VoiceView {
     original_hearing_route: Option<(String, String, String)>,
     resetting_hearing: bool,
     audio: Option<AudioDeviceSettings>,
+    device_failed: bool,
+    device_saved: bool,
+    device_visit: u64,
     input_route: Option<VoiceRoute>,
     dirty: [u8; 3],
     edits: [u64; 3],
     saving: [bool; 3],
     load_errors: [bool; 3],
-    load_generation: u64,
-    loading: bool,
+    loading: Option<Work>,
     serial: u64,
     test_text: TextEdit,
     live_text: TextEdit,
@@ -310,7 +316,7 @@ pub struct VoiceView {
     pending_mic: Option<MicRequest>,
     input_devices: Vec<DeviceChoice>,
     output_devices: Vec<DeviceChoice>,
-    devices_listed: bool,
+    device_list: Option<u64>,
     dictation_interim: String,
     dictation_finals: Vec<String>,
     picked_name: Option<String>,
@@ -323,13 +329,34 @@ pub struct VoiceView {
 }
 
 impl VoiceView {
-    fn changed(&mut self, section: usize) {
-        self.mark(section, 1);
+    fn select_panel(&mut self, panel: Panel) {
+        if self.panel != panel {
+            self.device_visit = self.device_visit.wrapping_add(1);
+            self.device_saved = false;
+            self.panel = panel;
+        }
+    }
+
+    fn install_audio(&mut self, saved: AudioDeviceSettings) {
+        let dirty = self.dirty[2];
+        if dirty & INPUT == 0 {
+            self.editor.input.replace_text(&saved.selected_input_device);
+        }
+        if dirty & OUTPUT == 0 {
+            self.editor
+                .output
+                .replace_text(&saved.selected_output_device);
+        }
+        if dirty & INPUT_ENABLED == 0 {
+            self.editor.input_enabled = saved.input_enabled;
+        }
+        self.audio = Some(saved);
     }
 
     fn mark(&mut self, section: usize, fields: u8) {
         self.dirty[section] |= fields;
         self.edits[section] = self.edits[section].wrapping_add(1);
+        self.device_saved = false;
         self.error = None;
         self.status = None;
     }
@@ -486,7 +513,7 @@ impl VoiceView {
     }
 
     fn authorized_input(&mut self) -> Option<VoiceRoute> {
-        if self.loading || self.saving[1] || self.saving[2] {
+        if self.loading.is_some() || self.saving[1] || self.saving[2] {
             self.error = Some("Wait for your listening and device settings before trying again.");
             return None;
         }
@@ -548,13 +575,14 @@ impl VoiceView {
         self.stop_capture();
         self.listing = None;
         self.end_live("Stopped");
-        self.load_generation = self.load_generation.wrapping_add(1);
-        self.loading = false;
+        self.loading = None;
         self.speech_generation = self.speech_generation.wrapping_add(1);
         self.speech_loading = false;
         self.resetting_route = false;
         self.resetting_hearing = false;
         self.profiles.cancel_read();
+        self.device_visit = self.device_visit.wrapping_add(1);
+        self.device_saved = false;
         self.status = None;
         self.playback_status = None;
     }
@@ -592,6 +620,44 @@ pub(crate) fn committing(s: &State) -> bool {
     s.voice.saving.iter().any(|saving| *saving)
 }
 
+/// A rejected submission remains recoverable across Stop, navigation and Quit.
+pub(crate) fn device_failed(s: &State) -> bool {
+    s.voice.device_failed
+}
+
+pub(crate) fn recover_devices(s: &mut State) {
+    s.voice.select_panel(Panel::Listening);
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn open_devices(s: &mut State) {
+    s.voice.select_panel(Panel::Listening);
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn devices_ready(s: &State) -> bool {
+    let v = &s.voice;
+    s.screen == crate::Screen::Voice
+        && v.panel == Panel::Listening
+        && v.loading.is_none()
+        && !v.speech_loading
+        && !committing(s)
+        && !v.load_errors.contains(&true)
+        && !v.device_failed
+        && v.error.is_none()
+        && v.hearing.is_some()
+        && v.listing.is_none()
+        && v.device_list.is_none()
+        && v.pending_mic.is_none()
+        && v.capture.is_none()
+        && v.playback.is_none()
+        && v.audio.as_ref().is_some_and(|saved| {
+            v.editor.input.text.as_str() == saved.selected_input_device
+                && v.editor.output.text.as_str() == saved.selected_output_device
+                && v.editor.input_enabled == saved.input_enabled
+        })
+}
+
 fn reload(s: &mut State) {
     s.voice.pending_mic = None;
     refresh(s);
@@ -609,23 +675,32 @@ pub(crate) fn refresh(s: &mut State) {
         s.voice.error = Some(INPUT_CHANGED);
     }
     let route = s.runtime_handle().and_then(|h| h.voice_route().ok());
-    s.voice.load_generation = s.voice.load_generation.wrapping_add(1);
-    let generation = s.voice.load_generation;
-    let edits = s.voice.edits;
-    s.voice.loading = true;
+    let work = Work::new(&mut s.voice.serial);
+    let ticket = work.ticket.clone();
+    s.voice.loading = Some(work);
     s.task(
-        |runtime| async move {
-            tokio::join!(
+        move |runtime| async move {
+            // A closed panel can retire this work before its first poll. Once
+            // admitted, both independent reads run together; there is no tail
+            // of dependent section reads to launch after navigation.
+            if ticket.cancelled() {
+                return None;
+            }
+            let (hearing, audio) = tokio::join!(
                 runtime.settings::<HearingSettings>(),
                 runtime.settings::<AudioDeviceSettings>()
-            )
+            );
+            Some((ticket, hearing, audio))
         },
-        move |s, (hearing, audio)| {
-            let v = &mut s.voice;
-            if v.load_generation != generation {
+        |s, result| {
+            let Some((ticket, hearing, audio)) = result else {
+                return;
+            };
+            if ticket.cancelled() {
                 return;
             }
-            v.loading = false;
+            let v = &mut s.voice;
+            v.loading = None;
             v.input_route = route;
             v.load_errors[1] = hearing.is_err();
             v.load_errors[2] = audio.is_err();
@@ -637,12 +712,7 @@ pub(crate) fn refresh(s: &mut State) {
                 v.install_hearing(value);
             }
             if let Ok(value) = audio {
-                if v.dirty[2] == 0 && v.edits[2] == edits[2] {
-                    v.editor.input.replace_text(&value.selected_input_device);
-                    v.editor.output.replace_text(&value.selected_output_device);
-                    v.editor.input_enabled = value.input_enabled;
-                }
-                v.audio = Some(value);
+                v.install_audio(value);
             }
         },
     );
@@ -755,6 +825,8 @@ fn save_speech(s: &mut State) {
 fn save_hearing(s: &mut State) {
     if !s.interactive()
         || s.voice.saving[1]
+        || s.voice.saving[2]
+        || s.voice.load_errors[1]
         || s.voice.hearing.is_none()
         || s.voice.resetting_hearing
     {
@@ -840,53 +912,99 @@ fn save_hearing(s: &mut State) {
     );
 }
 
+fn discard_devices(s: &mut State) {
+    let v = &mut s.voice;
+    if v.saving[2] {
+        return;
+    }
+    v.device_failed = false;
+    v.dirty[2] = 0;
+    v.error = None;
+    if let Some(saved) = v.audio.take() {
+        v.install_audio(saved);
+    }
+    reload(s);
+}
+
 fn save_devices(s: &mut State) {
-    if !s.ready() || s.voice.saving[2] || s.voice.audio.is_none() {
+    if !s.interactive()
+        || s.voice.saving[1]
+        || s.voice.saving[2]
+        || s.voice.listing.is_some()
+        || s.voice.loading.is_some()
+    {
+        return;
+    }
+    if s.voice.load_errors[2] || s.voice.audio.is_none() {
+        s.voice.error = Some("Audio devices haven’t loaded. Retry before saving.");
         return;
     }
     let e = &s.voice.editor;
-    let (input, output, enabled) = (
-        e.input.text.trim().to_owned(),
-        e.output.text.trim().to_owned(),
-        e.input_enabled,
-    );
-    if ambiguous(&s.voice.input_devices, &input) || ambiguous(&s.voice.output_devices, &output) {
+    let dirty = s.voice.dirty[2];
+    if e.input
+        .text
+        .chars()
+        .chain(e.output.text.chars())
+        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        s.voice.error =
+            Some("Enter one device name per field, without line breaks or control characters.");
+        return;
+    }
+    if ambiguous(&s.voice.input_devices, &e.input.text)
+        || ambiguous(&s.voice.output_devices, &e.output.text)
+    {
         s.voice.error =
             Some("More than one device has this name. Rename one or choose another device.");
         return;
     }
+    let input = (dirty & INPUT != 0).then(|| e.input.text.trim().to_owned());
+    let output = (dirty & OUTPUT != 0).then(|| e.output.text.trim().to_owned());
+    let enabled = e.input_enabled;
     s.cancel_pending_speech();
     s.voice.playback = None;
     s.voice.picking = None;
     s.voice.stop_capture();
     let edit = s.voice.edits[2];
+    let visit = s.voice.device_visit;
     s.voice.saving[2] = true;
+    s.voice.device_failed = false;
+    s.voice.device_saved = false;
     s.voice.error = None;
     s.voice.status = None;
     s.task(
         move |runtime| async move {
             runtime
                 .update::<AudioDeviceSettings>(move |value| {
-                    value.selected_input_device = input;
-                    value.selected_output_device = output;
-                    value.input_enabled = enabled;
+                    if let Some(input) = input {
+                        value.selected_input_device = input;
+                    }
+                    if let Some(output) = output {
+                        value.selected_output_device = output;
+                    }
+                    if dirty & INPUT_ENABLED != 0 {
+                        value.input_enabled = enabled;
+                    }
                 })
                 .await
         },
         move |s, result| {
-            s.voice.saving[2] = false;
+            let v = &mut s.voice;
+            v.saving[2] = false;
             match result {
                 Ok(value) => {
-                    s.voice.audio = Some(value);
-                    if s.voice.edits[2] == edit {
-                        s.voice.dirty[2] = 0;
+                    if v.edits[2] == edit {
+                        v.dirty[2] = 0;
+                        v.device_saved = v.device_visit == visit;
                     }
-                    s.voice.status = Some("Audio devices saved.".into());
-                    refresh(s);
+                    v.install_audio(value);
+                    // Retire any pre-commit read even if the invalidation and
+                    // the write receipt arrived in the opposite order.
+                    if s.screen == crate::Screen::Voice && s.interactive() && !s.window_hidden() {
+                        refresh(s);
+                    }
                 }
-                Err(_) => {
-                    s.voice.error = Some("Could not save audio devices. Your edits are still here.")
-                }
+                Err(_) => v.device_failed = true,
             }
         },
     );
@@ -923,7 +1041,8 @@ fn ambiguous(devices: &[DeviceChoice], selected: &str) -> bool {
 }
 
 fn list_devices(s: &mut State) {
-    if !s.ready() || s.voice.listing.is_some() {
+    if !s.interactive() || s.voice.listing.is_some() || s.voice.saving[2] || s.voice.load_errors[2]
+    {
         return;
     }
     let work = Work::new(&mut s.voice.serial);
@@ -951,7 +1070,7 @@ fn list_devices(s: &mut State) {
                 Ok((inputs, outputs)) => {
                     s.voice.input_devices = device_choices(inputs);
                     s.voice.output_devices = device_choices(outputs);
-                    s.voice.devices_listed = true;
+                    s.voice.device_list = Some(ticket.serial);
                 }
                 Err(error) => s.voice.error = Some(audio_error(&error)),
             }
@@ -1016,18 +1135,29 @@ pub(crate) fn stop(s: &mut State) {
     s.voice.cancel();
 }
 
-fn finish_capture(s: &mut State) {
-    if let Some(capture) = &mut s.voice.capture {
+fn finish_capture(s: &mut State, ticket: &Ticket) {
+    if let Some(capture) = &mut s.voice.capture
+        && capture.work.ticket.same(ticket)
+    {
         capture.finishing = true;
         capture.capturing = false;
         capture.finish.store(true, Ordering::Release);
     }
 }
 
+fn discard_capture(s: &mut State, ticket: &Ticket) {
+    if s.voice
+        .capture
+        .as_ref()
+        .is_some_and(|c| c.work.ticket.same(ticket))
+    {
+        s.voice.stop_capture();
+    }
+}
+
 /// Ask for microphone consent for this draft; a final never sends a chat turn.
 pub(crate) fn listen(s: &mut State) {
     if s.voice.capture.is_some() {
-        finish_capture(s);
         return;
     }
     let draft = crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft);
@@ -1043,11 +1173,9 @@ pub(crate) fn listen(s: &mut State) {
 }
 
 fn request_live_mic(s: &mut State) {
-    if s.voice.capture.is_some() {
-        finish_capture(s);
-        return;
+    if s.voice.capture.is_none() {
+        s.voice.request_mic(MicPurpose::Live);
     }
-    s.voice.request_mic(MicPurpose::Live);
 }
 
 fn allow_mic(s: &mut State, id: u64) {
@@ -1954,24 +2082,61 @@ fn speech_view(s: &State) -> El {
     .disabled(v.saving[0] || !v.speech_ready || v.resetting_route)
 }
 
+// Rune resolves held presses against the current element path. Key every
+// Finish surface by capture as well as checking the queued callback's ticket.
+fn mic_button(s: &State, live: bool) -> El {
+    let (key, start, finish, request): (_, _, _, fn(&mut State)) = if live {
+        (
+            "voice-live-mic",
+            "Use microphone in Live",
+            "Finish microphone",
+            request_live_mic,
+        )
+    } else {
+        (
+            "voice-listen",
+            "Dictate to current draft",
+            "Finish listening",
+            listen,
+        )
+    };
+    let Some(capture) = &s.voice.capture else {
+        return theme::button(&s.theme, key, start, request);
+    };
+    let ticket = capture.work.ticket.clone();
+    col()
+        .key(format!("{key}-capture-{}", ticket.serial))
+        .w_full()
+        .child(
+            theme::button(&s.theme, key, finish, move |s| finish_capture(s, &ticket))
+                .disabled(capture.finishing),
+        )
+}
+
 fn listening_view(s: &State) -> El {
     let t = &s.theme;
     let v = &s.voice;
     let e = &v.editor;
+    if v.loading.is_some() && v.audio.is_none() && v.hearing.is_none() {
+        return col();
+    }
+    let busy = v.saving[1] || v.saving[2];
+    let unloaded = v.audio.is_none() || v.load_errors[2];
     let mut body = section(t, "Microphone and output")
         .child(theme::hint(t, "No microphone is opened for you. Choose a unique device name. If names repeat, rename one in system settings and list devices again. A blank output uses the system default."))
         .child(theme::button(t, "voice-list-devices", if v.listing.is_some() { "Listing devices…" } else { "List audio devices" }, list_devices).disabled(v.listing.is_some()))
-        .child(theme::field_changed(t, "voice-input", "Input device name", &e.input, |s| &mut s.voice.editor.input, |s, _| s.voice.changed(2)))
-        .child(theme::field_changed(t, "voice-output", "Output device name", &e.output, |s| &mut s.voice.editor.output, |s, _| s.voice.changed(2)))
-        .child(theme::button(t, "voice-input-enabled", if e.input_enabled { "Microphone input · Enabled" } else { "Microphone input · Disabled" }, |s| { s.voice.editor.input_enabled = !s.voice.editor.input_enabled; s.voice.changed(2); }).role("switch").checked(e.input_enabled));
-    if v.devices_listed {
+        .child(theme::id_field_changed(t, "voice-input", "Input device name", &e.input, |s| &mut s.voice.editor.input, |s, _| s.voice.mark(2, INPUT)))
+        .child(theme::id_field_changed(t, "voice-output", "Output device name", &e.output, |s| &mut s.voice.editor.output, |s, _| s.voice.mark(2, OUTPUT)))
+        .child(theme::button(t, "voice-input-enabled", if e.input_enabled { "Microphone input · Enabled" } else { "Microphone input · Disabled" }, |s| { s.voice.editor.input_enabled = !s.voice.editor.input_enabled; s.voice.mark(2, INPUT_ENABLED); }).role("switch").checked(e.input_enabled));
+    if let Some(list) = v.device_list {
+        let mut choices = col().key(format!("voice-devices-{list}")).w_full().gap(8.0);
         if v.input_devices.is_empty() {
-            body = body.child(theme::hint(t, "No input devices were reported. Check the operating system's audio permissions and connection."));
+            choices = choices.child(theme::hint(t, "No input devices were reported. Check the operating system's audio permissions and connection."));
         }
         for (index, device) in v.input_devices.iter().enumerate() {
             let name = &device.name;
             if device.ambiguous {
-                body = body.child(theme::hint(
+                choices = choices.child(theme::hint(
                     t,
                     &format!("Input unavailable · more than one device named {name}"),
                 ));
@@ -1979,10 +2144,12 @@ fn listening_view(s: &State) -> El {
             }
             let selected = e.input.text.trim() == name.trim();
             let value = name.clone();
-            body = body.child(
+            choices = choices.child(
                 theme::button(t, &format!("voice-input-choice-{index}"), name, move |s| {
-                    s.voice.editor.input.replace_text(&value);
-                    s.voice.changed(2);
+                    if s.voice.device_list == Some(list) && !s.voice.saving[2] {
+                        s.voice.editor.input.replace_text(&value);
+                        s.voice.mark(2, INPUT);
+                    }
                 })
                 .selected(selected)
                 .label(format!("Use input {name}")),
@@ -1991,7 +2158,7 @@ fn listening_view(s: &State) -> El {
         for (index, device) in v.output_devices.iter().enumerate() {
             let name = &device.name;
             if device.ambiguous {
-                body = body.child(theme::hint(
+                choices = choices.child(theme::hint(
                     t,
                     &format!("Output unavailable · more than one device named {name}"),
                 ));
@@ -1999,15 +2166,27 @@ fn listening_view(s: &State) -> El {
             }
             let selected = e.output.text.trim() == name.trim();
             let value = name.clone();
-            body = body.child(
+            choices = choices.child(
                 theme::button(t, &format!("voice-output-choice-{index}"), name, move |s| {
-                    s.voice.editor.output.replace_text(&value);
-                    s.voice.changed(2);
+                    if s.voice.device_list == Some(list) && !s.voice.saving[2] {
+                        s.voice.editor.output.replace_text(&value);
+                        s.voice.mark(2, OUTPUT);
+                    }
                 })
                 .selected(selected)
                 .label(format!("Use output {name}")),
             );
         }
+        body = body.child(choices.disabled(v.listing.is_some()));
+    }
+    body = body.disabled(busy || unloaded);
+    if v.device_failed {
+        body = col().w_full().gap(8.).child(body)
+            .child(text("Could not save audio devices. Your edits are still here. Save again or discard the edits.")
+                .key("voice-device-save-error")
+                .on_mount(|_: &mut State, tx| tx.scroll_into_view("voice-device-save-error"))
+                .role("alert").color(t.danger).wrap())
+            .child(theme::button(t, "voice-discard-devices", "Discard device edits", discard_devices).disabled(busy));
     }
     let mut listening = section(t, "Listening")
         .child(theme::hint(t, "Final words go to your draft, never send automatically. Interim words stay here. Each microphone capture is limited to 30 seconds; it never rearms itself."));
@@ -2092,8 +2271,8 @@ fn listening_view(s: &State) -> El {
             },
             save_hearing,
         ))
-        .disabled(v.saving[1] || v.hearing.is_none() || v.resetting_hearing);
-    body.child(
+        .disabled(busy || v.load_errors[1] || v.hearing.is_none() || v.resetting_hearing);
+    let mut page = col().w_full().min_w(0.).gap(16.).child(body).child(
         theme::primary(
             t,
             "voice-save-devices",
@@ -2104,19 +2283,17 @@ fn listening_view(s: &State) -> El {
             },
             save_devices,
         )
-        .disabled(v.saving[2] || v.audio.is_none()),
-    )
-    .child(listening)
-    .child(theme::button(
-        t,
-        "voice-listen",
-        if v.capture.is_some() {
-            "Finish listening"
-        } else {
-            "Dictate to current draft"
-        },
-        listen,
-    ))
+        .disabled(busy || v.listing.is_some() || v.loading.is_some()),
+    );
+    if v.device_saved {
+        page = page.child(
+            theme::hint(t, "Audio devices saved.")
+                .key("voice-devices-saved")
+                .role("status"),
+        );
+    }
+    page.child(listening)
+        .child(mic_button(s, false).disabled(busy || unloaded))
 }
 
 fn playground(s: &State) -> El {
@@ -2124,7 +2301,7 @@ fn playground(s: &State) -> El {
     let v = &s.voice;
     let mut body = section(t, "Speech Playground")
         .child(theme::hint(t, "Try the saved voice before using it in a conversation. Playback status appears only when real audio has finished playing."))
-        .child(theme::button(t, "voice-open-settings", "Voice settings", |s| s.voice.panel = Panel::Speech))
+        .child(theme::button(t, "voice-open-settings", "Voice settings", |s| s.voice.select_panel(Panel::Speech)))
         .child(theme::field(t, "voice-test-text", "Test text", &v.test_text, |s| &mut s.voice.test_text))
         .child(theme::primary(t, "voice-synthesize", "Synthesize and play", synthesize).disabled(v.playback.is_some()));
     if v.playback.is_some() {
@@ -2152,8 +2329,8 @@ fn playground(s: &State) -> El {
     }
     body.child(theme::title(t, "Dictation"))
         .child(theme::hint(t, "Final words go to your draft, never send automatically. Review the selected input and listening settings first."))
-        .child(theme::button(t, "voice-open-listening", "Microphone settings", |s| s.voice.panel = Panel::Listening))
-        .child(theme::button(t, "voice-listen", if v.capture.is_some() { "Finish listening" } else { "Dictate to current draft" }, listen))
+        .child(theme::button(t, "voice-open-listening", "Microphone settings", |s| s.voice.select_panel(Panel::Listening)))
+        .child(mic_button(s, false))
 }
 
 fn live_view(s: &State) -> El {
@@ -2180,16 +2357,7 @@ fn live_view(s: &State) -> El {
                     "Send to Live",
                     send_live,
                 ))
-                .child(theme::button(
-                    t,
-                    "voice-live-mic",
-                    if v.capture.is_some() {
-                        "Finish microphone"
-                    } else {
-                        "Use microphone in Live"
-                    },
-                    request_live_mic,
-                ));
+                .child(mic_button(s, true));
         } else {
             body = body.child(
                 theme::hint(t, "Connecting to Live… Microphone off.")
@@ -2301,17 +2469,17 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ] {
             tabs = tabs.child(
                 theme::button(t, &format!("voice-tab-{key}"), label, move |s| {
-                    s.voice.panel = panel
+                    s.voice.select_panel(panel)
                 })
                 .selected(v.panel == panel),
             );
         }
         body = body.child(tabs).child(
             theme::button(t, "voice-refresh", "Reload saved settings", reload)
-                .disabled(v.loading || v.speech_loading || v.saving[0]),
+                .disabled(v.loading.is_some() || v.speech_loading || committing(s)),
         );
     }
-    if v.loading || v.speech_loading {
+    if v.loading.is_some() || v.speech_loading {
         body = body.child(
             theme::hint(t, "Reading saved voice settings…")
                 .key("voice-loading")
@@ -2322,7 +2490,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(theme::hint(t, "Open your local profile to use voice."));
     } else {
         if v.load_errors.iter().any(|failed| *failed) {
-            body = body.child(theme::hint(t, "Some voice settings could not be loaded. Other sections are still available; reload to retry.").role("alert"));
+            body = body.child(theme::hint(t, "Some voice settings could not be loaded. Other sections are still available.").key("voice-load-error").role("alert"))
+                .child(theme::button(t, "voice-retry", "Retry loading voice settings", reload)
+                    .disabled(v.loading.is_some() || v.speech_loading || committing(s)));
         }
         if let Some(error) = v.error {
             body = body.child(
@@ -2371,6 +2541,28 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(actions));
         }
         if let Some(capture) = &v.capture {
+            let finish = capture.work.ticket.clone();
+            let discard = finish.clone();
+            let actions = col()
+                .key(format!("voice-capture-{}", finish.serial))
+                .w_full()
+                .gap(8.)
+                .child(
+                    theme::button(t, "voice-mic-finish", "Finish microphone", move |s| {
+                        finish_capture(s, &finish)
+                    })
+                    .disabled(capture.finishing),
+                )
+                .child(theme::button(
+                    t,
+                    "voice-mic-discard",
+                    if matches!(capture.purpose, MicPurpose::Live) {
+                        "Stop microphone"
+                    } else {
+                        "Discard dictation"
+                    },
+                    move |s| discard_capture(s, &discard),
+                ));
             body = body
                 .child(
                     theme::hint(
@@ -2390,12 +2582,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     })
                     .role("status"),
                 )
-                .child(theme::button(
-                    t,
-                    "voice-mic-finish",
-                    "Finish microphone",
-                    finish_capture,
-                ));
+                .child(actions);
         }
         if !v.dictation_interim.is_empty() {
             body = body.child(
@@ -2548,9 +2735,254 @@ mod tests {
         until(&mut ui, |s| s.runtime_handle().is_some());
         ui.click("voice-refresh");
         until(&mut ui, |s| {
-            !s.voice.loading && s.voice.input_route.is_some()
+            s.voice.loading.is_none() && !s.voice.speech_loading && s.voice.input_route.is_some()
         });
         ui
+    }
+
+    // Queue the real worker on a current-thread executor. It cannot run until
+    // driven here, so these races don't depend on the speed of local storage.
+    #[cfg(feature = "ui-test")]
+    fn queued() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn deliver(worker: &tokio::runtime::Runtime, ui: &mut rune::Runtime<State>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.metrics().num_alive_tasks() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queued Voice task did not finish"
+            );
+            worker.block_on(async { tokio::task::yield_now().await });
+            std::thread::yield_now();
+        }
+        ui.frame(1. / 60.);
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn initial_device_read(leave: bool) {
+        use anima_core::settings::SettingsSection;
+        use anima_runtime::{ProfilePaths, Runtime as Profile};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(dir.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let handle = profile.handle();
+        queued().block_on(async {
+            handle.skip_onboarding().await.unwrap();
+            handle
+                .update::<AudioDeviceSettings>(|a| a.selected_input_device = "mic-1".into())
+                .await
+                .unwrap();
+        });
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE changes(section TEXT);
+             CREATE TRIGGER record_insert AFTER INSERT ON settings BEGIN INSERT INTO changes VALUES(NEW.key); END;
+             CREATE TRIGGER record_update AFTER UPDATE ON settings BEGIN INSERT INTO changes VALUES(NEW.key); END;"
+        ).unwrap();
+        let size = (960., 1800.);
+        let mut ui = crate::test_app_with_runtime("settings", size, profile)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        ui.frame(0.);
+        let worker = queued();
+        ui.update(|s, _| {
+            let normal = std::mem::replace(&mut s.executor, worker.handle().clone());
+            s.navigate(crate::Screen::Voice);
+            s.voice.select_panel(Panel::Listening);
+            s.executor = normal;
+        });
+        ui.frame(0.);
+        assert!(ui.find("voice-loading").is_some());
+        assert!(ui.find("voice-input").is_none());
+        assert!(ui.find("voice-save-devices").is_none());
+        let ticket = ui.state.voice.loading.as_ref().unwrap().ticket.clone();
+        if leave {
+            ui.click("voice-back");
+            assert!(ticket.cancelled());
+        }
+        deliver(&worker, &mut ui);
+        assert!(ui.find("voice-loading").is_none());
+        if leave {
+            assert_eq!(ui.state.screen, crate::Screen::Settings);
+            assert!(ui.find("settings-areas").is_some());
+            assert!(ui.find("voice-input").is_none());
+            assert!(ui.state.voice.audio.is_none() && ui.state.voice.hearing.is_none());
+        } else {
+            assert!(ui.find("voice-input").is_some());
+            assert_eq!(ui.state.voice.editor.input.text.as_str(), "mic-1");
+            assert!(ui.accessibility_json().to_string().contains("mic-1"));
+        }
+        let writes: i64 = db
+            .query_row(
+                "SELECT count(*) FROM changes WHERE section IN (?1,?2,?3)",
+                [
+                    AudioDeviceSettings::KEY,
+                    HearingSettings::KEY,
+                    SpeechSettings::KEY,
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(writes, 0);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn initial_loading_hides_device_controls_until_the_saved_input_arrives() {
+        initial_device_read(false);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn back_retires_queued_listening_reads_without_writing_or_repopulating_voice() {
+        initial_device_read(true);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn late_device_receipt_never_overwrites_a_reopened_settings_draft() {
+        let mut ui = ready_voice();
+        ui.click("voice-tab-listening");
+        ui.update(|_, tx| tx.focus("voice-input", true));
+        ui.frame(0.);
+        ui.paste("mic-9");
+        ui.frame(0.);
+        let worker = queued();
+        let normal = ui.state.executor.clone();
+        ui.update(|s, _| s.executor = worker.handle().clone());
+        ui.click("voice-save-devices");
+        ui.update(move |s, _| {
+            s.executor = normal;
+            s.navigate(crate::Screen::Settings);
+        });
+        ui.frame(0.);
+        ui.update(|_, tx| tx.scroll_into_view("settings-route-local-inference"));
+        ui.frame(1. / 60.);
+        ui.click("settings-route-local-inference");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.find("local-llm-path").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "model editor did not open"
+            );
+            ui.frame(1. / 60.);
+            std::thread::yield_now();
+        }
+        ui.update(|_, tx| tx.focus("local-llm-path", true));
+        ui.frame(0.);
+        let draft = if cfg!(windows) {
+            "C:/models/draft.gguf"
+        } else {
+            "/models/draft.gguf"
+        };
+        ui.paste(draft);
+        ui.frame(0.);
+        assert!(ui.accessibility_json().to_string().contains(draft));
+        assert!(ui.state.voice.saving[2]);
+        deliver(&worker, &mut ui);
+        assert!(!ui.state.voice.saving[2], "receipt was not consumed");
+        assert_eq!(
+            ui.state.voice.audio.as_ref().unwrap().selected_input_device,
+            "mic-9"
+        );
+        assert_eq!(ui.state.screen, crate::Screen::Settings);
+        assert!(ui.find("local-llm-path").is_some());
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains(draft));
+        assert!(!tree.contains("Audio devices saved."));
+        assert!(!ui.state.voice.device_saved);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn held_finish_and_discard_cannot_act_on_replacement_dictation() {
+        fn recording(s: &mut State) {
+            // Install the same operation and cancellation tokens as allow_mic,
+            // without spawning a microphone worker or granting permission.
+            let route = s.runtime_handle().unwrap().voice_route().unwrap();
+            let work = Work::new(&mut s.voice.serial);
+            s.voice.capture = Some(Capture {
+                work,
+                route,
+                finish: Arc::new(AtomicBool::new(false)),
+                purpose: MicPurpose::Draft(DraftTarget {
+                    session: s.session_id.clone(),
+                    card: s.card_id.clone(),
+                    draft: String::new(),
+                }),
+                capturing: true,
+                finishing: false,
+            });
+        }
+
+        let mut ui = ready_voice();
+        for key in ["voice-mic-finish", "voice-listen", "voice-mic-discard"] {
+            ui.update(|s, _| recording(s));
+            ui.frame(0.);
+            let first = ui.state.voice.capture.as_ref().unwrap().work.ticket.clone();
+            let (x, y) = ui.find(key).unwrap();
+            ui.pointer_down(x, y);
+            ui.frame(0.);
+            assert!(ui.pressing());
+            ui.update(|s, _| recording(s));
+            ui.frame(0.);
+            assert!(first.cancelled());
+            let next = ui.state.voice.capture.as_ref().unwrap();
+            let ticket = next.work.ticket.clone();
+            let finish = next.finish.clone();
+            assert_ne!(first.serial, ticket.serial);
+            assert_eq!(ui.find(key), Some((x, y)));
+            ui.pointer_up(x, y);
+            ui.frame(0.);
+            assert!(!finish.load(Ordering::Acquire));
+            assert!(!ticket.cancelled());
+            assert!(ui.find("voice-mic-capturing").is_some());
+            ui.click(key);
+            assert!(finish.load(Ordering::Acquire));
+            if key == "voice-mic-discard" {
+                assert!(ticket.cancelled());
+                assert!(ui.state.voice.capture.is_none());
+            } else {
+                let active = ui.state.voice.capture.as_ref().unwrap();
+                assert!(active.work.ticket.same(&ticket));
+                assert!(active.finishing && !active.capturing);
+                assert!(
+                    !ticket.cancelled(),
+                    "Finish must allow the final transcript"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn a_held_device_choice_never_selects_another_name_at_the_same_index() {
+        let mut ui = ready_voice();
+        ui.click("voice-tab-listening");
+        for (generation, name) in [(1, "Headset"), (2, "Desk mic")] {
+            ui.update(move |s, _| {
+                s.voice.device_list = Some(generation);
+                s.voice.input_devices = device_choices(vec![name.to_owned()]);
+            });
+            ui.frame(0.);
+            let (x, y) = ui.find("voice-input-choice-0").unwrap();
+            if generation == 1 {
+                ui.pointer_down(x, y);
+                ui.frame(0.);
+                assert!(ui.pressing());
+            } else {
+                ui.pointer_up(x, y);
+                ui.frame(0.);
+            }
+        }
+        assert!(ui.state.voice.editor.input.text.is_empty());
+        ui.click("voice-input-choice-0");
+        assert_eq!(ui.state.voice.editor.input.text.as_str(), "Desk mic");
     }
 
     #[cfg(feature = "ui-test")]

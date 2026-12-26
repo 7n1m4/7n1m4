@@ -226,6 +226,7 @@ struct AcceptedTurn {
 struct TurnContext {
     card: Option<(String, AiriExtension)>,
     scope: SummaryScope,
+    stream_idle: Option<Duration>,
 }
 
 /// How often a running stream checks its stop flag while idle.
@@ -845,6 +846,7 @@ impl ChatService {
 
     /// Pin one accepted turn's character and memory scope without modifying
     /// the stage's saved active card or another concurrent session's context.
+    /// The idle timeout covers provider silence only; zero disables it.
     ///
     /// `None` explicitly means no character, not permission to reread the
     /// global selection after inference has started. Legacy hosts that do not
@@ -853,9 +855,15 @@ impl ChatService {
         &self,
         card: Option<(String, AiriExtension)>,
         scope: SummaryScope,
+        stream_idle_timeout_ms: u64,
     ) -> Self {
         let mut service = self.clone();
-        service.context = Some(Arc::new(TurnContext { card, scope }));
+        service.context = Some(Arc::new(TurnContext {
+            card,
+            scope,
+            stream_idle: (stream_idle_timeout_ms != 0)
+                .then(|| Duration::from_millis(stream_idle_timeout_ms)),
+        }));
         service
     }
 
@@ -2219,7 +2227,14 @@ impl ChatService {
         cancel: &AtomicBool,
         progress: &TurnProgress,
     ) -> Result<Option<(ToolRound, Option<String>)>> {
-        let Some(stream) = cancellable(cancel, client.stream(request)).await else {
+        // Opening the stream and receiving its first useful chunk share one
+        // idle window. A new tool round starts a new window, not a turn limit.
+        let mut idle = self
+            .context
+            .as_ref()
+            .and_then(|context| context.stream_idle)
+            .map(|limit| (tokio::time::Instant::now(), limit));
+        let Some(stream) = stream_wait(cancel, idle, client.stream(request)).await? else {
             return Ok(None);
         };
         let mut stream = stream?;
@@ -2228,11 +2243,16 @@ impl ChatService {
         let mut calls: Vec<anima_llm::ToolCall> = Vec::new();
 
         loop {
-            let Some(maybe) = cancellable(cancel, stream.next()).await else {
+            let Some(maybe) = stream_wait(cancel, idle, stream.next()).await? else {
                 return Ok(None);
             };
             match maybe {
                 Some(Ok(chunk)) => {
+                    if let Some((last, _)) = &mut idle {
+                        if !chunk.delta.is_empty() || !chunk.tool_calls.is_empty() {
+                            *last = tokio::time::Instant::now();
+                        }
+                    }
                     // The chunk has already arrived: append it before honouring a
                     // cancellation so a stop can never discard text the provider
                     // delivered (the caller persists whatever the buffer holds).
@@ -3066,6 +3086,33 @@ impl ChatService {
             None,
         )
         .await
+    }
+}
+
+/// Bound provider silence without computing `Instant + u64::MAX` or
+/// restarting the provider future when a timer window ends. Check elapsed
+/// time before polling too: a stream of ready empty chunks is still idle.
+async fn stream_wait<F: Future>(
+    cancel: &AtomicBool,
+    idle: Option<(tokio::time::Instant, Duration)>,
+    future: F,
+) -> Result<Option<F::Output>> {
+    let wait = cancellable(cancel, future);
+    let Some((last, limit)) = idle else {
+        return Ok(wait.await);
+    };
+    let mut wait = std::pin::pin!(wait);
+    loop {
+        let remaining = limit.saturating_sub(last.elapsed());
+        if remaining.is_zero() {
+            return Err(anyhow!("chat provider idle timeout"));
+        }
+        let window = remaining.min(Duration::from_secs(86_400));
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(window) => {}
+            value = &mut wait => return Ok(value),
+        }
     }
 }
 

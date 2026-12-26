@@ -2,7 +2,7 @@
 //! The local V3 companion setup. Only the runtime commits a companion.
 
 use anima_core::settings::{OnboardingSettings, onboarding_module_preset};
-use anima_runtime::onboarding::OnboardingError;
+use anima_runtime::onboarding::{OnboardingError, StarterReview};
 use rune::{Cx, El, ScrollSpec, TextEdit, col, el, row};
 use serde_json::{Value, json};
 
@@ -237,6 +237,7 @@ pub struct Setup {
     hearing: pages::hearing::Preview,
     speech: pages::speech::Preview,
     vessel: pages::vessel::Preview,
+    suspended_picker: bool,
     tools: pages::tools::Preview,
 }
 
@@ -306,6 +307,7 @@ impl Setup {
             hearing: Default::default(),
             speech: Default::default(),
             vessel: Default::default(),
+            suspended_picker: false,
             tools: Default::default(),
         };
         if !setup.visible().any(|step| step == setup.step) {
@@ -334,11 +336,16 @@ impl Setup {
     }
 
     #[cfg(feature = "ui-test")]
-    pub(crate) fn capture_ready(&self, step: &str) -> bool {
+    pub(crate) fn capture_ready(&self, step: &str, scene: &str) -> bool {
         !self.busy()
             && self.profile == ProfileRead::Current
             && !self.all_steps
             && self.step.info().1 == step
+            && match scene {
+                "onboarding-vessel-library" => self.vessel.capture_ready(),
+                "onboarding-tools-check" => self.tools.capture_ready(),
+                _ => true,
+            }
     }
 
     fn visible(&self) -> impl DoubleEndedIterator<Item = Step> + '_ {
@@ -357,7 +364,7 @@ impl Setup {
             Step::Consciousness => self.account.invalidate(leaving),
             Step::Hearing => self.hearing.invalidate(leaving),
             Step::Speech => self.speech.invalidate(leaving),
-            Step::Vessel => self.vessel.invalidate(leaving),
+            Step::Vessel | Step::Finale => self.vessel.invalidate(leaving),
             Step::Tools | Step::Vision => self.tools.invalidate(leaving),
             _ => {}
         }
@@ -408,6 +415,11 @@ impl Setup {
             .expect("normalized setup draft")
             .remove("vesselDisplayModelId");
         self.set_text(4, "");
+    }
+
+    fn reviewed_choices(&self) -> StarterReview {
+        let vessel = (!self.uses_starter_vessel()).then_some(self.fields[4].text.as_str());
+        StarterReview::new(&self.draft, &self.fields[5].text, vessel)
     }
 
     // A factory value shown in an unvisited editor isn't a user edit. Send only
@@ -462,21 +474,61 @@ impl Setup {
     }
 }
 
-fn can_navigate(s: &State) -> bool {
+#[cfg(feature = "ui-test")]
+pub(crate) fn preview_step(s: &mut State, scene: &str) {
+    match scene {
+        "onboarding-vessel-library" => pages::vessel::browse(s),
+        "onboarding-tools-check" => pages::tools::inspect(s, Step::Tools),
+        _ => {}
+    }
+}
+
+fn available(s: &State) -> bool {
     s.screen == Screen::Onboarding
         && s.interactive()
-        && !s.window_hidden()
         && !s.setup.busy()
         && s.setup.profile == ProfileRead::Current
 }
 
+fn can_navigate(s: &State) -> bool {
+    !s.window_hidden() && available(s)
+}
+
+fn current_step(s: &State, step: Step) -> bool {
+    available(s) && !s.setup_completed && !s.setup.all_steps && s.setup.step == step
+}
+
 fn active(s: &State, step: Step) -> bool {
-    can_navigate(s) && !s.setup_completed && !s.setup.all_steps && s.setup.step == step
+    !s.window_hidden() && current_step(s, step)
 }
 
 /// End any step-local work or consent without discarding edits or canceling a save.
 pub(crate) fn interrupt(s: &mut State) {
+    s.setup.suspended_picker = false;
     s.setup.invalidate_preview(true);
+}
+
+/// A native document chooser can hide its own window. Keep the request alive
+/// through that hide only; leaving setup or changing profiles still retires it.
+pub(crate) fn suspend(s: &mut State) {
+    if current_step(s, Step::Vessel) && s.setup.vessel.choosing() {
+        s.setup.suspended_picker = true;
+    } else if !s.setup.suspended_picker {
+        interrupt(s);
+    }
+}
+
+pub(crate) fn resume(s: &mut State) {
+    // The chooser result may already have arrived while the window was hidden.
+    if !std::mem::take(&mut s.setup.suspended_picker) {
+        refresh_profile(s);
+    }
+}
+
+pub(crate) fn tools_changed(s: &mut State) {
+    if s.setup.step == Step::Tools {
+        interrupt(s);
+    }
 }
 
 pub(crate) fn provider_changed(s: &mut State) {
@@ -590,6 +642,7 @@ fn perform(s: &mut State, action: Action) {
                 .unwrap_or("default")
                 .to_owned(),
             s.setup.fields[3].text.to_string(),
+            s.setup.reviewed_choices(),
         )
     });
     s.setup.pending = Some(action);
@@ -599,14 +652,30 @@ fn perform(s: &mut State, action: Action) {
     let generation = s.setup.generation;
     s.task(move |runtime| async move {
         runtime.save_onboarding_draft(changes).await.map_err(|_| OnboardingError::Store)?;
-        if let Some((starter, name)) = launch {
-            runtime.commit_starter(&starter, &name).await?;
+        if let Some((starter, name, review)) = launch {
+            match runtime.commit_reviewed_starter(&starter, &name, review).await {
+                Err(OnboardingError::ReviewChanged) => {
+                    let saved = runtime.onboarding_for_setup().await.map_err(|_| OnboardingError::Store)?;
+                    return Ok(Some(saved.draft));
+                }
+                other => { other?; }
+            }
         } else if matches!(action, Action::Skip) {
             runtime.skip_onboarding().await?;
         }
-        Ok::<_, OnboardingError>(())
+        Ok::<_, OnboardingError>(None)
     }, move |s, result| {
         if s.setup.generation != generation { return; }
+        if let Ok(Some(draft)) = result {
+            // Finale has no editable fields. The latest sanitized draft must be
+            // reviewed explicitly; never apply another selection on this press.
+            restore(s, draft);
+            s.setup.error = Some("Your saved choices changed. Review them again before launching.");
+            if !s.interactive() {
+                s.recover_setup_write();
+            }
+            return;
+        }
         if let Err(error) = result {
             s.setup.pending = None;
             s.setup.error = Some(match error {
@@ -615,7 +684,7 @@ fn perform(s: &mut State, action: Action) {
                     if s.setup.draft["vesselDisplayModelRevision"].is_string() {
                         "That model changed or was removed. Browse the catalog again or choose no model."
                     } else {
-                        "Enter a known catalog ID or continue without a body. To use a local file, open More → Choose a model file on the stage."
+                        "Enter a known catalog ID, not a file path. Choose a model file with “Import local model” or continue without a body."
                     }
                 }
                 OnboardingError::InvalidHearing if s.setup.enabled("hearing") => {
@@ -780,7 +849,14 @@ fn editor(index: usize) -> fn(&mut State) -> &mut TextEdit {
 }
 
 fn field(s: &State, index: usize, key: &str, label: &str) -> El {
-    let changed = move |s: &mut State, _: &mut rune::Tx| s.setup.mark(Edit::Field(index));
+    let changed = move |s: &mut State, _: &mut rune::Tx| {
+        // Clearing an edited ID is an explicit opt-out, regardless of whether
+        // this page originally inherited its starter or restored a fixed ID.
+        if index == 4 && s.setup.fields[index].text.is_empty() {
+            s.setup.draft["vesselDisplayModelId"] = json!("");
+        }
+        s.setup.mark(Edit::Field(index));
+    };
     let value = &s.setup.fields[index];
     if s.setup_completed {
         // An inert document editor cannot scroll. Let the review itself scroll
@@ -1178,9 +1254,15 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     perform(s, Action::Go(Step::Triage))
                 })
             }
-            Step::Finale => theme::primary(t, "setup-launch", "Launch Anima Stage", |s| {
-                perform(s, Action::Launch)
-            }),
+            Step::Finale => {
+                let generation = s.setup.preview_generation;
+                footer = footer.key(format!("setup-launch-review-{generation}"));
+                theme::primary(t, "setup-launch", "Launch Anima Stage", move |s| {
+                    if active(s, Step::Finale) && s.setup.preview_generation == generation {
+                        perform(s, Action::Launch);
+                    }
+                })
+            }
             Step::Triage if !s.setup_completed => {
                 let choose = needs_local_choice(s);
                 theme::primary(

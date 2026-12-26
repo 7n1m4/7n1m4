@@ -21,6 +21,7 @@ struct ControlledProvider {
     calls: mpsc::UnboundedSender<Call>,
     immediate: HashMap<String, Vec<ChatChunk>>,
     non_chat: Mutex<Vec<ChatRequest>>,
+    opening_delay: Duration,
 }
 
 #[async_trait]
@@ -58,6 +59,9 @@ impl ChatProvider for ControlledProvider {
         self.calls
             .send(Call { request, chunks })
             .map_err(|_| LlmError::Provider("test receiver closed".into()))?;
+        if !self.opening_delay.is_zero() {
+            tokio::time::sleep(self.opening_delay).await;
+        }
         Ok(Box::pin(stream::unfold(
             receiver,
             |mut receiver| async move { receiver.recv().await.map(|chunk| (chunk, receiver)) },
@@ -74,6 +78,7 @@ fn provider(
             calls,
             immediate,
             non_chat: Mutex::new(Vec::new()),
+            opening_delay: Duration::ZERO,
         }),
         receiver,
     )
@@ -142,6 +147,226 @@ async fn snapshot_when(
 
 async fn terminal(handle: &RuntimeHandle, session: &str) -> TurnSnapshot {
     snapshot_when(handle, session, |snapshot| snapshot.outcome.is_some()).await
+}
+
+async fn set_idle(handle: &RuntimeHandle, milliseconds: u64) {
+    let base = handle.chat_preferences().await.unwrap();
+    let mut draft = base.clone();
+    draft.stream_idle_timeout_ms = milliseconds;
+    handle.save_chat_preferences(base, draft).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_opening_and_first_chunk_share_one_idle_window() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut provider, mut calls) = provider(HashMap::new());
+    Arc::get_mut(&mut provider).unwrap().opening_delay = Duration::from_secs(8);
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    for (session, limit) in [("opening", 4000), ("first-chunk", 10000)] {
+        set_idle(&handle, limit).await;
+        handle.send(request(session, "hello")).await.unwrap();
+        let pending = call(&mut calls).await;
+        if session == "first-chunk" {
+            tokio::time::advance(Duration::from_millis(8100)).await;
+            tokio::task::yield_now().await;
+            assert!(!pending.chunks.is_closed());
+            tokio::time::advance(Duration::from_secs(2)).await;
+        } else {
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        let failed = terminal(&handle, session).await;
+        assert_eq!(failed.outcome, Some(TurnOutcome::Failed));
+        assert!(failed.text.is_empty());
+        assert!(pending.chunks.is_closed());
+        assert_eq!(handle.history(session).await.unwrap().len(), 1);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_renews_idle_but_empty_chunks_do_not_and_stop_keeps_the_prefix() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    set_idle(&handle, 10_000).await;
+    handle.send(request("renewed", "continue")).await.unwrap();
+    let live = call(&mut calls).await;
+    for (piece, expected) in [("one", "one"), (" two", "one two")] {
+        tokio::time::advance(Duration::from_secs(6)).await;
+        live.chunks.send(Ok(ChatChunk::text(piece))).unwrap();
+        let active = snapshot_when(&handle, "renewed", |turn| turn.text == expected).await;
+        assert_eq!(active.outcome, None);
+    }
+    tokio::time::advance(Duration::from_secs(6)).await;
+    finish(live, [ChatChunk::finish("stop")]);
+    let done = terminal(&handle, "renewed").await;
+    assert_eq!(done.outcome, Some(TurnOutcome::Complete));
+    assert_eq!(done.text, "one two");
+
+    for (session, outcome, status) in [
+        ("stalled", TurnOutcome::Failed, "failed"),
+        ("stopped", TurnOutcome::Cancelled, "cancelled"),
+    ] {
+        let reply = handle.send(request(session, "question")).await.unwrap();
+        let held = call(&mut calls).await;
+        held.chunks.send(Ok(ChatChunk::text("prefix"))).unwrap();
+        snapshot_when(&handle, session, |turn| turn.text == "prefix").await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        held.chunks.send(Ok(ChatChunk::default())).unwrap();
+        tokio::task::yield_now().await;
+        if outcome == TurnOutcome::Cancelled {
+            assert!(handle.stop(session, &reply.message_id).await.unwrap());
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let sealed = terminal(&handle, session).await;
+        assert_eq!(sealed.message_id, reply.message_id);
+        assert_eq!(sealed.outcome, Some(outcome));
+        assert_eq!(sealed.text, "prefix");
+        assert!(held.chunks.is_closed());
+        let history = handle.history(session).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].id, reply.message_id);
+        assert_eq!(history[1].content, "prefix");
+        assert_eq!(history[1].metadata["turnOutcome"], status);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_policy_is_pinned_at_admission_but_capacity_wait_does_not_consume_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    set_idle(&handle, 0).await;
+    let mut blockers = Vec::new();
+    for session in ["a", "b", "c", "d"] {
+        handle.send(request(session, "hold")).await.unwrap();
+        blockers.push((session, call(&mut calls).await));
+    }
+    set_idle(&handle, 10_000).await;
+    handle.send(request("queued", "pinned")).await.unwrap();
+    set_idle(&handle, u64::MAX).await;
+    tokio::time::advance(Duration::from_secs(601)).await;
+    assert_eq!(handle.turn("queued").await.unwrap().unwrap().outcome, None);
+    assert!(calls.try_recv().is_err());
+    let (session, released) = blockers.pop().unwrap();
+    finish(
+        released,
+        [ChatChunk::text("free"), ChatChunk::finish("stop")],
+    );
+    assert_eq!(
+        terminal(&handle, session).await.outcome,
+        Some(TurnOutcome::Complete)
+    );
+    let queued = call(&mut calls).await;
+    assert_eq!(queued.request.messages.last().unwrap().content, "pinned");
+    queued.chunks.send(Ok(ChatChunk::text("started"))).unwrap();
+    snapshot_when(&handle, "queued", |turn| turn.text == "started").await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert_eq!(
+        terminal(&handle, "queued").await.outcome,
+        Some(TurnOutcome::Failed)
+    );
+    assert!(queued.chunks.is_closed());
+    handle.send(request("maximum", "very slow")).await.unwrap();
+    let maximum = call(&mut calls).await;
+    tokio::time::advance(Duration::from_secs(86_401)).await;
+    blockers.push(("maximum", maximum));
+    for (session, held) in blockers {
+        finish(held, [ChatChunk::text("late"), ChatChunk::finish("stop")]);
+        let done = terminal(&handle, session).await;
+        assert_eq!(done.text, "late");
+        assert_eq!(done.outcome, Some(TurnOutcome::Complete));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_timeout_applies_for_ten_minutes_and_invalid_shortcuts_do_not_block_manual_send() {
+    use anima_core::settings::ChatSettings;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(temporary.path()).unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(paths.clone(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    handle
+        .update::<ChatSettings>(|chat| chat.stream_idle_timeout_ms = 30_000)
+        .await
+        .unwrap();
+    handle.send(request("legacy", "slow start")).await.unwrap();
+    let slow = call(&mut calls).await;
+    tokio::time::advance(Duration::from_secs(31)).await;
+    slow.chunks.send(Ok(ChatChunk::text("late"))).unwrap();
+    snapshot_when(&handle, "legacy", |turn| turn.text == "late").await;
+    tokio::time::advance(Duration::from_secs(599)).await;
+    tokio::task::yield_now().await;
+    assert!(!slow.chunks.is_closed());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        terminal(&handle, "legacy").await.outcome,
+        Some(TurnOutcome::Failed)
+    );
+    assert_eq!(
+        handle
+            .settings::<ChatSettings>()
+            .await
+            .unwrap()
+            .stream_idle_timeout_ms,
+        30_000
+    );
+
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let broken = r#"{"sendMode":"invalid","streamIdleTimeoutMs":30000.0}"#;
+    db.execute(
+        "UPDATE settings SET value=?1 WHERE key='settings/chat'",
+        [broken],
+    )
+    .unwrap();
+    assert!(matches!(
+        handle.chat_preferences().await,
+        Err(anima_runtime::settings::SettingsError::Invalid)
+    ));
+    handle
+        .send(request("manual", "explicit send"))
+        .await
+        .unwrap();
+    finish(
+        call(&mut calls).await,
+        [ChatChunk::text("answer"), ChatChunk::finish("stop")],
+    );
+    let answer = terminal(&handle, "manual").await;
+    assert_eq!(answer.outcome, Some(TurnOutcome::Complete));
+    assert_eq!(answer.text, "answer");
+    let stored: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/chat'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, broken);
+    drop(db);
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

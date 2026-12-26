@@ -3,12 +3,23 @@
 
 use std::time::{Duration, Instant};
 
-use anima_app::{State, test_app};
-use anima_core::settings::{AudioDeviceSettings, HearingSettings, SpeechSettings};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
+use anima_core::settings::{
+    AudioDeviceSettings, ChatProviderSettings, ConsciousnessSettings, GeneralSettings,
+    HearingSettings, LocalLlmSettings, SettingsSection, SpeechSettings,
+};
 use anima_runtime::providers::ProviderEdit;
-use rune::{Env, Key, KeyEvent, Runtime, rune_json::Value};
+use anima_runtime::{ProfilePaths, Runtime as Profile};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, rune_json::Value};
+use rusqlite::Connection;
+use serde_json::{Value as Json, json};
 
 const SIZE: (f32, f32) = (960.0, 1800.0);
+const MODEL_PATH: &str = if cfg!(windows) {
+    "C:/models/a.gguf"
+} else {
+    "/models/a.gguf"
+};
 const DT: f64 = 1.0 / 60.0;
 
 fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
@@ -50,9 +61,20 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn type_into(rt: &mut Runtime<State>, key: &str, value: &str) {
-    rt.update(|_, tx| tx.focus(key, true));
+    rt.update(|_, tx| {
+        tx.scroll_into_view(key);
+        tx.focus(key, true);
+    });
     rt.frame(DT);
-    rt.key(KeyEvent::from(Key::Command('a')));
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(DT);
     rt.key(KeyEvent::from(Key::Text(value.to_owned())));
     rt.frame(DT);
 }
@@ -124,6 +146,473 @@ fn saved_device_choices_and_disabled_mic_survive_without_enumerating_hardware() 
     assert_eq!(value(&rt, "voice-input"), "USB-Mic-1");
     assert_eq!(value(&rt, "voice-output"), "Studio-Out");
     assert!(node(&rt.accessibility_json(), "voice-mic-capturing").is_none());
+}
+
+fn audio(input: &str, output: &str, enabled: bool) -> Json {
+    json!({
+        "selectedInputDevice":input, "selectedOutputDevice":output,
+        "inputEnabled":enabled, "unknownAudio":"keep-audio"
+    })
+}
+
+fn set_row(db: &Connection, key: &str, value: Json) {
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?1,?2,0)",
+        [key, &value.to_string()],
+    )
+    .unwrap();
+}
+
+fn checked(ui: &Runtime<State>) -> bool {
+    let tree = ui.accessibility_json();
+    node(&tree, "voice-input-enabled")
+        .unwrap()
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("checked")))
+}
+
+struct Devices {
+    ui: Runtime<State>,
+    db: Connection,
+    _dir: tempfile::TempDir,
+}
+
+impl Devices {
+    fn open(seed: impl FnOnce(&Connection)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(dir.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        run(profile.handle().skip_onboarding()).unwrap();
+        let db = Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        seed(&db);
+        db.execute_batch(
+            "CREATE TABLE saved_sections(section TEXT);
+             CREATE TRIGGER record_insert AFTER INSERT ON settings
+             BEGIN INSERT INTO saved_sections VALUES(NEW.key); END;
+             CREATE TRIGGER record_update AFTER UPDATE ON settings
+             BEGIN INSERT INTO saved_sections VALUES(NEW.key); END;",
+        )
+        .unwrap();
+        let mut ui = test_app_with_runtime("voice", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        ui.frame(0.);
+        ui.click("voice-tab-listening");
+        pump_until(&mut ui, |rt| {
+            rt.find("voice-loading").is_none() && rt.find("voice-input").is_some()
+        });
+        Self { ui, db, _dir: dir }
+    }
+
+    fn with_audio(value: Json) -> Self {
+        Self::open(|db| set_row(db, AudioDeviceSettings::KEY, value))
+    }
+
+    fn writes(&self) -> i64 {
+        self.db
+            .query_row(
+                "SELECT COUNT(*) FROM saved_sections WHERE section IN (?1,?2,?3,?4)",
+                [
+                    AudioDeviceSettings::KEY,
+                    LocalLlmSettings::KEY,
+                    ChatProviderSettings::KEY,
+                    ConsciousnessSettings::KEY,
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn stored(&self) -> Json {
+        let raw: String = self
+            .db
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [AudioDeviceSettings::KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn reject_audio(&self) {
+        self.db.execute_batch(
+            "CREATE TRIGGER deny_input BEFORE INSERT ON settings WHEN NEW.key='settings/audio-device'
+             BEGIN SELECT RAISE(ABORT, 'secret=abc'); END;
+             CREATE TRIGGER deny_update BEFORE UPDATE ON settings WHEN NEW.key='settings/audio-device'
+             BEGIN SELECT RAISE(ABORT, 'secret=abc'); END;"
+        ).unwrap();
+    }
+
+    // Hold the profile's real serialized writer from another section. No UI
+    // timing assumption or database busy-timeout controls when Save completes.
+    fn while_save_pending(&mut self, inspect: impl FnOnce(&mut Self)) {
+        let handle = self.ui.state.runtime_handle().unwrap();
+        let (started, acquired) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            run(handle.update::<GeneralSettings>(move |_| {
+                started.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).unwrap();
+            }))
+            .unwrap();
+        });
+        acquired.recv_timeout(Duration::from_secs(5)).unwrap();
+        self.ui.click("voice-save-devices");
+        self.ui.frame(DT);
+        assert!(self.ui.accessibility_json().to_string().contains("Saving…"));
+        inspect(self);
+        release.send(()).unwrap();
+        writer.join().unwrap();
+    }
+
+    fn navigate(&mut self, to: Screen) {
+        self.ui.update(move |s, _| s.navigate(to));
+        self.ui.frame(DT);
+    }
+
+    fn open_local_model(&mut self) {
+        self.navigate(Screen::Settings);
+        self.ui
+            .update(|_, tx| tx.scroll_into_view("settings-route-local-inference"));
+        self.ui.frame(DT);
+        self.ui.click("settings-route-local-inference");
+        pump_until(&mut self.ui, |rt| {
+            let tree = rt.accessibility_json();
+            node(&tree, "local-llm-path").is_some() && node(&tree, "chat-choice-model").is_some()
+        });
+    }
+
+    fn save(&mut self) {
+        self.ui.click("voice-save-devices");
+        pump_until(&mut self.ui, |rt| {
+            rt.find("voice-devices-saved").is_some() && rt.find("voice-loading").is_none()
+        });
+    }
+}
+
+fn model_options() -> Json {
+    json!({"modelPath":MODEL_PATH, "contextSize":8192, "temperature":0.7,
+        "maxTokens":1024, "gpuLayers":12})
+}
+
+#[test]
+fn populated_device_and_model_pages_show_both_profiles_exactly_without_writes() {
+    for (input, output) in [("USB-Mic-1", "Studio-Out"), ("mic-1", "spk-1")] {
+        let mut page = Devices::open(|db| {
+            set_row(db, AudioDeviceSettings::KEY, audio(input, output, false));
+            set_row(db, LocalLlmSettings::KEY, model_options());
+            set_row(
+                db,
+                ChatProviderSettings::KEY,
+                json!({"activeProvider":"prov-1", "activeModel":"model-1"}),
+            );
+            set_row(
+                db,
+                ConsciousnessSettings::KEY,
+                json!({"activeProvider":"prov-1", "activeModel":"model-1", "activeCustomModel":"custom-1"}),
+            );
+        });
+        assert_eq!(value(&page.ui, "voice-input"), input);
+        assert_eq!(value(&page.ui, "voice-output"), output);
+        assert!(!checked(&page.ui));
+        assert!(page.ui.find("voice-retry").is_none());
+        page.open_local_model();
+        for (key, expected) in [
+            ("local-llm-path", MODEL_PATH),
+            ("local-llm-context", "8192"),
+            ("local-llm-temperature", "0.7"),
+            ("local-llm-tokens", "1024"),
+            ("local-llm-gpu", "12"),
+            ("chat-choice-provider", "prov-1"),
+            ("chat-choice-model", "model-1"),
+            ("chat-choice-custom", "custom-1"),
+        ] {
+            assert_eq!(value(&page.ui, key), expected, "{key}");
+        }
+        assert_eq!(page.writes(), 0);
+    }
+}
+
+#[test]
+fn absent_and_empty_sections_never_enable_the_microphone_or_write_defaults() {
+    for empty_rows in [false, true] {
+        let mut page = Devices::open(|db| {
+            for key in [
+                AudioDeviceSettings::KEY,
+                LocalLlmSettings::KEY,
+                ChatProviderSettings::KEY,
+                ConsciousnessSettings::KEY,
+            ] {
+                if empty_rows {
+                    set_row(db, key, json!({}));
+                } else {
+                    db.execute("DELETE FROM settings WHERE key=?1", [key])
+                        .unwrap();
+                }
+            }
+        });
+        assert!(page.ui.find("voice-output").is_some());
+        assert_eq!(value(&page.ui, "voice-input"), "");
+        assert_eq!(value(&page.ui, "voice-output"), "");
+        assert!(!checked(&page.ui));
+        assert!(page.ui.find("voice-mic-consent").is_none());
+        assert!(page.ui.find("voice-retry").is_none());
+        page.open_local_model();
+        let route = ChatProviderSettings::default();
+        let tree = page.ui.accessibility_json();
+        assert!(node(&tree, "chat-choice-provider").is_some());
+        assert!(node(&tree, "chat-choice-custom").is_some());
+        assert_eq!(value(&page.ui, "local-llm-path"), "");
+        assert_eq!(
+            value(&page.ui, "local-llm-context"),
+            LocalLlmSettings::default().context_size.to_string()
+        );
+        assert_eq!(
+            value(&page.ui, "chat-choice-provider"),
+            route.active_provider
+        );
+        assert_eq!(value(&page.ui, "chat-choice-model"), route.active_model);
+        assert_eq!(value(&page.ui, "chat-choice-custom"), "");
+        assert_eq!(page.writes(), 0);
+    }
+}
+
+#[test]
+fn retry_restores_devices_and_leaves_the_other_settings_and_draft_intact() {
+    for input in ["USB-Mic-1", "mic-1"] {
+        let mut page = Devices::open(|db| {
+            set_row(
+                db,
+                AudioDeviceSettings::KEY,
+                json!({"selectedInputDevice":"hunter2", "inputEnabled":"bad"}),
+            );
+            set_row(db, LocalLlmSettings::KEY, model_options());
+        });
+        let tree = page.ui.accessibility_json();
+        assert!(node(&tree, "voice-retry").is_some());
+        assert!(
+            tree.to_string()
+                .contains("Some voice settings could not be loaded.")
+        );
+        assert!(!tree.to_string().contains("hunter2"));
+        assert_eq!(value(&page.ui, "voice-input"), "");
+        type_into(&mut page.ui, "voice-hearing-provider", "whisper-local");
+        assert_eq!(page.writes(), 0);
+        set_row(
+            &page.db,
+            AudioDeviceSettings::KEY,
+            audio(input, "spk-1", false),
+        );
+        page.ui.click("voice-retry");
+        pump_until(&mut page.ui, |rt| {
+            rt.find("voice-retry").is_none() && rt.find("voice-loading").is_none()
+        });
+        assert_eq!(value(&page.ui, "voice-input"), input);
+        assert_eq!(value(&page.ui, "voice-hearing-provider"), "whisper-local");
+        page.open_local_model();
+        assert_eq!(value(&page.ui, "local-llm-path"), MODEL_PATH);
+        assert_eq!(page.writes(), 1, "only the external repair wrote a setting");
+    }
+}
+
+#[test]
+fn unreadable_sections_offer_retry_and_block_saving_unloaded_devices() {
+    let mut page = Devices::open(|db| {
+        for key in [
+            AudioDeviceSettings::KEY,
+            SpeechSettings::KEY,
+            HearingSettings::KEY,
+        ] {
+            set_row(db, key, json!(["unexpected shape", "hunter2"]));
+        }
+    });
+    let tree = page.ui.accessibility_json();
+    assert!(
+        tree.to_string()
+            .contains("Some voice settings could not be loaded.")
+    );
+    assert!(node(&tree, "voice-retry").is_some());
+    assert!(!tree.to_string().contains("hunter2"));
+    page.ui.click("voice-save-devices");
+    let tree = page.ui.accessibility_json();
+    assert!(
+        tree.to_string()
+            .contains("Audio devices haven’t loaded. Retry before saving.")
+    );
+    assert!(node(&tree, "voice-devices-saved").is_none());
+    assert_eq!(page.writes(), 0);
+    assert_eq!(page.stored(), json!(["unexpected shape", "hunter2"]));
+}
+
+#[test]
+fn saving_trimmed_device_names_preserves_extensions_and_requires_explicit_enablement() {
+    let initial = audio("mic-1", "spk-1", false);
+    let mut page = Devices::with_audio(initial.clone());
+    type_into(&mut page.ui, "voice-input", "  mic-2 ");
+    type_into(&mut page.ui, "voice-output", " spk-2  ");
+    page.ui.click("voice-input-enabled");
+    assert!(checked(&page.ui));
+    assert_eq!(page.writes(), 0);
+    assert_eq!(page.stored(), initial);
+    page.save();
+    assert_eq!(page.stored(), audio("mic-2", "spk-2", true));
+    assert_eq!(page.writes(), 1);
+    assert_eq!(value(&page.ui, "voice-input"), "mic-2");
+    assert_eq!(value(&page.ui, "voice-output"), "spk-2");
+    assert!(page.ui.find("voice-mic-opening").is_none());
+    assert!(page.ui.find("voice-mic-capturing").is_none());
+}
+
+#[test]
+fn multiline_device_paste_is_rejected_without_replacing_the_saved_output() {
+    let original = audio("mic-1", "spk-1", false);
+    let mut page = Devices::with_audio(original.clone());
+    page.ui.update(|_, tx| tx.focus("voice-output", true));
+    page.ui.frame(DT);
+    page.ui.paste("line one\nline two");
+    page.ui.frame(DT);
+    page.ui.click("voice-save-devices");
+    let tree = page.ui.accessibility_json();
+    assert!(tree.to_string().contains("Enter one device name per field"));
+    assert!(value(&page.ui, "voice-output").contains("line one\nline two"));
+    assert!(node(&tree, "voice-devices-saved").is_none());
+    assert_eq!(page.writes(), 0);
+    assert_eq!(page.stored(), original);
+}
+
+#[test]
+fn switching_the_microphone_off_preserves_the_input_and_an_intervening_output_change() {
+    let mut page = Devices::with_audio(audio("mic-1", "spk-1", true));
+    assert!(checked(&page.ui));
+    page.ui.click("voice-input-enabled");
+    assert!(!checked(&page.ui));
+    set_row(
+        &page.db,
+        AudioDeviceSettings::KEY,
+        audio("mic-1", "spk-2", true),
+    );
+    page.save();
+    assert_eq!(page.stored(), audio("mic-1", "spk-2", false));
+    assert_eq!(value(&page.ui, "voice-output"), "spk-2");
+    assert_eq!(page.writes(), 2);
+}
+
+#[test]
+fn rejected_device_save_does_not_become_a_load_error_or_leak_the_database_diagnostic() {
+    let initial = audio("USB-Mic-1", "Studio-Out", true);
+    let mut page = Devices::with_audio(initial.clone());
+    page.reject_audio();
+    page.ui.click("voice-save-devices");
+    pump_until(&mut page.ui, |rt| {
+        rt.find("voice-device-save-error").is_some()
+    });
+    let tree = page.ui.accessibility_json();
+    assert!(tree.to_string().contains("Could not save audio devices."));
+    assert!(!tree.to_string().contains("secret=abc"));
+    assert!(node(&tree, "voice-retry").is_none());
+    assert!(node(&tree, "voice-devices-saved").is_none());
+    assert_eq!(page.writes(), 0);
+    assert_eq!(page.stored(), initial);
+    type_into(&mut page.ui, "voice-input", "corrected mic");
+    assert_eq!(value(&page.ui, "voice-input"), "corrected mic");
+    page.db
+        .execute_batch("DROP TRIGGER deny_input; DROP TRIGGER deny_update;")
+        .unwrap();
+    page.save();
+    assert_eq!(page.stored(), audio("corrected mic", "Studio-Out", true));
+    assert!(page.ui.find("voice-device-save-error").is_none());
+}
+
+#[test]
+fn pending_audio_save_locks_the_listening_form_until_its_single_receipt() {
+    fn controls(ui: &Runtime<State>, disabled: bool) {
+        let elements = ui.elements();
+        for key in [
+            "voice-input",
+            "voice-output",
+            "voice-input-enabled",
+            "voice-list-devices",
+            "voice-save-devices",
+            "voice-hearing-provider",
+            "voice-save-hearing",
+        ] {
+            let control = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(control.disabled, disabled, "{key}");
+        }
+    }
+    let mut page = Devices::with_audio(audio("mic-1", "spk-1", false));
+    type_into(&mut page.ui, "voice-input", "mic-9");
+    page.while_save_pending(|page| {
+        controls(&page.ui, true);
+        page.ui.click("voice-input-enabled");
+        page.ui.click("voice-save-devices");
+        assert!(!checked(&page.ui));
+        assert_eq!(page.writes(), 0);
+    });
+    pump_until(&mut page.ui, |rt| {
+        rt.find("voice-devices-saved").is_some() && rt.find("voice-loading").is_none()
+    });
+    controls(&page.ui, false);
+    assert_eq!(page.stored(), audio("mic-9", "spk-1", false));
+    assert_eq!(page.writes(), 1);
+    type_into(&mut page.ui, "voice-input", "new draft");
+    assert_eq!(value(&page.ui, "voice-input"), "new draft");
+    assert!(page.ui.find("voice-devices-saved").is_none());
+}
+
+#[test]
+fn quit_recovers_a_late_rejected_device_write_until_explicit_discard() {
+    let initial = audio("mic-1", "spk-1", false);
+    let mut page = Devices::with_audio(initial.clone());
+    page.reject_audio();
+    type_into(&mut page.ui, "voice-input", "unsaved mic");
+    page.while_save_pending(|page| {
+        page.navigate(Screen::Settings);
+        page.ui.request_quit(rune::QuitReason::User);
+        page.ui.frame(DT);
+    });
+    pump_until(&mut page.ui, |rt| {
+        rt.find("voice-device-save-error").is_some() && rt.find("voice-loading").is_none()
+    });
+    assert_eq!(value(&page.ui, "voice-input"), "unsaved mic");
+    assert!(
+        !page
+            .ui
+            .accessibility_json()
+            .to_string()
+            .contains("secret=abc")
+    );
+    page.ui.click("voice-stop");
+    assert!(page.ui.find("voice-discard-devices").is_some());
+    page.ui.click("voice-discard-devices");
+    pump_until(&mut page.ui, |rt| {
+        rt.find("voice-loading").is_none() && value(rt, "voice-input") == "mic-1"
+    });
+    assert!(page.ui.find("voice-device-save-error").is_none());
+    assert_eq!(page.writes(), 0);
+    assert_eq!(page.stored(), initial);
+    let paths = ProfilePaths::preview(page._dir.path()).unwrap();
+    let ownership = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    page.ui.request_quit(rune::QuitReason::User);
+    pump_until(&mut page.ui, |rt| {
+        assert!(rt.find("retry-close").is_none(), "profile shutdown failed");
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => panic!("profile lock failed: {error}"),
+        }
+    });
 }
 
 #[test]

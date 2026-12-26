@@ -3,8 +3,9 @@
 
 use anima_core::settings::{
     ChatProviderSettings, ConsciousnessSettings, HearingSettings, OnboardingSettings,
-    SettingsSection, SpeechSettings,
+    SettingsSection, SpeechSettings, StageModelSettings,
 };
+use anima_runtime::models::{ModelAvailability, ModelImport, MODEL_ASSET_PREFIX};
 use anima_runtime::onboarding::pacing_preset_for_ttft;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
@@ -87,6 +88,106 @@ fn setup(
         }
     }
     (directory, Runtime::open(paths).unwrap())
+}
+
+#[tokio::test]
+async fn a_reviewed_import_survives_launch_and_reopen_without_replacing_its_namesake_or_default() {
+    let previous = json!({
+        "id":"preset-vrm-1", "name":"Imported model", "format":"vrm", "source":"file",
+        "file":"previous.vrm", "url":"", "vendor":{"private":true}
+    });
+    let (directory, runtime) = setup(
+        json!({"personaCardId":"default"}),
+        &[],
+        &[(
+            StageModelSettings::KEY,
+            json!({"modelId":"preset-vrm-1", "catalog":[previous], "scale":1.5}),
+        )],
+    );
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let handle = runtime.handle();
+    let first = handle
+        .import_catalog_model("vrm", "vrm", ModelImport::default(), || {
+            Ok((None, &b"first document"[..]))
+        })
+        .await
+        .unwrap();
+    let chosen = handle
+        .import_catalog_model("vrm", "vrm", ModelImport::default(), || {
+            Ok((None, &b"chosen document"[..]))
+        })
+        .await
+        .unwrap();
+    assert_ne!(chosen.id, first.id);
+    assert_ne!(chosen.id, "preset-vrm-1");
+    assert_eq!(chosen.availability, ModelAvailability::Imported);
+    assert_eq!(
+        handle
+            .model_inventory()
+            .await
+            .unwrap()
+            .default_id
+            .as_deref(),
+        Some("preset-vrm-1")
+    );
+    handle
+        .save_onboarding_draft(serde_json::Map::from_iter([
+            ("vesselDisplayModelId".into(), json!(chosen.id)),
+            (
+                "vesselDisplayModelRevision".into(),
+                json!(chosen.target.revision()),
+            ),
+        ]))
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    let resumed = Runtime::open(paths.clone()).unwrap();
+    let card = resumed
+        .handle()
+        .commit_starter("default", "")
+        .await
+        .unwrap();
+    resumed.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths.clone()).unwrap();
+    let handle = reopened.handle();
+    let doc: Value = serde_json::from_str(&handle.export_card(&card).await.unwrap()).unwrap();
+    let airi = &doc["data"]["extensions"]["airi"];
+    assert_eq!(airi["active_state"]["displayModelId"], chosen.id);
+    assert_eq!(airi["modules"]["displayModelId"], chosen.id);
+    let stage = handle.settings::<StageModelSettings>().await.unwrap();
+    assert_eq!(stage.model_id, "preset-vrm-1");
+    let row = stage
+        .catalog
+        .iter()
+        .find(|row| row.id == chosen.id)
+        .unwrap();
+    assert!(row.file.starts_with(MODEL_ASSET_PREFIX));
+    assert_ne!(row.file, chosen.id);
+    let file = handle.model_asset_path("vrm", &row.file).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"chosen document");
+    let repo = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    let saved: Value = repo.get(StageModelSettings::KEY).unwrap().unwrap();
+    assert_eq!(saved["catalog"][0], previous);
+    assert_eq!(saved["scale"], 1.5);
+    std::fs::remove_file(file).unwrap();
+    let inventory = handle.model_inventory().await.unwrap();
+    let selected = inventory
+        .entries
+        .iter()
+        .find(|row| row.id == chosen.id)
+        .unwrap();
+    assert_eq!(selected.availability, ModelAvailability::Missing);
+    assert!(selected.target.same_descriptor(&chosen.target));
+    assert_eq!(
+        inventory
+            .entries
+            .iter()
+            .find(|row| row.id == first.id)
+            .unwrap()
+            .availability,
+        ModelAvailability::Imported
+    );
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]

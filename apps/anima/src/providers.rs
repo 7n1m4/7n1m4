@@ -29,10 +29,23 @@ enum Reload {
     Accounts,
 }
 
+/// Only the accepted account read may populate the Settings summary.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum AccountStatus {
+    #[default]
+    Loading,
+    Unavailable,
+    Ready {
+        enabled: usize,
+        total: usize,
+    },
+}
+
 /// Account drafts, public provider metadata and the explicitly chosen chat model.
 #[derive(Default)]
 pub struct Providers {
     rows: Vec<ProviderInfo>,
+    pub(crate) account_status: AccountStatus,
     chat_accounts: HashSet<String>,
     reload: Reload,
     load_generation: u64,
@@ -250,11 +263,17 @@ impl Providers {
         // Keep the strongest outstanding invalidation until a current read lands.
         // An operation fences the old ticket, not the need to replace its data.
         self.reload = self.reload.max(request);
-        if self.reload == Reload::Idle || self.busy.is_some() {
+        if self.reload == Reload::Idle {
             return None;
         }
         if self.pending_edit.is_some() || self.load_error.is_some() {
             self.reload = Reload::Accounts;
+        }
+        if self.reload == Reload::Accounts {
+            self.account_status = AccountStatus::Loading;
+        }
+        if self.busy.is_some() {
+            return None;
         }
         self.load_generation += 1;
         self.load_error = None;
@@ -516,6 +535,11 @@ pub(crate) fn accounts(s: &State) -> &[ProviderInfo] {
     &s.providers.rows
 }
 
+/// Only local account, selection and favorite writes use the operation slot.
+pub(crate) fn committing(s: &State) -> bool {
+    s.providers.busy.is_some()
+}
+
 /// Reload public metadata without replacing an open account draft.
 pub(crate) fn refresh(s: &mut State) {
     reload(s, Reload::Accounts);
@@ -539,13 +563,18 @@ fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
     };
     s.task(
         move |runtime| async move {
+            let mut status = AccountStatus::Loading;
             let accounts = if ticket.accounts {
-                let rows = runtime
-                    .providers()
-                    .await
-                    .map_err(|_| "Could not load provider accounts.")?;
+                let Ok(rows) = runtime.providers().await else {
+                    return (
+                        AccountStatus::Unavailable,
+                        Err("Could not load provider accounts."),
+                    );
+                };
                 let mut chat_accounts = HashSet::new();
+                let mut enabled = 0;
                 for row in rows.iter().filter(|row| row.enabled) {
+                    enabled += 1;
                     let key = identity(row);
                     if runtime
                         .provider_capabilities(&key)
@@ -555,27 +584,36 @@ fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
                         chat_accounts.insert(key);
                     }
                 }
+                status = AccountStatus::Ready {
+                    enabled,
+                    total: rows.len(),
+                };
                 Some((rows, chat_accounts))
             } else {
                 None
             };
-            let saved = runtime
-                .settings::<ChatProviderSettings>()
-                .await
-                .map_err(|_| "Could not load the saved chat provider.")?;
+            let Ok(saved) = runtime.settings::<ChatProviderSettings>().await else {
+                return (status, Err("Could not load the saved chat provider."));
+            };
             let favorites = runtime.settings::<ModelFavoritesSettings>().await.ok();
-            Ok(Loaded {
-                accounts,
-                saved,
-                favorites,
-            })
+            (
+                status,
+                Ok(Loaded {
+                    accounts,
+                    saved,
+                    favorites,
+                }),
+            )
         },
-        move |s, result| {
-            let accepted = ticket.accounts
-                && ticket.generation == s.providers.load_generation
-                && result.is_ok();
-            s.providers.finish_load(ticket, result);
+        move |s, (status, result)| {
+            // The summary describes the account table, not the chat selection.
+            let accepted = ticket.accounts && ticket.generation == s.providers.load_generation;
             if accepted {
+                s.providers.account_status = status;
+            }
+            let refresh_index = accepted && result.is_ok();
+            s.providers.finish_load(ticket, result);
+            if refresh_index {
                 crate::settings::refresh(s);
             }
         },

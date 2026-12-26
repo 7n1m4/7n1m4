@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import 'card_preferences.dart';
 
 /// Console for the six `extensions.airi.dreamState` fields of the active card.
 /// Mirrors the deleted `packages/stage-pages/src/pages/settings/modules/memory-signals.vue`
@@ -22,17 +23,13 @@ class MemorySignalsScreen extends StatefulWidget {
 }
 
 class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
-  /// The daemon section holding `CardsSettings.activeCardId`.
-  static const String _cardsSettingsSection = 'cards';
-
   final TextEditingController _maxSessions = TextEditingController();
   final TextEditingController _timeout = TextEditingController();
   final TextEditingController _minTurns = TextEditingController();
 
   Map<String, dynamic>? _card;
   String? _cardId;
-  int _generation = 0;
-  bool _busy = false;
+  bool _busy = true;
   String? _error;
   String? _status;
   String? _syncWarning;
@@ -41,9 +38,7 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
   bool _disposing = false;
   // One timer per field: typing in two numeric fields inside the same window
   // must not cancel the first field's pending save.
-  final Map<String, Timer> _numericDebounces = <String, Timer>{};
-  final Map<String, void Function()> _pendingNumericSaves =
-      <String, void Function()>{};
+  final _pendingNumeric = <String, ({Timer timer, VoidCallback save})>{};
 
   @override
   void initState() {
@@ -54,17 +49,11 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
   @override
   void dispose() {
     _disposing = true;
-    // Flush keystrokes that have not reached their timer yet, while the
-    // controllers are still readable and before the widget leaves the tree.
-    final pending = _pendingNumericSaves.values.toList(growable: false);
-    _pendingNumericSaves.clear();
-    for (final save in pending) {
-      save();
+    for (final pending in _pendingNumeric.values) {
+      pending.timer.cancel();
+      pending.save();
     }
-    for (final timer in _numericDebounces.values) {
-      timer.cancel();
-    }
-    _numericDebounces.clear();
+    _pendingNumeric.clear();
     _maxSessions.dispose();
     _timeout.dispose();
     _minTurns.dispose();
@@ -72,33 +61,17 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
   }
 
   Future<void> _load() async {
-    final generation = ++_generation;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _syncWarning = null;
-    });
     try {
-      final settings = await widget.client.settingsGet(_cardsSettingsSection);
-      final rawId = settings['activeCardId'] ?? settings['active_card_id'];
-      final cardId = rawId is String && rawId.isNotEmpty ? rawId : null;
-      final card = cardId == null ? null : await widget.client.cardsGet(cardId);
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _cardId = cardId;
-        _card = card;
-        _syncControllers(card);
-      });
+      final (:id, :card) = await loadCardPreferences(widget.client);
+      if (!mounted) return;
+      _cardId = id;
+      _card = card;
+      _syncControllers(card);
     } on Object catch (e) {
-      if (!mounted || generation != _generation) return;
-      setState(
-        () => _error = userSafeConnectionError(e, context: 'dream-state.load'),
-      );
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _busy = false);
-      }
+      if (!mounted) return;
+      _error = userSafeConnectionError(e, context: 'dream-state.load');
     }
+    setState(() => _busy = false);
   }
 
   void _syncControllers(Map<String, dynamic>? card) {
@@ -112,9 +85,6 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
     if (mounted && !_disposing) setState(update);
   }
 
-  /// One field edit: re-read the card, spread the whole fresh document, then
-  /// replace only the touched `dreamState` key. Re-reading before the save is
-  /// the `cards_screen.dart` pattern: an external edit must not be clobbered.
   Future<void> _patchDreamState(Map<String, dynamic> patch) async {
     final card = _card;
     final cardId = _cardId;
@@ -127,39 +97,14 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
       _syncWarning = null;
     });
     try {
-      final fresh = await widget.client.cardsGet(cardId);
-      final base = fresh ?? card;
-      final extensions = base['extensions'];
-      final airi = extensions is Map<String, dynamic>
-          ? extensions['airi']
-          : null;
-      final dreamState = airi is Map<String, dynamic>
-          ? airi['dreamState']
-          : null;
-      final updated = <String, dynamic>{
-        ...base,
-        'extensions': <String, dynamic>{
-          ...(extensions is Map<String, dynamic>
-              ? extensions
-              : const <String, dynamic>{}),
-          'airi': <String, dynamic>{
-            ...(airi is Map<String, dynamic>
-                ? airi
-                : const <String, dynamic>{}),
-            'dreamState': <String, dynamic>{
-              ...(dreamState is Map<String, dynamic>
-                  ? dreamState
-                  : const <String, dynamic>{}),
-              ...patch,
-            },
-          },
-        },
-      };
-      await widget.client.cardsUpdate(
-        id: cardId,
-        name: null,
-        document: updated,
-      );
+      final updated = await saveCardPreferences(widget.client, cardId, card, (
+        airi,
+      ) {
+        airi['dreamState'] = <String, dynamic>{
+          ...cardFields(airi['dreamState']),
+          ...patch,
+        };
+      });
       // The save succeeded: commit locally before the best-effort refresh. A
       // failed refresh is only a sync warning, never a save error.
       if (_disposing || !mounted) return;
@@ -198,50 +143,10 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
     }
   }
 
-  /// Vue's `v-model` writes on every change; debounce so a multi-digit entry
-  /// becomes one `cards.update` instead of one per keystroke.
-  void _scheduleNumericPatch(
-    String field,
-    TextEditingController controller,
-    int fallback, {
-    required int min,
-    required int max,
-  }) {
-    _numericDebounces[field]?.cancel();
-    // Capture the parsed value now: a sibling save can refresh the controllers
-    // before this timer fires, and dispose flushes pending saves first.
-    final value = _numberValue(controller, fallback, min: min, max: max);
-    void save() => _patchDreamState(<String, dynamic>{field: value});
-    _pendingNumericSaves[field] = save;
-    _numericDebounces[field] = Timer(const Duration(milliseconds: 150), () {
-      _numericDebounces.remove(field);
-      _pendingNumericSaves.remove(field);
-      if (!mounted) return;
-      save();
-    });
-  }
-
-  void _flushNumericPatch(
-    String field,
-    TextEditingController controller,
-    int fallback, {
-    required int min,
-    required int max,
-  }) {
-    _numericDebounces.remove(field)?.cancel();
-    _pendingNumericSaves.remove(field);
-    _patchDreamState(<String, dynamic>{
-      field: _numberValue(controller, fallback, min: min, max: max),
-    });
-  }
-
   static Map<String, dynamic> _dreamStateFrom(Map<String, dynamic>? card) {
-    final extensions = card?['extensions'];
-    final airi = extensions is Map<String, dynamic> ? extensions['airi'] : null;
-    final dreamState = airi is Map<String, dynamic> ? airi['dreamState'] : null;
-    return dreamState is Map<String, dynamic>
-        ? dreamState
-        : const <String, dynamic>{};
+    final extensions = cardFields(card?['extensions']);
+    final airi = cardFields(extensions['airi']);
+    return cardFields(airi['dreamState']);
   }
 
   static String _numberText(Object? value, int fallback) {
@@ -249,19 +154,6 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
       return value.toInt().toString();
     }
     return fallback.toString();
-  }
-
-  /// `Number(value) || default` from Vue: empty, unparsable and zero all mean
-  /// "use the default". No daemon-side bounds exist, so clamp here.
-  static int _numberValue(
-    TextEditingController controller,
-    int fallback, {
-    required int min,
-    required int max,
-  }) {
-    final parsed = int.tryParse(controller.text.trim());
-    if (parsed == null || parsed == 0) return fallback;
-    return parsed.clamp(min, max).toInt();
   }
 
   static String _threshold(Object? value) => switch (value) {
@@ -387,7 +279,6 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
                     label: 'Max Sessions / Day',
                     controller: _maxSessions,
                     fallback: 4,
-                    min: 1,
                     max: 24,
                     field: 'maxSessionsPerDay',
                   ),
@@ -396,7 +287,6 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
                     label: 'Timeout (Minutes)',
                     controller: _timeout,
                     fallback: 60,
-                    min: 1,
                     max: 1440,
                     field: 'sessionTimeoutMinutes',
                   ),
@@ -405,7 +295,6 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
                     label: 'Min Turns to Dream',
                     controller: _minTurns,
                     fallback: 4,
-                    min: 1,
                     max: 100,
                     field: 'minConversationTurns',
                   ),
@@ -431,10 +320,28 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
     required String label,
     required TextEditingController controller,
     required int fallback,
-    required int min,
     required int max,
     required String field,
   }) {
+    void edit(String text, {bool submit = false}) {
+      _pendingNumeric.remove(field)?.timer.cancel();
+      // Capture the value before a sibling save can refresh this controller.
+      final parsed = int.tryParse(text.trim());
+      final value = parsed == null || parsed == 0
+          ? fallback
+          : parsed.clamp(1, max).toInt();
+      void save() => _patchDreamState(<String, dynamic>{field: value});
+      if (submit) {
+        save();
+        return;
+      }
+      final timer = Timer(const Duration(milliseconds: 150), () {
+        _pendingNumeric.remove(field);
+        save();
+      });
+      _pendingNumeric[field] = (timer: timer, save: save);
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TextFormField(
@@ -446,24 +353,8 @@ class _MemorySignalsScreenState extends State<MemorySignalsScreen> {
           FilteringTextInputFormatter.digitsOnly,
         ],
         decoration: InputDecoration(labelText: label),
-        onChanged: _busy
-            ? null
-            : (_) => _scheduleNumericPatch(
-                field,
-                controller,
-                fallback,
-                min: min,
-                max: max,
-              ),
-        onFieldSubmitted: _busy
-            ? null
-            : (_) => _flushNumericPatch(
-                field,
-                controller,
-                fallback,
-                min: min,
-                max: max,
-              ),
+        onChanged: _busy ? null : edit,
+        onFieldSubmitted: _busy ? null : (text) => edit(text, submit: true),
       ),
     );
   }

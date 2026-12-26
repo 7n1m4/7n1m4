@@ -3,8 +3,8 @@
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
-    CaptionsSettings, ControlStripSettings, GeneralSettings, SettingsSection, ThemeSettings,
-    UserProfileSettings, VisionSettings,
+    CaptionsSettings, ChatSettings, ControlStripSettings, GeneralSettings, SettingsSection,
+    ThemeSettings, UserProfileSettings, VisionSettings,
 };
 use anima_runtime::providers::ProviderEdit;
 use rune::rune_json::Value;
@@ -710,6 +710,13 @@ fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
     rt.click("caption-save");
     rt.click("settings-back");
     assert!(rt.find("settings-route-stage-captions").is_some());
+    // Closing hides the handle before shutdown releases the stable lock.
+    // Reopening earlier can race validation of SQLite's retiring sidecars.
+    let ownership = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
     rt.request_quit(rune::QuitReason::User);
     rt.frame(DT);
     assert!(
@@ -719,19 +726,25 @@ fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
     db.execute_batch("COMMIT").unwrap();
     drop(db);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let reopened = loop {
+    loop {
         rt.frame(DT);
-        match anima_runtime::Runtime::open(paths.clone()) {
-            Ok(profile) => break profile,
-            Err(anima_runtime::OpenError::InUse) => {}
-            Err(_) => panic!("could not reopen the settings profile"),
+        assert!(rt.find("retry-close").is_none(), "profile shutdown failed");
+        if rt.state.runtime_handle().is_none() {
+            match ownership.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(error)) => panic!("profile lock failed: {error}"),
+            }
         }
         assert!(
             Instant::now() < deadline,
             "Quit did not release the profile"
         );
         std::thread::yield_now();
-    };
+    }
+    drop(ownership);
+    let reopened =
+        anima_runtime::Runtime::open(paths).expect("could not reopen the settings profile");
     drop(rt);
     let saved = executor
         .block_on(reopened.handle().saved_settings::<CaptionsSettings>())
@@ -2117,6 +2130,89 @@ fn quit_after_leaving_vision_recovers_the_rejected_submission_not_the_visible_ed
         app.stored(VisionSettings::KEY)["activeAdvanced"]["temperature"],
         0.7
     );
+}
+
+#[test]
+fn held_back_blurs_the_chat_timeout_without_discarding_the_draft_or_leaving_settings() {
+    let mut app = Preferences::new(json!({}), false);
+    let route = "settings-route-chat-preferences";
+    let field = "chat-stream-idle-timeout-ms";
+    press_control(&mut app.ui, route);
+    wait_for_key(&mut app.ui, field);
+    replace_field(&mut app.ui, field, "120000");
+    let focused = |tree: &Value| {
+        has_state(
+            node(node(tree, field).unwrap(), "input").unwrap(),
+            "focused",
+        )
+    };
+    assert!(focused(&app.ui.accessibility_json()));
+    app.ui.key(Key::BrowserBack.into());
+    app.ui.frame(DT);
+    assert!(!focused(&app.ui.accessibility_json()));
+    app.ui.repeat_key(Key::BrowserBack.into());
+    app.ui.frame(DT);
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), field),
+        Some("120000")
+    );
+    app.ui.key(Key::BrowserBack.into());
+    app.ui.frame(DT);
+    app.ui.repeat_key(Key::BrowserBack.into());
+    app.ui.frame(DT);
+    assert_eq!(app.ui.state.screen, Screen::Settings);
+    assert_eq!(app.ui.presented_focus_key(), Some(route));
+}
+
+#[test]
+fn quit_drains_chat_after_back_and_restores_its_rejected_timeout_after_general() {
+    let mut app = Preferences::new(json!({"language":"en"}), true);
+    let field = "chat-stream-idle-timeout-ms";
+    let initial = json!({"streamIdleTimeoutMs":600000});
+    seed_preference(&app.db, ChatSettings::KEY, &initial);
+    app.reject_general();
+    press_control(&mut app.ui, "settings-route-chat-preferences");
+    wait_for_key(&mut app.ui, field);
+    replace_field(&mut app.ui, field, "120000");
+    app.db
+        .execute_batch(
+            "CREATE TRIGGER reject_chat BEFORE UPDATE ON settings WHEN NEW.key='settings/chat'
+         BEGIN SELECT RAISE(ABORT, 'private-chat-detail'); END; BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    press_control(&mut app.ui, "chat-save");
+    press_control(&mut app.ui, "settings-back");
+    replace_language(&mut app.ui, "de");
+    save_general(&mut app.ui);
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    assert!(app.ui.state.runtime_handle().is_some());
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "general-error");
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "general-language"),
+        Some("de")
+    );
+    assert_eq!(app.stored(GeneralSettings::KEY)["language"], "en");
+    app.ui.request_quit(rune::QuitReason::User);
+    wait_for_key(&mut app.ui, "chat-save-error");
+    let tree = app.ui.accessibility_json();
+    assert_eq!(field_value(&tree, field), Some("120000"));
+    assert!(!tree.to_string().contains("private-chat-detail"));
+    assert_eq!(app.stored(ChatSettings::KEY), initial);
+    press_control(&mut app.ui, "settings-back");
+    app.ui.request_quit(rune::QuitReason::User);
+    wait_for_key(&mut app.ui, "chat-save-error");
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), field),
+        Some("120000")
+    );
+    app.db.execute_batch("DROP TRIGGER reject_chat").unwrap();
+    press_control(&mut app.ui, "chat-save");
+    wait_for_key(&mut app.ui, "chat-saved");
+    assert_eq!(app.stored(ChatSettings::KEY)["streamIdleTimeoutMs"], 120000);
+    app.ui.request_quit(rune::QuitReason::User);
+    until(&mut app.ui, |ui| ui.state.runtime_handle().is_none());
 }
 
 #[test]

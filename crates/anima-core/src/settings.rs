@@ -1490,17 +1490,14 @@ impl SettingsSection for UserProfileSettings {
 // Local LLM (llama.cpp)
 // ============================================================================
 
-#[cfg(feature = "local-llm")]
 fn default_local_llm_context_size() -> u32 {
     2048
 }
 
-#[cfg(feature = "local-llm")]
 fn default_local_llm_temperature() -> f64 {
     0.8
 }
 
-#[cfg(feature = "local-llm")]
 fn default_local_llm_max_tokens() -> u32 {
     512
 }
@@ -1514,10 +1511,8 @@ fn default_local_llm_max_tokens() -> u32 {
 /// environment variable, when set, overrides it. `gpu_layers` is llama.cpp's
 /// `n_gpu_layers` (0 = all CPU, negative = offload all layers).
 ///
-/// Gated on the `local-llm` feature (default OFF): builds without it
-/// cannot serve `llama-cpp-local`, so the saved-settings surface is not
-/// offered there either.
-#[cfg(feature = "local-llm")]
+/// Preferences remain available without `local-llm`; loading a model and
+/// running inference still require the feature.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalLlmSettings {
@@ -1538,7 +1533,6 @@ pub struct LocalLlmSettings {
     pub gpu_layers: i32,
 }
 
-#[cfg(feature = "local-llm")]
 impl Default for LocalLlmSettings {
     fn default() -> Self {
         Self {
@@ -1551,7 +1545,6 @@ impl Default for LocalLlmSettings {
     }
 }
 
-#[cfg(feature = "local-llm")]
 impl SettingsSection for LocalLlmSettings {
     const KEY: &'static str = "settings/local-llm";
 }

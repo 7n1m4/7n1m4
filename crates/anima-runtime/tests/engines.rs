@@ -196,6 +196,144 @@ async fn runtime() -> (tempfile::TempDir, Runtime) {
 }
 
 #[tokio::test]
+async fn inference_edits_never_round_vendor_ids_in_model_or_mirrored_selection_rows() {
+    use anima_core::settings::{
+        ChatProviderSettings, ConsciousnessSettings, LocalLlmSettings, SettingsSection,
+        ThemeSettings,
+    };
+    use anima_core::CoreEvent;
+    use anima_runtime::settings::SettingsError;
+    use anima_runtime::AppEvent;
+
+    let (dir, runtime) = runtime().await;
+    let handle = runtime.handle();
+    handle
+        .save_provider(ProviderEdit {
+            id: "ollama".into(),
+            enabled: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let paths = ProfilePaths::preview(dir.path()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let rows = [
+        (
+            LocalLlmSettings::KEY,
+            r#"{"contextSize":2048, "vendor":{"uid":42}}"#,
+        ),
+        (
+            ChatProviderSettings::KEY,
+            r#"{"activeProvider":"ollama","activeModel":"old", "vendor":{"uid":42}}"#,
+        ),
+        (
+            ConsciousnessSettings::KEY,
+            r#"{"activeProvider":"ollama","activeModel":"old","activeCustomModel":"custom", "vendor":{"uid":42}}"#,
+        ),
+    ];
+    for (key, raw) in rows {
+        db.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, ?2, 1)",
+            (key, raw),
+        )
+        .unwrap();
+    }
+    let local = handle.local_inference().await.unwrap();
+    let mut edited = local.clone();
+    edited.context_size = 4096;
+    let choice = handle.chat_choice().await.unwrap();
+    let mut selected = choice.selection.clone();
+    selected.active_model = "next".into();
+    selected.active_custom_model.clear();
+    let mut events = handle.subscribe();
+    for (target, original) in rows {
+        // Introduce the extension after the draft was loaded. Neither read path is lossy.
+        let oversized = original.replace("42", "18446744073709551617");
+        db.execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            (target, &oversized),
+        )
+        .unwrap();
+        let result = if target == LocalLlmSettings::KEY {
+            assert_eq!(handle.local_inference().await.unwrap().context_size, 2048);
+            handle
+                .update_local_inference(local.clone(), edited.clone())
+                .await
+        } else {
+            assert!(handle.chat_choice().await.unwrap().selection == choice.selection);
+            handle
+                .update_chat_choice(choice.clone(), selected.clone())
+                .await
+        };
+        assert!(matches!(result, Err(SettingsError::Invalid)), "{target}");
+        for (key, raw) in rows {
+            let (stored, stamp): (String, i64) = db
+                .query_row(
+                    "SELECT value, updated_at FROM settings WHERE key = ?1",
+                    [key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                stored,
+                if key == target {
+                    oversized.as_str()
+                } else {
+                    raw
+                }
+            );
+            assert_eq!(stamp, 1);
+        }
+        db.execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            (target, original),
+        )
+        .unwrap();
+    }
+
+    // A different committed key fences all preceding settings events on the relay.
+    handle
+        .update::<ThemeSettings>(|theme| theme.hue = 204.0)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let AppEvent::Core(CoreEvent::SettingsChanged { key }) = events.recv().await.unwrap()
+            {
+                assert!(
+                    !rows.iter().any(|(candidate, _)| key == *candidate),
+                    "{key}"
+                );
+                if key == ThemeSettings::KEY {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // The same drafts must commit once each extension holds an ordinary integer.
+    handle.update_local_inference(local, edited).await.unwrap();
+    handle.update_chat_choice(choice, selected).await.unwrap();
+    for (key, _) in rows {
+        let raw: String = db
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["vendor"]["uid"], 42);
+        if key == LocalLlmSettings::KEY {
+            assert_eq!(saved["contextSize"], 4096);
+        } else {
+            assert_eq!(saved["activeModel"], "next");
+        }
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn empty_or_oversized_inputs_fail_before_provider_selection() {
     let (_directory, runtime) = runtime().await;
     let handle = runtime.handle();

@@ -7,6 +7,7 @@ use anima_runtime::RuntimeHandle;
 use anima_runtime::integrations::PeerState;
 use anima_runtime::provider_tools::Availability;
 use anima_types::ProviderInfo;
+use std::fmt::Write as _;
 
 #[derive(Default)]
 pub(in crate::onboarding) enum Preview {
@@ -14,9 +15,15 @@ pub(in crate::onboarding) enum Preview {
     Idle,
     Checking,
     Checked(String),
+    Failed(String),
 }
 
 impl Preview {
+    #[cfg(feature = "ui-test")]
+    pub(in crate::onboarding) fn capture_ready(&self) -> bool {
+        matches!(self, Self::Checked(_))
+    }
+
     pub(in crate::onboarding) fn invalidate(&mut self, _leaving: bool) {
         *self = Self::Idle;
     }
@@ -29,28 +36,36 @@ async fn catalog_support(
     provider: &str,
     model: &str,
     step: Step,
-) -> Option<bool> {
+) -> Result<Option<bool>, &'static str> {
     if model.is_empty() {
-        return None;
+        return Ok(None);
     }
     let registry = anima_llm::ProviderRegistry::new();
-    let platform = match registry.get(provider)?.id {
+    let Some(adapter) = registry.get(provider) else {
+        return Ok(None);
+    };
+    let platform = match adapter.id {
         "cloudflare-workers-ai" => "cloudflare",
         "google-generative-ai" => "google",
         "mistral-ai" => "mistral",
         "openrouter-ai" => "openrouter",
         id => id,
     };
-    let catalog = runtime.provider_catalog().await.ok()?;
-    let entry = catalog
+    let catalog = runtime
+        .provider_catalog()
+        .await
+        .map_err(|_| "Could not read the bundled model catalog. Try again.")?;
+    Ok(catalog
         .models
         .iter()
-        .find(|entry| entry.platform == platform && entry.model_id == model)?;
-    if step == Step::Tools {
-        entry.supports_tools
-    } else {
-        entry.supports_vision
-    }
+        .find(|entry| entry.platform == platform && entry.model_id == model)
+        .and_then(|entry| {
+            if step == Step::Tools {
+                entry.supports_tools
+            } else {
+                entry.supports_vision
+            }
+        }))
 }
 
 async fn account(
@@ -58,31 +73,30 @@ async fn account(
     rows: Option<&[ProviderInfo]>,
     selection: &(String, String),
     step: Step,
-) -> &'static str {
+) -> Result<&'static str, &'static str> {
     let (provider, model) = selection;
     if provider.is_empty() {
-        return "No explicit account chosen. Defaults were not checked.";
+        return Ok("No explicit account chosen. Defaults were not checked.");
     }
-    let Some(rows) = rows else {
-        return "Could not read saved accounts. Try again.";
-    };
+    let rows = rows.ok_or("Could not read saved accounts. Try again.")?;
     let Some(row) = find_selection(rows, provider) else {
-        return "No matching saved account. Check Provider settings.";
+        return Ok("No matching saved account. Check Provider settings.");
     };
     if !row.enabled {
-        return "The selected account is disabled.";
+        return Ok("The selected account is disabled.");
     }
-    let Ok(adapter) = runtime.provider_capabilities(&identity(row)).await else {
-        return "Could not check the saved account’s adapter.";
-    };
+    let adapter = runtime
+        .provider_capabilities(&identity(row))
+        .await
+        .map_err(|_| "Could not check the saved account’s adapter.")?;
     if adapter.availability != Availability::Supported || !adapter.chat {
-        return "Saved account, but no chat adapter in this build.";
+        return Ok("Saved account, but no chat adapter in this build.");
     }
     if step == Step::Tools && !adapter.tools {
-        return "Enabled account. The chat adapter does not support tool calls.";
+        return Ok("Enabled account. The chat adapter does not support tool calls.");
     }
-    let listed = catalog_support(runtime, &row.id, model, step).await;
-    if step == Step::Tools {
+    let listed = catalog_support(runtime, &row.id, model, step).await?;
+    Ok(if step == Step::Tools {
         match listed {
             Some(true) => {
                 "Enabled account. Both the adapter and the bundled model catalog list tool calls."
@@ -102,25 +116,49 @@ async fn account(
             }
             None => "Enabled chat account. Image support is unknown.",
         }
-    }
+    })
 }
 
-async fn servers(runtime: &RuntimeHandle) -> String {
-    let Ok(peers) = runtime.mcp_peers().await else {
-        return "Could not read MCP server status. Try again.".into();
-    };
-    let enabled = peers.iter().filter(|peer| peer.enabled).count();
-    let running = peers
-        .iter()
-        .filter(|peer| peer.state == PeerState::Running)
-        .count();
-    format!(
-        "MCP servers: {} saved, {enabled} enabled for manual start, {running} running at last check. These are not tool permissions.",
+async fn append_servers(runtime: &RuntimeHandle, report: &mut String) -> Result<(), &'static str> {
+    let peers = runtime
+        .mcp_peers()
+        .await
+        .map_err(|_| "Could not read MCP server status. Try again.")?;
+    let (mut enabled, mut running, mut known, mut tools) = (0usize, 0usize, 0usize, 0usize);
+    for peer in &peers {
+        enabled += usize::from(peer.enabled);
+        if peer.state == PeerState::Running {
+            running += 1;
+            if let Some(count) = peer.discovered_tools {
+                known += 1;
+                tools += count;
+            }
+        }
+    }
+    write!(
+        report,
+        "MCP servers: {} saved, {enabled} enabled for manual start, {running} running at last check.\nMCP tools at last check: ",
         peers.len()
     )
+    .unwrap();
+    if running == 0 {
+        report.push_str("unknown. No servers were running.");
+    } else if known == 0 {
+        report.push_str("unknown. No discovery results from running servers.");
+    } else if known < running {
+        write!(
+            report,
+            "total unknown. {tools} discovered on {known} of {running} running servers."
+        )
+        .unwrap();
+    } else {
+        write!(report, "{tools} discovered.").unwrap();
+    }
+    report.push_str(" These are not tool permissions.");
+    Ok(())
 }
 
-fn inspect(s: &mut State, step: Step) {
+pub(in crate::onboarding) fn inspect(s: &mut State, step: Step) {
     if !active(s, step) || matches!(s.setup.tools, Preview::Checking) {
         return;
     }
@@ -142,20 +180,33 @@ fn inspect(s: &mut State, step: Step) {
                 runtime.providers().await.ok()
             };
             let chat_status = account(&runtime, rows.as_deref(), &chat, step).await;
+            let mut failed = chat_status.is_err();
+            let mut report = format!(
+                "Conversation: {}\n",
+                chat_status.unwrap_or_else(|error| error)
+            );
             if let Some(image) = image {
                 let preference = if image == chat {
                     chat_status
                 } else {
                     account(&runtime, rows.as_deref(), &image, step).await
                 };
-                format!("Conversation: {chat_status}\nImage preference only: {preference}")
+                failed |= preference.is_err();
+                report.push_str("Image preference only: ");
+                report.push_str(preference.unwrap_or_else(|error| error));
+            } else if let Err(error) = append_servers(&runtime, &mut report).await {
+                failed = true;
+                report.push_str(error);
+            }
+            if failed {
+                Preview::Failed(report)
             } else {
-                format!("Conversation: {chat_status}\n{}", servers(&runtime).await)
+                Preview::Checked(report)
             }
         },
-        move |s, report| {
+        move |s, preview| {
             if active(s, step) && generation == s.setup.preview_generation {
-                s.setup.tools = Preview::Checked(report);
+                s.setup.tools = preview;
             }
         },
     );
@@ -164,7 +215,7 @@ fn inspect(s: &mut State, step: Step) {
 fn check(s: &State, step: Step) -> El {
     let t = &s.theme;
     let help = if step == Step::Tools {
-        "Read saved accounts and server status on this device. No connections, tool discovery or permissions."
+        "Read saved accounts and server status on this device. Only previous Browse tools results count. No connections, new discovery or permissions."
     } else {
         "Check the conversation and image choices against saved accounts and the bundled catalog. No connection or image upload."
     };
@@ -181,7 +232,7 @@ fn check(s: &State, step: Step) -> El {
     match &s.setup.tools {
         Preview::Idle => group,
         Preview::Checking => group.child(theme::hint(t, "Checking saved settings…").role("status")),
-        Preview::Checked(report) => group.child(
+        Preview::Checked(report) | Preview::Failed(report) => group.child(
             theme::hint(t, report)
                 .key("setup-capability-result")
                 .role("status"),
@@ -189,36 +240,58 @@ fn check(s: &State, step: Step) -> El {
     }
 }
 
+const INTERESTS: [(&str, &str, &str, &str); 3] = [
+    (
+        "setup-tools-search",
+        "Web search",
+        "mcpWebSearchEnabled",
+        "Look up information from the web. A search service may receive your query.",
+    ),
+    (
+        "setup-tools-files",
+        "Filesystem tools",
+        "mcpFilesystemEnabled",
+        "Work with files through a separately configured tool. This does not let an MCP server read files or run scripts.",
+    ),
+    (
+        "setup-tools-motion",
+        "Motion generation",
+        "toolMotionGeneratorEnabled",
+        "Create movement for a character. Setup does not provide a motion generator or download models.",
+    ),
+];
+
+pub(super) fn interest_summary(s: &State) -> String {
+    let mut labels = [""; INTERESTS.len()];
+    let mut selected = 0;
+    for (_, label, field, _) in INTERESTS {
+        if s.setup.draft[field] == true {
+            labels[selected] = label;
+            selected += 1;
+        }
+    }
+    let mut summary = format!(
+        "Tool interests: {selected} of {} selected. No permissions granted.",
+        INTERESTS.len()
+    );
+    if let Some((first, rest)) = labels[..selected].split_first() {
+        summary.push_str(" Selected: ");
+        summary.push_str(first);
+        for label in rest {
+            summary.push_str(", ");
+            summary.push_str(label);
+        }
+        summary.push('.');
+    }
+    summary
+}
+
 pub(super) fn view(s: &State) -> El {
     let t = &s.theme;
-    let interests = [
-        (
-            "setup-tools-search",
-            "Web search",
-            "mcpWebSearchEnabled",
-            "Look up information from the web. A search service may receive your query.",
-        ),
-        (
-            "setup-tools-files",
-            "Filesystem tools",
-            "mcpFilesystemEnabled",
-            "Work with files through a separately configured tool. This does not let an MCP server read files or run scripts.",
-        ),
-        (
-            "setup-tools-motion",
-            "Motion generation",
-            "toolMotionGeneratorEnabled",
-            "Create movement for a character. Setup does not provide a motion generator or download models.",
-        ),
-    ];
-    let selected = interests
-        .iter()
-        .filter(|entry| s.setup.draft[entry.2] == true)
-        .count();
     let mut body = page(s, "Helpful tools, on your terms")
         .child(theme::hint(t, "Remember your interests only. Tools need separate configuration and permission. Setup does not launch a process, grant filesystem access, or start a tool."))
-        .child(theme::hint(t, &format!("Tool interests: {selected} of {} selected. No permissions granted.", interests.len())).key("setup-tool-count").role("status"));
-    for (key, label, field, help) in interests {
+        .child(theme::hint(t, &interest_summary(s)).key("setup-tool-count").role("status"));
+    for (key, label, field, help) in INTERESTS {
         body = body.child(guided(s, key, toggle(s, key, label, field), help));
     }
     body.child(check(s, Step::Tools))

@@ -38,6 +38,9 @@ create a native backend. A descriptor may be inline in the card's
 `extensions.airi` document or refer to a catalog id in `StageModelSettings`.
 The active state is preferred over the legacy `modules` mirror. Unknown catalog
 ids, invalid source kinds, bad URLs and missing files produce user-safe errors.
+A starter with an explicit no-body choice suppresses the profile fallback. A later
+inline model or explicit card selection wins. Do not reinterpret an unknown ID,
+malformed descriptor or unmarked card with empty IDs as a no-body choice.
 
 Remote model URLs are offline-only in this app: `resolve_asset` looks up the
 existing URL-keyed file beneath the profile cache, canonicalizes it, and

@@ -17,7 +17,9 @@ use anima_core::settings::{
 };
 use anima_render::contract::BackendKind;
 use anima_runtime::events::ActCue;
-use anima_runtime::models::{MODEL_ASSET_PREFIX, ModelImport};
+use anima_runtime::models::{
+    MODEL_ASSET_PREFIX, ModelImport, local_path, resolve_asset, valid_remote,
+};
 use anima_runtime::scenes::SceneLibrary;
 use anima_types::{CatalogDescriptor, CatalogFormat, CueKind};
 use rune::{
@@ -30,7 +32,6 @@ use crate::settings::{self, StagePage};
 use crate::{Screen, State, theme};
 
 const MISSING_FILE: &str = "The model file does not exist on this device.";
-const OFFLINE_MODEL: &str = "This model is not available offline. Choose a local model file.";
 const INVALID_MODEL: &str =
     "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
 const UNKNOWN_MODEL: &str = "The selected model is no longer in your library. Choose it again.";
@@ -292,6 +293,7 @@ impl Stage {
 pub(crate) enum DisplaySelection<'a> {
     Resolving,
     NoCharacter,
+    NoBody,
     Unavailable,
     Inline,
     Override(Option<&'a str>),
@@ -310,6 +312,7 @@ pub(crate) fn display_selection(s: &State) -> DisplaySelection<'_> {
     if stage.card_override {
         return match id {
             Some("") => DisplaySelection::Inline,
+            None if stage.error.is_none() => DisplaySelection::NoBody,
             _ => DisplaySelection::Override(id),
         };
     }
@@ -427,16 +430,16 @@ pub(crate) fn refresh(s: &mut State) {
         let mut placement = PositionScale::default();
         let (options, max_fps) = match selected.as_ref().map(|model| model.kind) {
             Some(ModelKind::Spine) => {
-                let options = runtime.settings::<SpineSettings>().await.map_err(|_| "Your Spine settings could not be opened.")?;
+                let options = runtime.renderer_for_stage::<SpineSettings>().await.map_err(|_| "Your Spine settings could not be opened.")?;
                 placement = options.scale_pos;
                 (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.max_fps)
             }
             Some(ModelKind::Mmd) => {
-                let options = runtime.settings::<MmdSettings>().await.map_err(|_| "Your MMD settings could not be opened.")?;
+                let options = runtime.renderer_for_stage::<MmdSettings>().await.map_err(|_| "Your MMD settings could not be opened.")?;
                 (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, 0)
             }
             Some(ModelKind::Live2d) => {
-                let options = runtime.settings::<Live2dSettings>().await.map_err(|_| "Your Live2D settings could not be opened.")?;
+                let options = runtime.renderer_for_stage::<Live2dSettings>().await.map_err(|_| "Your Live2D settings could not be opened.")?;
                 (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.live2d_max_fps)
             }
             _ => ("{}".to_owned(), 0),
@@ -759,6 +762,7 @@ enum CardModel<'a> {
     Inline(ModelKind, &'a Value, &'a Value),
     Catalog(&'a str),
     Invalid,
+    NoBody,
     Profile,
 }
 
@@ -801,7 +805,13 @@ fn card_model(document: &Value) -> CardModel<'_> {
             }
         }
     }
-    CardModel::Profile
+    // Only a completed starter's explicit no-body choice opts out of the
+    // profile default. Legacy clears still inherit it; a later pick wins above.
+    if anima_runtime::onboarding::starter_without_body(document) {
+        CardModel::NoBody
+    } else {
+        CardModel::Profile
+    }
 }
 
 fn nonempty(value: Option<&Value>) -> Option<&str> {
@@ -818,6 +828,7 @@ fn descriptor(
 ) -> Result<Option<Descriptor>, &'static str> {
     let id = match choice {
         CardModel::Invalid => return Err(INVALID_MODEL),
+        CardModel::NoBody => return Ok(None),
         CardModel::Catalog(id) => id,
         CardModel::Profile => {
             let Some(id) = fallback_model_id.filter(|id| !id.trim().is_empty()) else {
@@ -931,110 +942,6 @@ fn playable_tag<'a>(
             None
         }
     })
-}
-
-fn valid_remote(value: &str) -> bool {
-    value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .is_some_and(|rest| {
-            !rest.split('/').next().unwrap_or("").is_empty()
-                && !rest.chars().any(char::is_whitespace)
-        })
-}
-
-// Match the legacy URL-keyed model-cache mapping. This is a filename, not a security hash.
-fn cache_key(value: &str) -> String {
-    let mut a = 0xcbf29ce484222325_u64;
-    let mut b = 0x9e3779b97f4a7c15_u64;
-    for unit in value.encode_utf16() {
-        a = (a ^ u64::from(unit)).wrapping_mul(0x100000001b3);
-        b = b
-            .wrapping_add(u64::from(unit))
-            .wrapping_add(b << 6)
-            .wrapping_add(b >> 2);
-    }
-    format!("{a:016x}{b:016x}")
-}
-
-fn local_path(value: &str) -> Result<PathBuf, &'static str> {
-    if let Some(file) = value.strip_prefix("file://") {
-        let file = file
-            .strip_prefix("localhost/")
-            .map(|path| format!("/{path}"))
-            .unwrap_or_else(|| file.to_owned());
-        if !file.starts_with('/') {
-            return Err(INVALID_MODEL);
-        }
-        let bytes = file.as_bytes();
-        let mut decoded = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let hex = bytes.get(i + 1..i + 3).ok_or(INVALID_MODEL)?;
-                let hex = std::str::from_utf8(hex).map_err(|_| INVALID_MODEL)?;
-                decoded.push(u8::from_str_radix(hex, 16).map_err(|_| INVALID_MODEL)?);
-                i += 3;
-            } else {
-                decoded.push(bytes[i]);
-                i += 1;
-            }
-        }
-        return String::from_utf8(decoded)
-            .map(PathBuf::from)
-            .map_err(|_| INVALID_MODEL);
-    }
-    if value.contains("://") || value.trim().is_empty() {
-        return Err(INVALID_MODEL);
-    }
-    Ok(PathBuf::from(value))
-}
-
-fn resolve_asset(value: &str, source: &str, cache: &Path) -> Result<PathBuf, &'static str> {
-    let root = if source == "url" {
-        if !valid_remote(value) {
-            return Err(INVALID_MODEL);
-        }
-        Some(
-            cache
-                .join("model-cache")
-                .canonicalize()
-                .map_err(|_| OFFLINE_MODEL)?,
-        )
-    } else {
-        None
-    };
-    let path = if let Some(root) = &root {
-        let path = root.join(format!("{}.bin", cache_key(value)));
-        if !std::fs::symlink_metadata(&path)
-            .map_err(|_| OFFLINE_MODEL)?
-            .file_type()
-            .is_file()
-        {
-            return Err(OFFLINE_MODEL);
-        }
-        path
-    } else {
-        local_path(value)?
-    };
-    let path = path.canonicalize().map_err(|_| {
-        if source == "url" {
-            OFFLINE_MODEL
-        } else {
-            MISSING_FILE
-        }
-    })?;
-    if root.as_ref().is_some_and(|root| !path.starts_with(root)) {
-        return Err(OFFLINE_MODEL);
-    }
-    if !path.is_file() {
-        return Err(if source == "url" {
-            OFFLINE_MODEL
-        } else {
-            MISSING_FILE
-        });
-    }
-    Ok(path)
 }
 
 fn decode_image(path: &Path) -> Result<Pixels, &'static str> {
@@ -2826,6 +2733,136 @@ mod tests {
     }
 
     #[test]
+    fn catalog_id_is_not_itself_an_imported_asset_reference() {
+        let token = "model-asset:92727f2c-14ba-4c19-b96c-221de07a0b01.vrm";
+        let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
+            {"id":token, "name":"First", "format":"vrm", "source":"file", "file":"first.vrm", "url":""},
+            {"id":"other", "name":"Imported", "format":"vrm", "source":"file", "file":token, "url":""}
+        ])).unwrap();
+        let document = card(json!({"active_state":{"displayModelId":token}}));
+        let chosen = descriptor(card_model(&document), &catalog, Some("other"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.id, token);
+        assert_eq!(chosen.value, "first.vrm");
+    }
+
+    #[test]
+    fn starter_without_a_body_skips_only_the_profile_fallback() {
+        let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
+            {"id":"profile", "name":"Profile", "format":"vrm", "source":"file", "file":"profile.vrm", "url":""},
+            {"id":"chosen", "name":"Chosen", "format":"vrm", "source":"file", "file":"chosen.vrm", "url":""}
+        ])).unwrap();
+        let resolve = |doc: &Value| descriptor(card_model(doc), &catalog, Some("profile"));
+        let mut document = json!({"data": {"creator":"Anima Onboarding", "extensions":{"airi":{
+            "active_state":{"displayModelId":""}, "modules":{"displayModelId":""}
+        }}}});
+        assert!(resolve(&document).unwrap().is_none());
+        document["extensions"]["airi"] = json!({"active_state":{"displayModelId":"chosen"}});
+        assert_eq!(resolve(&document).unwrap().unwrap().id, "chosen");
+        document["extensions"]["airi"] = json!({"modules":{"displayModelId":42}});
+        assert_eq!(resolve(&document).unwrap_err(), INVALID_MODEL);
+        document["extensions"]["airi"] = json!({"tachie":{"file":"picked.png"}});
+        assert_eq!(resolve(&document).unwrap().unwrap().value, "picked.png");
+        document["extensions"] = Value::Null;
+        document["data"]["creator"] = json!("Other author");
+        assert_eq!(resolve(&document).unwrap().unwrap().id, "profile");
+        document["data"]["creator"] = json!("Anima Onboarding");
+        document["data"]["extensions"]["airi"]["modules"] = json!({});
+        assert_eq!(resolve(&document).unwrap().unwrap().id, "profile");
+    }
+
+    #[test]
+    fn starter_without_body_releases_the_profile_frame_until_a_local_pick() {
+        let size = (450.0, 600.0);
+        let mut ui =
+            crate::test_app("stage", size).headless_runtime(size, rune::Env::new(true, 1.0));
+        settled(&mut ui);
+        let handle = ui.state.runtime_handle().unwrap();
+        let actor = ui.state.card_id.clone();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let profile = executor
+            .block_on(handle.update::<StageModelSettings>(|settings| {
+                settings.model_id = "profile".into();
+                settings.catalog = serde_json::from_value(json!([{
+                    "id":"profile", "name":"Profile", "format":CatalogFormat::SpineZip,
+                    "source":"file", "url":"", "file":concat!(env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets/test-models/synthetic/synthetic.zip")
+                }]))
+                .unwrap();
+            }))
+            .unwrap();
+        let until = |ui: &mut rune::Runtime<crate::State>, ready: fn(&State) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                ui.frame(1.0 / 60.0);
+                if ready(&ui.state) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "stage did not settle: {}",
+                    ui.accessibility_json()
+                );
+                std::thread::yield_now();
+            }
+        };
+        until(&mut ui, |s| {
+            matches!(
+                display_selection(s),
+                DisplaySelection::Profile(Some("profile"))
+            ) && s.stage.player.pixels().is_some()
+        });
+        let document = json!({
+            "spec":"chara_card_v3", "spec_version":"3.0", "data":{
+                "name":"Companion", "creator":"Anima Onboarding", "extensions":{"airi":{
+                    "active_state":{"displayModelId":""}, "modules":{"displayModelId":""}
+                }}
+            }
+        });
+        executor
+            .block_on(handle.update_card(&actor, None, document.to_string()))
+            .unwrap();
+        until(&mut ui, |s| {
+            matches!(display_selection(s), DisplaySelection::NoBody)
+        });
+        assert_eq!(ui.state.card_id, actor);
+        assert!(!character_visible(&ui.state));
+        assert!(ui.state.stage.player.pixels().is_none());
+        let empty = ui.accessibility_json().to_string();
+        assert!(empty.contains("stage-no-model"));
+        assert!(!empty.contains("stage-model-frame"));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([21, 55, 89, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        ui.click("stage-choose-model");
+        ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+            "portrait.png",
+            png.into_inner(),
+        )))
+        .unwrap();
+        until(&mut ui, |s| {
+            matches!(display_selection(s), DisplaySelection::Inline) && character_visible(s)
+        });
+        assert_eq!(ui.state.card_id, actor);
+        assert!(ui.state.stage.portrait.is_some());
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("stage-model-frame")
+        );
+        assert_eq!(
+            executor
+                .block_on(handle.settings::<StageModelSettings>())
+                .unwrap(),
+            profile
+        );
+    }
+
+    #[test]
     fn invalid_character_selection_and_ambiguous_catalog_never_load_a_sibling() {
         let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
             {"id":"saved","name":"One","format":"vrm","source":"file","file":"one.vrm","url":""},
@@ -2876,7 +2913,8 @@ mod tests {
         );
         let cache = directory.path().join("model-cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let cached = cache.join(format!("{}.bin", cache_key(value)));
+        // Existing URL cache filename produced by the legacy client.
+        let cached = cache.join("beb53838690f136e11e7b1d0775c6741.bin");
         std::fs::write(&cached, b"existing user-supplied model").unwrap();
         assert_eq!(
             resolve_asset(&request.value, &request.source, directory.path()).unwrap(),
@@ -3322,6 +3360,11 @@ mod tests {
                 .unwrap(),
             "the imported atlas must be coloured, not a fallback silhouette"
         );
+        let original = player
+            .pixels()
+            .unwrap()
+            .with_rgba(|w, h, _| (w, h))
+            .unwrap();
         assert!(
             cache.read_dir().unwrap().any(|entry| entry
                 .unwrap()
@@ -3335,6 +3378,44 @@ mod tests {
                 .to_string()
                 .contains("mobile-model-format")
         );
+
+        // A committed renderer edit must reach the already mounted character
+        // through invalidation alone, not just change the Settings preview.
+        let handle = runtime.state.runtime_handle().unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        executor.block_on(async {
+            let before = handle.render_options().await.unwrap();
+            let mut edited = before.clone();
+            edited.spine.render_scale = 0.5;
+            edited.spine.scale_pos.x = 23.0;
+            handle
+                .save_render_options(
+                    anima_runtime::settings::render_options::RenderSection::Spine,
+                    before,
+                    edited,
+                )
+                .await
+                .unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(0.0);
+            let stage = &runtime.state.stage;
+            if stage.placement.x == 23.0
+                && stage.player.pixels().is_some_and(|frame| {
+                    frame.with_rgba(|w, h, _| (w, h)).unwrap() == (original.0 / 2, original.1 / 2)
+                })
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "saved Spine scale and offset did not reach the character"
+            );
+            std::thread::yield_now();
+        }
     }
 
     #[test]

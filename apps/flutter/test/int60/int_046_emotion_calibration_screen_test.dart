@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/settings/emotion_calibration_screen.dart';
+import 'package:anima_control/legacy/settings/emotion_calibration_screen.dart';
 
 import '../support/mock_daemon_server.dart';
 

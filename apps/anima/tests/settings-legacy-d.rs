@@ -561,6 +561,7 @@ fn ranked_hits_keep_typed_card_and_account_identity_across_enter_repeat_and_back
             ("acme", "work&?", "Other family", "not-the-family"),
             ("acme&?rival", "", "Other account", "not-the-instance"),
             ("acme&?rival", "work&?", "Flux Zeta", "target-model"),
+            ("openai", "desk", "GGUF desk", "desk-model"),
         ] {
             handle
                 .save_provider(anima_runtime::providers::ProviderEdit {
@@ -612,6 +613,33 @@ fn ranked_hits_keep_typed_card_and_account_identity_across_enter_repeat_and_back
     assert_eq!(search_value(&rt.accessibility_json()), "");
     assert!(results(&rt).is_empty());
 
+    // A real account's label outranks a matching local engine description.
+    // Its key must never become another match, even on a shared keyword.
+    type_text(&mut rt, "GGUF");
+    until(&mut rt, |rt| {
+        rt.find("settings-search-result-prov-openai:desk").is_some()
+    });
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-prov-openai:desk",
+            "settings-search-result-local-inference"
+        ]
+    );
+    assert!(key(&mut rt, Key::Enter.into()));
+    until(&mut rt, |rt| rt.find("provider-editor").is_some());
+    let tree = rt.accessibility_json();
+    let model = node(node(&tree, "provider-model").unwrap(), "input").unwrap();
+    assert_eq!(
+        model.get("value").and_then(Value::as_str),
+        Some("desk-model")
+    );
+    assert!(!tree.to_string().contains("Flux Hidden"));
+    rt.click("provider-editor-back");
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
     let card_key = "settings-search-result-card-kira/&alt";
     let provider_key = "settings-search-result-prov-acme&?rival:work&?";
     type_text(&mut rt, "flux");

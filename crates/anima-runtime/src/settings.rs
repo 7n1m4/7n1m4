@@ -24,6 +24,11 @@ mod caption_preferences;
 use caption_preferences::caption_size;
 pub use caption_preferences::valid_captions;
 
+mod chat_preferences;
+pub(crate) use chat_preferences::effective_chat;
+pub mod local_inference;
+pub mod render_options;
+
 mod voice_profiles;
 pub(crate) use voice_profiles::valid_voice_profile_base;
 pub use voice_profiles::{
@@ -768,6 +773,8 @@ fn strip_edit(store: &SettingsStore, before: &Value, after: Value) -> Result<Val
 fn decode_section<S: SettingsSection>(mut fields: Map<String, Value>) -> serde_json::Result<S> {
     if S::KEY == CaptionsSettings::KEY {
         caption_size(&mut fields);
+    } else if S::KEY == ChatSettings::KEY {
+        chat_preferences::validate_modes(&fields)?;
     }
     serde_json::from_value(Value::Object(fields))
 }
@@ -900,6 +907,9 @@ fn merged_onboarding(
         }
         scrub_onboarding(draft);
     }
+    if crate::models::ambiguous_number(&stored) {
+        return Err(SettingsError::Invalid);
+    }
     Ok(stored)
 }
 
@@ -1019,6 +1029,18 @@ pub(crate) fn merged_section<S: PublicSection>(
         }
     }
     let saved = Value::Object(saved);
+    // Check the preserved extensions on every row being committed, including
+    // either side of a mirrored selection, without blocking read-only consumers.
+    if matches!(
+        S::KEY,
+        ChatSettings::KEY
+            | AudioDeviceSettings::KEY
+            | ChatProviderSettings::KEY
+            | ConsciousnessSettings::KEY
+    ) && crate::models::ambiguous_number(&saved)
+    {
+        return Err(SettingsError::Invalid.into());
+    }
     if S::KEY == SpeechSettings::KEY && patch.contains_key("voiceProfiles") {
         voice_profiles::guard_replacement(store, &schema, &saved)?;
     }

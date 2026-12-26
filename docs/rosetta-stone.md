@@ -11,8 +11,10 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
 | Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `settings/health.rs`, `theme.rs` | `settings.rs`, `profile.rs` |
 | Model browser, stage default and card preferences | `settings/discover.rs`, `settings/display.rs`, `settings/emotions.rs`, `settings/signals.rs` | `models.rs`, `cards/preferences.rs` |
+| Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
+| Local inference | `settings/local_inference.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs` |
 | Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
-| Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
+| Chat shortcuts, send, drafts, streaming, sessions | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
 | Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
 | Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |
@@ -410,7 +412,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 ### Short-Term Memory (Daily Summaries) — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon `stmm.*` + `crates/anima-core/src/memory/short_term.rs`
 - **Store**: RETIRED — `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3)
 - **Repo**: RETIRED — `packages/stage-ui/src/database/repos/short-term-memory.repo.ts` — `local:memory/short-term/{userId}` (web-death C3); live: daemon `summaries` table + `stmm.*` verbs
-- **Settings**: RETIRED — `packages/stage-pages/src/pages/settings/modules/memory-short-term.vue` (web-death C1); live: Flutter `features/settings/memory_signals_screen.dart` + memory screen
+- **Settings**: Rune `apps/anima/src/settings/signals.rs`; retained Flutter comparison `apps/flutter/lib/legacy/settings/memory_signals_screen.dart`. The web settings page retired with the TypeScript client.
 - **Config**: `extensions.airi.shortTermMemory` — `windowSize` (default 3) and `tokenBudgetPerDay` (default 1000) (live home: `crates/anima-core/src/cards.rs`)
 - **Rebuilding**: `rebuildFromHistory()` and `rebuildToday()` (RETIRED web-death C3); live: daemon `stmm.rebuild` / `stmm.rebuild_today` / `stmm.ensure_yesterday`
 

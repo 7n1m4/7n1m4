@@ -52,16 +52,18 @@ enum Source {
 #[derive(Default)]
 pub(super) struct Editor {
     request: u64,
+    incarnation: u64,
     refresh_after_save: bool,
     original: Option<EmotionPreferences>,
     status: Status,
     source: Source,
     invalid: Option<String>,
     model: TextEdit,
+    editing_model: bool,
     slots: [TextEdit; 6],
     notes: TextEdit,
-    mappings_edited: bool,
-    preset_notice: Option<&'static str>,
+    edited_slots: [bool; 6],
+    preset_notice: Option<String>,
 }
 
 impl Editor {
@@ -80,6 +82,7 @@ impl Editor {
     fn reset(&mut self) {
         *self = Self {
             request: self.request.wrapping_add(1),
+            incarnation: self.incarnation.wrapping_add(1),
             ..Default::default()
         };
     }
@@ -102,11 +105,10 @@ impl Editor {
         self.status = status;
     }
 
-    fn edited(&mut self, mappings: bool) {
+    fn edited(&mut self) {
         if self.status != Status::Rejected {
             self.status = Status::Edited;
         }
-        self.mappings_edited |= mappings;
         self.preset_notice = None;
         self.invalid = None;
     }
@@ -115,7 +117,8 @@ impl Editor {
         for (slot, value) in self.slots.iter_mut().zip(values) {
             slot.replace_text(value);
         }
-        self.edited(true);
+        self.edited_slots.fill(true);
+        self.edited();
     }
 }
 
@@ -136,10 +139,8 @@ pub(super) fn open(s: &mut State) {
     if s.notice.as_deref() == Some(SAVE_FAILED_AWAY) {
         s.notice = None;
     }
-    let editor = &mut s.settings.emotions;
-    if editor.status == Status::SavingAway {
-        editor.status = Status::Saving;
-    }
+    // A write from another visit must finish, but its success is not a
+    // receipt for this visit. Load the current selection when it settles.
     refresh(s);
 }
 
@@ -183,12 +184,18 @@ pub(super) fn refresh(s: &mut State) {
                 return;
             }
             match result {
-                Ok(Some(prefs)) if editor.original.as_ref() == Some(&prefs) => {
+                Ok(Some(prefs))
+                    if editor.original.as_ref().is_some_and(|before| before.same_calibration(&prefs)) =>
+                {
+                    // A library rename is not a competing calibration edit.
+                    editor.original = Some(prefs);
                     editor.source = Source::Current;
                 }
                 // A failed read is not proof of a conflict. Keep the draft and
                 // allow another check against the same original snapshot.
-                Err(CardError::Runtime(_)) if editor.dirty() => editor.source = Source::Unavailable,
+                Err(CardError::Runtime(_)) if editor.dirty() || editor.status == Status::Saved => {
+                    editor.source = Source::Unavailable;
+                }
                 // Never rebase an edited form onto a different active card or revision.
                 _ if editor.dirty() => editor.source = Source::Changed,
                 Ok(Some(prefs)) => editor.install(prefs, Status::Ready),
@@ -216,17 +223,24 @@ fn apply_preset(s: &mut State) {
         return;
     };
     let model = editor.model.text.trim();
+    if editor.model.text.chars().any(char::is_control) || model.len() > EMOTION_NAME_MAX_BYTES {
+        editor.preset_notice = Some("Check the model ID. Your mappings haven’t changed.".into());
+        return;
+    }
     let model = if model.is_empty() {
-        &original.settings.model_id
+        original.settings.model_id.trim()
     } else {
         model
     };
     if let Some(values) = preset(model) {
+        let notice =
+            format!("Applied the built-in preset for {model}. Save to keep these mappings.");
         editor.fill(values);
-        editor.preset_notice = Some("Preset applied to the draft. Save to keep these mappings.");
+        editor.preset_notice = Some(notice);
     } else {
-        editor.preset_notice =
-            Some("No built-in preset for this model. Your mappings haven’t changed.");
+        editor.preset_notice = Some(format!(
+            "No built-in preset for model {model}. Your mappings haven’t changed."
+        ));
     }
 }
 
@@ -238,17 +252,24 @@ fn save(s: &mut State) {
     let Some(original) = &editor.original else {
         return;
     };
+    // Suggestions belong to the resolved model. Neither a notes-only edit nor
+    // editing one slot on a different model opts into the old model's preset.
+    let include_suggestions = editor.edited_slots.contains(&true)
+        && editor.model.text.trim() == original.settings.model_id.trim();
     let edited = EmotionSettings {
         model_id: editor.model.text.clone(),
-        // Suggestions are not saved by an unrelated notes-only edit.
-        mappings: if editor.mappings_edited {
-            editor.slots.each_ref().map(|slot| slot.text.clone())
-        } else {
-            original.settings.mappings.clone()
-        },
+        mappings: std::array::from_fn(|i| {
+            if include_suggestions || editor.edited_slots[i] {
+                editor.slots[i].text.clone()
+            } else {
+                original.settings.mappings[i].clone()
+            }
+        }),
         model_expression_prompt: editor.notes.text.clone(),
     };
     if !edited.is_valid() {
+        editor.editing_model = true;
+        editor.preset_notice = None;
         editor.invalid = Some(if edited.model_id.trim().is_empty() {
             "Enter a display model ID before saving.".into()
         } else if edited.model_expression_prompt.len() > EMOTION_PROMPT_MAX_BYTES {
@@ -263,9 +284,11 @@ fn save(s: &mut State) {
     let original = original.clone();
     editor.request = editor.request.wrapping_add(1);
     editor.status = Status::Saving;
+    editor.preset_notice = None;
     s.task(
         move |handle| async move { handle.save_emotion_preferences(original, edited).await },
         |s, result| {
+            let visible = s.settings.editing(super::StagePage::Emotions);
             let editor = &mut s.settings.emotions;
             let away = editor.status == Status::SavingAway;
             let refresh_after = std::mem::take(&mut editor.refresh_after_save);
@@ -277,12 +300,12 @@ fn save(s: &mut State) {
                     if !matches!(error, CardError::Runtime(_)) {
                         editor.source = Source::Changed;
                     }
-                    if away && s.interactive() {
+                    if !visible && s.interactive() {
                         s.notice = Some(SAVE_FAILED_AWAY.into());
                     }
                 }
             }
-            if !away && refresh_after {
+            if visible && refresh_after {
                 refresh(s);
             }
         },
@@ -306,23 +329,36 @@ const FIELDS: [SlotField; 6] = [
 pub(super) fn view(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.settings.emotions;
-    let mut body = col().key("emotion-calibration").w_full().gap(16.0).child(
+    let body = col().key("emotion-calibration").w_full().gap(16.0).child(
         theme::hint(
             t,
             "Map six emotions to expression or motion names on the active character.",
         )
         .key("emotion-calibration-help"),
     );
-    let Some(original) = &editor.original else {
+    let Some(original) = editor
+        .original
+        .as_ref()
+        .filter(|_| editor.status != Status::SavingAway)
+    else {
         let message = match editor.status {
-            Status::Empty => theme::hint(t, "Select a character in the library, then retry.")
-                .key("emotion-calibration-empty")
-                .role("status"),
+            Status::Empty => theme::hint(
+                t,
+                "No active character. Select one in the library, then retry.",
+            )
+            .key("emotion-calibration-empty")
+            .role("status"),
             Status::Unavailable(error) => theme::hint(t, error)
                 .key("emotion-calibration-load-error")
                 .role("alert")
                 .color(t.danger),
-            _ => return body.child(theme::hint(t, "Loading character…").role("status")),
+            _ => {
+                return body.child(
+                    theme::hint(t, "Loading character…")
+                        .key("emotion-calibration-loading")
+                        .role("status"),
+                );
+            }
         };
         return body.child(message).child(theme::button(
             t,
@@ -331,28 +367,83 @@ pub(super) fn view(s: &State) -> El {
             refresh,
         ));
     };
-    body = body
+    // A held press resolves through Rune's current element path. A new card
+    // or revision must never inherit a press on the preceding draft.
+    let mut draft = col()
+        .key(format!("emotion-draft-{}", editor.incarnation))
+        .w_full()
+        .gap(16.0)
         .child(theme::hint(t, &format!("Character: {}", original.name)).key("emotion-character"));
     if editor.source == Source::Changed {
-        body = body.child(theme::hint(t, "This character changed or is no longer available. Your draft hasn’t been saved. Copy anything you need before reloading.")
+        draft = draft.child(theme::hint(t, "This character changed or is no longer available. Your draft hasn’t been saved. Copy anything you need before reloading.")
             .key("emotion-calibration-stale").role("alert").color(t.danger));
     } else if editor.source == Source::Unavailable {
-        body = body.child(theme::hint(t, "Can’t check the active character right now. Retry to check without losing your changes.")
-            .key("emotion-calibration-read-error").role("alert").color(t.danger))
-            .child(theme::button(t, "emotion-calibration-retry", "Retry", refresh));
+        let notice = if editor.status == Status::Saved {
+            theme::hint(
+                t,
+                "The saved character couldn’t be checked again. Retry before making another save.",
+            )
+            .key("emotion-calibration-recheck")
+            .role("status")
+        } else {
+            theme::hint(t, "Can’t check the active character right now. Retry to check without losing your changes.")
+                .key("emotion-calibration-read-error").role("alert").color(t.danger)
+        };
+        draft = draft.child(notice).child(theme::button(
+            t,
+            "emotion-calibration-retry",
+            "Retry",
+            refresh,
+        ));
     }
-    let mut fields = col()
-        .w_full()
-        .gap(12.0)
-        .disabled(editor.saving())
-        .child(theme::id_field_changed(
+    let resolved = &original.settings.model_id;
+    let model = if editor.editing_model {
+        &editor.model.text
+    } else {
+        resolved
+    };
+    let mut fields = col().w_full().gap(12.0).disabled(editor.saving()).child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(8.0)
+            .child(
+                theme::hint(t, &format!("Model: {model}"))
+                    .key("emotion-model-label")
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+            .child(theme::button(
+                t,
+                "emotion-model-change",
+                if editor.editing_model {
+                    "Done"
+                } else {
+                    "Change"
+                },
+                |s| {
+                    let editor = &mut s.settings.emotions;
+                    editor.editing_model = !editor.editing_model;
+                },
+            )),
+    );
+    if editor.editing_model {
+        fields = fields.child(theme::id_field_changed(
             t,
             "emotion-model-id",
             "Display model ID",
             &editor.model,
             |s| &mut s.settings.emotions.model,
-            |s, _| s.settings.emotions.edited(false),
-        ))
+            |s, _| s.settings.emotions.edited(),
+        ));
+    } else if editor.model.text != *resolved {
+        fields = fields.child(
+            theme::hint(t, &format!("Draft model: {}", editor.model.text))
+                .key("emotion-model-draft"),
+        );
+    }
+    fields = fields
         .child(theme::hint(
             t,
             "This ID labels the mapping. It doesn’t switch the stage model or play an expression.",
@@ -376,17 +467,22 @@ pub(super) fn view(s: &State) -> El {
                     |s| s.settings.emotions.fill([""; 6]),
                 )),
         );
-    if let Some(notice) = editor.preset_notice {
+    if let Some(notice) = &editor.preset_notice {
         fields = fields.child(
             theme::hint(t, notice)
                 .key("emotion-preset-status")
                 .role("status"),
         );
     } else if !original.calibrated
-        && !editor.mappings_edited
-        && preset(&original.settings.model_id).is_some()
+        && editor.edited_slots.contains(&false)
+        && preset(resolved).is_some()
     {
-        fields = fields.child(theme::hint(t, "Empty slots show preset suggestions. Edit a slot or apply the preset to save all six fields. Leave a field blank to remove its mapping."));
+        let help = if editor.model.text.trim() == resolved.trim() {
+            "Empty slots show preset suggestions. Edit a slot or apply the preset to save all six fields. Leave a field blank to remove its mapping."
+        } else {
+            "Unedited suggestions from the previous model won’t be saved. Apply a preset or enter the new model’s expressions."
+        };
+        fields = fields.child(theme::hint(t, help));
     }
     for (i, (label, edit)) in FIELDS.into_iter().enumerate() {
         fields = fields.child(theme::id_field_changed(
@@ -395,25 +491,29 @@ pub(super) fn view(s: &State) -> El {
             label,
             &editor.slots[i],
             edit,
-            |s, _| s.settings.emotions.edited(true),
+            move |s, _| {
+                let editor = &mut s.settings.emotions;
+                editor.edited_slots[i] = true;
+                editor.edited();
+            },
         ));
     }
     fields = fields.child(theme::area_changed(t, "emotion-directives", "Expression notes", &editor.notes,
-        |s| &mut s.settings.emotions.notes, 4, |s, _| s.settings.emotions.edited(false)))
+        |s| &mut s.settings.emotions.notes, 4, |s, _| s.settings.emotions.edited()))
         .child(theme::hint(t, "These notes may be sent to the chat model with future messages. Leave blank to remove them."));
-    body = body.child(fields);
+    draft = draft.child(fields);
     if let Some(message) = &editor.invalid {
-        body = body.child(
+        draft = draft.child(
             theme::hint(t, message)
                 .key("emotion-calibration-invalid")
                 .role("alert")
                 .color(t.danger),
         );
     } else if editor.status == Status::Rejected && editor.source == Source::Current {
-        body = body.child(theme::hint(t, "Could not save the calibration. Your changes are still here. Try again or discard them.")
+        draft = draft.child(theme::hint(t, "Could not save the calibration. Your changes are still here. Try again or discard them.")
             .key("emotion-calibration-save-error").role("alert").color(t.danger));
     } else if editor.status == Status::Saved {
-        body = body.child(
+        draft = draft.child(
             theme::hint(t, "Emotion calibration saved.")
                 .key("emotion-calibration-saved")
                 .role("status"),
@@ -424,24 +524,23 @@ pub(super) fn view(s: &State) -> El {
         Status::Rejected if editor.source == Source::Current => "Retry save",
         _ => "Save calibration",
     };
-    body.child(
-        row()
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .gap(8.0)
-            .child(
-                theme::primary(t, "emotion-calibration-save", label, save)
-                    .disabled(!editor.can_save()),
-            )
-            .child(
-                theme::button(
-                    t,
-                    "emotion-calibration-discard",
-                    "Discard and reload",
-                    discard,
-                )
-                .disabled(!editor.dirty()),
-            ),
-    )
+    let mut actions = row().w_full().min_w(0.0).flex_wrap().gap(8.0).child(
+        theme::primary(t, "emotion-calibration-save", label, save).disabled(!editor.can_save()),
+    );
+    if editor.dirty() {
+        actions = actions.child(theme::button(
+            t,
+            "emotion-calibration-discard",
+            "Discard and reload",
+            discard,
+        ));
+    } else if editor.source == Source::Current && !editor.saving() {
+        actions = actions.child(theme::button(
+            t,
+            "emotion-calibration-reload",
+            "Reload",
+            refresh,
+        ));
+    }
+    body.child(draft.child(actions))
 }

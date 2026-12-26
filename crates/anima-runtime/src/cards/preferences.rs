@@ -3,7 +3,10 @@
 
 use std::sync::Weak;
 
-use anima_core::{cards::AiriJournalingThreshold, settings::CardsSettings};
+use anima_core::{
+    cards::{AiriJournalingThreshold, CardSpec},
+    settings::CardsSettings,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -67,6 +70,19 @@ impl EmotionPreferences {
     pub fn card_id(&self) -> &str {
         &self.target.id
     }
+
+    /// A library rename alone does not invalidate a calibration draft. Include
+    /// both saved mirrors, even when a shadowed slot is not visible in the UI.
+    pub fn same_calibration(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.settings == other.settings
+            && self.calibrated == other.calibrated
+            && self.display_model == other.display_model
+            && self.calibration_model == other.calibration_model
+            && self.prompt == other.prompt
+            && self.mappings == other.mappings
+            && self.acting_mappings == other.acting_mappings
+    }
 }
 
 /// The six editable Dream State values, not pending chips or processing history.
@@ -116,6 +132,12 @@ impl DreamPreferences {
         &self.target.id
     }
 
+    /// True only when the receipt contains no edits from another writer, even
+    /// if a changed raw setting still displays the same default in the editor.
+    pub fn matches_submission(&self, submitted: DreamSettings, saved: &Self) -> bool {
+        self.matches_receipt(submitted, None, saved)
+    }
+
     /// Can edits made during a save be applied to its result? Only changed
     /// controls matter, and an absent option becoming an explicit default is
     /// still a concurrent edit when the first save left it alone.
@@ -125,12 +147,23 @@ impl DreamPreferences {
         queued: DreamSettings,
         saved: &Self,
     ) -> bool {
+        self.matches_receipt(submitted, Some(queued), saved)
+    }
+
+    fn matches_receipt(
+        &self,
+        submitted: DreamSettings,
+        queued: Option<DreamSettings>,
+        saved: &Self,
+    ) -> bool {
         let before = self.settings.values();
         let submitted = submitted.values();
-        let queued = queued.values();
+        let queued = queued.map(DreamSettings::values);
         self.target == saved.target
             && (0..DREAM_FIELDS.len()).all(|i| {
-                queued[i] == submitted[i]
+                queued
+                    .as_ref()
+                    .is_some_and(|values| values[i] == submitted[i])
                     || if submitted[i] == before[i] {
                         self.stored[i] == saved.stored[i]
                     } else {
@@ -199,15 +232,8 @@ impl RuntimeHandle {
             if patch.is_null() {
                 return Ok(current);
             }
-            let mut changes = Value::Null;
-            let data = if target.wrapped {
-                &mut changes["data"]
-            } else {
-                &mut changes
-            };
-            data["extensions"]["airi"] = patch;
             let mut document = String::with_capacity(card.document.len());
-            merge(&card.document, changes, &mut document)?;
+            merge(&card.document, target.location.patch(patch), &mut document)?;
             // Validate the final size and projection before committing. No
             // failed read-back can turn a committed write into a failed save.
             let saved: P = project(owner, &card, &document)?;
@@ -226,7 +252,7 @@ struct Target {
     owner: Weak<RuntimeOwner>,
     id: String,
     created_at: i64,
-    wrapped: bool,
+    location: Location,
 }
 
 impl PartialEq for Target {
@@ -234,16 +260,97 @@ impl PartialEq for Target {
         self.owner.ptr_eq(&other.owner)
             && self.id == other.id
             && self.created_at == other.created_at
-            && self.wrapped == other.wrapped
+            && self.location == other.location
     }
 }
 impl Eq for Target {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Location {
+    Flat,
+    Wrapped,
+    // Some wrapped cards save a preference exclusively on the envelope.
+    // A move to or from this location invalidates the original edit authority.
+    WrappedRoot,
+}
+
+impl Location {
+    fn parse(document: &str) -> Result<Self, CardError> {
+        // Follow the core parser's wrapped-before-flat choice, not just the
+        // presence of an opaque vendor `data` object on a flat card.
+        if let Ok(envelope) = serde_json::from_str::<WrappedCard>(document) {
+            if envelope.data.name.trim().is_empty() {
+                return Err(CardError::MissingName);
+            }
+            Ok(Self::Wrapped)
+        } else {
+            parse_document(document)?;
+            // RawCard can retry a malformed envelope as a flat card if a
+            // vendor also provided a root name. Never grant edit authority
+            // over that root when the document declares a canonical payload.
+            if Self::declared(document)? == Self::Wrapped {
+                return Err(CardError::InvalidDocument);
+            }
+            Ok(Self::Flat)
+        }
+    }
+
+    fn declared(document: &str) -> Result<Self, CardError> {
+        let [spec, data] = fields(document, ["spec", "data"])?;
+        if data.is_some() && spec.is_some_and(|v| serde_json::from_str::<CardSpec>(v).is_ok()) {
+            Ok(Self::Wrapped)
+        } else {
+            Ok(Self::Flat)
+        }
+    }
+
+    fn airi(self, document: &str) -> Result<&str, CardError> {
+        let data = if self == Self::Wrapped {
+            child(document, "data")?
+        } else {
+            document
+        };
+        child(child(data, "extensions")?, "airi")
+    }
+
+    fn preference(
+        self,
+        document: &str,
+        present: fn(&str) -> Result<bool, CardError>,
+    ) -> Result<(Self, &str), CardError> {
+        let airi = self.airi(document)?;
+        if self == Self::Wrapped && !present(airi)? {
+            // Only adopt an existing envelope section. Opaque vendor metadata
+            // neither blocks a canonical edit nor becomes its destination.
+            let extensions = child(document, "extensions")?;
+            if extensions.starts_with('{') {
+                let root = child(extensions, "airi")?;
+                if root.starts_with('{') && present(root)? {
+                    return Ok((Self::WrappedRoot, root));
+                }
+            }
+        }
+        Ok((self, airi))
+    }
+
+    fn patch(self, airi: Value) -> Value {
+        let mut changes = Value::Null;
+        let data = if self == Self::Wrapped {
+            &mut changes["data"]
+        } else {
+            &mut changes
+        };
+        data["extensions"]["airi"] = airi;
+        changes
+    }
+}
 
 // Only these two projections can produce a patch. Neither the original document
 // nor a JSON mutation API escapes the runtime.
 trait Preferences: Sized + Send + 'static {
     type Edit: Send + 'static;
     fn target(&self) -> &Target;
+    fn source(document: &str) -> Result<(Location, &str), CardError>;
     fn read(target: Target, name: String, airi: &str) -> Result<Self, CardError>;
     fn patch(&self, current: &Self, edited: Self::Edit) -> Result<Value, CardError>;
 }
@@ -273,28 +380,12 @@ fn project<P: Preferences>(
     if document.len() > CARD_IMPORT_MAX_BYTES {
         return Err(CardError::TooLarge);
     }
-    // Follow the core parser's wrapped-before-flat choice. A vendor's `data`
-    // member on an otherwise flat card must never become the edit target.
-    let wrapped = if let Ok(envelope) = serde_json::from_str::<WrappedCard>(document) {
-        if envelope.data.name.trim().is_empty() {
-            return Err(CardError::MissingName);
-        }
-        true
-    } else {
-        parse_document(document)?;
-        false
-    };
-    let data = if wrapped {
-        child(document, "data")?
-    } else {
-        document
-    };
-    let airi = child(child(data, "extensions")?, "airi")?;
+    let (location, airi) = P::source(document)?;
     let target = Target {
         owner,
         id: card.id.clone(),
         created_at: card.created_at,
-        wrapped,
+        location,
     };
     P::read(target, card.name.clone(), airi)
 }
@@ -415,6 +506,36 @@ impl Preferences for DreamPreferences {
         &self.target
     }
 
+    fn source(document: &str) -> Result<(Location, &str), CardError> {
+        let location = match Location::parse(document) {
+            Ok(location) => {
+                return location.preference(document, |airi| {
+                    Ok(fields(airi, ["dreamState"])?[0].is_some())
+                });
+            }
+            Err(CardError::InvalidDocument) => Location::declared(document)?,
+            Err(error) => return Err(error),
+        };
+        // Only an unknown string threshold has a display fallback. Validate
+        // every other field with the normal parser on a temporary copy. The
+        // original string remains the revision and is never written back as
+        // Balanced by a change to an unrelated field.
+        let airi = location.airi(document)?;
+        let [raw] = fields(child(airi, "dreamState")?, ["journalingThreshold"])?;
+        if !raw.is_some_and(|v| {
+            v.starts_with('"') && serde_json::from_str::<AiriJournalingThreshold>(v).is_err()
+        }) {
+            return Err(CardError::InvalidDocument);
+        }
+        let patch = location.patch(json!({"dreamState":{"journalingThreshold":"balanced"}}));
+        let mut validated = String::with_capacity(document.len());
+        merge(document, patch, &mut validated)?;
+        if Location::parse(&validated)? != location {
+            return Err(CardError::InvalidDocument);
+        }
+        Ok((location, airi))
+    }
+
     fn read(target: Target, name: String, airi: &str) -> Result<Self, CardError> {
         let raw = fields(child(airi, "dreamState")?, DREAM_FIELDS)?;
         let [enabled, gating, threshold, sessions, timeout, turns] = raw;
@@ -422,7 +543,13 @@ impl Preferences for DreamPreferences {
         let settings = DreamSettings {
             enabled: decode(enabled)?.unwrap_or(defaults.enabled),
             strict_afk_gating: decode(gating)?.unwrap_or(defaults.strict_afk_gating),
-            journaling_threshold: decode(threshold)?.unwrap_or(defaults.journaling_threshold),
+            journaling_threshold: match threshold {
+                None => defaults.journaling_threshold,
+                Some(raw) if raw.starts_with('"') => {
+                    serde_json::from_str(raw).unwrap_or(defaults.journaling_threshold)
+                }
+                Some(_) => return Err(CardError::InvalidDocument),
+            },
             max_sessions_per_day: number(sessions, defaults.max_sessions_per_day)?,
             session_timeout_minutes: number(timeout, defaults.session_timeout_minutes)?,
             min_conversation_turns: number(turns, defaults.min_conversation_turns)?,
@@ -471,6 +598,39 @@ fn mappings(source: Option<&str>) -> Result<[Option<String>; 6], CardError> {
     Ok(result)
 }
 
+const EMOTION_FIELDS: [&str; 5] = [
+    "acting",
+    "emotionMappings",
+    "active_state",
+    "modules",
+    "displayModelId",
+];
+const ACTING_FIELDS: [&str; 3] = [
+    "emotionCalibrationModelId",
+    "modelExpressionPrompt",
+    "emotionMappings",
+];
+
+// Treat the model identity, notes and both mirrors as one authority. Never
+// combine a canonical model with an unrelated calibration from the envelope.
+fn has_calibration(airi: &str) -> Result<bool, CardError> {
+    let [acting, primary, state, modules, legacy] = fields(airi, EMOTION_FIELDS)?;
+    if primary.is_some()
+        || legacy.is_some()
+        || fields(acting.unwrap_or("{}"), ACTING_FIELDS)?
+            .iter()
+            .any(Option::is_some)
+    {
+        return Ok(true);
+    }
+    for parent in [state, modules].into_iter().flatten() {
+        if fields(parent, ["displayModelId"])?[0].is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Preferences for EmotionPreferences {
     type Edit = EmotionSettings;
 
@@ -478,25 +638,13 @@ impl Preferences for EmotionPreferences {
         &self.target
     }
 
+    fn source(document: &str) -> Result<(Location, &str), CardError> {
+        Location::parse(document)?.preference(document, has_calibration)
+    }
+
     fn read(target: Target, name: String, airi: &str) -> Result<Self, CardError> {
-        let [acting, primary, state, modules, legacy] = fields(
-            airi,
-            [
-                "acting",
-                "emotionMappings",
-                "active_state",
-                "modules",
-                "displayModelId",
-            ],
-        )?;
-        let [id, notes, mirror] = fields(
-            acting.unwrap_or("{}"),
-            [
-                "emotionCalibrationModelId",
-                "modelExpressionPrompt",
-                "emotionMappings",
-            ],
-        )?;
+        let [acting, primary, state, modules, legacy] = fields(airi, EMOTION_FIELDS)?;
+        let [id, notes, mirror] = fields(acting.unwrap_or("{}"), ACTING_FIELDS)?;
         let mut display_model = None;
         for raw in [
             fields(state.unwrap_or("{}"), ["displayModelId"])?[0],

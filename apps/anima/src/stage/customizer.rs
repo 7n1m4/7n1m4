@@ -2,7 +2,8 @@
 //! Browse mappings independently of the stage default. Neither action edits a card.
 
 use anima_runtime::models::{
-    Aura, CapabilityKind, ModelCatalog, ModelChange, ModelEditError, ModelMappings,
+    Aura, CapabilityKind, ModelCatalog, ModelChange, ModelEditError, ModelEntry, ModelMappings,
+    ModelTarget,
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Field, TextInput};
@@ -25,6 +26,8 @@ pub(crate) struct ModelEditor {
     busy: bool,
     saving: bool,
     requested: Option<String>,
+    // A Display Models visit may edit only the descriptor the user saw there.
+    reviewed: Option<ModelTarget>,
     catalog: Option<ModelCatalog>,
     error: Option<ModelEditError>,
     saved: Option<String>,
@@ -90,14 +93,23 @@ pub(crate) fn back(s: &mut State) -> bool {
 }
 
 pub(crate) fn open(s: &mut State) {
-    load(s, None);
+    load(s, None, None);
 }
 
-fn load(s: &mut State, requested: Option<String>) {
+pub(crate) fn open_review(s: &mut State, entry: ModelEntry) {
+    load(s, Some(entry.id), Some(entry.target));
+}
+
+pub(crate) fn reviewed(s: &State) -> Option<&ModelTarget> {
+    s.stage.model_editor.reviewed.as_ref()
+}
+
+fn load(s: &mut State, requested: Option<String>, reviewed: Option<ModelTarget>) {
     leave(s);
     let editor = &mut s.stage.model_editor;
     let generation = editor.generation;
     editor.requested = requested.clone();
+    editor.reviewed = reviewed;
     editor.busy = true;
     if editor.saving {
         // Do not race a reopened editor's read against the pending commit.
@@ -119,7 +131,7 @@ fn load(s: &mut State, requested: Option<String>) {
                 let document =
                     serde_json::from_str(&card.document).map_err(|_| ModelEditError::Storage)?;
                 match super::card_model(&document) {
-                    super::CardModel::Inline(..) => Some(String::new()),
+                    super::CardModel::Inline(..) | super::CardModel::NoBody => Some(String::new()),
                     super::CardModel::Catalog(id) => Some(id.to_owned()),
                     super::CardModel::Invalid => return Err(ModelEditError::Conflict),
                     super::CardModel::Profile => None,
@@ -135,6 +147,15 @@ fn load(s: &mut State, requested: Option<String>) {
             editor.busy = false;
             match result {
                 Ok(catalog) => {
+                    if let Some(target) = &editor.reviewed
+                        && !catalog
+                            .selected
+                            .as_ref()
+                            .is_some_and(|model| model.target.same_descriptor(target))
+                    {
+                        editor.error = Some(ModelEditError::Conflict);
+                        return;
+                    }
                     // Pin an actual requested ID, even if missing. An initial
                     // empty profile has no target to pin: Reload must discover
                     // its first selection. Explicit browsing stays unselected.
@@ -150,9 +171,11 @@ fn load(s: &mut State, requested: Option<String>) {
 }
 
 fn reload(s: &mut State) {
-    let editor = &s.stage.model_editor;
+    let editor = &mut s.stage.model_editor;
     if !editor.busy {
-        load(s, editor.requested.clone());
+        let requested = editor.requested.take();
+        let reviewed = editor.reviewed.take();
+        load(s, requested, reviewed);
     }
 }
 
@@ -183,13 +206,20 @@ fn save(s: &mut State, change: ModelChange) {
             if editor.generation != generation {
                 if editor.busy {
                     let requested = editor.requested.take();
-                    load(s, requested);
+                    let reviewed = editor.reviewed.take();
+                    load(s, requested, reviewed);
                 }
                 return;
             }
             editor.busy = false;
             match result {
                 Ok(catalog) => {
+                    // Only a receipt for our own exact edit can advance a pinned revision.
+                    if let (Some(reviewed), Some(model)) = (&mut editor.reviewed, &catalog.selected)
+                    {
+                        reviewed.clone_from(&model.target);
+                    }
+                    editor.generation = editor.generation.wrapping_add(1);
                     editor.catalog = Some(catalog);
                     editor.close_edit();
                     if added {
@@ -709,6 +739,14 @@ fn effects(s: &State, model: &ModelMappings) -> El {
 }
 
 pub(crate) fn view(s: &State) -> El {
+    col()
+        .key(format!("model-visit-{}", s.stage.model_editor.generation))
+        .w_full()
+        .min_w(0.)
+        .child(editor_body(s))
+}
+
+fn editor_body(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.stage.model_editor;
     let mut body = col().key("model-customizer").w_full().min_w(0.).gap(12.);
@@ -721,7 +759,12 @@ pub(crate) fn view(s: &State) -> El {
                 .color(t.text)
                 .wrap(),
         );
-        if !editor.choosing {
+        if editor.reviewed.is_some() {
+            body = body.child(theme::hint(
+                t,
+                "Editing this model’s mappings won’t select it. Go back to review the stage default.",
+            ));
+        } else if !editor.choosing {
             let is_default = catalog.default_id.as_ref() == Some(&catalog.selected_id);
             let generation = editor.generation;
             body = body.child(theme::hint(
@@ -749,7 +792,7 @@ pub(crate) fn view(s: &State) -> El {
                 ),
             );
         }
-        if catalog.choices.len() > 1 {
+        if editor.reviewed.is_none() && catalog.choices.len() > 1 {
             tools = tools.child(
                 theme::button(
                     t,
@@ -801,14 +844,15 @@ pub(crate) fn view(s: &State) -> El {
                 .color(t.danger)
                 .role("alert")
         });
-        if editor.catalog.is_none()
+        if editor.reviewed.is_none()
+            && editor.catalog.is_none()
             && matches!(
                 error,
                 ModelEditError::Mappings | ModelEditError::Unsupported | ModelEditError::Conflict
             )
         {
             body = body.child(theme::button(t, "model-browse", "Browse catalog", |s| {
-                load(s, Some(String::new()))
+                load(s, Some(String::new()), None)
             }));
         }
     } else if let Some(message) = &editor.saved {
@@ -885,7 +929,7 @@ pub(crate) fn view(s: &State) -> El {
                     t,
                     &format!("model-select-{index}"),
                     "Model settings",
-                    move |s| load(s, Some(target.clone())),
+                    move |s| load(s, Some(target.clone()), None),
                 )
                 .label(format!("Open {name}, model ID {id}"))
                 .selected(selected)
@@ -1111,7 +1155,7 @@ mod tests {
             assert!(s.stage.model_editor.busy);
             assert!(settings::back(s));
             settings::open_stage(s, settings::StagePage::Models);
-            load(s, Some("valid".into()));
+            load(s, Some("valid".into()), None);
         });
         until(&mut ui, |s| !s.stage.model_editor.busy);
         let tree = ui.accessibility_json().to_string();

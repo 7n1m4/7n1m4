@@ -6,7 +6,9 @@ use anima_core::cards::{
     CharacterCard,
 };
 use anima_core::settings::{SpeechSettings, UserProfileSettings, VisionSettings, VisionStrategy};
-use anima_runtime::onboarding::{OnboardingError, OnboardingState};
+use anima_runtime::onboarding::{
+    starter_without_body, OnboardingError, OnboardingState, StarterReview,
+};
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -726,6 +728,67 @@ async fn explicit_empty_profile_bio_and_prompt_clear_only_those_choices() {
 }
 
 #[tokio::test]
+async fn launch_cannot_downgrade_a_reviewed_catalog_revision_to_a_same_id_preset() {
+    let (_directory, paths) = profile();
+    let id = "preset-vrm-1";
+    SettingsRepo::new(database(&paths))
+        .set(
+            "settings/stage-model",
+            &json!({"catalog":[{
+                "id":id, "name":"Local model", "format":"vrm", "source":"file",
+                "file":"/uninstalled/model.vrm", "url":""
+            }]}),
+        )
+        .unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let inventory = handle.model_inventory().await.unwrap();
+    let revision = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .unwrap()
+        .target
+        .revision();
+    handle
+        .save_onboarding_draft(serde_json::Map::from_iter([
+            ("vesselDisplayModelId".into(), json!(id)),
+            ("vesselDisplayModelRevision".into(), json!(revision)),
+        ]))
+        .await
+        .unwrap();
+    let shown = handle.onboarding_for_setup().await.unwrap();
+    let review = StarterReview::new(&shown.draft, "", Some(id));
+    handle
+        .save_onboarding_draft(serde_json::Map::from_iter([(
+            "vesselDisplayModelRevision".into(),
+            Value::Null,
+        )]))
+        .await
+        .unwrap();
+    let db = connection(&paths);
+    let before = settings_snapshot(&db);
+    assert!(matches!(
+        handle.commit_reviewed_starter("default", "", review).await,
+        Err(OnboardingError::ReviewChanged)
+    ));
+    assert_eq!(settings_snapshot(&db), before);
+    assert_eq!(card_count(&db), 0);
+    let latest = handle.onboarding_for_setup().await.unwrap();
+    let reviewed = StarterReview::new(&latest.draft, "", Some(id));
+    let card = handle
+        .commit_reviewed_starter("default", "", reviewed)
+        .await
+        .unwrap();
+    let (_, document) = stored_card(&db, &card);
+    assert_eq!(
+        document["data"]["extensions"]["airi"]["active_state"]["displayModelId"],
+        id
+    );
+    close(runtime).await;
+}
+
+#[tokio::test]
 async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
     for (starter, custom_name, draft, expected_name, expected_greeting, expected_vessel) in [
         (
@@ -828,6 +891,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
         assert_eq!(airi["acting"]["pacing"]["pacingProfile"], "balanced");
         assert_eq!(airi["modules"]["displayModelId"], expected_vessel);
         assert_eq!(airi["active_state"]["displayModelId"], expected_vessel);
+        assert_eq!(starter_without_body(&document), expected_vessel.is_empty());
         let preferences = card.airi_extension().unwrap();
         let short_term = preferences.short_term_memory.as_ref().unwrap();
         assert!(short_term.enabled);

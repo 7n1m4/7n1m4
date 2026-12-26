@@ -1000,6 +1000,100 @@ fn failed_skip_retains_the_saved_draft_and_allows_retry_without_leaking_store_er
 }
 
 #[test]
+fn replacing_an_interest_at_the_same_count_requires_another_review_before_launch() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"finale", "modules":{"tools":true}, "mcpWebSearchEnabled":true}),
+    );
+    let original = w.ui.accessibility_json();
+    assert!(
+        node(&original, "setup-review-tools")
+            .unwrap()
+            .to_string()
+            .contains("Web search")
+    );
+    let handle = w.ui.state.runtime_handle().unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(handle.save_onboarding_draft(serde_json::Map::from_iter([
+            ("mcpWebSearchEnabled".into(), json!(false)),
+            ("mcpFilesystemEnabled".into(), json!(true)),
+        ])))
+        .unwrap();
+    w.press("setup-launch");
+    w.wait("setup-error");
+    let latest = w.ui.accessibility_json();
+    assert!(
+        node(&latest, "setup-error")
+            .unwrap()
+            .to_string()
+            .contains("Review them again")
+    );
+    let interests = node(&latest, "setup-review-tools").unwrap().to_string();
+    assert!(interests.contains("Filesystem tools") && !interests.contains("Web search"));
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    assert_ne!(w.section(SETUP)["onboarding/v3-completed"], true);
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let card = w.single_card();
+    assert_eq!(
+        card["data"]["extensions"]["airi"]["generation"]["known"]["allowedTools"],
+        json!([])
+    );
+    let saved = w.section(SETUP);
+    assert_eq!(saved[DRAFT]["mcpWebSearchEnabled"], false);
+    assert_eq!(saved[DRAFT]["mcpFilesystemEnabled"], true);
+}
+
+#[test]
+fn clearing_a_typed_model_is_not_the_same_as_following_the_starter() {
+    let mut w = Wizard::open(SIZE, json!({"currentStep":"vessel"}));
+    w.replace("setup-vessel", "preset-vrm-1");
+    w.replace("setup-vessel", "");
+    w.jump("finale");
+    assert!(
+        w.ui.accessibility_json()
+            .to_string()
+            .contains("without a body")
+    );
+    assert_eq!(w.section(SETUP)[DRAFT]["vesselDisplayModelId"], "");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let card = w.single_card();
+    assert!(anima_runtime::onboarding::starter_without_body(&card));
+}
+
+#[test]
+fn a_local_transcription_review_cannot_activate_a_replacement_cloud_account() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"finale", "sttProvider":"whisper-local"}),
+    );
+    assert!(
+        w.ui.accessibility_json()
+            .to_string()
+            .contains("Hearing: local Whisper")
+    );
+    let handle = w.ui.state.runtime_handle().unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(handle.save_onboarding_draft(serde_json::Map::from_iter([(
+            "sttProvider".into(),
+            json!("openai-audio-transcription:private-account"),
+        )])))
+        .unwrap();
+    w.press("setup-launch");
+    w.wait("setup-error");
+    let review = w.ui.accessibility_json().to_string();
+    assert!(review.contains("Review them again"));
+    assert!(review.contains("OpenAI receives audio you submit"));
+    assert!(!review.contains("private-account"));
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    assert_ne!(w.section(SETUP)["onboarding/v3-completed"], true);
+}
+
+#[test]
 fn launch_blocks_repeat_activation_until_one_named_card_is_committed() {
     let mut w = Wizard::open(
         SIZE,

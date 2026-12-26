@@ -48,14 +48,16 @@ const LIMITS: [Limit; 3] = [
 ];
 
 struct Draft {
+    identity: u64,
     original: DreamPreferences,
     values: DreamSettings,
     inputs: [TextEdit; LIMITS.len()],
 }
 
 impl Draft {
-    fn new(original: DreamPreferences) -> Self {
+    fn new(identity: u64, original: DreamPreferences) -> Self {
         let mut draft = Self {
+            identity,
             values: original.settings,
             original,
             inputs: Default::default(),
@@ -75,9 +77,19 @@ impl Draft {
 
     // The guarded write can return unrelated, newer card fields. Keep changes
     // made while it ran, but do not silently rebase a competing edit to a leaf.
-    fn accept(&mut self, mut sent: DreamSettings, mut saved: DreamPreferences) -> bool {
-        if self.values != sent && !self.original.can_rebase(sent, self.values, &saved) {
-            return false;
+    fn accept(
+        &mut self,
+        request: u64,
+        mut sent: DreamSettings,
+        mut saved: DreamPreferences,
+    ) -> bool {
+        if !self.original.matches_submission(sent, &saved) {
+            if self.values != sent && !self.original.can_rebase(sent, self.values, &saved) {
+                return false;
+            }
+            // A held press belongs to the original setting, not an unrelated
+            // edit merged into this receipt. Ordinary saves keep input focus.
+            self.identity = request;
         }
         let values = &mut self.values;
         let fresh = &mut saved.settings;
@@ -215,14 +227,9 @@ pub(super) fn refresh(s: &mut State) {
             }
             editor.load = match result {
                 Ok(Some(snapshot)) => {
-                    if let Some(draft) = &mut editor.draft
-                        && draft.original.card_id() == snapshot.card_id()
-                        && draft.original.settings == snapshot.settings
-                    {
-                        draft.original = snapshot;
-                    } else {
+                    if editor.draft.as_ref().is_none_or(|d| d.original != snapshot) {
                         editor.saved = false;
-                        editor.draft = Some(Draft::new(snapshot));
+                        editor.draft = Some(Draft::new(request, snapshot));
                     }
                     Load::Ready
                 }
@@ -283,7 +290,9 @@ pub(super) fn flush(s: &mut State) {
             editor.saving = false;
             let draft = editor.draft.as_mut().expect("saving retains the draft");
             editor.rejected = match result {
-                Ok(saved) => (!draft.accept(sent, saved)).then_some(Rejection::Changed),
+                Ok(saved) => {
+                    (!draft.accept(editor.request, sent, saved)).then_some(Rejection::Changed)
+                }
                 Err(CardError::Changed | CardError::NotFound | CardError::InvalidDocument) => {
                     Some(Rejection::Changed)
                 }
@@ -298,6 +307,9 @@ pub(super) fn flush(s: &mut State) {
             }
             editor.saved = true;
             editor.load = Load::Ready;
+            // Check the committed card after all queued edits drain. A failed
+            // shell snapshot may never deliver the CardsChanged invalidation.
+            editor.refresh_after_save = true;
             if editor.due.is_none() {
                 if !editor.open && draft.values == draft.original.settings {
                     editor.clear();
@@ -465,9 +477,16 @@ pub(super) fn view(s: &State) -> El {
         Load::RefreshFailed if !editor.pending() => {
             body = body
                 .child(
-                    theme::hint(t, "Could not refresh the latest settings.")
-                        .key("dream-sync-warning")
-                        .role("alert"),
+                    theme::hint(
+                        t,
+                        if editor.saved {
+                            "Saved, but could not refresh the latest settings."
+                        } else {
+                            "Could not refresh the latest settings."
+                        },
+                    )
+                    .key("dream-sync-warning")
+                    .role("alert"),
                 )
                 .child(theme::button(t, "dream-reload", "Retry refresh", refresh));
         }
@@ -527,7 +546,10 @@ pub(super) fn view(s: &State) -> El {
                 .role("status"),
         );
     }
+    // A release must not dispatch a press that began on another character
+    // or another revision, even if the controls occupy the very same slots.
     let mut controls = col()
+        .key(format!("dream-controls-{}", d.identity))
         .w_full()
         .gap(16.)
         .disabled(editor.rejected == Some(Rejection::Changed))

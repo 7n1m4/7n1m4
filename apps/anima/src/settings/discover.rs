@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use anima_runtime::models::{ModelEditError, ModelEntry, ModelInventory, ModelTarget};
+use anima_runtime::models::{
+    ModelAvailability, ModelEditError, ModelEntry, ModelInventory, ModelTarget,
+};
 use anima_types::CatalogFormat;
 use rune::{El, TextEdit, col, row};
 
@@ -21,6 +23,15 @@ pub(crate) fn format_label(format: &CatalogFormat) -> &'static str {
     }
 }
 
+pub(crate) fn availability_label(entry: &ModelEntry) -> &'static str {
+    match entry.availability {
+        ModelAvailability::Local => "Local file",
+        ModelAvailability::Imported => "Imported file",
+        ModelAvailability::Cached => "Cached file",
+        ModelAvailability::Missing => "Not available locally",
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Filter {
     pub(crate) query: TextEdit,
@@ -33,7 +44,7 @@ impl Filter {
         self.kind = None;
     }
 
-    fn predicate(&self) -> impl Fn(&ModelEntry) -> bool {
+    pub(super) fn predicate(&self) -> impl Fn(&ModelEntry) -> bool {
         let query = self.query.text.trim().to_lowercase();
         let kind = self.kind;
         move |entry| {
@@ -108,13 +119,19 @@ pub(super) fn refresh(s: &mut State) {
                     }
                     Library::Loaded(library)
                 }
-                Err(error) => {
-                    editor.restore = None;
-                    Library::Unavailable(error)
-                }
+                // Retry can restore the same descriptor after a transient read failure.
+                Err(error) => Library::Unavailable(error),
             };
         },
     );
+}
+
+pub(super) fn edited(s: &mut State, before: &ModelTarget, after: &ModelTarget) {
+    if let Some(anchor) = &mut s.settings.discover.restore
+        && anchor.same_descriptor(before)
+    {
+        anchor.clone_from(after);
+    }
 }
 
 #[cfg(feature = "ui-test")]
@@ -235,7 +252,11 @@ pub(super) fn view(s: &State) -> El {
             t,
             &key,
             &format!("Review {} ({})", entry.name, entry.id),
-            &format!("{format}{}", if current { " · Stage default" } else { "" }),
+            &format!(
+                "{format} · {}{}",
+                availability_label(entry),
+                if current { " · Stage default" } else { "" },
+            ),
             Screen::Cards,
             current,
             move |s, _| review(s, request, index),
@@ -271,7 +292,7 @@ pub(super) fn view(s: &State) -> El {
     }
     body.child(theme::hint(
         t,
-        "Use only avatars you have permission to display. Browsing doesn’t download or verify files. Live2D needs Cubism Core.",
+        "Use only avatars you have permission to display. Browsing checks local files without downloading or testing playback. Live2D needs Cubism Core.",
     ))
     .child(theme::button(t, "discover-reload", "Refresh library", refresh))
 }

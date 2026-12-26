@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::{
-    CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSendMode, ChatSettings,
-    ChatSuggestMode, ConsciousnessSettings, ControlStripSettings, GeneralSettings, HearingSettings,
-    OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings, UserProfileSettings,
-    VisionSettings,
+    AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSendMode,
+    ChatSettings, ChatSuggestMode, ConsciousnessSettings, ControlStripSettings, GeneralSettings,
+    HearingSettings, OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings,
+    UserProfileSettings, VisionSettings,
 };
 use anima_core::CoreEvent;
 use anima_runtime::providers::ProviderEdit;
@@ -364,6 +364,377 @@ async fn partial_saved_values_fill_defaults_without_rewriting_storage() {
     );
     assert_eq!(raw(&paths, ChatSettings::KEY), original);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_defaults_and_partial_choices_materialize_only_on_save() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let defaults = handle.chat_preferences().await.unwrap();
+    assert_eq!(
+        serde_json::to_string(&defaults).unwrap(),
+        r#"{"sendMode":"enter","suggestMode":"double-enter","streamIdleTimeoutMs":600000}"#
+    );
+    assert!(raw(&paths, ChatSettings::KEY).is_none());
+
+    for (mut input, send, suggest, timeout) in [
+        (json!({}), "enter", "double-enter", 600_000),
+        (
+            json!({"sendMode":"enter"}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"sendMode":"ctrl-enter"}),
+            "ctrl-enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"sendMode":"double-enter"}),
+            "double-enter",
+            "double-enter",
+            600_000,
+        ),
+        (json!({"suggestMode":"enter"}), "enter", "enter", 600_000),
+        (
+            json!({"suggestMode":"ctrl-enter"}),
+            "enter",
+            "ctrl-enter",
+            600_000,
+        ),
+        (
+            json!({"suggestMode":"double-enter"}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"suggestMode":"disabled"}),
+            "enter",
+            "disabled",
+            600_000,
+        ),
+        (
+            json!({"streamIdleTimeoutMs":5000}),
+            "enter",
+            "double-enter",
+            5000,
+        ),
+        (json!({"unknown":42}), "enter", "double-enter", 600_000),
+        (
+            json!({"sendMode":"ctrl-enter", "suggestMode":"disabled", "streamIdleTimeoutMs":120000}),
+            "ctrl-enter",
+            "disabled",
+            120_000,
+        ),
+        (
+            json!({"sendMode":"double-enter", "suggestMode":"disabled", "streamIdleTimeoutMs":0}),
+            "double-enter",
+            "disabled",
+            0,
+        ),
+        (
+            json!({"sendMode":"ctrl-enter", "futureKey":"keep-me"}),
+            "ctrl-enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"sendMode":"enter", "extraKey":"extraValue", "another":123}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"sendMode":"enter", "unknown":42, "extra":"keep"}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"futureKey":"keep-me", "nested":{"a":1}}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+        (
+            json!({"sendMode":"enter", "suggestMode":"double-enter", "streamIdleTimeoutMs":600000, "futureKey":"keep-me"}),
+            "enter",
+            "double-enter",
+            600_000,
+        ),
+    ] {
+        let original = input.to_string();
+        seed(&paths, ChatSettings::KEY, &original, 0);
+        let read = handle.chat_preferences().await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            json!({"sendMode":send, "suggestMode":suggest, "streamIdleTimeoutMs":timeout}),
+            "{original}"
+        );
+        assert_eq!(raw(&paths, ChatSettings::KEY).unwrap(), original);
+        let saved = handle
+            .save_chat_preferences(read.clone(), read.clone())
+            .await
+            .unwrap();
+        assert_eq!(saved, read);
+        input["sendMode"] = send.into();
+        input["suggestMode"] = suggest.into();
+        input["streamIdleTimeoutMs"] = timeout.into();
+        assert_eq!(stored(&paths, ChatSettings::KEY), input);
+        assert_eq!(handle.chat_preferences().await.unwrap(), saved);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_timeout_migration_is_exact_read_only_until_save_and_returns_effective_policy() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    for (mut input, expected) in [
+        (json!({"streamIdleTimeoutMs":30000}), 600_000),
+        (json!({"streamIdleTimeoutMs":30000, "x":1}), 600_000),
+        (
+            json!({"streamIdleTimeoutMs":30000, "futureKey":"keep-me"}),
+            600_000,
+        ),
+        (json!({"streamIdleTimeoutMs":30001}), 30_001),
+        (json!({"streamIdleTimeoutMs":0}), 0),
+        (json!({"streamIdleTimeoutMs":600000}), 600_000),
+        (json!({"streamIdleTimeoutMs":86400000}), 86_400_000),
+        (json!({"streamIdleTimeoutMs":u64::MAX}), u64::MAX),
+    ] {
+        let original = input.to_string();
+        seed(&paths, ChatSettings::KEY, &original, 0);
+        let read = handle.chat_preferences().await.unwrap();
+        assert_eq!(read.send_mode, ChatSendMode::Enter);
+        assert_eq!(read.suggest_mode, ChatSuggestMode::DoubleEnter);
+        assert_eq!(read.stream_idle_timeout_ms, expected);
+        let raw_read = handle.settings::<ChatSettings>().await.unwrap();
+        assert_eq!(
+            input["streamIdleTimeoutMs"],
+            raw_read.stream_idle_timeout_ms
+        );
+        assert_eq!(raw(&paths, ChatSettings::KEY).unwrap(), original);
+        let saved = handle
+            .save_chat_preferences(read.clone(), read)
+            .await
+            .unwrap();
+        assert_eq!(saved.stream_idle_timeout_ms, expected);
+        input["sendMode"] = "enter".into();
+        input["suggestMode"] = "double-enter".into();
+        input["streamIdleTimeoutMs"] = expected.into();
+        assert_eq!(stored(&paths, ChatSettings::KEY), input);
+    }
+    let mut draft = handle.chat_preferences().await.unwrap();
+    let base = draft.clone();
+    draft.stream_idle_timeout_ms = 30_000;
+    let saved = handle.save_chat_preferences(base, draft).await.unwrap();
+    assert_eq!(saved.stream_idle_timeout_ms, 600_000);
+    assert_eq!(
+        stored(&paths, ChatSettings::KEY)["streamIdleTimeoutMs"],
+        600_000
+    );
+    assert_eq!(handle.chat_preferences().await.unwrap(), saved);
+    for invalid in [
+        r#"{"streamIdleTimeoutMs":-1}"#,
+        r#"{"sendMode":42,"streamIdleTimeoutMs":"soon"}"#,
+    ] {
+        seed(&paths, ChatSettings::KEY, invalid, 0);
+        assert!(matches!(
+            handle.chat_preferences().await,
+            Err(SettingsError::Invalid)
+        ));
+        assert_eq!(raw(&paths, ChatSettings::KEY).as_deref(), Some(invalid));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_chat_values_block_edits_without_disclosure_coercion_or_repair() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let base = handle.chat_preferences().await.unwrap();
+    let draft = ChatSettings {
+        send_mode: ChatSendMode::CtrlEnter,
+        ..base.clone()
+    };
+    for broken in [
+        "{",
+        "null",
+        "[]",
+        r#"{"sendMode":1}"#,
+        r#"{"sendMode":42}"#,
+        r#"{"sendMode":null}"#,
+        r#"{"sendMode":"disabled"}"#,
+        r#"{"sendMode":"shift-enter"}"#,
+        r#"{"sendMode":"space-bar"}"#,
+        r#"{"sendMode":{"enter":null}}"#,
+        r#"{"suggestMode":true}"#,
+        r#"{"suggestMode":1}"#,
+        r#"{"suggestMode":null}"#,
+        r#"{"suggestMode":"never"}"#,
+        r#"{"suggestMode":"sometimes"}"#,
+        r#"{"suggestMode":{"disabled":null}}"#,
+        r#"{"streamIdleTimeoutMs":null}"#,
+        r#"{"streamIdleTimeoutMs":-1}"#,
+        r#"{"streamIdleTimeoutMs":1.5}"#,
+        r#"{"streamIdleTimeoutMs":30000.0}"#,
+        r#"{"streamIdleTimeoutMs":600000.0}"#,
+        r#"{"streamIdleTimeoutMs":"600000"}"#,
+        r#"{"streamIdleTimeoutMs":18446744073709551616}"#,
+        r#"{"sendMode":"not-a-mode","streamIdleTimeoutMs":-5}"#,
+        r#"{"sendMode":"enter","suggestMode":"disabled","streamIdleTimeoutMs":-5}"#,
+        r#"{"sendMode":"bogus","suggestMode":42,"streamIdleTimeoutMs":-5}"#,
+        r#"{"sendMode":"shift-enter","futureKey":"keep-me"}"#,
+        r#"{"streamIdleTimeoutMs":30000.0,"futureKey":"keep-me"}"#,
+        &json!({"sendMode":POISON, "apiKey":POISON}).to_string(),
+    ] {
+        seed(&paths, ChatSettings::KEY, broken, 0);
+        for error in [
+            handle.chat_preferences().await.unwrap_err(),
+            handle
+                .save_chat_preferences(base.clone(), draft.clone())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, SettingsError::Invalid), "{broken}");
+            assert!(!format!("{error:?}: {error}").contains(POISON));
+        }
+        assert_eq!(raw(&paths, ChatSettings::KEY).as_deref(), Some(broken));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_chat_extension_is_readable_but_neither_editor_can_round_it() {
+    let chat = r#"{"sendMode":"ctrl-enter","streamIdleTimeoutMs":30000,"vendor":{"uid":18446744073709551617}}"#;
+    let (_directory, paths) = seeded_profile(&[(ChatSettings::KEY, chat, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let base = handle.chat_preferences().await.unwrap();
+    assert_eq!(base.send_mode, ChatSendMode::CtrlEnter);
+    assert_eq!(base.stream_idle_timeout_ms, 600_000);
+    let mut draft = base.clone();
+    draft.stream_idle_timeout_ms = 0;
+    assert!(matches!(
+        handle
+            .save_chat_preferences(base.clone(), draft.clone())
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        handle
+            .update::<ChatSettings>(|s| s.send_mode = ChatSendMode::Enter)
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, ChatSettings::KEY).as_deref(), Some(chat));
+    handle
+        .update::<ThemeSettings>(|s| s.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+
+    let corrected = chat.replace("18446744073709551617", "18446744073709551615");
+    seed(&paths, ChatSettings::KEY, &corrected, 2);
+    handle.save_chat_preferences(base, draft).await.unwrap();
+    assert_eq!(next_setting(&mut events).await, ChatSettings::KEY);
+    let row = stored(&paths, ChatSettings::KEY);
+    assert_eq!(row["vendor"]["uid"], u64::MAX);
+    assert_eq!(row["streamIdleTimeoutMs"], 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn device_edit_preserves_opaque_ids_and_never_commits_a_rounded_one() {
+    let audio = r#"{"selectedInputDevice":"mic-1","vendor":[{"uid":18446744073709551617}]}"#;
+    let (_directory, paths) = seeded_profile(&[(AudioDeviceSettings::KEY, audio, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let read = handle.settings::<AudioDeviceSettings>().await.unwrap();
+    assert_eq!(read.selected_input_device, "mic-1");
+    let edit = |s: &mut AudioDeviceSettings| s.selected_output_device = "spk-2".into();
+    assert!(matches!(
+        handle.update(edit).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(
+        raw(&paths, AudioDeviceSettings::KEY).as_deref(),
+        Some(audio)
+    );
+    handle
+        .update::<ThemeSettings>(|s| s.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+
+    let corrected = audio.replace("18446744073709551617", "42");
+    seed(&paths, AudioDeviceSettings::KEY, &corrected, 2);
+    handle.update(edit).await.unwrap();
+    assert_eq!(next_setting(&mut events).await, AudioDeviceSettings::KEY);
+    let row = stored(&paths, AudioDeviceSettings::KEY);
+    assert_eq!(row["vendor"][0]["uid"], 42);
+    assert_eq!(row["selectedInputDevice"], "mic-1");
+    assert_eq!(row["selectedOutputDevice"], "spk-2");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_edits_merge_unrelated_changes_but_reject_a_stale_field_atomically() {
+    let original = json!({"streamIdleTimeoutMs":30000, "nested":{"token":POISON}});
+    let (_directory, paths) = seeded_profile(&[(ChatSettings::KEY, &original.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let base = handle.chat_preferences().await.unwrap();
+    let mut keys = base.clone();
+    keys.send_mode = ChatSendMode::CtrlEnter;
+    let saved = handle
+        .save_chat_preferences(base.clone(), keys)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ChatSettings::KEY);
+    assert_eq!(saved.stream_idle_timeout_ms, 600_000);
+    assert_eq!(
+        stored(&paths, ChatSettings::KEY)["streamIdleTimeoutMs"],
+        600_000
+    );
+
+    let mut timeout = base.clone();
+    timeout.stream_idle_timeout_ms = 0;
+    let merged = handle
+        .save_chat_preferences(base.clone(), timeout)
+        .await
+        .unwrap();
+    assert_eq!(merged.send_mode, ChatSendMode::CtrlEnter);
+    assert_eq!(merged.stream_idle_timeout_ms, 0);
+    assert!(!serde_json::to_string(&merged).unwrap().contains(POISON));
+    let committed = raw(&paths, ChatSettings::KEY).unwrap();
+    assert_eq!(
+        stored(&paths, ChatSettings::KEY)["nested"],
+        original["nested"]
+    );
+
+    let mut stale = base.clone();
+    stale.suggest_mode = ChatSuggestMode::Disabled;
+    stale.stream_idle_timeout_ms = 5000;
+    assert!(matches!(
+        handle.save_chat_preferences(base, stale).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, ChatSettings::KEY).unwrap(), committed);
+    runtime.shutdown().await.unwrap();
+    let reopened = open(&paths).await;
+    assert_eq!(reopened.handle().chat_preferences().await.unwrap(), merged);
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1338,6 +1709,56 @@ async fn rejected_mirror_rolls_back_the_primary_in_both_directions() {
 }
 
 #[tokio::test]
+async fn oversized_selector_extension_blocks_both_mirror_directions_before_either_write() {
+    let safe = r#"{"activeModel":"old","vendor":{"uid":42}}"#;
+    let oversized = r#"{"activeModel":"old","vendor":{"uid":18446744073709551617}}"#;
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    for (provider, consciousness) in [(safe, oversized), (oversized, safe)] {
+        seed(&paths, ChatProviderSettings::KEY, provider, 1);
+        seed(&paths, ConsciousnessSettings::KEY, consciousness, 1);
+        assert!(matches!(
+            handle
+                .update::<ChatProviderSettings>(|s| s.active_model = "new".into())
+                .await,
+            Err(SettingsError::Invalid)
+        ));
+        assert!(matches!(
+            handle
+                .update::<ConsciousnessSettings>(|s| s.active_model = "new".into())
+                .await,
+            Err(SettingsError::Invalid)
+        ));
+        assert_eq!(
+            raw(&paths, ChatProviderSettings::KEY).as_deref(),
+            Some(provider)
+        );
+        assert_eq!(
+            raw(&paths, ConsciousnessSettings::KEY).as_deref(),
+            Some(consciousness)
+        );
+    }
+    handle
+        .update::<ThemeSettings>(|s| s.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+    seed(&paths, ChatProviderSettings::KEY, safe, 2);
+    handle
+        .update::<ChatProviderSettings>(|s| s.active_model = "new".into())
+        .await
+        .unwrap();
+    for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+        let row = stored(&paths, key);
+        assert_eq!(row["activeModel"], "new");
+        assert_eq!(row["vendor"]["uid"], 42);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn malformed_mirror_prevents_any_primary_write() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
@@ -1727,6 +2148,40 @@ async fn voice_designs_and_favorite_tombstones_survive_independent_edits_and_reo
     assert_eq!(voices.designs["ming3"][0]["id"], "v1");
     assert_eq!(voices.designs["ming3"][0]["name"], "Soft");
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sparse_vessel_edit_cannot_round_an_unrelated_draft_id() {
+    let setup = r#"{"onboarding/v3-draft":{"vesselDisplayModelId":"before","vendor":{"uid":18446744073709551617}}}"#;
+    let (_directory, paths) = seeded_profile(&[(OnboardingSettings::KEY, setup, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let read = handle.settings::<OnboardingSettings>().await.unwrap();
+    assert_eq!(read.draft["vesselDisplayModelId"], "before");
+    let choice = serde_json::Map::from_iter([
+        ("vesselDisplayModelId".into(), json!("picked")),
+        ("vesselDisplayModelRevision".into(), json!("revision")),
+    ]);
+    assert!(matches!(
+        handle.save_onboarding_draft(choice.clone()).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, OnboardingSettings::KEY).as_deref(), Some(setup));
+    handle
+        .update::<ThemeSettings>(|s| s.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+    let corrected = setup.replace("18446744073709551617", "42");
+    seed(&paths, OnboardingSettings::KEY, &corrected, 2);
+    handle.save_onboarding_draft(choice).await.unwrap();
+    assert_eq!(next_setting(&mut events).await, OnboardingSettings::KEY);
+    assert_eq!(
+        stored(&paths, OnboardingSettings::KEY)["onboarding/v3-draft"],
+        json!({"vesselDisplayModelId":"picked", "vesselDisplayModelRevision":"revision", "vendor":{"uid":42}})
+    );
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

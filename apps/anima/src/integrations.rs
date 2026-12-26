@@ -285,13 +285,24 @@ struct ToolBrowser {
     error: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscordSave {
+    Idle,
+    Saving,
+    Failed(&'static str),
+    // A committed write is never retried, even if its subsequent read fails.
+    Committed,
+    Saved,
+}
+
 struct DiscordForm {
+    base: DiscordSettingsView,
     value: DiscordSettingsView,
     owner: TextEdit,
     owner_id: TextEdit,
     token: TextEdit,
     clear_token: bool,
-    dirty: bool,
+    retry_token: bool,
 }
 
 impl DiscordForm {
@@ -299,11 +310,72 @@ impl DiscordForm {
         Self {
             owner: TextEdit::new(&value.owner_username),
             owner_id: TextEdit::new(&value.owner_user_id),
+            base: value.clone(),
             value,
             token: private_edit(),
             clear_token: false,
-            dirty: false,
+            retry_token: false,
         }
+    }
+
+    fn dirty(&self) -> bool {
+        self.value != self.base
+            || self.owner.text != self.base.owner_username
+            || self.owner_id.text != self.base.owner_user_id
+            || !self.token.text.is_empty()
+            || self.clear_token
+            || self.retry_token
+    }
+
+    fn needs_token_choice(&self) -> bool {
+        self.retry_token
+            && !self.clear_token
+            && matches!(self.token.text.trim(), "" | MCP_SECRET_MASK)
+    }
+
+    fn can_save(&self) -> bool {
+        !self.needs_token_choice() && DiscordEdit::choices_valid(&self.value)
+    }
+
+    // Merge at delivery, not when the read starts: an edit may have arrived
+    // meanwhile. A token-only draft must not roll back a new owner or mode.
+    fn rebase(&mut self, next: DiscordSettingsView) {
+        if self.owner.text == self.base.owner_username && self.owner.text != next.owner_username {
+            self.owner.replace_text(next.owner_username.clone());
+        }
+        if self.owner_id.text == self.base.owner_user_id && self.owner_id.text != next.owner_user_id
+        {
+            self.owner_id.replace_text(next.owner_user_id.clone());
+        }
+        let old = std::mem::replace(&mut self.value, next.clone());
+        if old.enabled != self.base.enabled {
+            self.value.enabled = old.enabled;
+        }
+        if old.vision_enabled != self.base.vision_enabled {
+            self.value.vision_enabled = old.vision_enabled;
+        }
+        if old.dms_enabled != self.base.dms_enabled {
+            self.value.dms_enabled = old.dms_enabled;
+        }
+        if old.execution_mode != self.base.execution_mode {
+            self.value.execution_mode = old.execution_mode;
+        }
+        if old.chat_mode != self.base.chat_mode {
+            self.value.chat_mode = old.chat_mode;
+        }
+        if old.voice_mode != self.base.voice_mode {
+            self.value.voice_mode = old.voice_mode;
+        }
+        if old.voice_call != self.base.voice_call {
+            self.value.voice_call = old.voice_call;
+        }
+        if self.clear_token {
+            // A previous choice to forget a token does not authorize clearing
+            // a replacement that arrived in a later snapshot.
+            self.clear_token = false;
+            self.retry_token = next.has_token;
+        }
+        self.base = next;
     }
 }
 
@@ -336,7 +408,8 @@ pub struct Integrations {
     discord: Option<DiscordForm>,
     discord_status: Option<DiscordStatus>,
     discord_revision: u64,
-    discord_saved: bool,
+    discord_save: DiscordSave,
+    discord_read_failed: bool,
     error: Option<&'static str>,
     status: Option<&'static str>,
 }
@@ -371,7 +444,8 @@ impl Default for Integrations {
             discord: None,
             discord_status: None,
             discord_revision: 0,
-            discord_saved: false,
+            discord_save: DiscordSave::Idle,
+            discord_read_failed: false,
             error: None,
             status: None,
         }
@@ -379,6 +453,15 @@ impl Default for Integrations {
 }
 
 impl Integrations {
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn discord_ready(&self) -> bool {
+        self.page == Page::Discord
+            && !self.loading
+            && !self.discord_read_failed
+            && self.discord.is_some()
+            && self.discord_status.is_some()
+    }
+
     fn begin(&mut self) -> Option<u64> {
         if self.busy.is_some() {
             return None;
@@ -484,6 +567,9 @@ fn error_message(error: &IntegrationError) -> &'static str {
         IntegrationError::Invalid => {
             "Some integration settings are invalid. Check the fields and try again."
         }
+        IntegrationError::Stale => {
+            "Discord preferences changed elsewhere. Review the latest settings before saving again."
+        }
         IntegrationError::AlreadyExists => {
             "That name already exists. Go back to edit it, or choose a different name and re-enter the private fields."
         }
@@ -508,8 +594,25 @@ fn peer_error(error: &IntegrationError, http: bool) -> &'static str {
     }
 }
 
+#[cfg(feature = "ui-test")]
+pub(crate) fn show_discord(s: &mut State) {
+    select_page(s, Page::Discord);
+}
+
+pub(crate) fn committing(s: &State) -> bool {
+    s.integrations.discord_save == DiscordSave::Saving
+}
+
+pub(crate) fn discord_failed(s: &State) -> bool {
+    matches!(s.integrations.discord_save, DiscordSave::Failed(_))
+}
+
+pub(crate) fn recover_discord(s: &mut State) {
+    s.integrations.page = Page::Discord;
+}
+
 fn select_page(s: &mut State, page: Page) {
-    if s.integrations.busy.is_some() {
+    if s.integrations.busy.is_some() || (page != Page::Discord && discord_failed(s)) {
         return;
     }
     s.integrations.page = page;
@@ -529,7 +632,6 @@ pub(crate) fn refresh(s: &mut State) {
     s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
     let generation = s.integrations.load_generation;
     let revision = s.integrations.permission_revision;
-    let discord_revision = s.integrations.discord_revision;
     let page = s.integrations.page;
     s.integrations.loading = true;
     match page {
@@ -582,22 +684,44 @@ pub(crate) fn refresh(s: &mut State) {
             },
         ),
         Page::Discord => s.task(
-            |runtime| async move { tokio::join!(runtime.discord_settings(), runtime.discord_status()) },
-            move |s, (settings, status)| {
-                if generation != s.integrations.load_generation { return; }
-                s.integrations.loading = false;
-                match settings {
-                    Ok(settings) if s.integrations.discord.is_none()
-                        || (discord_revision == s.integrations.discord_revision
-                            && s.integrations.discord.as_ref().is_some_and(|form| !form.dirty)) => {
-                        s.integrations.discord = Some(DiscordForm::new(settings));
-                    }
-                    Ok(_) => {}
-                    Err(error) => s.integrations.error = Some(error_message(&error)),
+            |runtime| async move { runtime.discord_snapshot().await },
+            move |s, result| {
+                let ui = &mut s.integrations;
+                if generation != ui.load_generation {
+                    return;
                 }
-                match status {
-                    Ok(status) => s.integrations.discord_status = Some(status),
-                    Err(error) => s.integrations.error = Some(error_message(&error)),
+                ui.loading = false;
+                let retry = ui.discord_read_failed;
+                ui.discord_read_failed = result.is_err();
+                match result {
+                    Ok((settings, status)) => {
+                        let changed = ui.discord_status.as_ref() != Some(&status);
+                        ui.discord_status = Some(status);
+                        match &mut ui.discord {
+                            Some(form) if changed || form.base != settings => {
+                                form.rebase(settings);
+                                discord_changed(s);
+                            }
+                            Some(_) => {}
+                            None => {
+                                ui.discord = Some(DiscordForm::new(settings));
+                                if ui.discord_save == DiscordSave::Committed {
+                                    // A newer commit may have won before the readback.
+                                    // Don't label its values as the ones we just saved.
+                                    ui.discord_save = if retry || changed {
+                                        DiscordSave::Idle
+                                    } else {
+                                        DiscordSave::Saved
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if ui.discord_save == DiscordSave::Saved {
+                            ui.discord_save = DiscordSave::Idle;
+                        }
+                    }
                 }
             },
         ),
@@ -1008,46 +1132,70 @@ fn answer_permission(s: &mut State, id: &str, decision: PermissionDecision) {
 
 fn discord_changed(s: &mut State) {
     s.integrations.discord_revision = s.integrations.discord_revision.wrapping_add(1);
-    s.integrations.discord_saved = false;
-    if let Some(form) = s.integrations.discord.as_mut() {
-        form.dirty = true;
+    if s.integrations.discord_save == DiscordSave::Saved {
+        s.integrations.discord_save = DiscordSave::Idle;
+    }
+}
+
+fn discard_discord(s: &mut State) {
+    if s.integrations.busy.is_some() {
+        return;
+    }
+    if let Some(form) = &mut s.integrations.discord {
+        form.token.text.zeroize();
+        *form = DiscordForm::new(form.base.clone());
+        s.integrations.discord_save = DiscordSave::Idle;
+        discord_changed(s);
     }
 }
 
 fn save_discord(s: &mut State) {
-    if !s.ready() || s.integrations.busy.is_some() {
+    if !s.interactive() || s.integrations.busy.is_some() || s.integrations.discord_read_failed {
         return;
     }
-    let Some(form) = s.integrations.discord.as_mut() else {
+    let Some(base) = s.integrations.discord_status.clone() else {
+        return;
+    };
+    let Some(form) = s
+        .integrations
+        .discord
+        .as_mut()
+        .filter(|form| form.can_save())
+    else {
         return;
     };
     let mut settings = form.value.clone();
-    settings.owner_username = form.owner.text.clone();
-    settings.owner_user_id = form.owner_id.text.clone();
-    let token = take_secret(&mut form.token, form.clear_token);
+    settings.owner_username.clone_from(&form.owner.text);
+    settings.owner_user_id.clone_from(&form.owner_id.text);
+    let token = take_secret(&mut form.token, std::mem::take(&mut form.clear_token));
+    form.retry_token = !matches!(token, SecretUpdate::Keep);
     let edit = DiscordEdit { settings, token };
-    s.integrations.discord_saved = false;
     let Some(operation) = s.integrations.begin() else {
         return;
     };
+    s.integrations.discord_save = DiscordSave::Saving;
     s.task(
-        move |runtime| async move {
-            runtime.save_discord(edit).await?;
-            tokio::try_join!(runtime.discord_settings(), runtime.discord_status())
-        },
+        move |runtime| async move { runtime.save_discord_if_current(base, edit).await },
         move |s, result| {
             if s.integrations.busy != Some(operation) {
                 return;
             }
             s.integrations.busy = None;
-            match result {
-                Ok((settings, status)) => {
-                    s.integrations.discord = Some(DiscordForm::new(settings));
-                    s.integrations.discord_status = Some(status);
-                    s.integrations.discord_saved = true;
+            s.integrations.discord_save = match result {
+                Ok(committed) => {
+                    s.integrations.discord = None;
+                    s.integrations.discord_status = Some(committed);
+                    DiscordSave::Committed
                 }
-                Err(error) => s.integrations.error = Some(error_message(&error)),
-            }
+                Err(IntegrationError::Stale) => {
+                    DiscordSave::Failed(error_message(&IntegrationError::Stale))
+                }
+                Err(_) => DiscordSave::Failed(
+                    "Couldn’t save Discord preferences. Review your edits and try again.",
+                ),
+            };
+            // Include changes that arrived during the write, even on failure.
+            refresh(s);
         },
     );
 }
@@ -1081,6 +1229,9 @@ fn private_field(
                 .on_edit(edit)
                 .on_input_change(|s: &mut State, _| {
                     if s.integrations.page == Page::Discord {
+                        if let Some(form) = &mut s.integrations.discord {
+                            form.clear_token = false;
+                        }
                         discord_changed(s);
                     }
                 })
@@ -1704,61 +1855,186 @@ fn discord_view(s: &State) -> El {
         body = body.child(theme::hint(t, "Discord messaging and voice are not available in this app. These preferences are stored locally; saving does not sign in or connect.")
             .key("discord-unavailable"));
     }
-    let Some(form) = &s.integrations.discord else {
+    let ui = &s.integrations;
+    let locked = ui.busy.is_some() || !s.interactive();
+    if discord_failed(s) {
+        body = body.child(theme::hint(
+            t,
+            "Retry or discard the unsaved changes to switch integration tabs.",
+        ));
+    }
+    if ui.discord_read_failed {
+        let message = if ui.discord_save == DiscordSave::Committed {
+            "Your changes were written, but the saved preferences couldn’t be read. Retry reading them."
+        } else {
+            "Couldn’t read Discord preferences. Retry before saving changes."
+        };
+        body = body
+            .child(
+                text(message)
+                    .key("discord-read-error")
+                    .color(t.danger)
+                    .role("alert")
+                    .wrap(),
+            )
+            .child(
+                theme::button(
+                    t,
+                    "discord-retry",
+                    "Retry reading preferences",
+                    manual_refresh,
+                )
+                .disabled(locked || ui.loading),
+            );
+    } else if ui.discord_save == DiscordSave::Committed {
+        body = body.child(
+            theme::hint(t, "Reading saved preferences…")
+                .key("discord-saving")
+                .role("status"),
+        );
+    }
+    let Some(form) = &ui.discord else {
         return body;
     };
-    let locked = s.integrations.busy.is_some() || !s.ready();
+    if !ui.discord_read_failed {
+        body = body.child(theme::hint(
+            t,
+            if form.base.has_token {
+                "Bot token configured."
+            } else {
+                "No bot token configured."
+            },
+        ));
+    }
     body = body
-        .child(theme::hint(t, if s.integrations.discord_status.as_ref().map_or(form.value.has_token, |status| status.has_token) {
-            "Bot token configured."
-        } else { "No bot token configured." }))
-        .child(theme::field_changed(t, "discord-owner-name", "Owner username", &form.owner, |s| &mut s.integrations.discord.as_mut().unwrap().owner, |s, _| discord_changed(s)).disabled(locked))
-        .child(theme::field_changed(t, "discord-owner-id", "Owner user id", &form.owner_id, |s| &mut s.integrations.discord.as_mut().unwrap().owner_id, |s, _| discord_changed(s)).disabled(locked))
-        .child(private_field(s, "discord-token", "Bot token (write-only)", &form.token, |s| &mut s.integrations.discord.as_mut().unwrap().token, false))
-        .child(theme::hint(t, "Leave the token blank to keep it. Tokens are never displayed or returned by the settings service."))
-        .child(toggle(s, "discord-clear-token", "Forget saved bot token", form.clear_token, |s| {
-            if let Some(form) = s.integrations.discord.as_mut() { form.clear_token = !form.clear_token; }
-            discord_changed(s);
-        }))
-        .child(toggle(s, "discord-enabled", "Retain enabled preference (does not connect)", form.value.enabled, |s| {
-            if let Some(form) = s.integrations.discord.as_mut() { form.value.enabled = !form.value.enabled; }
-            discord_changed(s);
-        }))
-        .child(toggle(s, "discord-vision", "Retain image processing preference", form.value.vision_enabled, |s| {
-            if let Some(form) = s.integrations.discord.as_mut() { form.value.vision_enabled = !form.value.vision_enabled; }
-            discord_changed(s);
-        }))
-        .child(toggle(s, "discord-dms", "Retain direct message preference", form.value.dms_enabled, |s| {
-            if let Some(form) = s.integrations.discord.as_mut() { form.value.dms_enabled = !form.value.dms_enabled; }
-            discord_changed(s);
-        }));
+        .child(
+            theme::field_changed(
+                t,
+                "discord-owner-name",
+                "Owner username",
+                &form.owner,
+                |s| &mut s.integrations.discord.as_mut().unwrap().owner,
+                |s, _| discord_changed(s),
+            )
+            .disabled(locked),
+        )
+        .child(
+            theme::field_changed(
+                t,
+                "discord-owner-id",
+                "Owner user id",
+                &form.owner_id,
+                |s| &mut s.integrations.discord.as_mut().unwrap().owner_id,
+                |s, _| discord_changed(s),
+            )
+            .disabled(locked),
+        )
+        .child(private_field(
+            s,
+            "discord-token",
+            "Bot token (write-only)",
+            &form.token,
+            |s| &mut s.integrations.discord.as_mut().unwrap().token,
+            false,
+        ));
+    if form.needs_token_choice() && !locked {
+        body = body
+            .child(
+                theme::hint(t, "The token change wasn’t applied. Enter it again or choose what to do with the saved token.")
+                    .key("discord-token-choice")
+                    .role("alert"),
+            )
+            .child(theme::button(t, "discord-keep-token", "Leave token unchanged", |s| {
+                if let Some(form) = &mut s.integrations.discord {
+                    form.retry_token = false;
+                    discord_changed(s);
+                }
+            }));
+    } else {
+        body = body.child(theme::hint(t, "Leave the token blank to keep it. Tokens are never displayed or returned by the settings service."));
+    }
+    let revision = ui.discord_revision;
+    let mut switches = col().w_full().gap(8.0);
+    for (key, label, checked) in [
+        (
+            "discord-clear-token",
+            "Forget saved bot token",
+            form.clear_token,
+        ),
+        (
+            "discord-enabled",
+            "Enabled preference (does not connect)",
+            form.value.enabled,
+        ),
+        (
+            "discord-vision",
+            "Image processing preference",
+            form.value.vision_enabled,
+        ),
+        (
+            "discord-dms",
+            "Direct message preference",
+            form.value.dms_enabled,
+        ),
+    ] {
+        let blocked = key == "discord-clear-token"
+            && (!form.base.has_token || !form.token.text.is_empty() || ui.discord_read_failed);
+        let label = format!("{label}: {}", if checked { "On" } else { "Off" });
+        switches = switches.child(
+            toggle(s, key, &label, checked, move |s| {
+                if s.integrations.discord_revision != revision || s.integrations.busy.is_some() {
+                    return;
+                }
+                if let Some(form) = &mut s.integrations.discord {
+                    match key {
+                        "discord-clear-token" => form.clear_token = !checked,
+                        "discord-enabled" => form.value.enabled = !checked,
+                        "discord-vision" => form.value.vision_enabled = !checked,
+                        _ => form.value.dms_enabled = !checked,
+                    }
+                    discord_changed(s);
+                }
+            })
+            .disabled(locked || blocked),
+        );
+    }
+    body = body.child(switches.key(format!("discord-options-{revision}")));
     for (label, key, values, current) in [
         (
             "Execution preference (saved locally only; does not connect)",
             "execution",
-            &["local", "remote"][..],
+            DiscordEdit::EXECUTION_MODES,
             form.value.execution_mode.as_str(),
         ),
         (
             "Message handling",
             "chat",
-            &["followup", "steer", "collect"][..],
+            DiscordEdit::CHAT_MODES,
             form.value.chat_mode.as_str(),
         ),
         (
             "Voice handling",
             "voice",
-            &["puppet", "voicenote", "none"][..],
+            DiscordEdit::VOICE_MODES,
             form.value.voice_mode.as_str(),
         ),
         (
             "Voice calls",
             "call",
-            &["classic", "gemini", "off"][..],
+            DiscordEdit::VOICE_CALLS,
             form.value.voice_call.as_str(),
         ),
     ] {
         let mut choices = col().w_full().gap(8.0).child(theme::hint(t, label));
+        if !values.contains(&current) {
+            choices = choices.child(
+                text("Unsupported saved choice. Select a replacement before saving.")
+                    .key(format!("discord-{key}-invalid"))
+                    .color(t.danger)
+                    .role("alert")
+                    .wrap(),
+            );
+        }
         for &value in values {
             choices = choices.child(
                 theme::button(t, &format!("discord-{key}-{value}"), value, move |s| {
@@ -1774,39 +2050,62 @@ fn discord_view(s: &State) -> El {
                 })
                 .role("radio")
                 .checked(current == value)
+                .border(2.0, if current == value { t.accent } else { t.border })
                 .disabled(locked),
             );
         }
         body = body.child(choices);
     }
-    body = body.child(
+    let mut actions = col()
+        .key(format!("discord-actions-{revision}"))
+        .w_full()
+        .gap(8.0);
+    if !locked && (form.dirty() || discord_failed(s)) {
+        actions = actions
+            .child(theme::hint(t, "Unsaved changes").key("discord-dirty"))
+            .child(theme::button(
+                t,
+                "discord-discard",
+                "Discard edits",
+                discard_discord,
+            ));
+    }
+    actions = actions.child(
         theme::primary(
             t,
             "discord-save",
-            if locked {
+            if committing(s) {
                 "Saving…"
+            } else if discord_failed(s) {
+                "Retry saving preferences"
             } else {
                 "Save Discord preferences"
             },
             save_discord,
         )
-        .disabled(locked),
+        .disabled(locked || ui.discord_read_failed || !form.can_save()),
     );
-    if s.integrations.busy.is_some() {
-        body = body.child(
+    body = body.child(actions);
+    match ui.discord_save {
+        DiscordSave::Saving => body.child(
             theme::hint(t, "Saving preferences…")
                 .key("discord-saving")
                 .role("status"),
-        );
-    }
-    if s.integrations.discord_saved {
-        body = body.child(
+        ),
+        DiscordSave::Saved => body.child(
             theme::hint(t, "Discord settings saved.")
                 .key("discord-saved")
                 .role("status"),
-        );
+        ),
+        DiscordSave::Failed(message) => body.child(
+            text(message)
+                .key("discord-save-error")
+                .color(t.danger)
+                .role("alert")
+                .wrap(),
+        ),
+        DiscordSave::Idle | DiscordSave::Committed => body,
     }
-    body
 }
 
 fn confirmation_view(s: &State, confirmation: &Confirmation) -> El {
@@ -1878,7 +2177,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(44.0)
             .gap(16.0)
             .center_y()
-            .child(theme::back(t).disabled(locked))
+            .child(theme::back(t).disabled(locked && !committing(s)))
             .child(theme::title(t, "Integrations")),
     );
     if let Some(form) = &s.integrations.editor {
@@ -1893,7 +2192,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .role("tab")
                 .selected(s.integrations.page == Page::Mcp)
-                .disabled(locked),
+                .disabled(locked || discord_failed(s)),
             )
             .child(
                 theme::button(
@@ -1908,7 +2207,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .role("tab")
                 .selected(s.integrations.page == Page::Acp)
-                .disabled(locked),
+                .disabled(locked || discord_failed(s)),
             )
             .child(
                 theme::button(t, "integrations-discord", "Discord preferences", |s| {
@@ -2103,9 +2402,131 @@ mod tests {
         );
     }
 
+    fn discord_until(rt: &mut rune::Runtime<State>, ready: impl Fn(&rune::Runtime<State>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready(rt) {
+            assert!(Instant::now() < deadline, "Discord action did not settle");
+            std::thread::yield_now();
+            rt.frame(1. / 60.);
+        }
+    }
+
+    fn discord_fixture() -> (
+        tempfile::TempDir,
+        rusqlite::Connection,
+        rune::Runtime<State>,
+    ) {
+        use anima_runtime::{ProfilePaths, Runtime};
+        use rune::Env;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(dir.path()).unwrap();
+        let profile = Runtime::open(paths.clone()).unwrap();
+        let handle = profile.handle();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        executor.block_on(handle.skip_onboarding()).unwrap();
+        executor
+            .block_on(handle.save_discord(DiscordEdit {
+                token: SecretUpdate::Set("old-test-token".into()),
+                ..Default::default()
+            }))
+            .unwrap();
+        let size = (960., 2200.);
+        let mut rt = crate::test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+        rt.frame(0.);
+        discord_until(&mut rt, |rt| rt.state.integrations.mcp_loaded);
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        (dir, db, rt)
+    }
+
+    #[test]
+    fn selecting_discord_reads_the_current_preferences_without_a_prefetched_form() {
+        let (_dir, db, mut rt) = discord_fixture();
+        let ui = &rt.state.integrations;
+        assert!(ui.discord.is_none() && ui.discord_status.is_none() && !ui.discord_read_failed);
+        assert!(rt.find("integrations-discord").is_some());
+        assert!(rt.find("discord-token").is_none() && rt.find("discord-save").is_none());
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Bot token configured.")
+        );
+        // No change event: opening the tab must read the row as it is now,
+        // rather than serve a projection retained from opening Integrations.
+        db.execute_batch(
+            "UPDATE settings SET value=json_set(value, '$.ownerUsername', json('false'))
+             WHERE key='settings/discord';",
+        )
+        .unwrap();
+        rt.click("integrations-discord");
+        discord_until(&mut rt, |rt| rt.find("discord-read-error").is_some());
+        assert!(rt.find("discord-save").is_none() && rt.find("discord-token").is_none());
+        db.execute_batch(
+            "UPDATE settings SET value=json_set(value, '$.ownerUsername', 'repaired owner')
+             WHERE key='settings/discord';",
+        )
+        .unwrap();
+        rt.click("discord-retry");
+        discord_until(&mut rt, |rt| rt.state.integrations.discord_ready());
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains("repaired owner") && tree.contains("Bot token configured."));
+        assert!(!tree.contains("old-test-token"));
+        assert!(rt.find("discord-read-error").is_none() && rt.find("discord-save").is_some());
+    }
+
+    #[test]
+    fn theme_change_keeps_the_unsaved_discord_mode_and_private_draft() {
+        use anima_core::settings::ThemeSettings;
+        use rune::{Key, KeyEvent};
+
+        let (_dir, db, mut rt) = discord_fixture();
+        let handle = rt.state.runtime_handle().unwrap();
+        rt.click("integrations-discord");
+        discord_until(&mut rt, |rt| rt.state.integrations.discord_ready());
+        rt.click("discord-chat-steer");
+        rt.update(|_, tx| tx.focus("discord-token", true));
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent::from(Key::Text("MT-LOCAL-DRAFT".into())));
+        rt.frame(1. / 60.);
+        let generation = rt.state.integrations.load_generation;
+        let dark = rt.state.theme_settings.dark;
+        rt.state
+            .executor
+            .block_on(handle.update::<ThemeSettings>(move |theme| theme.dark = !dark))
+            .unwrap();
+        discord_until(&mut rt, |rt| rt.state.theme_settings.dark != dark);
+        assert_eq!(rt.state.integrations.load_generation, generation);
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains("Bot token configured."));
+        assert!(!tree.contains("MT-LOCAL-DRAFT") && !tree.contains("old-test-token"));
+        assert!(rt.find("discord-dirty").is_some());
+        rt.click("discord-save");
+        discord_until(&mut rt, |rt| rt.find("discord-saved").is_some());
+        let saved = rt
+            .state
+            .executor
+            .block_on(handle.discord_settings())
+            .unwrap();
+        assert_eq!(saved.chat_mode, "steer");
+        // Check the synthetic credential only in the isolated fixture; the
+        // editor and its accessibility tree never receive the stored value.
+        let kept: bool = db
+            .query_row(
+                "SELECT json_extract(value, '$.token') = ?1 FROM settings WHERE key='settings/discord'",
+                ["MT-LOCAL-DRAFT"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kept);
+    }
+
     #[test]
     fn blank_or_masked_write_only_fields_preserve_credentials_and_retire_the_edit_model() {
-        for value in ["", "  \t \n", "********"] {
+        for value in ["", " ", "   ", "\t", "\n", " \t\n ", "  \t \n", "********"] {
             let mut draft = TextEdit::new(value).secure();
             assert!(matches!(take_secret(&mut draft, false), SecretUpdate::Keep));
             assert!(draft.text.is_empty());

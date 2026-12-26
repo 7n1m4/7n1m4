@@ -8,7 +8,7 @@ use super::{Screen, SearchItem, StagePage, State, Target, pick, route_row};
 pub(super) const STUDIO: &str = "Stage & profile";
 
 impl StagePage {
-    pub(super) const ALL: [Self; 10] = [
+    pub(super) const ALL: [Self; 13] = [
         Self::Captions,
         Self::Controls,
         Self::Models,
@@ -19,6 +19,9 @@ impl StagePage {
         Self::Emotions,
         Self::Signals,
         Self::Vision,
+        Self::ChatPreferences,
+        Self::LocalInference,
+        Self::RenderOptions,
     ];
 
     pub(super) fn destination(self) -> Destination {
@@ -102,6 +105,45 @@ impl StagePage {
                 "Save an advanced image preference. Chat uses the conversation’s provider.",
                 &["temperature", "advanced image preferences"],
             ),
+            Self::ChatPreferences => entry(
+                "chat-preferences",
+                "Chat preferences",
+                "Set your send shortcut, suggestion gesture and reply idle timeout.",
+                &[
+                    "send key",
+                    "Ctrl+Enter",
+                    "double Enter",
+                    "suggestions",
+                    "stream idle timeout",
+                    "milliseconds",
+                ],
+            ),
+            Self::LocalInference => entry(
+                "local-inference",
+                "Local inference",
+                "Save GGUF options and choose a saved chat account.",
+                &[
+                    "local engine",
+                    "local LLM",
+                    "llama.cpp",
+                    "context size",
+                    "temperature",
+                    "max tokens",
+                    "GPU layers",
+                    "custom model",
+                ],
+            ),
+            Self::RenderOptions => entry(
+                "render-options",
+                "Rendering options",
+                "Adjust scale and placement for Live2D, Spine and MMD.",
+                &[
+                    "renderer",
+                    "render options",
+                    "avatar scale",
+                    "model placement",
+                ],
+            ),
         }
     }
 }
@@ -123,12 +165,15 @@ impl Destination {
             Target::ReduceMotion => "Accessibility",
             Target::StoryPreferences => "Story & Dating Sim",
             Target::Stage(StagePage::Signals) => "Memory Systems",
+            Target::Stage(StagePage::LocalInference) => "Providers",
+            Target::Stage(StagePage::RenderOptions) => "Models",
+            Target::Stage(StagePage::ChatPreferences)
+            | Target::Screen(
+                Screen::Providers | Screen::Voice | Screen::Story | Screen::Integrations,
+            ) => "Settings for modules",
             Target::Stage(page) if !matches!(page, StagePage::Profile | StagePage::Vision) => {
                 "Stage"
             }
-            Target::Screen(
-                Screen::Providers | Screen::Voice | Screen::Story | Screen::Integrations,
-            ) => "Settings for modules",
             _ => "Settings",
         };
         SearchItem::new(

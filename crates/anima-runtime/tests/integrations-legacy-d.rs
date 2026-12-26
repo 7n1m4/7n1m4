@@ -368,6 +368,7 @@ async fn discord_token_is_dropped_from_public_projection_after_explicit_entry() 
         .unwrap();
     let view = handle.discord_settings().await.unwrap();
     assert!(view.has_token);
+    assert!(serde_json::to_value(&view).unwrap().get("token").is_none());
     let mut copy = view.clone();
     copy.has_token = false;
     handle
@@ -377,7 +378,10 @@ async fn discord_token_is_dropped_from_public_projection_after_explicit_entry() 
         })
         .await
         .unwrap();
-    assert!(handle.discord_settings().await.unwrap().has_token);
+    let second = handle.discord_settings().await.unwrap();
+    assert!(second.has_token);
+    assert_eq!(second, view);
+    assert!(serde_json::to_value(second).unwrap().get("token").is_none());
     let stored = settings_blob(&directory, DiscordSettings::KEY).unwrap();
     assert_eq!(stored["token"], "tok");
     runtime.shutdown().await.unwrap();
@@ -427,6 +431,46 @@ async fn discord_repeated_identical_saves_preserve_exact_settings() {
     assert!(stored.vision_enabled);
     assert!(stored.has_token);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_noop_does_not_inject_defaults_and_reopen_invalidates_old_editor() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    for token in [
+        SecretUpdate::Keep,
+        SecretUpdate::Clear,
+        SecretUpdate::Set(" \t".into()),
+    ] {
+        handle
+            .save_discord(DiscordEdit {
+                token,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(settings_blob(&directory, DiscordSettings::KEY).is_none());
+    }
+    let (settings, old) = handle.discord_snapshot().await.unwrap();
+    runtime.shutdown().await.unwrap();
+    let reopened = open_profile(&directory).await;
+    let handle = reopened.handle();
+    let (current, _) = handle.discord_snapshot().await.unwrap();
+    assert_eq!(current, settings);
+    assert!(matches!(
+        handle
+            .save_discord_if_current(
+                old,
+                DiscordEdit {
+                    settings,
+                    token: SecretUpdate::Set(SECRET.into()),
+                },
+            )
+            .await,
+        Err(IntegrationError::Stale)
+    ));
+    assert!(settings_blob(&directory, DiscordSettings::KEY).is_none());
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]

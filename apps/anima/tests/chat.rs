@@ -306,7 +306,7 @@ fn stopped_partial_survives_and_late_old_session_completion_cannot_finish_the_ne
         .unwrap();
     wait_for(&mut rt, |tree| text_in(tree, "A still running"));
     rt.update(|state, _| state.open_session(second.clone()));
-    wait_for(&mut rt, |tree| composer_ready(tree));
+    wait_for(&mut rt, composer_ready);
     rt.click("composer");
     type_text(&mut rt, "Start B");
     rt.click("send");
@@ -371,6 +371,111 @@ fn stopped_partial_survives_and_late_old_session_completion_cannot_finish_the_ne
             .collect::<Vec<_>>(),
         ["B partial"]
     );
+}
+
+#[test]
+fn an_external_shortcut_change_makes_enter_suggest_once_without_sending_on_phone() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_scene("phone", ChatSendMode::Enter, Some(provider.clone()));
+    rt.set_viewport((320.0, 884.0), 1.0);
+    rt.set_keyboard_inset(240.0);
+    wait_for(&mut rt, composer_ready);
+    rt.click("composer");
+    type_text(&mut rt, "  ");
+    executor
+        .block_on(handle.update::<ChatSettings>(|settings| {
+            settings.suggest_mode = ChatSuggestMode::Enter;
+        }))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-suggest")
+            .and_then(|button| button.get("description"))
+            .and_then(Value::as_str)
+            .is_some_and(|hint| hint.contains("Press Enter with a draft"))
+    });
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert_eq!(editor(&rt), "  ");
+    assert!(node(&rt.accessibility_json(), "chat-draft-error").is_none());
+    assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
+    assert!(provider.requests.lock().unwrap().is_empty());
+
+    type_text(&mut rt, "gentle advice");
+    rt.key(Key::Enter.into());
+    rt.repeat_key(Key::Enter.into());
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
+    assert_eq!(editor(&rt), "  gentle advice");
+    inputs[0]
+        .send(Ok(ChatChunk::text(
+            r#"{"options":[{"title":"Ask","message":"Can we talk?"}]}"#,
+        )))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    assert_eq!(editor(&rt), "");
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages[0].content.contains("gentle advice"));
+    drop(requests);
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn disabled_suggestion_shortcut_keeps_blank_button_and_ime_confirmation_independent_of_send() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    rt.click("chat-suggest");
+    inputs[0]
+        .send(Ok(ChatChunk::text(
+            r#"{"options":[{"title":"Ask","message":"Can we talk?"}]}"#,
+        )))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    rt.click("chat-suggestion-dismiss");
+    rt.click("composer");
+    type_text(&mut rt, "draft ");
+    rt.ime(rune::Ime::Preedit("かな".into(), Some((6, 6)), Vec::new()));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert_eq!(rt.focused_preedit(), Some(("かな", Some((6, 6)))));
+    rt.ime(rune::Ime::Commit("漢字".into()));
+    rt.frame(DT);
+    rt.repeat_key(Key::Enter.into());
+    rt.frame(DT);
+    assert_eq!(editor(&rt), "draft 漢字");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| node(tree, "chat-thinking").is_some());
+    rt.repeat_key(Key::Enter.into());
+    inputs[1].send(Ok(ChatChunk::text("Welcome"))).unwrap();
+    inputs[1].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Welcome") && node(tree, "send").is_some()
+    });
+    let rows = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["draft 漢字", "Welcome"]
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -1300,7 +1405,7 @@ fn switching_sessions_during_a_pending_save_preserves_both_drafts() {
     type_text(&mut rt, "alpha draft");
     rt.update(|state, _| state.open_session(second.clone()));
     wait_for(&mut rt, |tree| {
-        field_value(tree, "composer") == "" && composer_ready(tree)
+        field_value(tree, "composer").is_empty() && composer_ready(tree)
     });
     rt.click("composer");
     type_text(&mut rt, "beta draft");
@@ -1377,6 +1482,85 @@ fn picker_cancel_and_invalid_image_preserve_draft_then_attachment_stays_with_its
             .is_empty()
     );
     assert!(node(&rt.accessibility_json(), "chat-image-0").is_none());
+}
+
+#[test]
+fn malformed_shortcuts_do_not_hide_history_or_draft_or_guess_an_enter_binding() {
+    let (directory, executor, mut rt, handle, first, session) = fixture(ChatSendMode::Enter);
+    // Use the unopened conversation already in the shell snapshot. Opening a
+    // just-created session by ID can race an older profile read omitting it.
+    // Activation also writes settings/chat; let it finish before damaging that row.
+    wait_for(&mut rt, |_| {
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .is_some_and(|row| row.id == first)
+    });
+    let message = executor.block_on(async {
+        handle
+            .send(anima_types::ChatSendRequest {
+                session_id: session.clone(),
+                content: "remember this".into(),
+                attachments: Vec::new(),
+                gen_ui: false,
+                persona: None,
+                tools_enabled: false,
+                trigger_only: false,
+                scene_hint: None,
+            })
+            .await
+            .unwrap();
+        handle
+            .set_draft(&session, "private draft".into())
+            .await
+            .unwrap();
+        handle.history(&session).await.unwrap().remove(0)
+    });
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let rows = anima_store::SettingsRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    );
+    let mut settings = rows
+        .get::<serde_json::Value>("settings/chat")
+        .unwrap()
+        .unwrap();
+    settings["sendMode"] = serde_json::json!("invalid");
+    rows.set("settings/chat", &settings).unwrap();
+    rt.update(|state, _| state.open_session(session.clone()));
+    let bubble = format!("message-{}", message.id);
+    wait_for(&mut rt, |tree| node(tree, &bubble).is_some());
+    // The selected session's activation can invalidate shortcuts after the
+    // history read returns. Only exercise Enter once that read has settled.
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-shortcuts-unavailable").is_some()
+            && composer_ready(tree)
+            && node(tree, "send").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_in(node(&tree, &bubble).unwrap(), "remember this"));
+    assert_eq!(editor(&rt), "private draft");
+    assert!(!is_disabled(&tree, "send"));
+    rt.click("composer");
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert_eq!(editor(&rt), "private draft");
+    assert!(node(&rt.accessibility_json(), "stop").is_none());
+    assert_eq!(
+        executor.block_on(handle.history(&session)).unwrap().len(),
+        1
+    );
+    rt.click("send");
+    wait_for(&mut rt, |tree| {
+        field_value(tree, "composer").is_empty() && node(tree, "send").is_some()
+    });
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["remember this", "private draft"]
+    );
 }
 
 #[test]

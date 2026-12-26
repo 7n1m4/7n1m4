@@ -16,6 +16,7 @@ Start with `discord_view` in `apps/anima/src/integrations.rs` and `RuntimeHandle
 - `save_discord` takes `DiscordEdit`. A blank or masked secure field keeps the existing token; a newly typed value replaces it; **Forget saved bot token** explicitly clears it. `take_secret` retires the input on submission. The runtime ignores the projection's `has_token`, validates choices and merges onto the stored object, preserving unknown siblings. Never log the patch, token or private storage errors.
 - The four choice sets are execution `local/remote`, chat `followup/steer/collect`, voice `puppet/voicenote/none` and calls `classic/gemini/off`. All are local preferences only. Neither `remote` nor `enabled` starts a relay or authorizes messaging, microphone or image access.
 - On unexpected rollback, inspect `refresh`, `load_generation`, `discord_changed` and `discord_revision`. A stale load must not replace a dirty draft. The current `DiscordStatus.has_token` can update independently. A save blocks duplicate submissions and rereads authoritative settings on success. Confirm the token field is empty after saving, including after a second blank save.
+- `save_discord_if_current` checks the revision before overwriting a draft’s source. Keep a rejected edit available after Back, but require a new secret decision. After a commit, a failed readback needs a read-only retry, not a second save. Compare the receipt with the authoritative status before showing success.
 
 ## Availability and comparison
 

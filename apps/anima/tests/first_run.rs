@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anima_app::{Screen, State, preview_app};
 use anima_core::settings::{
     CardsSettings, ChatProviderSettings, ChatSettings, ControlStripSettings, GeneralSettings,
-    OnboardingSettings, SettingsSection, ThemeSettings, UserProfileSettings,
+    OnboardingSettings, SettingsSection, StageModelSettings, ThemeSettings, UserProfileSettings,
 };
 use anima_runtime::settings::{ChatWindowPlacement, ChatWindowSettings};
 use anima_runtime::{ProfilePaths, Runtime as Profile};
@@ -825,6 +825,84 @@ fn identity_examples_edit_only_the_intended_profile_lines() {
     assert_eq!(user.description, bio);
     assert_eq!(user.prompt, "Short hair and a blue cap.");
     assert_eq!(user.voice_profile_id, "local-id");
+}
+
+#[test]
+fn reopened_review_names_the_exact_missing_model_and_saved_interests_without_reusing_a_check() {
+    let (root, paths) = profile();
+    let stage = json!({"modelId":"profile-default", "catalog":[{
+        "id":"amber", "format":"vrm", "name":"Amber", "source":"file",
+        "file":"/PRIVATE-location/missing.vrm", "url":"", "vendor":{"secret":"PRIVATE-token"}
+    }]});
+    settings(&paths)
+        .set(StageModelSettings::KEY, &stage)
+        .unwrap();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"vessel", "modules":{"tools":true}
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-vessel-browse");
+    choose(&mut ui, "setup-vessel-browse");
+    setup(&mut ui, "setup-vessel-count");
+    let choice = ui
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.key)
+        .find(|key| key.starts_with("setup-vessel-pick-"))
+        .unwrap();
+    choose(&mut ui, &choice);
+    step(&mut ui, "tools");
+    choose(&mut ui, "setup-tools-files");
+    choose(&mut ui, "setup-capability-check");
+    setup(&mut ui, "setup-capability-result");
+    step(&mut ui, "finale");
+    setup(&mut ui, "setup-launch");
+    quit(&mut ui, &paths);
+
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-review-vessel-missing");
+    let review = ui.accessibility_json();
+    shows(
+        &review,
+        "setup-review-vessel",
+        "Selected model: Amber · VRM (amber)",
+    );
+    shows(
+        &review,
+        "setup-review-vessel-missing",
+        "not available on this device",
+    );
+    shows(
+        &review,
+        "setup-review-tools",
+        "1 of 3 selected. No permissions granted.",
+    );
+    shows(&review, "setup-review-tools", "Filesystem tools");
+    assert!(!review.to_string().contains("PRIVATE-"));
+    press(&mut ui, "setup-edit-tools");
+    setup(&mut ui, "setup-tools-files");
+    state(&ui.accessibility_json(), "setup-tools-files", "checked");
+    assert!(!present(&ui, "setup-capability-result"));
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let card = starter(&ui);
+    let airi = &card["data"]["extensions"]["airi"];
+    assert_eq!(airi["active_state"]["displayModelId"], "amber");
+    assert_eq!(airi["modules"]["displayModelId"], "amber");
+    assert_eq!(airi["generation"]["known"]["allowedTools"], json!([]));
+    assert_eq!(
+        settings(&paths)
+            .get::<Value>(StageModelSettings::KEY)
+            .unwrap(),
+        Some(stage)
+    );
 }
 
 #[test]

@@ -34,6 +34,9 @@ for ownership and verification. Never add a local audio relay or start sensing o
   A pending request is invalidated by saving listening/device settings. Do not show
   capturing until actual samples arrive. `device::capture` owns the CPAL stream;
   an OS denial, disconnect or missing device is not a successful silent recording.
+  A held Finish or Discard belongs to one recording, not the next recording
+  in the same slot. Check Down → replacement → Up and a deliberate second press
+  without starting hardware.
 - `VadGate` processes mono 16 kHz signed PCM16. Entry RMS is `vad_threshold × 0.1`,
   exit one third of entry; keep 80 ms pre-roll and 400 ms tail. Manual mode or an
   invalid/zero threshold passes chunks through. Reset buffered samples per capture.

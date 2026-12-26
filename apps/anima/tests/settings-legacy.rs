@@ -8,7 +8,7 @@ use anima_core::settings::{OnboardingSettings, SettingsSection, ThemeSettings};
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime as AppRuntime};
 use rune::rune_json::Value;
-use rune::{Env, Key, Runtime};
+use rune::{BackGestureEvent, Env, Key, Runtime};
 use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (920.0, 1400.0);
@@ -148,6 +148,24 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
             "dream-state-summary",
         ),
         ("vision", "Vision", Screen::Settings, "vision-temperature"),
+        (
+            "chat-preferences",
+            "Chat preferences",
+            Screen::Settings,
+            "chat-stream-idle-timeout-ms",
+        ),
+        (
+            "local-inference",
+            "Local inference",
+            Screen::Settings,
+            "local-llm-path",
+        ),
+        (
+            "render-options",
+            "Rendering options",
+            Screen::Settings,
+            "render-spine-scale",
+        ),
         ("area-card", "Character Cards", Screen::Cards, "card-new"),
         ("area-stage", "Companion Stage", Screen::Stage, "stage-chat"),
         (
@@ -375,12 +393,28 @@ fn compact_area_labels_filter_the_hub_and_all_restores_the_hidden_rows() {
     let mut ui =
         test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
     ui.frame(DT);
-    for (id, label, providers, data) in [
-        ("area-providers", "Providers", true, false),
-        ("area-data", "Data", false, true),
-        ("hub", "All", true, true),
-    ] {
-        ui.click("settings-areas");
+    let areas = [
+        ("area-card", "Cards", "area-card"),
+        ("area-models", "Models", "render-options"),
+        ("area-memory", "Memory", "area-memory"),
+        ("area-modules", "Modules", "chat-preferences"),
+        ("area-providers", "Providers", "local-inference"),
+        ("area-sessions", "Sessions", "area-sessions"),
+        ("area-data", "Data", "area-data"),
+        ("area-system", "System", "area-appearance"),
+        ("area-stage", "Stage", "stage-controls"),
+    ];
+    assert!(!ui.accessibility_json().to_string().contains("Artistry"));
+    ui.click("settings-areas");
+    let elements = ui.elements();
+    let mut choices = elements
+        .iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.key.as_deref()?.strip_prefix("settings-filter-"));
+    assert_eq!(choices.next(), Some("hub"));
+    assert_eq!(choices.collect::<Vec<_>>(), areas.map(|(id, ..)| id));
+    assert!(!ui.accessibility_json().to_string().contains("Artistry"));
+    for (id, label, route) in areas.into_iter().chain([("hub", "All", "area-card")]) {
         let key = format!("settings-filter-{id}");
         reveal(&mut ui, &key);
         let tree = ui.accessibility_json();
@@ -398,11 +432,93 @@ fn compact_area_labels_filter_the_hub_and_all_restores_the_hidden_rows() {
         });
         let tree = ui.accessibility_json();
         assert!(node(&tree, &key).is_none());
+        assert!(node(&tree, &format!("settings-route-{route}")).is_some());
         assert_eq!(
             node(&tree, "settings-route-area-providers").is_some(),
-            providers
+            matches!(id, "area-providers" | "hub")
         );
-        assert_eq!(node(&tree, "settings-route-area-data").is_some(), data);
+        assert_eq!(
+            node(&tree, "settings-route-area-data").is_some(),
+            matches!(id, "area-data" | "hub")
+        );
+        if id != "hub" {
+            ui.click("settings-areas");
+        }
+    }
+}
+
+#[test]
+fn phone_search_opens_the_named_preference_and_back_keeps_its_area_without_the_keyboard() {
+    let size = (360., 720.);
+    let mut ui = test_app("phone", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.set_safe_area([32., 8., 20., 8.]);
+    ui.frame(DT);
+    ui.click("mobile-menu");
+    reveal(&mut ui, "mobile-menu-settings");
+    ui.click("mobile-menu-settings");
+    ui.click("settings-areas");
+    for (area, query, id, category, title, control) in [
+        (
+            "modules",
+            "Ctrl+Enter",
+            "chat-preferences",
+            "Settings for modules",
+            "Chat preferences",
+            "chat-stream-idle-timeout-ms",
+        ),
+        (
+            "providers",
+            "llama.cpp",
+            "local-inference",
+            "Providers",
+            "Local inference",
+            "local-llm-path",
+        ),
+        (
+            "models",
+            "renderer",
+            "render-options",
+            "Models",
+            "Rendering options",
+            "render-spine-scale",
+        ),
+    ] {
+        let filter = format!("settings-filter-area-{area}");
+        reveal(&mut ui, &filter);
+        ui.click(&filter);
+        search(&mut ui, query);
+        let result = format!("settings-search-result-{id}");
+        let tree = ui.accessibility_json();
+        let hit = node(&tree, &result).unwrap();
+        assert_eq!(hit.get("name").and_then(Value::as_str), Some(title));
+        let help = hit.get("description").and_then(Value::as_str).unwrap();
+        assert_eq!(help.split_once(" · ").unwrap().0, category);
+        assert_label_fits(&ui, &result, title);
+        ui.key(Key::Enter.into());
+        until(&mut ui, |ui| ui.find(control).is_some());
+        assert!(ui.find("settings-search").is_none());
+        assert!(ui.back_gesture(BackGestureEvent::Committed));
+        until(&mut ui, |ui| ui.find("settings-search").is_some());
+        assert_eq!(ui.presented_focus_key(), Some("settings-back"));
+        assert!(ui.find("settings-results-scroll").is_none());
+        assert!(ui.find("settings-search-clear").is_none());
+        let tree = ui.accessibility_json();
+        assert!(state(&tree, &format!("settings-route-{id}"), "selected"));
+        assert!(node(&tree, "settings-route-area-card").is_none());
+        ui.click("settings-areas");
+        let tree = ui.accessibility_json();
+        assert!(state(&tree, &filter, "selected"));
+        let path = node(&tree, "settings-area-path").unwrap();
+        let label = node(&tree, &filter)
+            .unwrap()
+            .get("name")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            path.get("name").and_then(Value::as_str),
+            Some(format!("Settings / {label} / {title}").as_str())
+        );
     }
 }
 
@@ -468,6 +584,12 @@ fn modules_search_keeps_connectors_first_then_audio_and_story_without_artistry()
             "Story & Dating Sim",
             "story-tab-scene",
             "back",
+        ),
+        (
+            "chat-preferences",
+            "Chat preferences",
+            "chat-stream-idle-timeout-ms",
+            "settings-back",
         ),
     ];
     for (id, _, control, back) in modules {
@@ -617,6 +739,87 @@ fn executor() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+fn hub_reports_enabled_accounts_and_keeps_navigation_when_local_reads_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(dir.path()).unwrap();
+    let runtime = AppRuntime::open(paths.clone()).unwrap();
+    let executor = executor();
+    for (instance, enabled) in [("work", true), ("spare", false)] {
+        executor
+            .block_on(
+                runtime
+                    .handle()
+                    .save_provider(anima_runtime::providers::ProviderEdit {
+                        id: "openai".into(),
+                        instance_id: instance.into(),
+                        label: instance.into(),
+                        model: "gpt-test".into(),
+                        enabled,
+                        ..Default::default()
+                    }),
+            )
+            .unwrap();
+    }
+    let mut ui = test_app_with_runtime("settings", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    let status = |ui: &mut Runtime<State>, local: &str, providers: &str| {
+        until(ui, |ui| {
+            let tree = ui.accessibility_json();
+            [
+                ("settings-runtime-status", local),
+                ("settings-provider-status", providers),
+            ]
+            .iter()
+            .all(|(key, label)| {
+                node(&tree, key).is_some_and(|row| {
+                    row.get("role").and_then(Value::as_str) == Some("status")
+                        && row.get("name").and_then(Value::as_str) == Some(*label)
+                })
+            })
+        });
+    };
+    let local = concat!("Runtime: Anima ", env!("CARGO_PKG_VERSION"));
+    status(&mut ui, local, "Providers: 1 enabled");
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    // Returning from Cards requests fresh account and runtime data. A failed
+    // read cannot masquerade as zero accounts or keep the previous total.
+    for (sql, runtime_label, provider_label) in [
+        (
+            "ALTER TABLE providers RENAME TO private_providers",
+            local,
+            "Providers: unavailable",
+        ),
+        (
+            "ALTER TABLE messages RENAME TO private_messages",
+            "Runtime: unavailable",
+            "Providers: unavailable",
+        ),
+        (
+            "ALTER TABLE private_providers RENAME TO providers;
+             ALTER TABLE private_messages RENAME TO messages",
+            local,
+            "Providers: 1 enabled",
+        ),
+    ] {
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            node(&tree, "settings-title")
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some("Settings")
+        );
+        assert!(!tree.to_string().contains("private_"));
+        reveal(&mut ui, "settings-route-area-card");
+        ui.click("settings-route-area-card");
+        until(&mut ui, |ui| ui.find("card-new").is_some());
+        db.execute_batch(sql).unwrap();
+        ui.click("back");
+        status(&mut ui, runtime_label, provider_label);
+    }
 }
 
 fn seed(paths: &ProfilePaths, key: &str, value: &str) {

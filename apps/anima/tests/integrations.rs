@@ -3,12 +3,18 @@
 
 use std::time::{Duration, Instant};
 
-use anima_app::{State, test_app};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
+use anima_core::settings::{DiscordSettings, SettingsSection};
 use anima_runtime::integrations::{
-    AcpEdit, DiscordEdit, McpEdit, McpTransport, PeerState, SecretUpdate,
+    AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit, McpTransport, PeerState,
+    SecretUpdate,
 };
+use anima_runtime::{ProfilePaths, Runtime as Profile};
+use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value;
 use rune::{Env, Key, KeyEvent, Runtime};
+use rusqlite::Connection;
+use serde_json::{Value as Json, json};
 
 const SIZE: (f32, f32) = (960.0, 2200.0);
 const DT: f64 = 1.0 / 60.0;
@@ -537,6 +543,621 @@ fn stale_agent_session_fails_without_respawn_and_keeps_the_prompt_retryable() {
                 .any(|state| state.as_str() == Some("disabled")))
     );
     assert!(run(handle.acp_sessions()).unwrap().is_empty());
+}
+
+fn seeded_discord(source: &Json) -> (tempfile::TempDir, Connection, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let file = paths.data.join("airi.sqlite");
+    SettingsRepo::new(Database::open(&file).unwrap())
+        .set(DiscordSettings::KEY, source)
+        .unwrap();
+    let profile = Profile::open(paths).unwrap();
+    run(profile.handle().skip_onboarding()).unwrap();
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(0.);
+    until(&mut rt, |rt| {
+        rt.find("integrations-discord").is_some() && rt.find("integrations-loading").is_none()
+    });
+    (root, Connection::open(file).unwrap(), rt)
+}
+
+fn discord_row(db: &Connection) -> Json {
+    let text: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [DiscordSettings::KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn replace_discord_row(db: &Connection, row: &Json) {
+    db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        [row.to_string(), DiscordSettings::KEY.to_owned()],
+    )
+    .unwrap();
+}
+
+fn discord_flag(tree: &Value, key: &str, state: &str) -> bool {
+    node(tree, key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|flag| flag.as_str() == Some(state)))
+}
+
+fn open_discord(rt: &mut Runtime<State>) {
+    rt.click("integrations-discord");
+    until(rt, |rt| rt.find("discord-save").is_some());
+}
+
+fn save_discord(rt: &mut Runtime<State>) {
+    rt.click("discord-save");
+    until(rt, |rt| rt.find("discord-saved").is_some());
+    assert!(rt.find("discord-dirty").is_none());
+}
+
+#[test]
+fn discord_loads_on_selection_and_offers_the_exact_ordered_local_choices() {
+    fn choices<'a>(node: &'a Value, radios: &mut Vec<(&'a str, &'a str)>) {
+        if node.get("role").and_then(Value::as_str) == Some("radio-button") {
+            radios.push((
+                node.get("key").and_then(Value::as_str).unwrap(),
+                node.get("name").and_then(Value::as_str).unwrap(),
+            ));
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                choices(child, radios);
+            }
+        }
+    }
+
+    let (_root, _, mut rt) = seeded_discord(&json!({
+        "enabled": false, "token": "stored-bot-token", "executionMode": "remote"
+    }));
+    let before = rt.accessibility_json();
+    assert!(node(&before, "integrations-discord").is_some());
+    for key in ["discord-execution-remote", "discord-token", "discord-save"] {
+        assert!(node(&before, key).is_none());
+    }
+    assert!(!before.to_string().contains("Bot token configured."));
+    open_discord(&mut rt);
+    let tree = rt.accessibility_json();
+    assert!(tree.to_string().contains("Bot token configured."));
+    assert!(!tree.to_string().contains("stored-bot-token"));
+    assert!(!discord_flag(&tree, "discord-enabled", "checked"));
+    for key in [
+        "discord-execution-remote",
+        "discord-chat-followup",
+        "discord-voice-puppet",
+        "discord-call-off",
+    ] {
+        assert!(discord_flag(&tree, key, "checked"));
+    }
+    let mut radios = Vec::new();
+    choices(&tree, &mut radios);
+    assert_eq!(
+        radios,
+        [
+            ("discord-execution-local", "local"),
+            ("discord-execution-remote", "remote"),
+            ("discord-chat-followup", "followup"),
+            ("discord-chat-steer", "steer"),
+            ("discord-chat-collect", "collect"),
+            ("discord-voice-puppet", "puppet"),
+            ("discord-voice-voicenote", "voicenote"),
+            ("discord-voice-none", "none"),
+            ("discord-call-classic", "classic"),
+            ("discord-call-gemini", "gemini"),
+            ("discord-call-off", "off"),
+        ]
+    );
+}
+
+#[test]
+fn discord_blank_keeps_the_local_token_then_replacement_clears_the_private_editor() {
+    let initial = json!({"enabled": false, "executionMode": "local", "token": "stored-bot-token"});
+    let (_root, db, mut rt) = seeded_discord(&initial);
+    open_discord(&mut rt);
+    save_discord(&mut rt);
+    assert_eq!(discord_row(&db), initial);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Bot token configured.")
+    );
+    type_into(&mut rt, "discord-token", "new-bot-token-123");
+    assert!(rt.find("discord-saved").is_none());
+    assert!(discord_flag(
+        &rt.accessibility_json(),
+        "discord-clear-token",
+        "disabled"
+    ));
+    save_discord(&mut rt);
+    assert!(discord_row(&db)["token"] == "new-bot-token-123");
+    let tree = rt.accessibility_json();
+    assert!(!tree.to_string().contains("new-bot-token-123"));
+    assert!(tree.to_string().contains("Bot token configured."));
+    assert!(node(&tree, "discord-token").is_some());
+    assert_eq!(value(&rt, "discord-token"), "");
+    rt.click("discord-execution-remote");
+    rt.click("discord-call-gemini");
+    save_discord(&mut rt);
+    let saved = run(rt.state.runtime_handle().unwrap().discord_settings()).unwrap();
+    assert_eq!(saved.execution_mode, "remote");
+    assert_eq!(saved.voice_call, "gemini");
+    assert_eq!(saved.chat_mode, "followup");
+    assert_eq!(saved.voice_mode, "puppet");
+}
+
+#[test]
+fn discord_edits_preserve_extensions_without_replaying_a_projected_credential() {
+    let original = json!({
+        "enabled": true, "ownerUsername": "alice", "token": "MT-READ-ECHO-LEAK",
+        "customOptions": {
+            "announceChannel": {"mention": true, "targets": ["general", "bots"], "threshold": 3},
+            "legacyFlag": "keep-me"
+        }
+    });
+    let (_root, db, mut rt) = seeded_discord(&original);
+    open_discord(&mut rt);
+    let handle = rt.state.runtime_handle().unwrap();
+    let view = run(handle.discord_settings()).unwrap();
+    assert!(view.has_token && view.enabled);
+    assert_eq!(view.owner_username, "alice");
+    let projection = serde_json::to_value(&view).unwrap();
+    assert!(projection.get("token").is_none());
+    assert!(!projection.to_string().contains("MT-READ-ECHO-LEAK"));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("MT-READ-ECHO-LEAK")
+    );
+    save_discord(&mut rt);
+    assert_eq!(discord_row(&db), original);
+    rt.click("discord-enabled");
+    type_into(&mut rt, "discord-owner-name", "bob");
+    assert_eq!(discord_row(&db), original);
+    run(handle.save_discord(DiscordEdit {
+        settings: view,
+        token: SecretUpdate::Set("MT-REPLACEMENT".into()),
+    }))
+    .unwrap();
+    reload(&mut rt);
+    save_discord(&mut rt);
+    let saved = discord_row(&db);
+    assert_eq!(saved["enabled"], false);
+    assert_eq!(saved["ownerUsername"], "bob");
+    assert_eq!(saved["customOptions"], original["customOptions"]);
+    assert!(saved["token"] == "MT-REPLACEMENT");
+    assert!(!saved.to_string().contains("MT-READ-ECHO-LEAK"));
+    assert!(saved.get("hasToken").is_none());
+}
+
+#[test]
+fn discord_replacements_preserve_significant_spaces_and_blank_input_keeps_the_whole_row() {
+    let mut expected = json!({
+        "enabled": true, "ownerUsername": "alice", "ownerUserId": "12345",
+        "executionMode": "local", "chatMode": "followup", "voiceMode": "puppet",
+        "voiceCall": "off", "token": "fixture-original"
+    });
+    let (_root, db, mut rt) = seeded_discord(&expected);
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-token", "abc123");
+    save_discord(&mut rt);
+    expected["token"] = json!("abc123");
+    assert!(discord_row(&db) == expected);
+    assert!(!rt.accessibility_json().to_string().contains("abc123"));
+    for blank in ["", " ", "   ", "\t", "\n", " \t\n ", "********"] {
+        type_into(&mut rt, "discord-token", blank);
+        save_discord(&mut rt);
+        assert!(
+            discord_row(&db) == expected,
+            "blank or masked input changed the row"
+        );
+    }
+    replace_discord_row(&db, &json!({}));
+    reload(&mut rt);
+    type_into(&mut rt, "discord-token", "  tok  ");
+    save_discord(&mut rt);
+    assert!(discord_row(&db) == json!({"token": "  tok  "}));
+}
+
+#[test]
+fn discord_external_changes_rebase_clean_fields_without_losing_a_token_draft() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"token": "fixture-old"}));
+    open_discord(&mut rt);
+    let handle = rt.state.runtime_handle().unwrap();
+    let tree = rt.accessibility_json();
+    assert!(discord_flag(&tree, "discord-execution-local", "checked"));
+    assert!(discord_flag(&tree, "discord-chat-followup", "checked"));
+    let mut edit = DiscordEdit::default();
+    edit.settings.execution_mode = "remote".into();
+    edit.settings.chat_mode = "collect".into();
+    edit.token = SecretUpdate::Clear;
+    run(handle.save_discord(edit)).unwrap();
+    until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("No bot token configured.")
+    });
+    let tree = rt.accessibility_json();
+    assert!(discord_flag(&tree, "discord-execution-remote", "checked"));
+    assert!(discord_flag(&tree, "discord-chat-collect", "checked"));
+    let clean = discord_row(&db);
+    assert!(clean["token"] == "" && clean.get("hasToken").is_none());
+    assert_eq!(clean["executionMode"], "remote");
+    assert_eq!(clean["chatMode"], "collect");
+    save_discord(&mut rt);
+    assert_eq!(discord_row(&db), clean);
+
+    type_into(&mut rt, "discord-token", "MT-LOCAL-DRAFT");
+    let mut next = DiscordEdit::default();
+    next.settings.owner_username = "external owner".into();
+    next.settings.enabled = true;
+    next.settings.last_registered_version = 41;
+    next.settings.voice_mode = "voicenote".into();
+    run(handle.save_discord(next)).unwrap();
+    until(&mut rt, |rt| {
+        value(rt, "discord-owner-name") == "external owner"
+    });
+    let tree = rt.accessibility_json();
+    assert!(discord_flag(&tree, "discord-enabled", "checked"));
+    assert!(discord_flag(&tree, "discord-voice-voicenote", "checked"));
+    assert!(!tree.to_string().contains("MT-LOCAL-DRAFT"));
+    save_discord(&mut rt);
+    let saved = discord_row(&db);
+    assert!(saved["token"] == "MT-LOCAL-DRAFT");
+    assert_eq!(saved["ownerUsername"], "external owner");
+    assert_eq!(saved["lastRegisteredVersion"], 41);
+    assert_eq!(saved["chatMode"], "followup");
+    assert_eq!(saved["enabled"], true);
+}
+
+#[test]
+fn discord_forget_does_not_follow_a_token_that_was_rotated_elsewhere() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"token": "fixture-first"}));
+    open_discord(&mut rt);
+    rt.click("discord-clear-token");
+    assert!(discord_flag(
+        &rt.accessibility_json(),
+        "discord-clear-token",
+        "checked"
+    ));
+    let handle = rt.state.runtime_handle().unwrap();
+    run(handle.save_discord(DiscordEdit {
+        token: SecretUpdate::Set("fixture-replacement".into()),
+        ..Default::default()
+    }))
+    .unwrap();
+    until(&mut rt, |rt| rt.find("discord-token-choice").is_some());
+    let tree = rt.accessibility_json();
+    assert!(!discord_flag(&tree, "discord-clear-token", "checked"));
+    assert!(discord_flag(&tree, "discord-save", "disabled"));
+    rt.click("discord-keep-token");
+    save_discord(&mut rt);
+    assert!(discord_row(&db)["token"] == "fixture-replacement");
+    rt.click("discord-clear-token");
+    save_discord(&mut rt);
+    assert!(discord_row(&db)["token"] == "");
+}
+
+#[test]
+fn discord_a_stale_save_requires_review_and_discard_returns_to_the_new_snapshot() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"ownerUsername": "alice"}));
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-owner-name", "bob");
+    rt.click("discord-vision");
+    rt.click("discord-dms");
+    type_into(&mut rt, "discord-token", "fixture-not-applied");
+    let imported = json!({
+        "ownerUsername": "fresh owner", "executionMode": "remote", "token": "fixture-imported"
+    });
+    replace_discord_row(&db, &imported);
+    rt.click("discord-save");
+    until(&mut rt, |rt| {
+        rt.find("discord-save-error").is_some() && rt.find("integrations-loading").is_none()
+    });
+    let tree = rt.accessibility_json();
+    assert!(
+        tree.to_string()
+            .contains("Discord preferences changed elsewhere")
+    );
+    assert_eq!(value(&rt, "discord-owner-name"), "bob");
+    assert!(discord_flag(&tree, "discord-execution-remote", "checked"));
+    assert!(!discord_flag(&tree, "discord-vision", "checked"));
+    assert!(discord_flag(&tree, "discord-dms", "checked"));
+    assert!(node(&tree, "discord-token-choice").is_some());
+    assert!(discord_row(&db) == imported);
+    rt.click("discord-discard");
+    let tree = rt.accessibility_json();
+    assert_eq!(value(&rt, "discord-owner-name"), "fresh owner");
+    assert!(discord_flag(&tree, "discord-vision", "checked"));
+    assert!(!discord_flag(&tree, "discord-dms", "checked"));
+    assert!(node(&tree, "discord-save-error").is_none() && node(&tree, "discord-dirty").is_none());
+    assert!(!discord_flag(&tree, "integrations-mcp", "disabled"));
+    assert!(!discord_flag(&tree, "discord-save", "disabled"));
+    assert!(discord_row(&db) == imported);
+}
+
+#[test]
+fn discord_unavailable_start_refreshes_stopped_status_and_stop_revokes_consent() {
+    let (_root, _, mut rt) = seeded_discord(&json!({"enabled": true, "token": "fixture-token"}));
+    open_discord(&mut rt);
+    let handle = rt.state.runtime_handle().unwrap();
+    let status = run(handle.discord_status()).unwrap();
+    assert!(status.has_token && !status.available && !status.running);
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Discord, "discord")
+        .unwrap();
+    assert!(matches!(
+        run(handle.discord_start(consent)),
+        Err(IntegrationError::Unavailable)
+    ));
+    reload(&mut rt);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "discord-unavailable").is_some());
+    assert!(node(&tree, "discord-start").is_none() && node(&tree, "discord-stop").is_none());
+    assert!(!tree.to_string().contains("Discord flag on"));
+    assert!(!run(handle.discord_status()).unwrap().running);
+    let pending = handle
+        .confirm_integration_start(IntegrationKind::Discord, "discord")
+        .unwrap();
+    run(handle.discord_stop()).unwrap();
+    assert!(matches!(
+        run(handle.discord_start(pending)),
+        Err(IntegrationError::ConsentExpired)
+    ));
+    assert!(!run(handle.discord_status()).unwrap().running);
+    assert!(run(handle.discord_settings()).unwrap().enabled);
+}
+
+fn watch_discord_writes(db: &Connection) {
+    db.execute_batch(
+        "CREATE TABLE discord_writes (owner TEXT);
+         CREATE TRIGGER count_discord AFTER UPDATE ON settings WHEN NEW.key='settings/discord'
+         BEGIN INSERT INTO discord_writes VALUES(json_extract(NEW.value,'$.ownerUsername')); END;",
+    )
+    .unwrap();
+}
+
+fn reject_discord_writes(db: &Connection) {
+    db.execute_batch(
+        "CREATE TRIGGER refuse_discord BEFORE UPDATE ON settings WHEN NEW.key='settings/discord'
+         BEGIN SELECT RAISE(ABORT, 'private write diagnostic: token=MT-SECRET-IN-ERROR'); END;
+         BEGIN IMMEDIATE;",
+    )
+    .unwrap();
+}
+
+fn assert_discord_locked(rt: &Runtime<State>, pending: bool) {
+    let tree = rt.accessibility_json();
+    for key in ["discord-save", "discord-token", "discord-execution-remote"] {
+        assert_eq!(discord_flag(&tree, key, "disabled"), pending, "{key}");
+    }
+    assert_eq!(node(&tree, "discord-saving").is_some(), pending);
+    if pending {
+        assert!(node(&tree, "discord-saved").is_none());
+    }
+}
+
+#[test]
+fn discord_pending_save_locks_edits_and_double_activation_commits_only_once() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"ownerUsername":"alice"}));
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-owner-name", "bob");
+    watch_discord_writes(&db);
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rt.click("discord-save");
+    assert_discord_locked(&rt, true);
+    rt.click("discord-save");
+    rt.click("discord-execution-remote");
+    assert_discord_locked(&rt, true);
+    assert_eq!(discord_row(&db)["ownerUsername"], "alice");
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut rt, |rt| rt.find("discord-saved").is_some());
+    assert_discord_locked(&rt, false);
+    let owners: String = db
+        .query_row(
+            "SELECT group_concat(owner) FROM discord_writes",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(owners, "bob");
+    let saved = run(rt.state.runtime_handle().unwrap().discord_settings()).unwrap();
+    assert_eq!(saved.owner_username, "bob");
+    assert_eq!(saved.execution_mode, "local");
+}
+
+#[test]
+fn discord_denied_save_unlocks_the_draft_without_leaking_storage_errors() {
+    let initial = json!({"ownerUsername":"alice", "token":"fixture-original"});
+    let (_root, db, mut rt) = seeded_discord(&initial);
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-owner-name", "bob");
+    reject_discord_writes(&db);
+    rt.click("discord-save");
+    assert_discord_locked(&rt, true);
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut rt, |rt| rt.find("discord-save-error").is_some());
+    assert_discord_locked(&rt, false);
+    let tree = rt.accessibility_json();
+    assert!(
+        tree.to_string()
+            .contains("Couldn’t save Discord preferences")
+    );
+    assert!(!tree.to_string().contains("private write diagnostic"));
+    assert!(node(&tree, "discord-saved").is_none());
+    assert_eq!(value(&rt, "discord-owner-name"), "bob");
+    assert_eq!(discord_row(&db), initial);
+    assert!(discord_flag(&tree, "integrations-mcp", "disabled"));
+    assert!(discord_flag(&tree, "integrations-acp", "disabled"));
+    type_into(&mut rt, "discord-owner-name", "carol");
+    db.execute_batch("DROP TRIGGER refuse_discord").unwrap();
+    save_discord(&mut rt);
+    assert!(rt.find("discord-save-error").is_none());
+    assert_eq!(discord_row(&db)["ownerUsername"], "carol");
+    assert!(discord_row(&db)["token"] == "fixture-original");
+}
+
+#[test]
+fn discord_rejected_private_save_survives_back_and_quit_and_requires_a_new_token_choice() {
+    let initial = json!({"ownerUsername":"alice", "token":"fixture-original"});
+    let (_root, db, mut rt) = seeded_discord(&initial);
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-owner-name", "bob");
+    type_into(&mut rt, "discord-token", "MT-SECRET-IN-ERROR");
+    reject_discord_writes(&db);
+    rt.click("discord-save");
+    assert_discord_locked(&rt, true);
+    rt.click("back");
+    assert_ne!(rt.state.screen, Screen::Integrations);
+    rt.request_quit(rune::QuitReason::User);
+    rt.frame(0.);
+    assert!(rt.state.runtime_handle().is_some());
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut rt, |rt| {
+        rt.state.screen == Screen::Integrations && rt.find("discord-save-error").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(discord_flag(&tree, "integrations-discord", "selected"));
+    assert!(
+        tree.to_string()
+            .contains("Couldn’t save Discord preferences")
+    );
+    assert!(!tree.to_string().contains("MT-SECRET-IN-ERROR"));
+    assert!(!tree.to_string().contains("private write diagnostic"));
+    assert!(node(&tree, "discord-token-choice").is_some());
+    assert!(node(&tree, "discord-saved").is_none());
+    assert_eq!(value(&rt, "discord-owner-name"), "bob");
+    assert_eq!(value(&rt, "discord-token"), "");
+    assert!(!discord_flag(&tree, "discord-token", "disabled"));
+    assert!(discord_flag(&tree, "discord-save", "disabled"));
+    assert_eq!(discord_row(&db), initial);
+    db.execute_batch("DROP TRIGGER refuse_discord").unwrap();
+    type_into(&mut rt, "discord-token", "  ");
+    assert!(discord_flag(
+        &rt.accessibility_json(),
+        "discord-save",
+        "disabled"
+    ));
+    type_into(&mut rt, "discord-token", "fixture-retry");
+    save_discord(&mut rt);
+    assert!(rt.find("discord-save-error").is_none());
+    let saved = discord_row(&db);
+    assert!(saved["token"] == "fixture-retry");
+    assert_eq!(saved["ownerUsername"], "bob");
+}
+
+#[test]
+fn discord_unreadable_rows_and_invalid_saved_choices_require_explicit_repair() {
+    let malformed = json!({"ownerUsername":false, "token":"fixture-private"});
+    let (_root, db, mut rt) = seeded_discord(&malformed);
+    rt.click("integrations-discord");
+    until(&mut rt, |rt| rt.find("discord-read-error").is_some());
+    assert!(rt.find("discord-save").is_none());
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("fixture-private")
+    );
+    assert_eq!(discord_row(&db), malformed);
+    let choices = json!({
+        "executionMode":"future-private-mode", "chatMode":"", "voiceMode":"unknown",
+        "voiceCall":"OFF", "token":"fixture-private", "extra":{"custom":1}
+    });
+    replace_discord_row(&db, &choices);
+    rt.click("discord-retry");
+    until(&mut rt, |rt| rt.find("discord-execution-invalid").is_some());
+    assert!(rt.find("discord-read-error").is_none());
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("future-private-mode")
+    );
+    for (key, choice) in [
+        ("execution", "local"),
+        ("chat", "steer"),
+        ("voice", "none"),
+        ("call", "classic"),
+    ] {
+        assert!(rt.find(&format!("discord-{key}-invalid")).is_some());
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "discord-save",
+            "disabled"
+        ));
+        rt.click(&format!("discord-{key}-{choice}"));
+    }
+    assert_eq!(discord_row(&db), choices);
+    save_discord(&mut rt);
+    let saved = discord_row(&db);
+    assert_eq!(saved["executionMode"], "local");
+    assert_eq!(saved["chatMode"], "steer");
+    assert_eq!(saved["voiceMode"], "none");
+    assert_eq!(saved["voiceCall"], "classic");
+    assert_eq!(saved["extra"], choices["extra"]);
+    assert!(saved["token"] == "fixture-private");
+}
+
+#[test]
+fn discord_does_not_show_a_success_receipt_on_a_superseding_saved_value() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"ownerUsername":"alice"}));
+    open_discord(&mut rt);
+    type_into(&mut rt, "discord-owner-name", "bob");
+    db.execute_batch(
+        "CREATE TRIGGER replace_discord AFTER UPDATE ON settings
+         WHEN NEW.key='settings/discord' AND json_extract(NEW.value,'$.ownerUsername')='bob'
+         BEGIN UPDATE settings SET value=json_set(NEW.value,'$.ownerUsername','carol')
+         WHERE key=NEW.key; END;",
+    )
+    .unwrap();
+    rt.click("discord-save");
+    until(&mut rt, |rt| value(rt, "discord-owner-name") == "carol");
+    assert_eq!(discord_row(&db)["ownerUsername"], "carol");
+    assert!(rt.find("discord-saved").is_none() && rt.find("discord-save-error").is_none());
+    assert!(!discord_flag(
+        &rt.accessibility_json(),
+        "discord-save",
+        "disabled"
+    ));
+}
+
+#[test]
+fn discord_retry_after_a_committed_clear_reads_only_and_cannot_erase_a_later_token() {
+    let (_root, db, mut rt) = seeded_discord(&json!({"token":"fixture-first"}));
+    open_discord(&mut rt);
+    db.execute_batch(
+        "CREATE TRIGGER unreadable_discord AFTER UPDATE ON settings
+         WHEN NEW.key='settings/discord' AND json_type(NEW.value)='object'
+         BEGIN UPDATE settings SET value='[]' WHERE key=NEW.key; END;",
+    )
+    .unwrap();
+    rt.click("discord-clear-token");
+    rt.click("discord-save");
+    until(&mut rt, |rt| rt.find("discord-read-error").is_some());
+    let tree = rt.accessibility_json();
+    assert!(tree.to_string().contains("Your changes were written"));
+    assert!(node(&tree, "discord-save-error").is_none());
+    assert!(node(&tree, "discord-saved").is_none());
+    assert!(node(&tree, "discord-save").is_none());
+    db.execute_batch("DROP TRIGGER unreadable_discord").unwrap();
+    let repaired = json!({"token":"fixture-replacement", "ownerUsername":"new owner"});
+    replace_discord_row(&db, &repaired);
+    rt.click("discord-retry");
+    until(&mut rt, |rt| value(rt, "discord-owner-name") == "new owner");
+    let tree = rt.accessibility_json();
+    assert!(!discord_flag(&tree, "discord-clear-token", "checked"));
+    assert!(tree.to_string().contains("Bot token configured."));
+    assert!(node(&tree, "discord-saved").is_none());
+    assert_eq!(discord_row(&db), repaired);
 }
 
 #[test]

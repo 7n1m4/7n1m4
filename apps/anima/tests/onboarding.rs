@@ -30,7 +30,7 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn text_present(tree: &Value, needle: &str) -> bool {
     ["name", "value"].iter().any(|field| {
-        tree.get(*field)
+        tree.get(field)
             .and_then(Value::as_str)
             .is_some_and(|text| text.contains(needle))
     }) || tree
@@ -943,12 +943,19 @@ fn vessel_path_is_rejected_before_launch_and_a_catalog_id_can_be_corrected() {
     jump(&mut rt, "finale");
     press(&mut rt, "setup-launch");
     wait_for(&mut rt, "setup-error");
-    assert!(text_present(
-        &rt.accessibility_json(),
-        "Choose a model file"
-    ));
+    let rejected = rt.accessibility_json();
+    let alert = node(&rejected, "setup-error").unwrap();
+    assert!(text_present(alert, "Choose a model file"));
+    assert!(text_present(alert, "Enter a known catalog ID"));
+    assert!(!text_present(alert, "example.vrm"));
     assert!(executor.block_on(handle.cards()).unwrap().is_empty());
     wait_for(&mut rt, "setup-step-vessel");
+    let vessel = rt.accessibility_json();
+    assert!(text_present(
+        node(&vessel, "setup-vessel-import").unwrap(),
+        "Import local model"
+    ));
+    assert!(rt.file_dialog().is_none());
     replace_text(&mut rt, "setup-vessel", " custom-avatar ");
     jump(&mut rt, "finale");
     press(&mut rt, "setup-launch");

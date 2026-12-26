@@ -41,6 +41,12 @@ exclusive) in the onboarding draft. Applying a pacing suggestion records
 `pacingPreset`, not a timing log. These are choices for launch, not an
 immediate edit of the active theme or character.
 
+### Native Settings and model choices
+
+- `settings/chat` stores two shortcuts and the stream idle timeout in milliseconds. Only Suggest can be disabled. Rune treats the old integer `30000` as `600000` without rewriting a read. An explicit save persists the effective value; `30000.0` is invalid. Zero disables the idle deadline.
+- `settings/local-llm` stores GGUF preferences, not an active provider or a loaded model. Account selection, build support and model availability are separate.
+- A catalog import adds a model, not a stage default. Desktop files stay in place; a picked document without a reusable path uses profile storage. A starter’s explicit no-body selection suppresses only the profile fallback. Selecting a model on the card still works.
+
 ### Local-only `settings/chat-window`
 
 Register one future `SettingsSection` key, **`settings/chat-window`**, in the existing SQLite `settings` table. Its owner is the in-process runtime; only local view actions update it. It is **not implemented at the baseline**, is **not** another member of the 27 legacy RPC-registered sections in §4.22, and must stay outside the legacy `settings.get`/`settings.set` allowlist. Do not add transport adapters, an internal JSON-RPC dispatcher or a duplicate preference file for it. These are device-local window preferences, not chat content or a manual-transfer domain.
@@ -1662,10 +1668,10 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 | Section key | Type | Shape (wire field names) | Default | Flutter editor |
 | :--- | :--- | :--- | :--- | :--- |
 | `settings/general` | `GeneralSettings` | `language`, `disableTransitions`, `usePageSpecificTransitions`, `remoteSyncEnabled`, `websocketSecureEnabled`, `autostart` | `''`, `true`, `true`, `false`, `false`, `false` | `settings_screen.dart:52` (enum `general`), read/write at `:243`, `:456` |
-| `settings/chat` | `ChatSettings` | `sendMode` (`enter` \| `ctrl-enter` \| `double-enter` \| `disabled`), `suggestMode`, `streamIdleTimeoutMs` | `enter`, `double-enter`, `600000` | `settings_screen.dart:56` (enum `chat`), read/write at `:243`, `:456`; read-only in `chat_composer_controller.dart:327` |
+| `settings/chat` | `ChatSettings` | `sendMode` (`enter` \| `ctrl-enter` \| `double-enter`), `suggestMode` (same choices plus `disabled`), `streamIdleTimeoutMs` | `enter`, `double-enter`, `600000` | Rune: Chat preferences and the composer. Flutter comparison: `legacy/settings/chat_values.dart` and `chat_composer_controller.dart`. |
 | `settings/theme` | `ThemeSettings` | `hue`, `hueDynamic`, `chromaMultiplier`, `dark` | `220.44`, `false`, `1.0`, `true` | `settings_screen.dart:53` (enum `theme`), read/write at `:243`, `:456`; startup read `app.dart:94` |
 | `settings/control-strip` | `ControlStripSettings` | `orientation`, `stageMode`, `advancedPositioningOpen`, `stageEnabled`, `chatOpen`, `captionOpen`, `backgroundTint`, `collapsed`, `selfieIncludeBg`, `dockedEdge`, `position`, `buttons`, `buttonsVersion`, `enabledButtons`, `avatarFavoritesByChar`, `voiceFavorites`, `characterFavoritesGlobal` | see `Default for ControlStripSettings` | `settings_screen.dart:57` (enum `controlStrip`), read/write at `:243`, `:456` |
-| `settings/cards` | `CardsSettings` | `activeCardId` (`''` = none) | `''` | `navigation_shell.dart:34` (read at `:38`, write at `:495`); `memory_signals_screen.dart:26,82` |
+| `settings/cards` | `CardsSettings` | `activeCardId` (`''` = none) | `''` | Rune uses this ID for character preferences. Flutter comparison: `navigation_shell.dart` and `legacy/settings/memory_signals_screen.dart`. |
 | `settings/stage-model` | `StageModelSettings` | `modelId`, `catalog` (`CatalogDescriptor[]`) | `''`, `[]` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor` in `apps/flutter/lib/features/settings/`, `_kSectionKeys` includes `stage-model`; mounted from `settings_screen.dart`'s `area-models` node); ids also resolve through `display-model.resolve` |
 | `settings/captions` | `CaptionsSettings` | `enabled`, `fontSize`, `opacity`, `docking` (`top` \| `bottom` \| `head` \| `none`), `followStageVisibility`, `followStagePosition`, `layoutMode`, `resetTrigger`, `headTetheredCaptionEnabled`, `headTetheredCaptionOffset`, `headTetheredCaptionFollowStrength` | see `Default for CaptionsSettings` | Rune: `apps/anima/src/stage/caption_settings.rs`. Flutter: `settings_screen.dart` and `stage_screen.dart`, with editor, values and bar in `apps/flutter/lib/legacy/captions/`. |
 | `settings/stage-window` | `StageWindowSettings` | `visible` | `true` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `stage-window`; mounted from `settings_screen.dart`'s `area-models` node) |

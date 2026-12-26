@@ -243,6 +243,66 @@ fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
 }
 
 #[test]
+fn discover_tracks_its_own_mapping_edit_through_a_failed_return_read_but_never_reuses_the_old_save()
+{
+    let mut section = avatar_library();
+    section["catalog"][1]["expressionCapabilities"] =
+        serde_json::json!([{"rawKey":"Shine", "usable":true}]);
+    let (_root, store, mut ui) = discover(&section);
+    avatar_search(&mut ui, "-PMD");
+    let label = "Review Mira (aria-pmd)";
+    let row = avatar_row(&ui, label).unwrap();
+    scroll_click(&mut ui, &row);
+    let edit = "display-model-customize-1";
+    until(&mut ui, |ui| {
+        ui.find(edit).is_some() && ui.find("display-models-busy").is_none()
+    });
+    scroll_click(&mut ui, edit);
+    until(&mut ui, |ui| ui.find("model-use-0").is_some());
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("Mira · aria-pmd")
+    );
+    scroll_click(&mut ui, "model-use-0");
+    until(&mut ui, |ui| ui.find("model-customizer-saved").is_some());
+    section["catalog"][1]["expressionCapabilities"][0]["usable"] = serde_json::json!(false);
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(StageModelSettings::KEY)
+            .unwrap(),
+        Some(section.clone())
+    );
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    until(&mut ui, |ui| ui.find("display-models-error").is_some());
+    assert!(element(&ui.elements(), "display-models-save").disabled);
+    assert_eq!(ui.presented_focus_key(), Some(edit));
+    store
+        .set(
+            StageModelSettings::KEY,
+            &serde_json::json!({"catalog":"private-broken"}),
+        )
+        .unwrap();
+    ui.click("settings-back");
+    until(&mut ui, |ui| ui.find("discover-error").is_some());
+    assert!(
+        !ui.accessibility_json()
+            .to_string()
+            .contains("private-broken")
+    );
+    store.set(StageModelSettings::KEY, &section).unwrap();
+    scroll_click(&mut ui, "discover-reload");
+    until(&mut ui, |ui| avatar_row(ui, label).is_some());
+    let restored = avatar_row(&ui, label).unwrap();
+    assert_eq!(ui.presented_focus_key(), Some(restored.as_str()));
+    assert_eq!(
+        field(&ui.accessibility_json(), "discover-query"),
+        Some("-PMD")
+    );
+    assert!(!selected(&ui.accessibility_json(), &restored));
+}
+
+#[test]
 fn discover_retries_ambiguous_libraries_and_does_not_retarget_replaced_results() {
     let mut section = avatar_library();
     let mut broken = section.clone();

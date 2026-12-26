@@ -409,6 +409,172 @@ async fn stale_session_and_permission_identifiers_never_spawn_or_echo_secrets() 
 }
 
 #[tokio::test]
+async fn discord_lossy_extension_blocks_public_and_private_writes_without_invalidating() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    handle.save_mcp(mcp("local-tools")).await.unwrap();
+    expect_invalidation(&mut events, McpSettings::KEY).await;
+    let adjacent = mcp_row(&directory);
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    // Seed literal JSON: constructing a Value first would already round the ID.
+    let raw = format!(
+        r#"{{"enabled":true, "token":"{SECRET}", "vendor":{{"uid":18446744073709551617}}}}"#
+    );
+    db.execute(
+        "insert or replace into settings(key, value, updated_at) values (?1, ?2, 42)",
+        [DiscordSettings::KEY, raw.as_str()],
+    )
+    .unwrap();
+    let (view, base) = handle.discord_snapshot().await.unwrap();
+    assert!(view.enabled && view.has_token && base.has_token);
+    assert!(!format!("{view:?} {base:?}").contains(SECRET));
+    for (enabled, token) in [
+        (false, SecretUpdate::Keep),
+        (true, SecretUpdate::Set("private-replacement".into())),
+        (true, SecretUpdate::Clear),
+    ] {
+        let mut settings = view.clone();
+        settings.enabled = enabled;
+        let edit = DiscordEdit { settings, token };
+        let error = if enabled {
+            handle
+                .save_discord_if_current(base.clone(), edit)
+                .await
+                .unwrap_err()
+        } else {
+            handle.save_discord(edit).await.unwrap_err()
+        };
+        assert!(matches!(error, IntegrationError::Storage));
+        let message = format!("{error:?} {error}");
+        assert!(!message.contains(SECRET) && !message.contains("private-replacement"));
+        assert_eq!(handle.discord_status().await.unwrap(), base);
+        let unchanged: bool = db
+            .query_row(
+                "select value = ?2 and updated_at = 42 from settings where key = ?1",
+                [DiscordSettings::KEY, raw.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(unchanged);
+    }
+    assert!(mcp_row(&directory) == adjacent);
+    // A later, independent invalidation bounds the absence of Discord events.
+    handle
+        .update::<CaptionsSettings>(|s| s.docking = "top".into())
+        .await
+        .unwrap();
+    expect_invalidation(&mut events, CaptionsSettings::KEY).await;
+
+    let exact = raw.replace("18446744073709551617", "18446744073709551615");
+    db.execute(
+        "update settings set value = ?2 where key = ?1",
+        [DiscordSettings::KEY, exact.as_str()],
+    )
+    .unwrap();
+    let mut settings = view;
+    settings.enabled = false;
+    let committed = handle
+        .save_discord_if_current(
+            base.clone(),
+            DiscordEdit {
+                settings,
+                token: SecretUpdate::Keep,
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(committed, base);
+    expect_invalidation(&mut events, DiscordSettings::KEY).await;
+    let saved: String = db
+        .query_row(
+            "select value from settings where key = ?1",
+            [DiscordSettings::KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["vendor"]["uid"].as_u64(), Some(u64::MAX));
+    assert!(saved["enabled"] == false && saved["token"] == SECRET);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_revision_protects_private_rotations_and_only_commits_publish() {
+    let (_directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Discord, "discord")
+        .unwrap();
+    let (_, empty) = handle.discord_snapshot().await.unwrap();
+    let unchanged = handle
+        .save_discord_if_current(empty.clone(), DiscordEdit::default())
+        .await
+        .unwrap();
+    assert_eq!(unchanged, empty);
+    assert_eq!(handle.discord_status().await.unwrap(), empty);
+    assert!(matches!(
+        handle.discord_start(consent).await,
+        Err(IntegrationError::ConsentExpired)
+    ));
+    for token in [SECRET, SECRET] {
+        handle
+            .save_discord(DiscordEdit {
+                token: SecretUpdate::Set(token.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let (view, before) = handle.discord_snapshot().await.unwrap();
+    assert!(view.has_token && before.has_token);
+    assert!(!before.running && !before.available);
+    let committed = handle
+        .save_discord_if_current(
+            before.clone(),
+            DiscordEdit {
+                settings: view.clone(),
+                token: SecretUpdate::Set("rotated-private".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let (after_view, after) = handle.discord_snapshot().await.unwrap();
+    assert_eq!(committed, after);
+    assert_eq!(after_view, view);
+    assert_ne!(before, after);
+    assert!(!format!("{before:?} {after:?}").contains("rotated-private"));
+    assert!(matches!(
+        handle
+            .save_discord_if_current(
+                before,
+                DiscordEdit {
+                    settings: view,
+                    token: SecretUpdate::Clear,
+                },
+            )
+            .await,
+        Err(IntegrationError::Stale)
+    ));
+    assert_eq!(handle.discord_status().await.unwrap(), after);
+    // A later commit on the same bus bounds the no-op and stale-save check.
+    handle
+        .update::<CaptionsSettings>(|s| s.docking = "top".into())
+        .await
+        .unwrap();
+    for key in [
+        DiscordSettings::KEY,
+        DiscordSettings::KEY,
+        CaptionsSettings::KEY,
+    ] {
+        expect_invalidation(&mut events, key).await;
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn discord_credentials_do_not_create_a_connection_or_a_false_running_state() {
     let (_directory, runtime) = profile().await;
     let handle = runtime.handle();

@@ -10,16 +10,20 @@ use rune::{
     BackGestureEvent, Cx, El, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el, row, text,
 };
 
+use crate::providers::AccountStatus;
 use crate::theme::Selected;
 use crate::{Screen, State, stage, theme};
 
 pub(crate) mod appearance;
 mod catalog;
+mod chat_preferences;
 pub(crate) mod discover;
 mod display;
 mod emotions;
 mod health;
+mod local_inference;
 mod profile;
+mod render_options;
 mod search;
 mod signals;
 mod vision;
@@ -41,6 +45,9 @@ pub(crate) enum StagePage {
     Emotions,
     Signals,
     Vision,
+    ChatPreferences,
+    LocalInference,
+    RenderOptions,
 }
 
 #[derive(Clone, Copy)]
@@ -113,12 +120,19 @@ impl Target {
                 Area::Cards
             }
             Self::Stage(
-                StagePage::Models | StagePage::Display | StagePage::Discover | StagePage::Emotions,
+                StagePage::Models
+                | StagePage::Display
+                | StagePage::Discover
+                | StagePage::Emotions
+                | StagePage::RenderOptions,
             ) => Area::Models,
             Self::Screen(Screen::Memory) | Self::Stage(StagePage::Signals) => Area::Memory,
             Self::Screen(Screen::Voice | Screen::Story | Screen::Integrations)
+            | Self::Stage(StagePage::ChatPreferences)
             | Self::StoryPreferences => Area::Modules,
-            Self::Screen(Screen::Providers) | Self::Provider { .. } => Area::Providers,
+            Self::Screen(Screen::Providers)
+            | Self::Stage(StagePage::LocalInference)
+            | Self::Provider { .. } => Area::Providers,
             Self::Screen(Screen::Sessions | Screen::Chat) => Area::Sessions,
             Self::Screen(Screen::Data) => Area::Data,
             Self::Screen(
@@ -137,6 +151,8 @@ impl Target {
             Self::Screen(screen) => *screen,
             Self::Stage(StagePage::Profile) | Self::Card(_) => Screen::Cards,
             Self::Stage(StagePage::Signals) => Screen::Memory,
+            Self::Stage(StagePage::ChatPreferences) => Screen::Chat,
+            Self::Stage(StagePage::LocalInference) => Screen::Providers,
             Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion => Screen::Settings,
             Self::Stage(_) => Screen::Stage,
             Self::StoryPreferences => Screen::Story,
@@ -400,6 +416,11 @@ pub(crate) struct Settings {
     emotions: emotions::Editor,
     signals: signals::Editor,
     vision: vision::Editor,
+    chat_preferences: chat_preferences::Editor,
+    local_inference: local_inference::Editor,
+    render_options: render_options::Editor,
+    runtime_check: u64,
+    runtime_readable: Option<bool>,
     health: health::Editor,
     profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
@@ -430,6 +451,11 @@ impl Default for Settings {
             emotions: emotions::Editor::default(),
             signals: signals::Editor::default(),
             vision: vision::Editor::default(),
+            chat_preferences: chat_preferences::Editor::default(),
+            local_inference: local_inference::Editor::default(),
+            render_options: render_options::Editor::default(),
+            runtime_check: 0,
+            runtime_readable: None,
             health: health::Editor::default(),
             profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
@@ -519,6 +545,9 @@ pub(crate) fn open_stage(s: &mut State, page: StagePage) {
         StagePage::Emotions => emotions::open(s),
         StagePage::Signals => signals::open(s),
         StagePage::Vision => vision::open(s),
+        StagePage::ChatPreferences => chat_preferences::open(s),
+        StagePage::LocalInference => local_inference::open(s),
+        StagePage::RenderOptions => render_options::open(s),
     }
 }
 
@@ -550,6 +579,9 @@ fn close_editor(s: &mut State) {
         StagePage::Emotions => emotions::leave(s),
         StagePage::Signals => signals::leave(s),
         StagePage::Vision => vision::leave(s),
+        StagePage::ChatPreferences => chat_preferences::leave(s),
+        StagePage::LocalInference => local_inference::leave(s),
+        StagePage::RenderOptions => render_options::leave(s),
     }
     if route.reviewing_discovery {
         discover::leave(s);
@@ -637,6 +669,9 @@ pub(crate) fn committing(s: &State) -> bool {
         || emotions::saving(s)
         || signals::saving(s)
         || vision::saving(s)
+        || chat_preferences::saving(s)
+        || local_inference::saving(s)
+        || render_options::saving(s)
         || stage::caption_settings::committing(s)
         || stage::strip::committing(s)
         || stage::customizer::committing(s)
@@ -661,6 +696,9 @@ pub(crate) fn failed_editor(s: &State) -> Option<StagePage> {
         StagePage::Emotions => emotions::save_failed(s),
         StagePage::Signals => signals::save_failed(s),
         StagePage::Vision => vision::save_failed(s),
+        StagePage::ChatPreferences => chat_preferences::save_failed(s),
+        StagePage::LocalInference => local_inference::save_failed(s),
+        StagePage::RenderOptions => render_options::save_failed(s),
         _ => false,
     };
     s.settings
@@ -689,6 +727,9 @@ pub(crate) fn back(s: &mut State) -> bool {
     let Some(route) = s.settings.stage_route else {
         return false;
     };
+    if route.page == StagePage::Display && display::back(s) {
+        return true;
+    }
     if route.reviewing_discovery {
         display::leave(s);
         s.settings.stage_route = Some(StageRoute {
@@ -708,24 +749,31 @@ pub(crate) fn back(s: &mut State) -> bool {
         return false;
     }
     close_editor(s);
+    refresh_runtime_status(s);
+    crate::providers::refresh(s);
     refresh(s);
     true
 }
 
 #[cfg(feature = "ui-test")]
-pub(crate) fn studio_ready(s: &State) -> bool {
-    match s.settings.stage_route.map(|route| route.page) {
-        Some(StagePage::Captions) => s.stage.caption_editor.ready(),
-        Some(StagePage::Controls) => stage::strip::ready(s),
-        Some(StagePage::Models) => stage::customizer::ready(s),
-        Some(StagePage::Stickers) => s.stage.stickers.ready("stickers"),
-        Some(StagePage::Profile) => profile::ready(s),
-        Some(StagePage::Display) => display::ready(s),
-        Some(StagePage::Discover) => discover::ready(s),
-        Some(StagePage::Emotions) => emotions::ready(s),
-        Some(StagePage::Signals) => signals::ready(s),
-        Some(StagePage::Vision) => vision::ready(s),
-        None => false,
+pub(crate) fn studio_ready(s: &State, page: StagePage) -> bool {
+    if s.screen != Screen::Settings || !s.settings.editing(page) {
+        return false;
+    }
+    match page {
+        StagePage::Captions => s.stage.caption_editor.ready(),
+        StagePage::Controls => stage::strip::ready(s),
+        StagePage::Models => stage::customizer::ready(s),
+        StagePage::Stickers => s.stage.stickers.ready("stickers"),
+        StagePage::Profile => profile::ready(s),
+        StagePage::Display => !display::customizing(s) && display::ready(s),
+        StagePage::Discover => discover::ready(s),
+        StagePage::Emotions => emotions::ready(s),
+        StagePage::Signals => signals::ready(s),
+        StagePage::Vision => vision::ready(s),
+        StagePage::ChatPreferences => chat_preferences::ready(s),
+        StagePage::LocalInference => local_inference::ready(s),
+        StagePage::RenderOptions => render_options::ready(s),
     }
 }
 
@@ -855,12 +903,27 @@ pub(crate) fn apply_snapshot(s: &mut State) {
     }
 }
 
+// These editors read their own sections. A failed card/session snapshot must
+// not swallow an independent preference change in the same event batch.
+pub(crate) fn refresh_editor(s: &mut State) {
+    if !s.interactive() {
+        return;
+    }
+    match s.settings.stage_route.map(|route| route.page) {
+        Some(StagePage::ChatPreferences) => chat_preferences::refresh(s),
+        Some(StagePage::LocalInference) => local_inference::refresh(s),
+        Some(StagePage::RenderOptions) => render_options::refresh(s),
+        _ => {}
+    }
+}
+
 pub(crate) fn activate(s: &mut State, target: Screen) {
     if target != Screen::Settings {
         s.settings.search.focused = false;
         s.settings.search_open = false;
     }
     if target == Screen::Settings {
+        refresh_runtime_status(s);
         refresh(s);
     } else if target == Screen::About {
         s.settings.about = AboutPage::Overview;
@@ -1190,11 +1253,62 @@ fn general_preferences(s: &State) -> El {
     body
 }
 
+// Check local storage once per visit, not on every catalog or chat invalidation.
+pub(crate) fn refresh_runtime_status(s: &mut State) {
+    if s.settings.stage_route.is_some() || !s.interactive() {
+        return;
+    }
+    s.settings.runtime_check = s.settings.runtime_check.wrapping_add(1);
+    let request = s.settings.runtime_check;
+    s.settings.runtime_readable = None;
+    s.task(
+        |handle| async move { handle.profile_health().await.is_ok() },
+        move |s, readable| {
+            if s.screen == Screen::Settings && s.settings.runtime_check == request {
+                s.settings.runtime_readable = Some(readable);
+            }
+        },
+    );
+}
+
+fn status_summary(s: &State, wide: bool) -> El {
+    let runtime = match s.settings.runtime_readable {
+        None => "Runtime: checking…",
+        Some(false) => "Runtime: unavailable",
+        Some(true) => concat!("Runtime: Anima ", env!("CARGO_PKG_VERSION")),
+    };
+    let count;
+    let providers = match s.providers.account_status {
+        AccountStatus::Loading => "Providers: checking…",
+        AccountStatus::Unavailable => "Providers: unavailable",
+        AccountStatus::Ready { enabled, .. } => {
+            count = format!("Providers: {enabled} enabled");
+            &count
+        }
+    };
+    let status = |key: &'static str, label: &str| {
+        theme::hint(&s.theme, label)
+            .key(key)
+            .role("status")
+            .label(label)
+            .wrap_anywhere()
+    };
+    if wide { row() } else { col() }
+        .w_full()
+        .gap(if wide { 16.0 } else { 4.0 })
+        .child(status("settings-runtime-status", runtime))
+        .child(status("settings-provider-status", providers))
+}
+
 fn attention_needed(s: &State, screen: Screen) -> bool {
     s.ready()
         && match screen {
             Screen::Cards => s.cards.is_empty(),
-            Screen::Providers => crate::providers::accounts(s).is_empty(),
+            Screen::Providers => match s.providers.account_status {
+                AccountStatus::Loading => crate::providers::accounts(s).is_empty(),
+                AccountStatus::Unavailable => false,
+                AccountStatus::Ready { total, .. } => total == 0,
+            },
             _ => false,
         }
 }
@@ -1301,7 +1415,7 @@ fn hub(s: &State, wide: bool) -> El {
     } else if let Some(area) = s.settings.area {
         area_rows(s, area)
     } else {
-        let mut content = col().w_full().gap(16.0);
+        let mut content = col().w_full().gap(16.0).child(status_summary(s, wide));
         let columns = || {
             if wide { row().items_start() } else { col() }
                 .w_full()
@@ -1370,7 +1484,10 @@ fn hub(s: &State, wide: bool) -> El {
                 | StagePage::Discover
                 | StagePage::Emotions
                 | StagePage::Signals
-                | StagePage::Vision => tools = tools.child(entry),
+                | StagePage::Vision
+                | StagePage::ChatPreferences
+                | StagePage::LocalInference
+                | StagePage::RenderOptions => tools = tools.child(entry),
             }
         }
         let mut places = col()
@@ -1716,6 +1833,12 @@ fn about(s: &State) -> El {
 
 fn stage_pane(s: &State, route: StageRoute) -> El {
     let item = route.page.destination();
+    let customizing = route.page == StagePage::Display && display::customizing(s);
+    let title = if customizing {
+        StagePage::Models.destination().title
+    } else {
+        item.title
+    };
     let body = match route.page {
         StagePage::Captions => stage::caption_settings::view(s),
         StagePage::Controls => stage::strip::view(s),
@@ -1727,9 +1850,16 @@ fn stage_pane(s: &State, route: StageRoute) -> El {
         StagePage::Emotions => emotions::view(s),
         StagePage::Signals => signals::view(s),
         StagePage::Vision => vision::view(s),
+        StagePage::ChatPreferences => chat_preferences::view(s),
+        StagePage::LocalInference => local_inference::view(s),
+        StagePage::RenderOptions => render_options::view(s),
     };
     col()
-        .key(format!("settings-page-{}", item.id))
+        .key(if customizing {
+            "settings-page-display-customizer".to_owned()
+        } else {
+            format!("settings-page-{}", item.id)
+        })
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -1753,7 +1883,7 @@ fn stage_pane(s: &State, route: StageRoute) -> El {
                 tx.return_focus(stage::menu_key(s), tx.focus_visible());
             }
         })
-        .child(header(s, item.title))
+        .child(header(s, title))
         .child(
             col()
                 .key("settings-stage-scroll")

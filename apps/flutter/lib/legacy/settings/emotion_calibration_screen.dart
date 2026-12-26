@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import 'card_preferences.dart';
 
 /// One canonical emotion slot from the Vue Emotion Calibration Studio
 /// (`CANONICAL_EMOTIONS` in `EmotionCalibrationStudio.vue`).
@@ -27,41 +28,25 @@ const List<_EmotionSlot> _emotionSlots = <_EmotionSlot>[
 
 /// Built-in semantic maps for the bundled starter models, mirrored from
 /// `BUILTIN_MODEL_PRESETS` in the Vue studio. Unknown model ids get none.
-const Map<String, Map<String, String>> _builtinPresets =
-    <String, Map<String, String>>{
-      'preset-vrm-1': <String, String>{
-        'smile': 'Fun',
-        'blush': 'Joy',
-        'pout': 'Angry',
-        'surprise': 'Surprised',
-        'wink': 'Blink_L',
-        'shy': 'Sorrow',
-      },
-      'preset-vrm-2': <String, String>{
-        'smile': 'Fun',
-        'blush': 'Joy',
-        'pout': 'Angry',
-        'surprise': 'Surprised',
-        'wink': 'Blink_L',
-        'shy': 'Sorrow',
-      },
-      'preset-live2d-1': <String, String>{
-        'smile': 'exp_01',
-        'blush': 'exp_02',
-        'pout': 'exp_03',
-        'surprise': 'exp_04',
-        'wink': 'exp_05',
-        'shy': 'exp_06',
-      },
-      'preset-live2d-2': <String, String>{
-        'smile': 'exp_01',
-        'blush': 'exp_02',
-        'pout': 'exp_03',
-        'surprise': 'exp_04',
-        'wink': 'exp_05',
-        'shy': 'exp_06',
-      },
-    };
+Map<String, String>? _builtinPreset(String modelId) => switch (modelId) {
+  'preset-vrm-1' || 'preset-vrm-2' => const <String, String>{
+    'smile': 'Fun',
+    'blush': 'Joy',
+    'pout': 'Angry',
+    'surprise': 'Surprised',
+    'wink': 'Blink_L',
+    'shy': 'Sorrow',
+  },
+  'preset-live2d-1' || 'preset-live2d-2' => const <String, String>{
+    'smile': 'exp_01',
+    'blush': 'exp_02',
+    'pout': 'exp_03',
+    'surprise': 'exp_04',
+    'wink': 'exp_05',
+    'shy': 'exp_06',
+  },
+  _ => null,
+};
 
 /// Emotion calibration for the active card: maps the six canonical slots to
 /// the model's own expression/motion names and edits the acting directives
@@ -79,7 +64,6 @@ class EmotionCalibrationScreen extends StatefulWidget {
 }
 
 class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
-  static const String _cardsSettingsSection = 'cards';
   static const String _fallbackModelId = 'preset-live2d-2';
 
   final Map<String, TextEditingController> _slotControllers =
@@ -93,9 +77,7 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
   String? _cardId;
   String _resolvedModelId = '';
   bool _editingModel = false;
-  int _generation = 0;
-  bool _busy = false;
-  bool _loaded = false;
+  bool _busy = true;
   String? _error;
   String? _status;
 
@@ -126,8 +108,7 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
   /// The card's display-model id, in the same precedence the stage uses:
   /// `active_state`, then `modules`, then top-level. Null when the card
   /// carries none.
-  static String? _displayModelIdOf(Map<String, dynamic>? card) {
-    final airi = _airiOf(card);
+  static String? _displayModelIdOf(Map<String, dynamic>? airi) {
     if (airi == null) return null;
     final candidates = <Object?>[
       airi['active_state'] is Map
@@ -147,57 +128,29 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
   }
 
   Future<void> _load() async {
-    final generation = ++_generation;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
     try {
-      final settings = await widget.client.settingsGet(_cardsSettingsSection);
-      final rawId = settings['activeCardId'] ?? settings['active_card_id'];
-      final cardId = rawId is String && rawId.isNotEmpty ? rawId : null;
-      final card = cardId == null ? null : await widget.client.cardsGet(cardId);
-      if (!mounted || generation != _generation) return;
-      final modelId = _displayModelIdOf(card) ?? _fallbackModelId;
-      setState(() {
-        _cardId = cardId;
-        _card = card;
-        _resolvedModelId = modelId;
-        _seedControllers(card, modelId);
-        _loaded = true;
-      });
+      final (:id, :card) = await loadCardPreferences(widget.client);
+      if (!mounted) return;
+      final airi = _airiOf(card);
+      _cardId = id;
+      _card = card;
+      _resolvedModelId = _displayModelIdOf(airi) ?? _fallbackModelId;
+      _seedControllers(airi, _resolvedModelId);
     } on Object catch (e) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _loaded = true;
-        _error = userSafeConnectionError(
-          e,
-          context: 'emotion-calibration.load',
-        );
-      });
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _busy = false);
-      }
+      if (!mounted) return;
+      _error = userSafeConnectionError(e, context: 'emotion-calibration.load');
     }
+    setState(() => _busy = false);
   }
 
-  void _seedControllers(Map<String, dynamic>? card, String modelId) {
-    final merged = <String, String>{...?_builtinPresets[modelId]};
-    final airi = _airiOf(card);
-    final rawMappings = airi?['emotionMappings'];
-    if (rawMappings is Map) {
-      for (final entry in rawMappings.entries) {
-        final key = entry.key;
-        final value = entry.value;
-        if (key is String && value is String && value.trim().isNotEmpty) {
-          merged[key] = value;
-        }
-      }
-    }
+  void _seedControllers(Map<String, dynamic>? airi, String modelId) {
+    final preset = _builtinPreset(modelId);
+    final mappings = airi?['emotionMappings'];
     for (final slot in _emotionSlots) {
-      _slotControllers[slot.id]!.text = merged[slot.id] ?? '';
+      final value = mappings is Map ? mappings[slot.id] : null;
+      _slotControllers[slot.id]!.text = value is String && value.trim().isNotEmpty
+          ? value
+          : preset?[slot.id] ?? '';
     }
     final acting = airi?['acting'];
     final prompt = acting is Map ? acting['modelExpressionPrompt'] : null;
@@ -209,7 +162,7 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
     final modelId = _modelId.text.trim().isEmpty
         ? _resolvedModelId
         : _modelId.text.trim();
-    final preset = _builtinPresets[modelId];
+    final preset = _builtinPreset(modelId);
     if (preset == null) {
       setState(() => _status = 'No built-in preset for model $modelId.');
       return;
@@ -240,45 +193,23 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
       _status = null;
     });
     try {
-      final fresh = await widget.client.cardsGet(cardId);
-      final base = fresh ?? card;
-      final extensions = base['extensions'];
-      final airi = extensions is Map<String, dynamic>
-          ? extensions['airi']
-          : null;
-      final acting = airi is Map<String, dynamic> ? airi['acting'] : null;
       final mappings = <String, String>{};
       for (final slot in _emotionSlots) {
         final value = _slotControllers[slot.id]!.text.trim();
         if (value.isNotEmpty) mappings[slot.id] = value;
       }
-      final updated = <String, dynamic>{
-        ...base,
-        'extensions': <String, dynamic>{
-          ...(extensions is Map<String, dynamic>
-              ? extensions
-              : const <String, dynamic>{}),
-          'airi': <String, dynamic>{
-            ...(airi is Map<String, dynamic>
-                ? airi
-                : const <String, dynamic>{}),
-            'acting': <String, dynamic>{
-              ...(acting is Map<String, dynamic>
-                  ? acting
-                  : const <String, dynamic>{}),
-              'modelExpressionPrompt': _directives.text,
-              'emotionMappings': mappings,
-              'emotionCalibrationModelId': modelId,
-            },
-            'emotionMappings': mappings,
-          },
-        },
-      };
-      await widget.client.cardsUpdate(
-        id: cardId,
-        name: null,
-        document: updated,
-      );
+      final prompt = _directives.text;
+      final updated = await saveCardPreferences(widget.client, cardId, card, (
+        airi,
+      ) {
+        airi['acting'] = <String, dynamic>{
+          ...cardFields(airi['acting']),
+          'modelExpressionPrompt': prompt,
+          'emotionMappings': mappings,
+          'emotionCalibrationModelId': modelId,
+        };
+        airi['emotionMappings'] = mappings;
+      });
       if (!mounted) return;
       setState(() {
         _card = updated;
@@ -320,7 +251,7 @@ class _EmotionCalibrationScreenState extends State<EmotionCalibrationScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Emotion Calibration')),
-      body: _busy && !_loaded
+      body: _busy && _card == null
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.all(16),

@@ -482,11 +482,22 @@ fn finale(s: &State) -> El {
             "Speech: review the saved account and voice in Voice settings. Cloud speech services can receive reply text."
         }
     };
+    let mut overview = theme::hint(
+        t,
+        &format!("Meet {name}. Your companion will start {body}."),
+    );
+    if !quiet && !s.setup.busy() && draft["vesselDisplayModelRevision"].is_string() {
+        // Re-check the exact saved entry after a restart, a rejected launch, or
+        // replacement of the review while the same step remains mounted.
+        overview = overview
+            .key(format!(
+                "setup-vessel-review-{}",
+                s.setup.preview_generation
+            ))
+            .on_mount(|s: &mut State, _| vessel::review(s));
+    }
     let mut review = page(s, "Ready for the stage?")
-        .child(theme::hint(
-            t,
-            &format!("Meet {name}. Your companion will start {body}."),
-        ))
+        .child(overview)
         .child(theme::hint(t, &format!("Experience: {preset}")))
         .child(greeting(s))
         .child(theme::hint(t, reasoning))
@@ -503,6 +514,21 @@ fn finale(s: &State) -> El {
                 .key("setup-review-vessel"),
         );
     }
+    if !quiet && let Some(note) = vessel::unavailable(s) {
+        review = review.child(
+            theme::hint(t, &note)
+                .key("setup-review-vessel-missing")
+                .role("alert")
+                .wrap_anywhere(),
+        );
+    }
+    if s.setup.enabled("tools") {
+        review = review.child(
+            theme::hint(t, &tools::interest_summary(s))
+                .key("setup-review-tools")
+                .wrap_anywhere(),
+        );
+    }
     if s.setup.enabled("screen") || s.setup.enabled("proactivity") {
         review = review.child(expectations(s));
     }
@@ -517,6 +543,7 @@ fn finale(s: &State) -> El {
             Step::Speech => ("setup-edit-speech", "Edit speech"),
             Step::Screen => ("setup-edit-screen", "Edit screen preferences"),
             Step::Proactivity => ("setup-edit-check-ins", "Edit check-ins and quiet hours"),
+            Step::Tools => ("setup-edit-tools", "Edit tool interests"),
             _ => continue,
         };
         edits = edits.child(theme::button(t, key, label, move |s| {
@@ -524,7 +551,7 @@ fn finale(s: &State) -> El {
         }));
     }
     review.child(edits)
-        .child(theme::hint(t, "Nothing is created until you launch. Launch saves your companion and applies your preferences together. If it fails, your choices stay here so you can try again."))
+        .child(theme::hint(t, "Your companion: Nothing is created until you launch. Imported models are already in your library. Launch saves your companion and applies your preferences together. If it fails, your choices stay here so you can try again."))
 }
 
 pub(super) fn content(s: &State) -> El {

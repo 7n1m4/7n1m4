@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anima_app::{State, preview_app};
@@ -8,7 +9,7 @@ use anima_core::settings::{OnboardingSettings, SettingsSection, StageModelSettin
 use anima_runtime::ProfilePaths;
 use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value as Node;
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, FileHandle, FileHandleProvider, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
 const SIZE: (f32, f32) = (960., 900.);
@@ -198,6 +199,291 @@ fn filtering_out_a_selected_vessel_never_checks_its_namesake_or_changes_the_stag
         saved(&settings, OnboardingSettings::KEY)["onboarding/v3-draft"]["vesselDisplayModelId"],
         "twin"
     );
+}
+
+#[test]
+fn local_and_cached_models_filter_by_format_and_cache_loss_keeps_the_named_draft() {
+    let (root, settings, mut ui) = open(json!([]));
+    let local = root.path().join("PRIVATE-local.zip");
+    std::fs::write(&local, b"local bytes").unwrap();
+    let mut first = model("first", "live2d-zip", "Sprout");
+    first["file"] = json!(local);
+    let mut remote = model("remote", "vrm", "Fern");
+    remote["source"] = json!("url");
+    remote["file"] = json!("");
+    remote["url"] = json!("https://models.example.invalid/avatar.vrm");
+    let cache = ui
+        .state
+        .runtime_handle()
+        .unwrap()
+        .cache_directory()
+        .unwrap()
+        .join("model-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cached = cache.join("beb53838690f136e11e7b1d0775c6741.bin");
+    std::fs::write(&cached, b"cached bytes").unwrap();
+    let mut absent = model("other", "spine-zip", "Fern");
+    absent["file"] = json!(root.path().join("PRIVATE-missing.zip"));
+    let stage = json!({"modelId":"first", "catalog":[first, remote, absent]});
+    settings.set(StageModelSettings::KEY, &stage).unwrap();
+
+    press(&mut ui, "setup-vessel-browse");
+    wait(&mut ui, "setup-vessel-count");
+    let tree = ui.accessibility_json();
+    choice(&tree, "Any availability", true);
+    named(&tree, "setup-vessel-filter-all", "All formats");
+    named(&tree, "setup-vessel-filter-live2d", "Live2D");
+    named(&tree, "setup-vessel-filter-vrm", "VRM");
+    named(&tree, "setup-vessel-filter-spine", "Spine");
+    named(&tree, "setup-vessel-import", "Import local model");
+    named(&tree, "setup-vessel-count", "3 matching models");
+    press(&mut ui, "setup-vessel-available");
+    let available = ui.accessibility_json();
+    choice(&available, "Available locally", true);
+    named(&available, "setup-vessel-count", "2 matching models");
+    choice(&available, "Select Sprout · Live2D (first)", false);
+    choice(&available, "Select Fern · VRM (remote)", false);
+    assert!(available.to_string().contains("Cached file"));
+    assert!(available.to_string().contains("Local file"));
+    assert!(!available.to_string().contains("PRIVATE-"));
+    assert!(!available.to_string().contains("models.example.invalid"));
+    replace(&mut ui, "setup-vessel-search", "fern");
+    press(&mut ui, "setup-vessel-filter-vrm");
+    let filtered = ui.accessibility_json();
+    named(&filtered, "setup-vessel-count", "1 matching model");
+    let remote = choice(&filtered, "Select Fern · VRM (remote)", false);
+    press(&mut ui, &remote);
+    press(&mut ui, "setup-vessel-missing");
+    assert!(find(&ui.accessibility_json(), "key", "setup-vessel-no-matches").is_some());
+    press(&mut ui, "setup-vessel-filter-spine");
+    let missing = ui.accessibility_json();
+    choice(&missing, "Missing locally", true);
+    choice(&missing, "Select Fern · Spine (other)", false);
+    assert!(missing.to_string().contains("Not available locally"));
+    named(
+        &missing,
+        "setup-selected-model",
+        "Selected model: Fern · VRM (remote)",
+    );
+    assert!(find(&missing, "key", "setup-vessel-unavailable").is_none());
+
+    std::fs::remove_file(cached).unwrap();
+    press(&mut ui, "setup-vessel-browse");
+    wait(&mut ui, "setup-vessel-unavailable");
+    named(
+        &ui.accessibility_json(),
+        "setup-vessel-unavailable",
+        "Fern · VRM (remote) is not available on this device. Choose a local model or continue without a body.",
+    );
+    press(&mut ui, "setup-vessel-clear");
+    let all = ui.accessibility_json();
+    choice(&all, "Any availability", true);
+    choice(&all, "Selected Fern · VRM (remote)", true);
+    named(&all, "setup-vessel-count", "3 matching models");
+    assert_eq!(saved(&settings, StageModelSettings::KEY), stage);
+}
+
+struct HeldModel {
+    started: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl FileHandleProvider for HeldModel {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.started.send(()).map_err(std::io::Error::other)?;
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(std::io::Error::other)?;
+        Ok(Box::new(&b"chosen model bytes"[..]))
+    }
+}
+
+#[test]
+fn document_import_names_actual_work_survives_picker_hide_and_reset_keeps_the_library_copy() {
+    let (_root, settings, mut ui) = open(json!([model("first", "vrm", "Imported model")]));
+    let before = saved(&settings, StageModelSettings::KEY);
+    let (started, reading) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    press(&mut ui, "setup-vessel-import");
+    assert!(ui.file_dialog().is_some());
+    ui.set_live_visible(false);
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_provider(
+        "PRIVATE-provider.VRM",
+        HeldModel {
+            started,
+            release: Mutex::new(held),
+        },
+    )))
+    .unwrap();
+    ui.frame(0.);
+    ui.set_live_visible(true);
+    ui.frame(DT);
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    named(
+        &ui.accessibility_json(),
+        "setup-vessel-importing",
+        "Importing VRM model…",
+    );
+    assert_eq!(saved(&settings, StageModelSettings::KEY), before);
+    release.send(()).unwrap();
+    wait(&mut ui, "setup-vessel-added");
+    let stage = saved(&settings, StageModelSettings::KEY);
+    assert_eq!(stage["modelId"], "first");
+    assert_eq!(stage["catalog"][0], before["catalog"][0]);
+    let added = &stage["catalog"][1];
+    let id = added["id"].as_str().unwrap();
+    let reference = added["file"].as_str().unwrap();
+    let handle = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let copy = executor
+        .block_on(handle.model_asset_path("vrm", reference))
+        .unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"chosen model bytes");
+    let inventory = executor.block_on(handle.model_inventory()).unwrap();
+    let entry = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    let summary = format!("Selected model: Imported model · VRM ({id})");
+    let tree = ui.accessibility_json();
+    named(&tree, "setup-selected-model", &summary);
+    named(
+        &tree,
+        "setup-vessel-added",
+        &format!(
+            "Added Imported model · VRM ({id}) to the catalog. Selected for setup, not loaded on stage."
+        ),
+    );
+    for private in ["PRIVATE-", reference, "{name}", "{progress}"] {
+        assert!(!tree.to_string().contains(private));
+    }
+    press(&mut ui, "setup-vessel-browse");
+    wait(&mut ui, "setup-vessel-count");
+    press(&mut ui, "setup-vessel-available");
+    let available = ui.accessibility_json();
+    named(&available, "setup-vessel-count", "1 matching model");
+    choice(
+        &available,
+        &format!("Selected Imported model · VRM ({id})"),
+        true,
+    );
+    assert!(available.to_string().contains("Imported file"));
+    review(&mut ui);
+    named(&ui.accessibility_json(), "setup-review-vessel", &summary);
+    let draft = saved(&settings, OnboardingSettings::KEY);
+    assert_eq!(draft["onboarding/v3-draft"]["vesselDisplayModelId"], id);
+    assert_eq!(
+        draft["onboarding/v3-draft"]["vesselDisplayModelRevision"],
+        entry.target.revision()
+    );
+    press(&mut ui, "setup-edit-vessel");
+    wait(&mut ui, "setup-starter-vessel");
+    press(&mut ui, "setup-starter-vessel");
+    review(&mut ui);
+    let reset = saved(&settings, OnboardingSettings::KEY);
+    let reset = &reset["onboarding/v3-draft"];
+    assert!(reset["vesselDisplayModelId"].is_null());
+    assert!(reset["vesselDisplayModelRevision"].is_null());
+    assert_eq!(saved(&settings, StageModelSettings::KEY), stage);
+    assert_eq!(std::fs::read(copy).unwrap(), b"chosen model bytes");
+}
+
+#[test]
+fn failed_cancelled_and_stale_picker_answers_do_not_replace_an_existing_choice() {
+    let (_root, settings, mut ui) = open(json!([model("first", "vrm", "Amber")]));
+    let before = saved(&settings, StageModelSettings::KEY);
+    press(&mut ui, "setup-vessel-browse");
+    wait(&mut ui, "setup-vessel-count");
+    let key = choice(
+        &ui.accessibility_json(),
+        "Select Amber · VRM (first)",
+        false,
+    );
+    press(&mut ui, &key);
+    press(&mut ui, "setup-vessel-import");
+    ui.resolve_file_dialog(None).unwrap();
+    wait(&mut ui, "setup-vessel-import");
+    named(
+        &ui.accessibility_json(),
+        "setup-selected-model",
+        "Selected model: Amber · VRM (first)",
+    );
+    press(&mut ui, "setup-vessel-import");
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-empty.vrm", vec![])))
+        .unwrap();
+    wait(&mut ui, "setup-vessel-import-error");
+    let failed = ui.accessibility_json();
+    assert!(failed.to_string().contains("Could not add the VRM model"));
+    assert!(!failed.to_string().contains("PRIVATE-"));
+    choice(&failed, "Selected Amber · VRM (first)", true);
+    press(&mut ui, "setup-vessel-import");
+    press(&mut ui, "setup-all-steps");
+    press(&mut ui, "setup-all-steps");
+    wait(&mut ui, "setup-vessel-import");
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-late.zip", vec![1])))
+        .unwrap();
+    ui.frame(DT);
+    let returned = ui.accessibility_json();
+    assert!(find(&returned, "name", "Import Spine").is_none());
+    assert!(find(&returned, "key", "setup-vessel-import-error").is_none());
+    named(
+        &returned,
+        "setup-selected-model",
+        "Selected model: Amber · VRM (first)",
+    );
+    assert_eq!(saved(&settings, StageModelSettings::KEY), before);
+}
+
+#[test]
+fn a_desktop_zip_needs_an_explicit_format_and_review_rejects_a_changed_row() {
+    let (root, settings, mut ui) = open(json!([]));
+    let path = root.path().join("PRIVATE-archive.ZIP");
+    std::fs::write(&path, b"archive bytes").unwrap();
+    press(&mut ui, "setup-vessel-import");
+    ui.resolve_file_dialog(Some(path.clone())).unwrap();
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert!(!tree.to_string().contains("PRIVATE-"));
+    assert_eq!(
+        saved(&settings, StageModelSettings::KEY)["catalog"],
+        json!([])
+    );
+    let choose = find(&tree, "name", "Import Spine").unwrap();
+    press(&mut ui, choose.get("key").and_then(Node::as_str).unwrap());
+    wait(&mut ui, "setup-vessel-added");
+    let stage = saved(&settings, StageModelSettings::KEY);
+    let row = &stage["catalog"][0];
+    assert_eq!(row["format"], "spine-zip");
+    assert_eq!(row["file"], json!(path));
+    assert_eq!(stage["modelId"], "first");
+    let id = row["id"].as_str().unwrap();
+    let added = ui.accessibility_json();
+    named(
+        &added,
+        "setup-selected-model",
+        &format!("Selected model: Local model · Spine ({id})"),
+    );
+    assert!(!added.to_string().contains("PRIVATE-"));
+
+    let mut changed = stage;
+    changed["catalog"][0]["file"] = json!(root.path().join("PRIVATE-replacement.zip"));
+    settings.set(StageModelSettings::KEY, &changed).unwrap();
+    review(&mut ui);
+    wait(&mut ui, "setup-review-vessel-missing");
+    let stale = ui.accessibility_json();
+    assert!(
+        stale
+            .to_string()
+            .contains("The selected model changed or was removed. Choose again.")
+    );
+    assert!(find(&stale, "key", "setup-review-vessel").is_none());
+    assert!(!stale.to_string().contains("PRIVATE-"));
 }
 
 #[test]

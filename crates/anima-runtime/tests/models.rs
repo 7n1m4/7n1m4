@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::{SettingsSection, StageModelSettings};
-use anima_runtime::models::{Aura, CapabilityKind, ModelChange, ModelEditError};
+use anima_runtime::models::{
+    Aura, CapabilityKind, ModelAvailability, ModelChange, ModelEditError, ModelImport,
+    ModelImportError,
+};
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
 use serde_json::{json, Value};
@@ -20,6 +23,195 @@ fn profile() -> (tempfile::TempDir, ProfilePaths, Runtime, SettingsRepo) {
 
 fn raw(repo: &SettingsRepo) -> Option<(Value, i64)> {
     repo.get_with_updated_at(StageModelSettings::KEY).unwrap()
+}
+
+#[tokio::test]
+async fn inventory_uses_the_exact_cache_key_and_never_falls_back_from_a_nonblank_file() {
+    let (_dir, paths, runtime, repo) = profile();
+    let handle = runtime.handle();
+    let url = "https://models.example.invalid/avatar.vrm";
+    let root = paths.cache.join("model-cache");
+    std::fs::create_dir_all(&root).unwrap();
+    let cached = root.join("beb53838690f136e11e7b1d0775c6741.bin");
+    std::fs::write(&cached, b"cached bytes").unwrap();
+    let local = paths.data.join("local avatar.vrm");
+    std::fs::write(&local, b"local bytes").unwrap();
+    let mut remote = model("remote");
+    remote["file"] = json!("");
+    remote["url"] = json!(url);
+    let mut other_query = remote.clone();
+    other_query["id"] = json!("other-query");
+    other_query["url"] = json!(format!("{url}?variant=other"));
+    let mut absent = remote.clone();
+    absent["id"] = json!("absent");
+    absent["file"] = json!(paths.data.join("deleted.vrm"));
+    let mut present = remote.clone();
+    present["id"] = json!("present");
+    present["file"] = json!(reqwest::Url::from_file_path(&local).unwrap().as_str());
+    repo.set(
+        StageModelSettings::KEY,
+        &json!({"catalog":[remote, other_query, absent, present]}),
+    )
+    .unwrap();
+    let before = raw(&repo);
+    let inventory = handle.model_inventory().await.unwrap();
+    assert_eq!(
+        inventory
+            .entries
+            .iter()
+            .map(|row| row.availability)
+            .collect::<Vec<_>>(),
+        [
+            ModelAvailability::Cached,
+            ModelAvailability::Missing,
+            ModelAvailability::Missing,
+            ModelAvailability::Local
+        ]
+    );
+    std::fs::remove_file(cached).unwrap();
+    std::fs::remove_file(local).unwrap();
+    let refreshed = handle.model_inventory().await.unwrap();
+    assert!(refreshed
+        .entries
+        .iter()
+        .all(|row| row.availability == ModelAvailability::Missing));
+    assert!(inventory.entries[0]
+        .target
+        .same_descriptor(&refreshed.entries[0].target));
+    assert_eq!(raw(&repo), before);
+    runtime.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cache_root_or_leaf_redirect_cannot_claim_another_profiles_asset() {
+    use std::os::unix::fs::symlink;
+    let (dir, paths, runtime, repo) = profile();
+    let root = paths.cache.join("model-cache");
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    let other = dir.path().join("other-cache");
+    std::fs::create_dir(&other).unwrap();
+    let key = "beb53838690f136e11e7b1d0775c6741.bin";
+    std::fs::write(other.join(key), b"foreign").unwrap();
+    let mut remote = model("remote");
+    remote["file"] = json!("");
+    remote["url"] = json!("https://models.example.invalid/avatar.vrm");
+    repo.set(StageModelSettings::KEY, &json!({"catalog":[remote]}))
+        .unwrap();
+    let handle = runtime.handle();
+    symlink(&other, &root).unwrap();
+    assert_eq!(
+        handle.model_inventory().await.unwrap().entries[0].availability,
+        ModelAvailability::Missing
+    );
+    std::fs::remove_file(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    symlink(other.join(key), root.join(key)).unwrap();
+    assert_eq!(
+        handle.model_inventory().await.unwrap().entries[0].availability,
+        ModelAvailability::Missing
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn adding_a_desktop_model_keeps_the_original_file_and_does_not_select_it() {
+    let (dir, paths, runtime, repo) = profile();
+    let handle = runtime.handle();
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    let file = bundle.join("..").join("private-name.VRM");
+    std::fs::write(&file, b"chosen bytes").unwrap();
+    let entry = handle
+        .add_catalog_model("vrm", file.clone(), ModelImport::default())
+        .await
+        .unwrap();
+    assert_eq!(entry.availability, ModelAvailability::Local);
+    assert!(!entry.name.contains("private-name"));
+    let section = raw(&repo).unwrap().0;
+    assert!(section.get("modelId").is_none());
+    assert_eq!(section["catalog"][0]["file"], json!(file));
+    std::fs::remove_file(file).unwrap();
+    runtime.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths).unwrap();
+    let inventory = reopened.handle().model_inventory().await.unwrap();
+    assert_eq!(
+        inventory.entries[0].availability,
+        ModelAvailability::Missing
+    );
+    assert!(inventory.entries[0].target.same_descriptor(&entry.target));
+    assert!(inventory.default_id.is_none());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_catalog_id_that_looks_like_an_import_is_not_a_file_reference() {
+    let (_dir, paths, runtime, repo) = profile();
+    let handle = runtime.handle();
+    let imported = handle
+        .import_catalog_model("vrm", "vrm", ModelImport::default(), || {
+            Ok((None, &b"private document"[..]))
+        })
+        .await
+        .unwrap();
+    let mut section = raw(&repo).unwrap().0;
+    let token = section["catalog"][0]["file"].as_str().unwrap().to_owned();
+    let mut namesake = model(&token);
+    namesake["file"] = json!(paths.data.join("absent.vrm"));
+    let mut wrong_kind = model("not-a-vrm");
+    wrong_kind["format"] = json!("spine-zip");
+    wrong_kind["file"] = json!(token);
+    section["catalog"]
+        .as_array_mut()
+        .unwrap()
+        .extend([namesake, wrong_kind]);
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let inventory = handle.model_inventory().await.unwrap();
+    assert_eq!(inventory.entries[0].id, imported.id);
+    assert_eq!(
+        inventory.entries[0].availability,
+        ModelAvailability::Imported
+    );
+    assert_eq!(inventory.entries[1].id, token);
+    assert_eq!(
+        inventory.entries[1].availability,
+        ModelAvailability::Missing
+    );
+    assert_eq!(
+        inventory.entries[2].availability,
+        ModelAvailability::Missing
+    );
+    let selected = handle
+        .select_stage_model(inventory.entries[1].target.clone())
+        .await
+        .unwrap();
+    assert_eq!(selected.default_id.as_deref(), Some(token.as_str()));
+    assert_eq!(selected.entries[1].availability, ModelAvailability::Missing);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_ambiguous_library_rejects_import_and_removes_the_uncommitted_document() {
+    let (_dir, paths, runtime, repo) = profile();
+    let rows = json!({"modelId":"same", "catalog":[model("same"),model("same")]});
+    repo.set(StageModelSettings::KEY, &rows).unwrap();
+    let before = raw(&repo);
+    let result = runtime
+        .handle()
+        .import_catalog_model("vrm", "vrm", ModelImport::default(), || {
+            Ok((None, &b"refused document"[..]))
+        })
+        .await;
+    assert!(matches!(result, Err(ModelImportError::Save)));
+    assert_eq!(raw(&repo), before);
+    assert!(paths
+        .support
+        .join("models")
+        .read_dir()
+        .unwrap()
+        .next()
+        .is_none());
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

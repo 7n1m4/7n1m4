@@ -3,7 +3,7 @@
 mod surfaces;
 
 use crate::{Screen, State, stage, theme};
-use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode, SpeechSettings};
+use anima_core::settings::{ChatSendMode, ChatSuggestMode, SpeechSettings};
 use anima_runtime::{
     chat::{TurnError, TurnOutcome, TurnSnapshot},
     composer::{EnterAction, EnterPolicy, Recall, Suggestion},
@@ -84,6 +84,31 @@ struct Submission {
     trigger_only: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shortcuts {
+    Loading,
+    Saving,
+    Unavailable,
+    Ready(ChatSendMode, ChatSuggestMode),
+}
+
+impl Shortcuts {
+    fn suggest_description(self) -> &'static str {
+        match self {
+            Self::Ready(_, ChatSuggestMode::Enter) => {
+                "Press Enter with a draft to get suggestions."
+            }
+            Self::Ready(_, ChatSuggestMode::CtrlEnter) => {
+                "Press Ctrl+Enter or Command+Enter with a draft to get suggestions."
+            }
+            Self::Ready(send, ChatSuggestMode::DoubleEnter) if send != ChatSendMode::Enter => {
+                "Press Enter twice with a draft to get suggestions."
+            }
+            _ => "Get suggestions without sending a message.",
+        }
+    }
+}
+
 pub(crate) struct Chat {
     draft: SavedDraft,
     drafts: HashMap<String, SavedDraft>,
@@ -104,7 +129,8 @@ pub(crate) struct Chat {
     caption_epoch: u64,
     stopping: bool,
     error: Option<&'static str>,
-    settings: ChatSettings,
+    shortcuts: Shortcuts,
+    settings_epoch: u64,
     speech: SpeechSettings,
     muted_busy: bool,
     enter: EnterPolicy,
@@ -148,7 +174,8 @@ impl Default for Chat {
             caption_epoch: 0,
             stopping: false,
             error: None,
-            settings: ChatSettings::default(),
+            shortcuts: Shortcuts::Loading,
+            settings_epoch: 0,
             speech: SpeechSettings::default(),
             muted_busy: false,
             enter: EnterPolicy::default(),
@@ -236,7 +263,7 @@ impl Chat {
         }
         self.reply = None;
         self.follows = true;
-        self.enter = EnterPolicy::default();
+        self.enter.reset();
         self.clear_suggestions();
     }
 
@@ -527,6 +554,28 @@ fn accept_turn(s: &mut State, turn: TurnSnapshot, current_read: bool) {
     }
 }
 
+// An in-flight transcript read can still supply history, but must never re-arm
+// the pre-save shortcuts. Nor may one half of a double Enter survive the change.
+pub(crate) fn invalidate_settings(s: &mut State) {
+    s.chat.settings_epoch = s.chat.settings_epoch.wrapping_add(1);
+    s.chat.enter.reset();
+    if s.chat.shortcuts != Shortcuts::Saving {
+        s.chat.shortcuts = Shortcuts::Loading;
+    }
+}
+
+// Back can expose the composer before the settings writer returns. Both success
+// and failure require a fresh read: another writer could have won in between.
+pub(crate) fn saving_settings(s: &mut State, saving: bool) {
+    invalidate_settings(s);
+    if saving {
+        s.chat.shortcuts = Shortcuts::Saving;
+    } else {
+        s.chat.shortcuts = Shortcuts::Loading;
+        refresh(s);
+    }
+}
+
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() {
         return;
@@ -549,6 +598,8 @@ pub(crate) fn refresh(s: &mut State) {
     }
     s.chat.refresh_busy = true;
     let caption_epoch = s.chat.caption_epoch;
+    let settings_epoch = s.chat.settings_epoch;
+    let saving_settings = s.chat.shortcuts == Shortcuts::Saving;
     let generation = s.chat.generation;
     let request = s.chat.request;
     let id = s.chat.session.clone();
@@ -567,8 +618,15 @@ pub(crate) fn refresh(s: &mut State) {
             } else {
                 runtime.turn(&id).await
             };
+            let shortcuts = if saving_settings {
+                Shortcuts::Saving
+            } else {
+                match runtime.chat_preferences().await {
+                    Ok(settings) => Shortcuts::Ready(settings.send_mode, settings.suggest_mode),
+                    Err(_) => Shortcuts::Unavailable,
+                }
+            };
             let data = async {
-                let settings = runtime.settings::<ChatSettings>().await.map_err(|_| ())?;
                 let speech = runtime.settings::<SpeechSettings>().await.map_err(|_| ())?;
                 let draft = if restore {
                     Some(runtime.draft(&id).await.map_err(|_| ())?)
@@ -585,12 +643,12 @@ pub(crate) fn refresh(s: &mut State) {
                             .map_err(|_| ())?,
                     )
                 };
-                Ok::<_, ()>((settings, speech, draft, history))
+                Ok::<_, ()>((speech, draft, history))
             }
             .await;
-            (turn, data)
+            (turn, shortcuts, data)
         },
-        move |s, (turn, result)| {
+        move |s, (turn, shortcuts, result)| {
             if s.chat.generation != generation {
                 return;
             }
@@ -601,6 +659,10 @@ pub(crate) fn refresh(s: &mut State) {
                 return;
             }
             s.chat.loading = false;
+            if settings_epoch == s.chat.settings_epoch && s.chat.shortcuts != shortcuts {
+                s.chat.shortcuts = shortcuts;
+                s.chat.enter.reset();
+            }
             let current_read = caption_epoch == s.chat.caption_epoch;
             match turn {
                 Ok(Some(turn)) => accept_turn(s, turn, current_read),
@@ -614,8 +676,7 @@ pub(crate) fn refresh(s: &mut State) {
                 }
             }
             match result {
-                Ok((settings, speech, draft, page)) => {
-                    s.chat.settings = settings;
+                Ok((speech, draft, page)) => {
                     s.chat.speech = speech;
                     if let Some(draft) = draft {
                         // A delayed restore never replaces text or selection edited meanwhile.
@@ -824,7 +885,7 @@ fn send(s: &mut State, trigger_only: bool) {
     s.chat.error = None;
     s.chat.draft.error = None;
     s.chat.clear_suggestions();
-    s.chat.enter = EnterPolicy::default();
+    s.chat.enter.reset();
     let character = s.chat_card_id.clone();
     let speech_generation = s.speech_generation();
     s.task(
@@ -959,6 +1020,7 @@ fn stop(s: &mut State) {
     if !s.ready() || s.chat.stopping {
         return;
     }
+    s.chat.enter.reset();
     if s.chat.submitting.is_some() {
         s.cancel_pending_speech();
         s.chat.draft.cancel_requested = true;
@@ -1008,7 +1070,7 @@ fn suggest(s: &mut State, retry: bool) {
     s.chat.suggestions.clear();
     s.chat.suggestion_error = false;
     s.chat.suggestion_guidance = Some(guidance.clone());
-    s.chat.enter = EnterPolicy::default();
+    s.chat.enter.reset();
     s.task(
         move |runtime| async move {
             runtime
@@ -1085,33 +1147,44 @@ fn composer_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             false
         }
         Key::Enter => {
-            if !recipient_ready(s) || tx.key_repeat() {
+            let mods = event.mods;
+            let primary = mods.ctrl || mods.cmd || mods.logo;
+            if !recipient_ready(s)
+                || (!mods.shift && (mods.alt && primary || mods.ctrl && mods.logo))
+            {
                 return true;
             }
-            let send_mode = match s.chat.settings.send_mode {
-                ChatSendMode::Enter => "enter",
-                ChatSendMode::CtrlEnter => "ctrl-enter",
-                ChatSendMode::DoubleEnter => "double-enter",
-            };
-            let suggest_mode = match s.chat.settings.suggest_mode {
-                ChatSuggestMode::Enter => "enter",
-                ChatSuggestMode::CtrlEnter => "ctrl-enter",
-                ChatSuggestMode::DoubleEnter => "double-enter",
-                ChatSuggestMode::Disabled => "disabled",
-            };
-            let now = s.chat.clock.elapsed().as_millis().min(u64::MAX as u128) as u64;
             let ime = s.chat.input.is_composing();
-            let action = s.chat.enter.press(
-                send_mode,
-                suggest_mode,
-                event.mods.ctrl || event.mods.cmd || event.mods.logo,
-                event.mods.shift,
-                ime,
-                tx.key_repeat(),
-                now,
-            );
+            let repeat = tx.key_repeat();
+            let action = match s.chat.shortcuts {
+                Shortcuts::Ready(send_mode, suggest_mode) => {
+                    let send_mode = match send_mode {
+                        ChatSendMode::Enter => "enter",
+                        ChatSendMode::CtrlEnter => "ctrl-enter",
+                        ChatSendMode::DoubleEnter => "double-enter",
+                    };
+                    let suggest_mode = match suggest_mode {
+                        ChatSuggestMode::Enter => "enter",
+                        ChatSuggestMode::CtrlEnter => "ctrl-enter",
+                        ChatSuggestMode::DoubleEnter => "double-enter",
+                        ChatSuggestMode::Disabled => "disabled",
+                    };
+                    let now = s.chat.clock.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    s.chat.enter.press(
+                        send_mode,
+                        suggest_mode,
+                        primary,
+                        mods.shift || mods.alt,
+                        ime,
+                        repeat,
+                        now,
+                    )
+                }
+                _ if (mods.shift || mods.alt) && !ime && !repeat => EnterAction::Newline,
+                _ => EnterAction::Ignore,
+            };
             match action {
-                EnterAction::Ignore => false,
+                EnterAction::Ignore => true,
                 EnterAction::Newline | EnterAction::Wait => {
                     s.chat.input.insert("\n");
                     poll(s);
@@ -1715,6 +1788,16 @@ fn composer(s: &State) -> El {
     if let Some(message) = s.chat.draft.error {
         panel = panel.child(error(t, "chat-draft-error", message));
     }
+    if s.chat.shortcuts == Shortcuts::Unavailable {
+        panel = panel.child(
+            theme::hint(
+                t,
+                "Chat shortcuts are unavailable. Use the buttons instead.",
+            )
+            .key("chat-shortcuts-unavailable")
+            .role("status"),
+        );
+    }
     if s.chat.reading > 0 {
         panel = panel.child(
             theme::hint(t, "Reading images…")
@@ -1815,6 +1898,11 @@ fn composer(s: &State) -> El {
                     }
                 },
             )
+            .description(if s.chat.suggestions_visible() {
+                "Close suggestions without changing the draft."
+            } else {
+                s.chat.shortcuts.suggest_description()
+            })
             .disabled(!recipient_ready(s) || s.chat.busy())
             .preserve_focus_on_press(true),
         )
@@ -2243,7 +2331,6 @@ pub(crate) fn markdown_ready(s: &State) -> bool {
 
 #[cfg(feature = "ui-test")]
 pub(crate) fn seed(s: &mut State, scene: &str) {
-    s.chat.settings.suggest_mode = ChatSuggestMode::Disabled;
     let (message, text, outcome) = match scene {
         "missing-provider" => ("preview-missing-provider", "", TurnOutcome::MissingProvider),
         "chat-markdown" => ("preview-markdown", MARKDOWN_SAMPLE, TurnOutcome::Complete),
@@ -2283,6 +2370,70 @@ mod tests {
             text: text.into(),
             outcome,
         }
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn a_pre_save_transcript_read_cannot_rearm_enter_while_the_writer_is_pending() {
+        let size = (970., 800.);
+        let mut ui = crate::test_app("floating", size).headless_runtime(size, rune::Env::default());
+        let settle = |ui: &mut rune::Runtime<State>| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                ui.frame(0.);
+                if recipient_ready(&ui.state)
+                    && !ui.state.chat.refresh_busy
+                    && !ui.state.chat.refresh_again
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "chat read did not settle");
+                std::thread::yield_now();
+            }
+        };
+        settle(&mut ui);
+        ui.click("composer");
+        ui.key(Key::Text("unsent".into()).into());
+        // Both actions share one UI turn: the old read cannot deliver until
+        // after the editor has announced that its write started.
+        ui.update(|s, _| {
+            refresh(s);
+            saving_settings(s, true);
+        });
+        settle(&mut ui);
+        ui.key(Key::Enter.into());
+        ui.key(KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.input.text, "unsent\n");
+        assert!(!ui.state.chat.busy());
+        let handle = ui.state.runtime_handle().unwrap();
+        ui.state
+            .executor
+            .block_on(
+                handle.update::<anima_core::settings::ChatSettings>(|prefs| {
+                    prefs.send_mode = ChatSendMode::CtrlEnter;
+                    prefs.suggest_mode = ChatSuggestMode::Disabled;
+                }),
+            )
+            .unwrap();
+        ui.update(|s, _| saving_settings(s, false));
+        settle(&mut ui);
+        ui.key(Key::Enter.into());
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.input.text, "unsent\n\n");
+        assert!(
+            ui.state
+                .executor
+                .block_on(handle.history(&ui.state.session_id))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[cfg(feature = "ui-test")]

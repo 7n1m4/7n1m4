@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-/// Pure value helpers for the persisted `settings/chat` section.
-///
-/// Mirrors `ChatSettings` in `crates/anima-core/src/settings.rs:256-266`.
-/// No widget, no transport, no state adapter: this library only reads and
-/// copies maps, so it cannot write to the daemon on its own.
+/// Draft rules for the legacy Flutter editor of `settings/chat`.
 library;
 
 /// Value-free error text. Raw field values are never echoed back, so a
@@ -12,19 +8,15 @@ library;
 const String chatInvalidValuesError =
     'Chat settings contain invalid values. Check each field and try again.';
 
-/// Every field the daemon persists, in camelCase wire spelling.
-const List<String> chatPersistedKeys = <String>[
-  'sendMode',
-  'suggestMode',
-  'streamIdleTimeoutMs',
-];
-
-/// Serde defaults for legacy blobs that omit a field.
+/// Persisted fields in wire order, with serde defaults for absent values.
 const Map<String, dynamic> chatDefaults = <String, dynamic>{
   'sendMode': 'enter',
   'suggestMode': 'double-enter',
   'streamIdleTimeoutMs': 600000,
 };
+
+/// Validate exactly the fields supplied by the defaults, in the same order.
+final Iterable<String> chatPersistedKeys = chatDefaults.keys;
 
 /// The TS store migrated users from 30s to the daemon's 10min default.
 /// Migrate on read so the next unrelated save cannot rewrite the old value.
@@ -36,12 +28,7 @@ const Set<String> chatSendModes = <String>{
   'double-enter',
 };
 
-const Set<String> chatSuggestModes = <String>{
-  'enter',
-  'ctrl-enter',
-  'double-enter',
-  'disabled',
-};
+const Set<String> chatSuggestModes = <String>{...chatSendModes, 'disabled'};
 
 /// Outcome of checking a chat draft before it is PATCHed.
 class ChatValidation {
@@ -66,11 +53,9 @@ ChatValidation validateChat(Map<String, dynamic> values) {
     final value = values[key];
     switch (key) {
       case 'sendMode':
-        if (value is! String || !chatSendModes.contains(value)) {
-          return ChatValidation.invalid;
-        }
       case 'suggestMode':
-        if (value is! String || !chatSuggestModes.contains(value)) {
+        final modes = key == 'sendMode' ? chatSendModes : chatSuggestModes;
+        if (value is! String || !modes.contains(value)) {
           return ChatValidation.invalid;
         }
       case 'streamIdleTimeoutMs':
@@ -86,17 +71,12 @@ ChatValidation validateChat(Map<String, dynamic> values) {
 /// valid or not — are copied unchanged so [validateChat] still fails closed,
 /// and unknown keys survive the round-trip untouched.
 Map<String, dynamic> normalizeChat(Map<String, dynamic> values) {
-  final result = Map<String, dynamic>.from(values);
-  // Dart considers 30000.0 == 30000, but Rust's u64 serde rejects floats:
-  // migrate only the exact int, so a malformed double survives and fails
-  // closed at validation.
-  if (result['streamIdleTimeoutMs'] is int &&
-      result['streamIdleTimeoutMs'] == chatLegacyStreamIdleTimeoutMs) {
-    result['streamIdleTimeoutMs'] = chatDefaults['streamIdleTimeoutMs'];
-  }
-  for (final entry in chatDefaults.entries) {
-    if (result.containsKey(entry.key)) continue;
-    result[entry.key] = entry.value;
-  }
-  return result;
+  final timeout = values['streamIdleTimeoutMs'];
+  return <String, dynamic>{
+    ...chatDefaults,
+    ...values,
+    // Dart considers 30000.0 == 30000, but serde rejects floats for u64.
+    if (timeout is int && timeout == chatLegacyStreamIdleTimeoutMs)
+      'streamIdleTimeoutMs': chatDefaults['streamIdleTimeoutMs'],
+  };
 }

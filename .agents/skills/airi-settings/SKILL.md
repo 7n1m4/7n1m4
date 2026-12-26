@@ -12,7 +12,9 @@ Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runt
 
 - `settings/catalog.rs` and `settings/search.rs` share typed destinations. The index includes saved cards, catalog entries and sanitized accounts. Preserve the card ID or provider ID **and instance** as typed values, not URL fragments. Do not index credentials.
 - `open_stage` opens Captions, Stage controls, Models, Stickers or Your profile within Settings. Back from a search result restores its origin; a direct stage action must not strand the user in the hub. On a phone dismiss input before the editor. Keep a confirmed save visible to the shutdown drain after leaving.
+- In Chat preferences, Local inference and Rendering options, distinguish an unsubmitted edit from a submitted write. Exercise Save → Back → Quit as well as a failed save followed by another editor’s success. A rejected submission needs a path back to the correct draft; a later success elsewhere must not clear it.
 - `settings/discover.rs` browses the local catalog. `settings/display.rs` changes the stage default; a character override still wins. Do not equate a listed descriptor with installed or playable media. Back from a nested choice should restore the browsing context.
+- Rendering options saves each group separately. Verify the group you changed, then check for a rejected or dirty sibling. Stage visibility is not a selection. MMD scale takes effect on the next model load, not in the current frame.
 - `settings/emotions.rs` and `settings/signals.rs` edit the active character through `cards/preferences.rs`. Check the target again when saving. Flush pending numeric edits before leaving or draining the runtime. A failure keeps the draft; a stale receipt must not move it to another card.
 - `settings/vision.rs` exposes temperature only. Do not copy the rest of the advanced object into a form. About’s `settings/health.rs` requests a profile-local read, not a provider check or a daemon ping.
 - [`settings/profile.rs`](../../../apps/anima/src/settings/profile.rs) edits the **user**, not the current character. Absence is different from explicitly saving defaults. Reset changes the draft only. Save only touched fields and preserve extensions. Malformed saved values must block replacement; distinguish invalid values from a failed read. A rejected save keeps the draft, including when quitting.
@@ -32,7 +34,7 @@ Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runt
 ## Evidence for the coordinator
 
 ```sh
-cargo test --locked -p anima-app --features ui-test --test settings --test user_profile
+cargo test --locked -p anima-app --features ui-test --test settings --test user_profile --test chat_preferences --test local_inference --test render_options
 cargo test --locked -p anima-runtime --test settings
 cargo test --locked -p anima-runtime --test app-settings-legacy
 ```

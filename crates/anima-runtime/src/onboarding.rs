@@ -57,8 +57,122 @@ pub enum OnboardingError {
     #[error("Review the provider and model in Hearing.")]
     InvalidHearing,
     /// The user-supplied vessel is not an entry in this profile's catalog.
-    #[error("Choose a catalog ID in Physical vessel. For a local file, continue without a body and use More → Choose a model file on the stage.")]
+    #[error(
+        "Choose a catalog ID in Physical vessel, import a local model or continue without a body."
+    )]
     UnknownVessel,
+    /// Another editor replaced a reviewed choice before the writer took the gate.
+    #[error("Your saved choices changed. Review them again before launching.")]
+    ReviewChanged,
+}
+
+/// The wizard's displayed choices, not a source of card content or tool authority.
+/// A preset and a catalog selection can share an ID; only the latter has a revision.
+pub struct StarterReview {
+    archetype: String,
+    cloud: bool,
+    reasoning: String,
+    hearing_provider: Option<String>,
+    speech_provider: Option<String>,
+    modules: [bool; 9],
+    check_ins: Option<f64>,
+    screen: Option<(f64, String)>,
+    vessel: Option<String>,
+    revision: Option<String>,
+    interests: Option<[bool; 3]>,
+}
+
+impl StarterReview {
+    /// Capture the disclosed routes, vessel and interests. The edited reasoning
+    /// and vessel fields live outside the projected draft. `None` follows the
+    /// starter; `Some("")` explicitly opts out of a vessel.
+    pub fn new(draft: &Value, reasoning: &str, vessel: Option<&str>) -> Self {
+        Self {
+            archetype: draft["experienceArchetype"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            cloud: draft["architecture"] == "cloud",
+            reasoning: reasoning.to_owned(),
+            hearing_provider: draft["sttProvider"].as_str().map(str::to_owned),
+            speech_provider: draft["ttsProvider"].as_str().map(str::to_owned),
+            modules: Self::modules(draft),
+            check_ins: Self::check_ins(draft),
+            screen: Self::screen(draft).map(|(interval, mode)| (interval, mode.to_owned())),
+            vessel: vessel.map(str::to_owned),
+            revision: draft["vesselDisplayModelRevision"]
+                .as_str()
+                .map(str::to_owned),
+            interests: Self::interests(draft),
+        }
+    }
+
+    // Match the setup switches, not unrecognized extension data in `modules`.
+    // The tools switch is part of the optional interest selection below.
+    fn modules(draft: &Value) -> [bool; 9] {
+        [
+            "hearing",
+            "speech",
+            "thinking",
+            "emotions",
+            "memory",
+            "vision",
+            "screen",
+            "proactivity",
+            "artistry",
+        ]
+        .map(|module| module_enabled(draft, module))
+    }
+
+    fn check_ins(draft: &Value) -> Option<f64> {
+        (module_enabled(draft, "proactivity") && draft["heartbeatsEnabled"] == true)
+            .then(|| draft_number(draft, "heartbeatsInterval"))
+    }
+
+    fn screen(draft: &Value) -> Option<(f64, &str)> {
+        (module_enabled(draft, "screen") && draft["screenWatcherEnabled"] == true).then(|| {
+            (
+                draft_number(draft, "screenWatcherInterval"),
+                draft["screenWatcherMode"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim(),
+            )
+        })
+    }
+
+    fn interests(draft: &Value) -> Option<[bool; 3]> {
+        module_enabled(draft, "tools").then(|| {
+            [
+                "mcpWebSearchEnabled",
+                "mcpFilesystemEnabled",
+                "toolMotionGeneratorEnabled",
+            ]
+            .map(|field| draft[field] == true)
+        })
+    }
+
+    fn matches(&self, draft: &Value, starter: &Starter, name: &str) -> bool {
+        let current = Starter::selected(draft["personaCardId"].as_str().unwrap_or_default());
+        current.id == starter.id
+            && draft["companionName"].as_str().unwrap_or_default().trim() == name.trim()
+            && self.interests == Self::interests(draft)
+            && self.archetype == draft["experienceArchetype"].as_str().unwrap_or_default()
+            && self.cloud == (draft["architecture"] == "cloud")
+            && self.reasoning == draft["llmProvider"].as_str().unwrap_or_default()
+            && self.hearing_provider.as_deref() == draft["sttProvider"].as_str()
+            && self.speech_provider.as_deref() == draft["ttsProvider"].as_str()
+            && self.modules == Self::modules(draft)
+            && self.check_ins == Self::check_ins(draft)
+            && self
+                .screen
+                .as_ref()
+                .map(|(interval, mode)| (*interval, mode.as_str()))
+                == Self::screen(draft)
+            && (self.archetype == "quiet"
+                || (self.vessel.as_deref() == draft["vesselDisplayModelId"].as_str()
+                    && self.revision.as_deref() == draft["vesselDisplayModelRevision"].as_str()))
+    }
 }
 
 impl crate::RuntimeHandle {
@@ -134,7 +248,27 @@ impl crate::RuntimeHandle {
         starter_id: &str,
         name: &str,
     ) -> Result<String, OnboardingError> {
-        let starter_id = starter_id.to_owned();
+        self.commit_selection(starter_id, name, None).await
+    }
+
+    /// Commit only if the wizard still describes the saved companion, provider
+    /// routes, vessel and tool interests. A conflict requires a fresh review.
+    pub async fn commit_reviewed_starter(
+        &self,
+        starter_id: &str,
+        name: &str,
+        review: StarterReview,
+    ) -> Result<String, OnboardingError> {
+        self.commit_selection(starter_id, name, Some(review)).await
+    }
+
+    async fn commit_selection(
+        &self,
+        starter_id: &str,
+        name: &str,
+        review: Option<StarterReview>,
+    ) -> Result<String, OnboardingError> {
+        let starter = Starter::selected(starter_id);
         let name = name.to_owned();
         self.write(move |services| {
             let store = services.core.settings();
@@ -160,7 +294,9 @@ impl crate::RuntimeHandle {
                 };
             }
 
-            let starter = Starter::selected(&starter_id);
+            if review.is_some_and(|review| !review.matches(&onboarding.draft, starter, &name)) {
+                return Err(OnboardingError::ReviewChanged);
+            }
             let name = if name.trim().is_empty() {
                 starter.name
             } else {
@@ -513,6 +649,18 @@ fn substitute_user(template: &str, user_name: &str) -> String {
     template.replace("{{user}}", user).replace("{user}", user)
 }
 
+const STARTER_CREATOR: &str = "Anima Onboarding";
+
+/// Only generated starters with two explicit opt-out mirrors suppress the
+/// profile fallback. Inspect this after explicit models and malformed choices.
+pub fn starter_without_body(document: &Value) -> bool {
+    let data = &document["data"];
+    let airi = &data["extensions"]["airi"];
+    data["creator"] == STARTER_CREATOR
+        && airi["active_state"]["displayModelId"] == ""
+        && airi["modules"]["displayModelId"] == ""
+}
+
 fn starter_document(
     starter: &Starter,
     name: &str,
@@ -544,7 +692,7 @@ fn starter_document(
         "data": {
             "name": name,
             "nickname": name,
-            "creator": "Anima Onboarding",
+            "creator": STARTER_CREATOR,
             "creator_notes": "Created by the Anima first-run wizard",
             "character_version": "1.0.0",
             "description": starter.description,

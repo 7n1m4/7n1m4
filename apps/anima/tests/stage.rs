@@ -447,6 +447,21 @@ fn persisted_stage_visibility_is_restored_by_refresh() {
         .block_on(handle.update::<StageWindowSettings>(|settings| settings.visible = true))
         .unwrap();
     wait_for_action(&mut runtime, "stage-visibility", "Hide character");
+
+    executor.block_on(async {
+        let before = handle.render_options().await.unwrap();
+        let mut edited = before.clone();
+        edited.visible = false;
+        handle
+            .save_render_options(
+                anima_runtime::settings::render_options::RenderSection::StageWindow,
+                before,
+                edited,
+            )
+            .await
+            .unwrap();
+    });
+    wait_for_action(&mut runtime, "stage-visibility", "Show character");
 }
 
 #[test]

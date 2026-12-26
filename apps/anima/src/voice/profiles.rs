@@ -299,7 +299,7 @@ pub(crate) fn profiles_ready(s: &State) -> bool {
     let p = &v.profiles;
     s.screen == Screen::Voice
         && v.panel == Panel::Profiles
-        && !v.loading
+        && v.loading.is_none()
         && !v.speech_loading
         && p.draft.as_ref().is_some_and(|d| {
             d.preview.as_ref().is_some_and(Result::is_ok)
