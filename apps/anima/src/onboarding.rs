@@ -231,6 +231,13 @@ pub struct Setup {
     pending: Option<Action>,
     error: Option<&'static str>,
     generation: u64,
+    // A preview must never retire the receipt for a durable setup write.
+    preview_generation: u64,
+    account: pages::guidance::Preview,
+    hearing: pages::hearing::Preview,
+    speech: pages::speech::Preview,
+    vessel: pages::vessel::Preview,
+    tools: pages::tools::Preview,
 }
 
 impl Default for Setup {
@@ -294,6 +301,12 @@ impl Setup {
             pending: None,
             error: None,
             generation: 0,
+            preview_generation: 0,
+            account: Default::default(),
+            hearing: Default::default(),
+            speech: Default::default(),
+            vessel: Default::default(),
+            tools: Default::default(),
         };
         if !setup.visible().any(|step| step == setup.step) {
             setup.step = Step::Experience;
@@ -338,10 +351,35 @@ impl Setup {
             .map(|entry| entry.0)
     }
 
-    fn mark(&mut self, edit: Edit) {
+    fn invalidate_preview(&mut self, leaving: bool) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        match self.step {
+            Step::Consciousness => self.account.invalidate(leaving),
+            Step::Hearing => self.hearing.invalidate(leaving),
+            Step::Speech => self.speech.invalidate(leaving),
+            Step::Vessel => self.vessel.invalidate(leaving),
+            Step::Tools | Step::Vision => self.tools.invalidate(leaving),
+            _ => {}
+        }
+    }
+
+    fn remember(&mut self, edit: Edit) {
         if !self.edits.contains(&edit) {
             self.edits.push(edit);
         }
+    }
+
+    fn mark(&mut self, edit: Edit) {
+        // Even a second edit to an already-dirty field retires its earlier test.
+        self.invalidate_preview(false);
+        if edit == Edit::Field(4) {
+            // A catalog pick supplies its own revision *after* changing the ID.
+            // A manual ID, a fixed starter or no body cannot inherit that proof.
+            self.draft["vesselDisplayModelRevision"] = Value::Null;
+            self.remember(Edit::Choice("vesselDisplayModelRevision"));
+            self.error = None;
+        }
+        self.remember(edit);
     }
 
     fn set(&mut self, key: &'static str, value: Value) {
@@ -362,7 +400,6 @@ impl Setup {
     fn no_vessel(&mut self) {
         self.draft["vesselDisplayModelId"] = json!("");
         self.set_text(4, "");
-        self.error = None;
     }
 
     fn starter_vessel(&mut self) {
@@ -371,7 +408,6 @@ impl Setup {
             .expect("normalized setup draft")
             .remove("vesselDisplayModelId");
         self.set_text(4, "");
-        self.error = None;
     }
 
     // A factory value shown in an unvisited editor isn't a user edit. Send only
@@ -426,10 +462,39 @@ impl Setup {
     }
 }
 
+fn can_navigate(s: &State) -> bool {
+    s.screen == Screen::Onboarding
+        && s.interactive()
+        && !s.window_hidden()
+        && !s.setup.busy()
+        && s.setup.profile == ProfileRead::Current
+}
+
+fn active(s: &State, step: Step) -> bool {
+    can_navigate(s) && !s.setup_completed && !s.setup.all_steps && s.setup.step == step
+}
+
+/// End any step-local work or consent without discarding edits or canceling a save.
+pub(crate) fn interrupt(s: &mut State) {
+    s.setup.invalidate_preview(true);
+}
+
+pub(crate) fn provider_changed(s: &mut State) {
+    if active(s, Step::Consciousness) {
+        // Validation itself can invalidate the accounts list.
+        pages::guidance::provider_changed(s);
+    } else {
+        interrupt(s);
+    }
+}
+
 pub(crate) fn restore(s: &mut State, draft: Value) {
+    interrupt(s);
     let generation = s.setup.generation.wrapping_add(1);
+    let preview_generation = s.setup.preview_generation;
     s.setup = Setup::from_draft(draft);
     s.setup.generation = generation;
+    s.setup.preview_generation = preview_generation;
 }
 
 /// Reopening setup must inherit the latest profile, not the one at startup.
@@ -442,6 +507,7 @@ pub(crate) fn refresh_profile(s: &mut State) {
         s.setup.profile = ProfileRead::AfterWrite;
         return;
     }
+    interrupt(s);
     // A profile Save survives Back. Retire any earlier read before waiting
     // for its receipt: a settings invalidation can arrive before the receipt.
     s.setup.generation = s.setup.generation.wrapping_add(1);
@@ -500,9 +566,11 @@ enum Action {
 }
 
 fn perform(s: &mut State, action: Action) {
-    if s.setup.busy() || s.setup.profile != ProfileRead::Current || !s.interactive() {
+    if !can_navigate(s) {
         return;
     }
+    // The old page stays mounted while saving, including after a rejected save.
+    interrupt(s);
     if s.setup_completed {
         if let Action::Go(step) = action {
             s.setup.go(step);
@@ -541,16 +609,41 @@ fn perform(s: &mut State, action: Action) {
         if s.setup.generation != generation { return; }
         if let Err(error) = result {
             s.setup.pending = None;
-            s.setup.error = Some(if matches!(error, OnboardingError::UnknownVessel) {
-                s.setup.step = Step::Vessel;
-                "Enter a known catalog ID or continue without a body. To use a local file, open More → Choose a model file on the stage."
-            } else {
-                match action {
-                    Action::Launch if matches!(error, OnboardingError::Busy) => "The profile is busy. Wait a moment and try again.",
+            s.setup.error = Some(match error {
+                OnboardingError::UnknownVessel => {
+                    s.setup.go(Step::Vessel);
+                    if s.setup.draft["vesselDisplayModelRevision"].is_string() {
+                        "That model changed or was removed. Browse the catalog again or choose no model."
+                    } else {
+                        "Enter a known catalog ID or continue without a body. To use a local file, open More → Choose a model file on the stage."
+                    }
+                }
+                OnboardingError::InvalidHearing if s.setup.enabled("hearing") => {
+                    s.setup.go(Step::Hearing);
+                    "Check your transcription provider and model before launching."
+                }
+                OnboardingError::InvalidSpeech if s.setup.enabled("speech") => {
+                    s.setup.go(Step::Speech);
+                    if s.setup.draft["ttsRate"].is_null() && s.setup.draft["ttsPitch"].is_null() {
+                        "Check your speech provider and model."
+                    } else {
+                        "Check your speech provider and model. Choose Clear adjustments to remove rate or pitch overrides."
+                    }
+                }
+                OnboardingError::InvalidHearing | OnboardingError::InvalidSpeech => {
+                    s.setup.go(Step::Experience);
+                    if matches!(error, OnboardingError::InvalidHearing) {
+                        "Include Hearing and check your transcription provider and model."
+                    } else {
+                        "Include Speech and check your provider, model, rate and pitch."
+                    }
+                }
+                OnboardingError::Busy if matches!(action, Action::Launch) => "The profile is busy. Wait a moment and try again.",
+                _ => match action {
                     Action::Launch => "Could not create your companion. Please try again.",
                     Action::Skip => "Could not save your setup choice. Please try again.",
                     _ => "Could not save your setup. Your choices are still here. Please try again.",
-                }
+                },
             });
             if !s.interactive() {
                 s.recover_setup_write();
@@ -587,7 +680,7 @@ fn perform(s: &mut State, action: Action) {
 }
 
 fn start(s: &mut State, quick: bool) {
-    if s.setup.busy() || !s.interactive() {
+    if !active(s, Step::Welcome) {
         return;
     }
     s.setup.set("quickStart", Value::Bool(quick));
@@ -627,6 +720,7 @@ pub(crate) fn back(s: &mut State) -> bool {
         return !s.can_leave_setup();
     }
     if s.setup.all_steps {
+        interrupt(s);
         s.setup.all_steps = false;
         return true;
     }
@@ -644,7 +738,7 @@ pub(crate) fn back(s: &mut State) -> bool {
 }
 
 fn choose_archetype(s: &mut State, id: &'static str) {
-    if s.setup.busy() || !s.interactive() {
+    if !active(s, Step::Experience) {
         return;
     }
     s.setup.set("experienceArchetype", json!(id));
@@ -718,24 +812,24 @@ fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'stati
     } else {
         s.setup.draft[field] == value
     };
+    let step = s.setup.step;
     let press = move |s: &mut State| {
-        if !s.setup.busy() && s.interactive() {
+        if active(s, step) {
             if s.setup.draft[field] != value {
                 match field {
                     "sttProvider" => {
                         s.setup.set_text(9, "");
                     }
                     "ttsProvider" => {
-                        // A restored local selector is not an authored voice
-                        // for a direct provider. Subsequent edits are explicit.
-                        if s.setup.draft[field]
-                            .as_str()
-                            .is_some_and(anima_runtime::voice::is_virtual_provider)
-                            && !anima_runtime::voice::is_virtual_provider(value)
-                        {
-                            s.setup.set_text(7, "");
-                        }
+                        // Neither private local IDs nor account-specific choices
+                        // are valid inputs for a different provider or account.
+                        s.setup.set_text(7, "");
                         s.setup.set_text(8, "");
+                        for key in ["ttsRate", "ttsPitch"] {
+                            if !s.setup.draft[key].is_null() {
+                                s.setup.set(key, Value::Null);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -754,12 +848,13 @@ fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'stati
 
 fn toggle(s: &State, key: &str, label: &str, field: &'static str) -> El {
     let on = s.setup.draft[field] == true;
+    let step = s.setup.step;
     theme::button(
         &s.theme,
         key,
         &format!("{label}: {}", if on { "On" } else { "Off" }),
         move |s| {
-            if !s.setup.busy() && s.interactive() {
+            if active(s, step) {
                 let on = s.setup.draft[field] == true;
                 s.setup.set(field, Value::Bool(!on));
             }
@@ -899,7 +994,8 @@ fn progress(s: &State) -> El {
                     "All Onboarding Steps"
                 },
                 |s| {
-                    if !s.setup.busy() {
+                    if can_navigate(s) {
+                        interrupt(s);
                         s.setup.all_steps = !s.setup.all_steps;
                     }
                 },

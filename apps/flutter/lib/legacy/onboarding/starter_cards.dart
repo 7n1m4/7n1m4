@@ -5,7 +5,7 @@
 /// and the `quick-start.vue` triad (web-death C3 `f40c2d277`).
 library;
 
-import '../../features/onboarding/onboarding_rules.dart';
+import 'onboarding_rules.dart';
 
 /// Persona text keyed by the frozen [StarterCompanion] catalog IDs.
 final class _Persona {

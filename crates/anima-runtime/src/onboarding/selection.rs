@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use anima_core::cards::AiriPacingProfile;
+use anima_core::settings::{HearingSettings, SpeechSettings};
 use anima_store::Database;
 use serde_json::Value;
 
@@ -45,14 +46,198 @@ pub(super) fn initial_provider<'a>(
     .map_err(|_| OnboardingError::Store)
 }
 
-// Only use an engine family to interpret local model hints and starter voice
-// slots. The provider preference itself retains its exact account identity.
-pub(super) fn speech_engine(provider: &str) -> &str {
+/// Canonical engine family for speech labels and local starter voice slots.
+/// This is not the account identity used for preview or Launch.
+pub fn speech_engine(provider: &str) -> &str {
     crate::engines::normalize_speech(crate::engines::split_selection(provider).0)
 }
 
-pub(super) fn hearing_engine(provider: &str) -> &str {
+/// Transcription family for setup labels, without the account qualifier.
+pub fn hearing_engine(provider: &str) -> &str {
     crate::engines::split_selection(provider).0
+}
+
+/// Only this sentence may be synthesized by a guided setup preview.
+pub const SETUP_SPEECH_SAMPLE: &str = "Hello! This is a sample of my voice.";
+
+/// One explicit setup sample. No setting, profile or account is edited.
+#[derive(Clone)]
+pub struct SetupSpeech {
+    /// Trusted starter ID used when a local voice was not specified.
+    pub starter: String,
+    /// Exact family or qualified account selected on the speech page.
+    pub provider: String,
+    /// Draft model or an empty string for the provider default.
+    pub model: String,
+    /// Explicit voice or an empty string to use the launch choice.
+    pub voice: String,
+    /// Temporary speed multiplier; absent keeps the profile's saved rate.
+    pub rate: Option<f64>,
+    /// Temporary pitch adjustment; absent keeps the profile's saved pitch.
+    pub pitch: Option<f64>,
+}
+
+/// Whole-utterance setup selection, independent of microphone consent.
+#[derive(Clone)]
+pub struct SetupHearing {
+    /// Exact family or qualified account selected on the hearing page.
+    pub provider: String,
+    /// Draft model or an empty string for the provider default.
+    pub model: String,
+}
+
+pub(crate) fn valid_tts_rate(value: f64) -> bool {
+    (0.25..=4.0).contains(&value)
+}
+
+pub(crate) fn valid_tts_pitch(value: f64) -> bool {
+    (-20.0..=20.0).contains(&value)
+}
+
+// An empty suffix is not an explicit default (:*). Let opaque instance IDs
+// contain colons, but never let normalization retarget a malformed selector.
+fn valid_account(provider: &str) -> bool {
+    let (family, instance) = crate::engines::split_selection(provider);
+    !family.is_empty()
+        && provider.split_once(':').is_none_or(|(id, account)| {
+            id == family
+                && !account.is_empty()
+                && instance == Some(if account == "*" { "" } else { account })
+        })
+}
+
+// An imported local file hint must not become a remote model or voice ID.
+// A provider/model pair such as org/model is a legitimate cloud model.
+fn local_path(value: &str) -> bool {
+    value.starts_with('/')
+        || value.contains('\\')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.starts_with("~/")
+        || value
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        || value.as_bytes().get(1..3) == Some(b":/")
+}
+
+pub(super) fn speech_choice<'a>(
+    starter: &super::Starter,
+    provider: &str,
+    model: &'a str,
+    voice: &'a str,
+) -> Result<(&'a str, Option<&'a str>), OnboardingError> {
+    let family = speech_engine(provider);
+    let model = model.trim();
+    let voice = voice.trim();
+    if !valid_account(provider)
+        || (!matches!(family, "kokoro-local" | "piper-local")
+            && (local_path(model) || local_path(voice)))
+    {
+        return Err(OnboardingError::InvalidSpeech);
+    }
+    let model = if family == "kokoro-local" && model == "q4" {
+        ""
+    } else {
+        model
+    };
+    let voice = if voice.is_empty() {
+        starter.voice(provider)
+    } else {
+        Some(voice)
+    };
+    Ok((model, voice))
+}
+
+pub(super) fn hearing_choice<'a>(
+    provider: &str,
+    model: &'a str,
+) -> Result<&'a str, OnboardingError> {
+    let model = model.trim();
+    let local = hearing_engine(provider) == "whisper-local";
+    if !valid_account(provider) || (!local && local_path(model)) {
+        return Err(OnboardingError::InvalidHearing);
+    }
+    Ok(if local && model == "onnx-community/whisper-tiny" {
+        ""
+    } else {
+        model
+    })
+}
+
+// Preview and Launch must clear settings inherited from another route, but
+// they must also refuse an unsafe local hint already on the selected account.
+pub(super) fn reset_voice(saved: &SpeechSettings, provider: &str) -> Result<bool, OnboardingError> {
+    if saved.active_provider.trim() != provider {
+        return Ok(true);
+    }
+    if !matches!(speech_engine(provider), "kokoro-local" | "piper-local")
+        && local_path(saved.voice.trim())
+    {
+        return Err(OnboardingError::InvalidSpeech);
+    }
+    Ok(false)
+}
+
+pub(super) fn reset_custom_model(
+    saved: &HearingSettings,
+    provider: &str,
+    model: &str,
+) -> Result<bool, OnboardingError> {
+    if saved.active_provider.trim() != provider || saved.active_model != model {
+        return Ok(true);
+    }
+    if hearing_engine(provider) != "whisper-local"
+        && model == "custom"
+        && local_path(saved.active_custom_model.trim())
+    {
+        return Err(OnboardingError::InvalidHearing);
+    }
+    Ok(false)
+}
+
+impl SetupSpeech {
+    pub(crate) fn apply(self, settings: &mut SpeechSettings) -> Result<(), OnboardingError> {
+        let provider = self.provider.trim();
+        let (model, voice) = speech_choice(
+            super::Starter::selected(&self.starter),
+            provider,
+            &self.model,
+            &self.voice,
+        )?;
+        if let Some(rate) = self.rate {
+            if !valid_tts_rate(rate) {
+                return Err(OnboardingError::InvalidSpeech);
+            }
+            settings.rate = rate;
+        }
+        if let Some(pitch) = self.pitch {
+            if !valid_tts_pitch(pitch) {
+                return Err(OnboardingError::InvalidSpeech);
+            }
+            settings.pitch = pitch;
+        }
+        if let Some(voice) = voice {
+            voice.clone_into(&mut settings.voice);
+        } else if reset_voice(settings, provider)? {
+            settings.voice.clear();
+        }
+        provider.clone_into(&mut settings.active_provider);
+        model.clone_into(&mut settings.active_model);
+        Ok(())
+    }
+}
+
+impl SetupHearing {
+    pub(crate) fn apply(self, settings: &mut HearingSettings) -> Result<(), OnboardingError> {
+        let provider = self.provider.trim();
+        let model = hearing_choice(provider, &self.model)?;
+        if reset_custom_model(settings, provider, model)? {
+            settings.active_custom_model.clear();
+        }
+        provider.clone_into(&mut settings.active_provider);
+        model.clone_into(&mut settings.active_model);
+        Ok(())
+    }
 }
 
 /// Suggest a setup preset for a known time to first token, in milliseconds.

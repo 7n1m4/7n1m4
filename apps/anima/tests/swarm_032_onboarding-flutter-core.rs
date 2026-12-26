@@ -25,7 +25,7 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn text_present(tree: &Value, needle: &str) -> bool {
     ["name", "value"].iter().any(|field| {
-        tree.get(*field)
+        tree.get(field)
             .and_then(Value::as_str)
             .is_some_and(|text| text.contains(needle))
     }) || tree

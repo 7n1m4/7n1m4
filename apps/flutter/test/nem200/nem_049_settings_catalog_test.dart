@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/settings/settings_catalog.dart';
+import 'package:anima_control/legacy/settings/settings_catalog.dart';
 
 void main() {
   group('settings_catalog ids and structure', () {

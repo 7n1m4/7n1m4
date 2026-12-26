@@ -108,6 +108,7 @@ pub(crate) struct Stage {
     player: worker::Player,
     portrait: Option<Portrait>,
     descriptor: Option<Descriptor>,
+    card_override: bool,
     actor: String,
     generation: u64,
     actor_epoch: u64,
@@ -276,6 +277,7 @@ impl Stage {
         self.player.clear();
         self.portrait = None;
         self.descriptor = None;
+        self.card_override = false;
         self.cue = None;
         self.mouth = 0.0;
         self.spoken_sequence = None;
@@ -284,6 +286,37 @@ impl Stage {
             timer.abort();
         }
     }
+}
+
+/// The stage's resolved choice, not a claim that a renderer produced a frame.
+pub(crate) enum DisplaySelection<'a> {
+    Resolving,
+    NoCharacter,
+    Unavailable,
+    Inline,
+    Override(Option<&'a str>),
+    Profile(Option<&'a str>),
+}
+
+pub(crate) fn display_selection(s: &State) -> DisplaySelection<'_> {
+    let stage = &s.stage;
+    if s.card_id.is_empty() {
+        return DisplaySelection::NoCharacter;
+    }
+    if stage.resolving || stage.actor != s.card_id {
+        return DisplaySelection::Resolving;
+    }
+    let id = stage.descriptor.as_ref().map(|model| model.id.as_str());
+    if stage.card_override {
+        return match id {
+            Some("") => DisplaySelection::Inline,
+            _ => DisplaySelection::Override(id),
+        };
+    }
+    if id.is_none() && stage.error.is_some() {
+        return DisplaySelection::Unavailable;
+    }
+    DisplaySelection::Profile(id)
 }
 
 /// Controls are usable even when a card, model or background cannot be opened.
@@ -373,20 +406,22 @@ pub(crate) fn refresh(s: &mut State) {
         let models = runtime.settings::<StageModelSettings>().await.map_err(|_| "Your model settings could not be opened.")?;
         let window = runtime.settings::<StageWindowSettings>().await.map_err(|_| "Your stage visibility could not be opened.")?;
         let positioning = runtime.settings::<PositioningSettings>().await.map_err(|_| "Your model placement could not be opened.")?;
-        if let Some(card) = &card {
+        let (card_override, selection) = if let Some(card) = &card {
             let document: Value = serde_json::from_str(&card.document).map_err(|_| "Your character document could not be opened.")?;
             let selected = airi(&document).find_map(|extension|
                 nonempty(extension.pointer("/active_state/activeBackgroundId"))
                     .or_else(|| nonempty(extension.pointer("/modules/activeBackgroundId")))).map(str::to_owned);
             runtime.seed_scene_for_card(card_id.clone(), selected).await.map_err(|_| "Your character background could not be opened.")?;
-        }
+            let choice = card_model(&document);
+            (!matches!(choice, CardModel::Profile), descriptor(choice, &models.catalog, Some(&models.model_id)))
+        } else if card_id.is_empty() {
+            (false, Ok(None))
+        } else {
+            (false, Err("The active character could not be found. Choose another character."))
+        };
         let scenes = runtime.scenes().await.map_err(|_| "Your backgrounds could not be opened. Please try again.")?;
-        let (selected, selection_error) = match card.as_ref().map(|card| descriptor(
-            &card.document,
-            &models.catalog,
-            (!models.model_id.is_empty()).then_some(models.model_id.as_str()),
-        )).transpose() {
-            Ok(selected) => (selected.flatten(), None),
+        let (selected, selection_error) = match selection {
+            Ok(selected) => (selected, None),
             Err(error) => (None, Some(error)),
         };
         let mut placement = PositionScale::default();
@@ -457,13 +492,13 @@ pub(crate) fn refresh(s: &mut State) {
             }).transpose()) };
             (background, selected, replacement)
         }).await.map_err(|_| "Your model could not be opened. Please try again.")?;
-        Ok::<_, &'static str>((card_id, models.catalog, window, scenes, placement, options, max_fps, decoded))
+        Ok::<_, &'static str>((card_id, card_override, models.catalog, window, scenes, placement, options, max_fps, decoded))
     }, move |s, result| {
         if generation != s.stage.generation { return; }
         s.stage.resolving = false;
         match result {
             Err(message) => { s.stage.clear_actor(); s.stage.error = Some(message); }
-            Ok((card, catalogue, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
+            Ok((card, card_override, catalogue, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
                 if s.card_id != card { return; }
                 s.stage.actor = card;
                 s.stage.background = background;
@@ -492,6 +527,7 @@ pub(crate) fn refresh(s: &mut State) {
                         Ok(None) => {}
                     }
                 }
+                s.stage.card_override = card_override;
             }
         }
         if !s.stage.player.loading() { finish_loading(&mut s.stage); }
@@ -719,12 +755,53 @@ fn airi(document: &Value) -> impl Iterator<Item = &Value> {
     .filter(|value| value.is_object())
 }
 
-fn card_model_id(document: &Value) -> Option<&str> {
-    airi(document).find_map(|extension| {
-        nonempty(extension.pointer("/active_state/displayModelId"))
-            .or_else(|| nonempty(extension.pointer("/modules/displayModelId")))
-            .or_else(|| nonempty(extension.get("displayModelId")))
-    })
+enum CardModel<'a> {
+    Inline(ModelKind, &'a Value, &'a Value),
+    Catalog(&'a str),
+    Invalid,
+    Profile,
+}
+
+// Inline assets take priority across both root and wrapped documents. A blank
+// mirror is cleared; a malformed explicit choice must not select another model.
+fn card_model(document: &Value) -> CardModel<'_> {
+    for extension in airi(document) {
+        for kind in [
+            ModelKind::Vrm,
+            ModelKind::Live2d,
+            ModelKind::Mmd,
+            ModelKind::Spine,
+            ModelKind::Tachie,
+        ] {
+            if let Some(value) = extension.get(kind.key()).filter(|value| !value.is_null()) {
+                return CardModel::Inline(kind, value, extension);
+            }
+        }
+    }
+    for extension in airi(document) {
+        for selection in [
+            extension.get("active_state"),
+            extension.get("modules"),
+            Some(extension),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if selection.is_null() {
+                continue;
+            }
+            let Some(selection) = selection.as_object() else {
+                return CardModel::Invalid;
+            };
+            match selection.get("displayModelId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(id)) if id.trim().is_empty() => {}
+                Some(Value::String(id)) => return CardModel::Catalog(id.trim()),
+                _ => return CardModel::Invalid,
+            }
+        }
+    }
+    CardModel::Profile
 }
 
 fn nonempty(value: Option<&Value>) -> Option<&str> {
@@ -735,26 +812,20 @@ fn nonempty(value: Option<&Value>) -> Option<&str> {
 }
 
 fn descriptor(
-    document: &str,
+    choice: CardModel<'_>,
     catalogue: &[CatalogDescriptor],
     fallback_model_id: Option<&str>,
 ) -> Result<Option<Descriptor>, &'static str> {
-    let document: Value = serde_json::from_str(document)
-        .map_err(|_| "Your character document could not be read. Open Characters to repair it.")?;
-    for extension in airi(&document) {
-        for kind in [
-            ModelKind::Vrm,
-            ModelKind::Live2d,
-            ModelKind::Mmd,
-            ModelKind::Spine,
-            ModelKind::Tachie,
-        ] {
-            let Some(value) = extension.get(kind.key()) else {
-                continue;
+    let id = match choice {
+        CardModel::Invalid => return Err(INVALID_MODEL),
+        CardModel::Catalog(id) => id,
+        CardModel::Profile => {
+            let Some(id) = fallback_model_id.filter(|id| !id.trim().is_empty()) else {
+                return Ok(None);
             };
-            if value.is_null() {
-                continue;
-            }
+            id
+        }
+        CardModel::Inline(kind, value, extension) => {
             if kind != ModelKind::Tachie && !value.is_object() {
                 return Err(INVALID_MODEL);
             }
@@ -806,16 +877,12 @@ fn descriptor(
                 outfits,
             }));
         }
-    }
-    let Some(id) =
-        card_model_id(&document).or_else(|| fallback_model_id.filter(|id| !id.trim().is_empty()))
-    else {
-        return Ok(None);
     };
-    let model = catalogue
-        .iter()
-        .find(|model| model.id == id)
-        .ok_or(UNKNOWN_MODEL)?;
+    let mut matching = catalogue.iter().filter(|model| model.id == id);
+    let model = matching.next().ok_or(UNKNOWN_MODEL)?;
+    if matching.next().is_some() {
+        return Err(INVALID_MODEL);
+    }
     let kind = match model.format {
         CatalogFormat::Vrm => ModelKind::Vrm,
         CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => ModelKind::Live2d,
@@ -2589,6 +2656,7 @@ pub(crate) fn seed(s: &mut State, scene: &str) {
             | "drawer"
             | "model-error"
             | "model-ready"
+            | "display-settings"
             | "caption-stage"
             | "sticker-stage"
             | "stickers"
@@ -2620,8 +2688,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn card(airi: Value) -> String {
-        json!({"name":"Aster", "extensions":{"airi":airi}}).to_string()
+    fn card(airi: Value) -> Value {
+        json!({"name":"Aster", "extensions":{"airi":airi}})
     }
 
     /// The fixture's async stage refresh lands after the first frame; tests
@@ -2695,11 +2763,11 @@ mod tests {
             {"id":"stale", "name":"Stale", "format":"pmx-zip", "source":"file", "file":"/models/stale.zip", "url":""}
         ])).unwrap();
         let selected = descriptor(
-            &card(json!({
+            card_model(&card(json!({
                 "active_state":{"displayModelId":"current"},
                 "modules":{"displayModelId":"stale"},
                 "displayModelId":"missing"
-            })),
+            }))),
             &catalog,
             None,
         )
@@ -2709,7 +2777,7 @@ mod tests {
         assert_eq!(selected.value, "/models/current.vrm");
         assert_eq!(
             descriptor(
-                &card(json!({"modules":{"displayModelId":"unknown"}})),
+                card_model(&card(json!({"modules":{"displayModelId":"unknown"}}))),
                 &catalog,
                 None,
             )
@@ -2720,17 +2788,23 @@ mod tests {
 
     #[test]
     fn empty_root_state_does_not_mask_data_state_or_valid_inline_assets() {
-        let document =
-            json!({"name":"Aster", "extensions":{"airi":{"active_state":{"displayModelId":""}}},
-            "data":{"extensions":{"airi":{"vrm":{"source":"file","file":"/models/a.vrm"}}}}})
-            .to_string();
-        let selected = descriptor(&document, &[], None).unwrap().unwrap();
+        let document = json!({"name":"Aster", "extensions":{"airi":{"active_state":{"displayModelId":""}}},
+            "data":{"extensions":{"airi":{"vrm":{"source":"file","file":"/models/a.vrm"}}}}});
+        let selected = descriptor(card_model(&document), &[], None)
+            .unwrap()
+            .unwrap();
         assert_eq!(selected.kind, ModelKind::Vrm);
         assert_eq!(selected.value, "/models/a.vrm");
-        assert!(descriptor(&card(json!({})), &[], None).unwrap().is_none());
+        assert!(
+            descriptor(card_model(&card(json!({}))), &[], None)
+                .unwrap()
+                .is_none()
+        );
         assert!(
             descriptor(
-                &card(json!({"live2d":{"source":"url","url":"ftp://host/a.zip"}})),
+                card_model(&card(
+                    json!({"live2d":{"source":"url","url":"ftp://host/a.zip"}})
+                )),
                 &[],
                 None,
             )
@@ -2743,7 +2817,7 @@ mod tests {
         let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
             {"id":"current", "name":"Current", "format":"vrm", "source":"file", "file":"/models/current.vrm", "url":""}
         ])).unwrap();
-        let selected = descriptor(&card(json!({})), &catalog, Some("current"))
+        let selected = descriptor(card_model(&card(json!({}))), &catalog, Some("current"))
             .unwrap()
             .unwrap();
         assert_eq!(selected.id, "current");
@@ -2752,11 +2826,42 @@ mod tests {
     }
 
     #[test]
+    fn invalid_character_selection_and_ambiguous_catalog_never_load_a_sibling() {
+        let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
+            {"id":"saved","name":"One","format":"vrm","source":"file","file":"one.vrm","url":""},
+            {"id":"saved","name":"Two","format":"vrm","source":"file","file":"two.vrm","url":""}
+        ]))
+        .unwrap();
+        for invalid in [
+            json!({"active_state":{"displayModelId":42}, "modules":{"displayModelId":"saved"}}),
+            json!({"active_state":42, "modules":{"displayModelId":"saved"}}),
+            json!({"modules":[], "displayModelId":"saved"}),
+        ] {
+            assert_eq!(
+                descriptor(card_model(&card(invalid)), &catalog[..1], Some("saved")).unwrap_err(),
+                INVALID_MODEL
+            );
+        }
+        let cleared = card(json!({"active_state":{"displayModelId":""}}));
+        assert_eq!(
+            descriptor(card_model(&cleared), &catalog, Some("saved")).unwrap_err(),
+            INVALID_MODEL
+        );
+        assert_eq!(
+            descriptor(card_model(&cleared), &catalog[..1], Some("saved"))
+                .unwrap()
+                .unwrap()
+                .value,
+            "one.vrm"
+        );
+    }
+
+    #[test]
     fn url_models_use_only_the_existing_url_keyed_cache() {
         let directory = tempfile::tempdir().unwrap();
         let value = "https://models.example.invalid/avatar.vrm";
         let request = descriptor(
-            &card(json!({"vrm":{"source":"url","url":value}})),
+            card_model(&card(json!({"vrm":{"source":"url","url":value}}))),
             &[],
             None,
         )
@@ -2841,8 +2946,8 @@ mod tests {
         )
         .unwrap();
         let selected = descriptor(
-            &card(json!({"tachie":{"file":path.to_str().unwrap()},
-            "outfits":[{"id":"coat", "defaultEnabled":true}]})),
+            card_model(&card(json!({"tachie":{"file":path.to_str().unwrap()},
+            "outfits":[{"id":"coat","defaultEnabled":true}]}))),
             &[],
             None,
         )

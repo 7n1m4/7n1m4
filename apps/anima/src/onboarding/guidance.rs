@@ -4,6 +4,8 @@
 use super::*;
 use crate::settings::appearance::{GROUPS, SWATCHES};
 use anima_core::settings::ThemeSettings;
+use anima_runtime::provider_tools::{ChatConnection, ProviderToolsError, ValidationResult};
+use tokio::sync::oneshot;
 
 // Requests, not a list of translated interfaces.
 const LANGUAGES: &[(&str, &str)] = &[
@@ -34,7 +36,7 @@ fn accent_name(key: &str, label: &'static str) -> &'static str {
 }
 
 fn set_accent(s: &mut State, hue: Value) {
-    if !s.setup.busy() && s.interactive() {
+    if active(s, Step::Appearance) {
         s.setup.set("themeHue", hue);
     }
 }
@@ -141,7 +143,7 @@ pub(super) fn appearance(s: &State) -> El {
                     "Languages & accents"
                 },
                 |s| {
-                    if !s.setup.busy() && s.interactive() {
+                    if super::active(s, Step::Appearance) {
                         s.setup.appearance_expanded = !s.setup.appearance_expanded;
                     }
                 },
@@ -257,7 +259,7 @@ pub(super) fn profile(s: &State) -> El {
             "setup-visual-example",
             "Use visual example",
             |s| {
-                if !s.setup.busy() && s.interactive() && s.setup.fields[2].text.is_empty() {
+                if active(s, Step::Profile) && s.setup.fields[2].text.is_empty() {
                     s.setup
                         .set_text(2, "Short hair, casual clothes and a warm smile.");
                 }
@@ -265,6 +267,172 @@ pub(super) fn profile(s: &State) -> El {
         ));
     }
     body
+}
+
+#[derive(Default)]
+pub(in crate::onboarding) struct Preview {
+    target: Option<ChatConnection>,
+    refresh: u64,
+    loading: bool,
+    cancel: Option<oneshot::Sender<()>>,
+    result: Option<ValidationResult>,
+    issue: Option<&'static str>,
+}
+
+impl Preview {
+    pub(in crate::onboarding) fn invalidate(&mut self, _leaving: bool) {
+        // Dropping the sender also cancels an in-flight discovery request.
+        *self = Self::default();
+    }
+
+    fn ready(&self) -> bool {
+        self.target.is_some() && !self.loading && self.cancel.is_none()
+    }
+}
+
+fn current(s: &State, generation: u64) -> bool {
+    active(s, Step::Consciousness) && generation == s.setup.preview_generation
+}
+
+// Mount and provider invalidations only inspect local metadata. Validation
+// itself emits ProvidersChanged: retain its receipt only for the same snapshot.
+pub(in crate::onboarding) fn provider_changed(s: &mut State) {
+    let selected = s.setup.fields[5].text.trim();
+    if !active(s, Step::Consciousness) || selected.is_empty() {
+        return;
+    }
+    let selected = selected.to_owned();
+    let generation = s.setup.preview_generation;
+    let preview = &mut s.setup.account;
+    preview.refresh = preview.refresh.wrapping_add(1);
+    preview.loading = true;
+    let refresh = preview.refresh;
+    s.task(
+        move |runtime| async move { runtime.prepare_chat_connection(&selected).await },
+        move |s, result| {
+            if !current(s, generation) || refresh != s.setup.account.refresh {
+                return;
+            }
+            let preview = &mut s.setup.account;
+            preview.loading = false;
+            if preview.target.is_some() {
+                if preview.target.as_ref() == result.as_ref().ok() {
+                    return;
+                }
+                s.setup.invalidate_preview(false);
+            }
+            let preview = &mut s.setup.account;
+            match result {
+                Ok(target) => {
+                    preview.target = Some(target);
+                    preview.issue = None;
+                }
+                Err(error) => {
+                    preview.issue = Some(match error {
+                        ProviderToolsError::Disabled => "This saved account is disabled. Enable it in Provider settings.",
+                        ProviderToolsError::MissingAccount => "No matching saved account. Add one in Provider settings.",
+                        ProviderToolsError::Unavailable => "Connection testing is unavailable for this provider. No check was made.",
+                        ProviderToolsError::InvalidConfiguration => "Check the provider ID and complete the account and its credentials in Provider settings.",
+                        _ => "Could not read the saved account. Check Provider settings.",
+                    });
+                }
+            }
+        },
+    );
+}
+
+fn test_connection(s: &mut State, generation: u64) {
+    if !current(s, generation) || !s.setup.account.ready() {
+        return;
+    }
+    let preview = &mut s.setup.account;
+    let Some(target) = preview.target.clone() else {
+        return;
+    };
+    let (cancel, canceled) = oneshot::channel();
+    preview.cancel = Some(cancel);
+    preview.result = None;
+    preview.issue = None;
+    s.task(
+        move |runtime| async move {
+            tokio::select! {
+                biased;
+                _ = canceled => None,
+                result = runtime.validate_chat_connection(target) => Some(result),
+            }
+        },
+        move |s, result| {
+            let Some(result) = result else { return };
+            if !current(s, generation) {
+                return;
+            }
+            let preview = &mut s.setup.account;
+            preview.cancel = None;
+            match result {
+                Ok(result) => preview.result = Some(result),
+                Err(ProviderToolsError::ConfigurationChanged) => s.setup.invalidate_preview(false),
+                Err(ProviderToolsError::Superseded) => {
+                    preview.issue =
+                        Some("A newer check replaced this one. Test again to see a new result.");
+                }
+                Err(_) => preview.issue = Some("Could not check the saved account. Try again."),
+            }
+        },
+    );
+}
+
+fn connection(s: &State) -> El {
+    let t = &s.theme;
+    let preview = &s.setup.account;
+    let generation = s.setup.preview_generation;
+    let selected = !s.setup.fields[5].text.trim().is_empty();
+    let enabled = active(s, Step::Consciousness);
+    let status = if !selected {
+        theme::hint(t, "Choose a saved provider to test its connection.").role("status")
+    } else if preview.cancel.is_some() {
+        theme::hint(t, "Testing the saved account…").role("status")
+    } else if preview.loading || (enabled && preview.target.is_none() && preview.issue.is_none()) {
+        theme::hint(t, "Reading saved account…").role("status")
+    } else if let Some(issue) = preview.issue {
+        theme::hint(t, issue).role(if preview.target.is_some() {
+            "alert"
+        } else {
+            "status"
+        })
+    } else if let Some(result) = &preview.result {
+        crate::providers::validation_feedback(s, result, true)
+    } else if preview.target.is_some() {
+        theme::hint(t, "Saved account found. Connection not tested.").role("status")
+    } else {
+        theme::hint(t, "Connection not tested.").role("status")
+    };
+    let mut disclosure = theme::hint(
+        t,
+        "Test connection requests a model list from the saved provider using its saved credentials. It sends no conversation and does not test the selected model.",
+    );
+    if enabled && selected && preview.target.is_none() && preview.issue.is_none() {
+        disclosure = disclosure
+            .key("setup-account-read")
+            .on_mount(move |s: &mut State, _| {
+                if current(s, generation) && !s.setup.account.loading {
+                    provider_changed(s);
+                }
+            });
+    }
+    // A press held through the local read must not rebind to another ready account.
+    col()
+        .key(format!("setup-saved-account-{generation}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(disclosure)
+        .child(
+            theme::button(t, "setup-test-connection", "Test connection", move |s| {
+                test_connection(s, generation)
+            })
+            .disabled(!enabled || !preview.ready()),
+        )
+        .child(status.key("setup-connection-status"))
 }
 
 pub(super) fn reasoning(s: &State) -> El {
@@ -322,6 +490,7 @@ pub(super) fn reasoning(s: &State) -> El {
     body.child(field(s, 5, "setup-llm-provider", "Provider ID (optional)"))
         .child(field(s, 6, "setup-llm-model", "Model ID (optional)"))
         .child(theme::hint(t, "Leave these blank to use defaults. Saving an ID does not test the connection."))
+        .child(connection(s))
         .child(theme::button(t, "setup-provider-settings", "Provider settings", |s| perform(s, Action::Leave(Screen::Providers))))
         .child(theme::hint(t, "Configure credentials only in Provider settings. Setup stores provider and model choices, never credentials."))
 }

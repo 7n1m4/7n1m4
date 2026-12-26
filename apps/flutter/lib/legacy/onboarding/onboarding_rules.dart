@@ -1,23 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-/// Pure onboarding V3 quick-start rules, frozen from the deleted Vue
-/// reference at
+/// Legacy Flutter starter catalog and provider defaults from
 /// `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue`
-/// (web-death C3, `f40c2d277`). This Dart library is the sole truth: the
-/// former Rust mirror in `crates/anima-core/src/onboarding_rules.rs`
-/// retired in w7409.
-
-///
-/// This library is a read-only asset: it owns no store, no daemon verb, no wire
-/// type and no UI state. It never writes `onboarding/v3-completed` (the caller
-/// owns that ordering after the starter card has been committed atomically),
-/// performs no first-run routing and makes no `cards.create` call. Real
-/// two-client parity still needs a Flutter consumer of these rules; freezing
-/// the values alone does not make Flutter agree with Vue.
-///
-/// Covered groups: the three-entry starter catalog, platform -> LLM provider
-/// selection, speech provider -> companion voice selection, and measured
-/// TTFT -> pacing preset calibration.
+/// (web-death C3, `f40c2d277`). The voice aliases and pacing calibration are
+/// retained for the historical quick-start regressions, not native setup.
 library;
 
 /// One pinned entry of the official starter triad.
@@ -30,15 +16,17 @@ final class StarterCompanion {
   const StarterCompanion({
     required this.id,
     required this.name,
-    required this.title,
+    String? title,
     required this.tag,
     required this.personality,
-    required this.personaCardId,
+    String? personaCardId,
     required this.vesselModelId,
     required this.kokoroVoice,
     required this.pocketTtsVoice,
-    required this.mossNanoVoice,
-  });
+    String? mossNanoVoice,
+  }) : title = title ?? name,
+       personaCardId = personaCardId ?? id,
+       mossNanoVoice = mossNanoVoice ?? pocketTtsVoice;
 
   /// Quick-start catalog id.
   final String id;
@@ -77,38 +65,29 @@ const List<StarterCompanion> starterCompanions = <StarterCompanion>[
   StarterCompanion(
     id: 'default',
     name: 'ReLU',
-    title: 'ReLU',
     tag: '🌸 Empathetic Companion',
     personality: 'Warm, playful kitten-girl soul mate',
-    personaCardId: 'default',
     vesselModelId: 'preset-live2d-2',
     kokoroVoice: 'af_bella',
     pocketTtsVoice: 'airi_relu',
-    mossNanoVoice: 'airi_relu',
   ),
   StarterCompanion(
     id: 'aria',
     name: 'Dr. Aria',
-    title: 'Dr. Aria',
     tag: '🔬 Analytical Scientist',
     personality: 'Rigorous science, sharp dry wit',
-    personaCardId: 'aria',
     vesselModelId: 'preset-vrm-1',
     kokoroVoice: 'af_sarah',
     pocketTtsVoice: 'airi_aria',
-    mossNanoVoice: 'airi_aria',
   ),
   StarterCompanion(
     id: 'lupin',
     name: 'Lupin',
-    title: 'Lupin',
     tag: '🛡️ Fierce Guardian',
     personality: 'Vigilant guardian, stoic & loyal',
-    personaCardId: 'lupin',
     vesselModelId: 'preset-vrm-2',
     kokoroVoice: 'af_nicole',
     pocketTtsVoice: 'airi_lupin',
-    mossNanoVoice: 'airi_lupin',
   ),
 ];
 
@@ -143,10 +122,9 @@ String normalizeSpeechProviderId(String id) {
 /// `getCompanionVoice` at `quick-start.vue:148-155`.
 String companionVoice(StarterCompanion companion, String engine) {
   return switch (normalizeSpeechProviderId(engine)) {
-    'pocket-tts-local' => companion.pocketTtsVoice,
     'moss-nano-local' when companion.mossNanoVoice.isNotEmpty =>
       companion.mossNanoVoice,
-    'moss-nano-local' => companion.pocketTtsVoice,
+    'pocket-tts-local' || 'moss-nano-local' => companion.pocketTtsVoice,
     _ => companion.kokoroVoice,
   };
 }
@@ -164,16 +142,14 @@ String initialLlmProvider(
   bool nativePlatform,
   List<String> availableProviders,
 ) {
-  final draft = draftProvider;
-  if (draft != null && draft.isNotEmpty) return draft;
+  if (draftProvider != null && draftProvider.isNotEmpty) return draftProvider;
   if (nativePlatform) return 'apple-core-ai';
-  if (availableProviders.any((id) => id == 'web-llm' || id == 'webllm')) {
-    return 'web-llm';
+  String? fallback;
+  for (final id in availableProviders) {
+    if (id == 'web-llm' || id == 'webllm') return 'web-llm';
+    if (fallback == null || id == 'kilo') fallback = id;
   }
-  if (availableProviders.contains('kilo')) return 'kilo';
-  final first = availableProviders.isEmpty ? null : availableProviders.first;
-  if (first != null && first.isNotEmpty) return first;
-  return 'openai';
+  return fallback == null || fallback.isEmpty ? 'openai' : fallback;
 }
 
 /// Pacing preset calibrated from a measured time-to-first-token.
@@ -188,11 +164,7 @@ enum PacingPreset {
   deep;
 
   /// Stable id persisted into the onboarding draft.
-  String get id => switch (this) {
-    PacingPreset.snappy => 'snappy',
-    PacingPreset.balanced => 'balanced',
-    PacingPreset.deep => 'deep',
-  };
+  String get id => name;
 }
 
 /// Map a measured TTFT in milliseconds to a pacing preset.

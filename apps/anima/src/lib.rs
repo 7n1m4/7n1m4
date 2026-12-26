@@ -176,9 +176,9 @@ fn launch() -> Result<App<State>, &'static str> {
             | "model-ready" => Some(stage::capture_ready),
             "caption-stage" | "caption-settings" | "strip-settings" | "model-customizer"
             | "stickers" | "sticker-stage" | "user-profile" | "voice-profiles"
-            | "about-notices" | "settings-search" | "story-rooftop" | "chat-markdown" => {
-                Some(State::studio_ready)
-            }
+            | "about-notices" | "settings-search" | "story-rooftop" | "chat-markdown"
+            | "display-settings" | "discover-avatars" | "emotion-settings" | "signal-settings"
+            | "vision-settings" | "local-health" => Some(State::studio_ready),
             name if stage_fixtures::setup_step(name).is_some() => Some(State::studio_ready),
             _ => None,
         };
@@ -413,10 +413,21 @@ mod scene {
         "legacy",
         "settings",
         "settings-search",
+        "display-settings",
+        "discover-avatars",
+        "emotion-settings",
+        "signal-settings",
+        "vision-settings",
+        "local-health",
         "onboarding",
         "onboarding-experience",
+        "onboarding-vessel",
         "onboarding-persona",
         "onboarding-reasoning",
+        "onboarding-hearing",
+        "onboarding-speech",
+        "onboarding-tools",
+        "onboarding-vision",
         "onboarding-review",
         "onboarding-quick-review",
         "chat-markdown",

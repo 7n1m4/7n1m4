@@ -15,7 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/onboarding/draft_store.dart';
-import 'package:anima_control/features/onboarding/onboarding_rules.dart';
+import 'package:anima_control/legacy/onboarding/onboarding_rules.dart';
 import 'package:anima_control/legacy/onboarding/use_starter_card_commit.dart';
 
 import '../support/fakes.dart';

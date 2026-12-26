@@ -2,8 +2,8 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/settings/settings_catalog.dart';
-import 'package:anima_control/features/settings/settings_search.dart';
+import 'package:anima_control/legacy/settings/settings_catalog.dart';
+import 'package:anima_control/legacy/settings/settings_search.dart';
 
 SettingsTopologyNode _node(
   String id, {

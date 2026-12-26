@@ -118,14 +118,11 @@ fn load(s: &mut State, requested: Option<String>) {
                     .ok_or(ModelEditError::Conflict)?;
                 let document =
                     serde_json::from_str(&card.document).map_err(|_| ModelEditError::Storage)?;
-                if super::airi(&document).any(|extension| {
-                    ["vrm", "live2d", "spine", "mmd", "tachie"]
-                        .into_iter()
-                        .any(|key| extension.get(key).is_some_and(|v| !v.is_null()))
-                }) {
-                    Some(String::new())
-                } else {
-                    super::card_model_id(&document).map(str::to_owned)
+                match super::card_model(&document) {
+                    super::CardModel::Inline(..) => Some(String::new()),
+                    super::CardModel::Catalog(id) => Some(id.to_owned()),
+                    super::CardModel::Invalid => return Err(ModelEditError::Conflict),
+                    super::CardModel::Profile => None,
                 }
             };
             h.model_catalog(id).await

@@ -14,7 +14,7 @@ use anima_core::providers::{clean_instance_infix, is_secret_config_key, MCP_SECR
 use anima_llm::{ProviderConfig, ProviderDef, ProviderRegistry};
 use anima_speech::{TtsProviderDef, TtsProviderKind};
 use anima_store::{ProviderKind, SettingsRepo, StoredProvider};
-use anima_types::ProviderValidationState;
+use anima_types::{ProviderValidationHash, ProviderValidationState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -681,6 +681,60 @@ impl RuntimeHandle {
         .await
     }
 
+    /// Resolve the saved account for a chat selector without contacting a provider.
+    /// A family selects its primary or default; `family:*` selects only the default.
+    pub async fn prepare_chat_connection(
+        &self,
+        selected: &str,
+    ) -> Result<ChatConnection, ProviderToolsError> {
+        let selected = selected.trim();
+        let family = !selected.contains(':');
+        let target = Target::new(selected, "")?;
+        if !family && target.key() != selected {
+            return Err(ProviderToolsError::InvalidConfiguration);
+        }
+        self.read(move |services| {
+            let row = target
+                .selected_row(services, family)?
+                .ok_or(ProviderToolsError::MissingAccount)?;
+            if !row.enabled {
+                return Err(ProviderToolsError::Disabled);
+            }
+            let definition = definition_for_row(&row)?;
+            if !can_probe_chat(definition) || !capabilities(definition).chat {
+                return Err(ProviderToolsError::Unavailable);
+            }
+            if !row.config.is_object() || !credentials_present(definition, &row.config) {
+                return Err(ProviderToolsError::InvalidConfiguration);
+            }
+            Ok(ChatConnection {
+                target: Target {
+                    id: row.id,
+                    instance: row.instance_id,
+                },
+                family,
+                primary: row.is_primary,
+                kind: row.kind,
+                updated_at: row.updated_at,
+                hash: config_hash(&row.config),
+            })
+        })
+        .await
+    }
+
+    /// Explicitly probe only the chat account and configuration previously shown.
+    /// Never substitute a cached result or write a bypass for an untested account.
+    pub async fn validate_chat_connection(
+        &self,
+        connection: ChatConnection,
+    ) -> Result<ValidationResult, ProviderToolsError> {
+        // A queued blocking writer outlives a dropped future. Keep its admission
+        // and persistence conditional on this caller still awaiting the check.
+        let (live, _receiver) = tokio::sync::oneshot::channel();
+        self.run_validation(Validation::Chat { connection, live })
+            .await
+    }
+
     /// Validate explicitly, reusing a verdict only for the whole unchanged config.
     ///
     /// Loopback definitions and adapters with no health endpoint are deliberately
@@ -691,18 +745,36 @@ impl RuntimeHandle {
         instance: &str,
         force: bool,
     ) -> Result<ValidationResult, ProviderToolsError> {
+        self.run_validation(Validation::Account {
+            target: Target::new(id, instance)?,
+            force,
+        })
+        .await
+    }
+
+    async fn run_validation(
+        &self,
+        request: Validation,
+    ) -> Result<ValidationResult, ProviderToolsError> {
         let permit = self.acquire()?;
-        let target = Target::new(id, instance)?;
-        let query = target.clone();
-        let plan = self
-            .write(move |services| validation_plan(services, &query, force))
+        let (request, plan) = self
+            .write(move |services| {
+                let plan = validation_plan(services, &request)?;
+                Ok::<_, ProviderToolsError>((request, plan))
+            })
             .await?;
         match plan {
             ValidationPlan::Done(result) => Ok(result),
             ValidationPlan::Probe { row, generation } => {
-                let success = discover(&permit, &target, &row).await.is_ok();
+                let success = discover(&permit, request.target(), &row).await.is_ok();
                 self.write(move |services| {
-                    ensure_unchanged(services, &target, &row)?;
+                    let target = request.target();
+                    match &request {
+                        Validation::Account { .. } => ensure_unchanged(services, target, &row)?,
+                        Validation::Chat { .. } => {
+                            let _current = request.row(services)?;
+                        }
+                    }
                     if !services.provider_tools.current(&target.key(), generation)? {
                         return Err(ProviderToolsError::Superseded);
                     }
@@ -713,7 +785,7 @@ impl RuntimeHandle {
                         false,
                         (!success).then_some(ValidationFailure::ProbeFailed),
                     );
-                    persist_validation(services, &target, &row.config, Some(&result))?;
+                    persist_validation(services, target, &row.config, Some(&result))?;
                     Ok(result)
                 })
                 .await
@@ -852,7 +924,7 @@ impl RuntimeHandle {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Target {
     id: String,
     instance: String,
@@ -889,6 +961,22 @@ impl Target {
                 &self.instance
             }
         )
+    }
+
+    fn selected_row(
+        &self,
+        services: &Services,
+        family: bool,
+    ) -> Result<Option<StoredProvider>, ProviderToolsError> {
+        if !family {
+            return self.row(services);
+        }
+        // The repository's last resort (the newest sibling) isn't a chat default.
+        Ok(services
+            .core
+            .provider_repo()
+            .get(&self.id)?
+            .filter(|row| row.is_primary || row.instance_id.is_empty()))
     }
 
     fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
@@ -1276,6 +1364,59 @@ fn ensure_unchanged(
     Ok(())
 }
 
+/// Opaque, transient binding to a saved chat account. Not a validation result.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatConnection {
+    target: Target,
+    family: bool,
+    primary: bool,
+    kind: ProviderKind,
+    updated_at: i64,
+    hash: ProviderValidationHash,
+}
+
+enum Validation {
+    Account {
+        target: Target,
+        force: bool,
+    },
+    Chat {
+        connection: ChatConnection,
+        live: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
+impl Validation {
+    fn target(&self) -> &Target {
+        match self {
+            Self::Account { target, .. } => target,
+            Self::Chat { connection, .. } => &connection.target,
+        }
+    }
+
+    fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
+        let Self::Chat { connection, live } = self else {
+            return self.target().row(services);
+        };
+        let row = connection
+            .target
+            .selected_row(services, connection.family)?
+            .filter(|row| {
+                row.enabled
+                    && row.instance_id == connection.target.instance
+                    && row.is_primary == connection.primary
+                    && row.kind == connection.kind
+                    && row.updated_at == connection.updated_at
+                    && config_hash(&row.config) == connection.hash
+            })
+            .ok_or(ProviderToolsError::ConfigurationChanged)?;
+        if live.is_closed() {
+            return Err(ProviderToolsError::Superseded);
+        }
+        Ok(Some(row))
+    }
+}
+
 enum ValidationPlan {
     Done(ValidationResult),
     Probe {
@@ -1303,10 +1444,10 @@ fn verdict(
 
 fn validation_plan(
     services: &Services,
-    target: &Target,
-    force: bool,
+    request: &Validation,
 ) -> Result<ValidationPlan, ProviderToolsError> {
-    let Some(row) = target.row(services)? else {
+    let target = request.target();
+    let Some(row) = request.row(services)? else {
         if definition(&target.id).is_none() {
             return Err(ProviderToolsError::UnknownProvider);
         }
@@ -1324,10 +1465,6 @@ fn validation_plan(
     let definition = definition_for_row(&row)?;
     let credentials = credentials_present(definition, &row.config);
     let states = validation_blob(services)?.0;
-    let cached = states
-        .get(&target.key())
-        .and_then(|state| ProviderValidationState::deserialize(state).ok())
-        .filter(|state| state.hash == config_hash(&row.config));
     let failure = if !credentials {
         Some(ValidationFailure::MissingCredentials)
     } else if capabilities(definition).availability != Availability::Supported {
@@ -1341,7 +1478,11 @@ fn validation_plan(
         persist_validation(services, target, &row.config, Some(&result))?;
         return Ok(ValidationPlan::Done(result));
     }
-    if !force {
+    if matches!(request, Validation::Account { force: false, .. }) {
+        let cached = states
+            .get(&target.key())
+            .and_then(|state| ProviderValidationState::deserialize(state).ok())
+            .filter(|state| state.hash == config_hash(&row.config));
         if let Some(cached) = cached {
             let valid = cached.validated || cached.validation_bypassed;
             return Ok(ValidationPlan::Done(ValidationResult {
@@ -1356,11 +1497,7 @@ fn validation_plan(
     }
     let generation = services.provider_tools.advance(&target.key())?;
     match definition {
-        Definition::Chat(definition)
-            if definition.compat.models_endpoint && !without_probe(definition) =>
-        {
-            Ok(ValidationPlan::Probe { row, generation })
-        }
+        _ if can_probe_chat(definition) => Ok(ValidationPlan::Probe { row, generation }),
         Definition::Speech(definition) if definition.kind != TtsProviderKind::KokoroLocal => {
             let cfg: ProviderConfig = serde::Deserialize::deserialize(&row.config)
                 .map_err(|_| ProviderToolsError::InvalidConfiguration)?;
@@ -1389,6 +1526,10 @@ fn validation_plan(
             Ok(ValidationPlan::Done(result))
         }
     }
+}
+
+fn can_probe_chat(definition: Definition) -> bool {
+    matches!(definition, Definition::Chat(chat) if chat.compat.models_endpoint && !without_probe(chat))
 }
 
 fn without_probe(definition: ProviderDef) -> bool {

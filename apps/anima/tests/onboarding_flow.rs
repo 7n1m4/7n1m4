@@ -820,6 +820,108 @@ fn reselecting_a_displayed_default_overrides_a_saved_forward_strategy_only_at_la
 }
 
 #[test]
+fn dismissing_all_steps_drops_the_check_but_preserves_unsaved_vision_edits() {
+    let mut w = Wizard::open(SIZE, json!({"currentStep":"vision"}));
+    w.replace("setup-vision-provider", "edited-provider");
+    w.press("setup-capability-check");
+    w.wait("setup-capability-result");
+    w.press("setup-all-steps");
+    w.wait("setup-picker");
+    w.key(Key::BrowserBack);
+    w.wait("setup-vision-provider");
+    assert!(w.ui.find("setup-capability-result").is_none());
+    assert_eq!(w.count("SELECT count(*) FROM setup_writes"), 0);
+    w.jump("finale");
+    assert_eq!(w.section(SETUP)[DRAFT]["visionProvider"], "edited-provider");
+}
+
+#[test]
+fn malformed_hidden_pitch_can_be_cleared_before_retrying_launch() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"finale", "ttsProvider":"kokoro-local",
+            "ttsRate":1.2, "ttsPitch":"invalid-private-value"
+        }),
+    );
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-speech").is_some());
+    let error = w.ui.accessibility_json().to_string();
+    assert!(error.contains("Choose Clear adjustments"));
+    assert!(!error.contains("invalid-private-value"));
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    w.press("setup-tts-reset-adjustments");
+    w.jump("finale");
+    let saved = w.section(SETUP);
+    assert!(saved[DRAFT].get("ttsRate").is_none());
+    assert!(saved[DRAFT].get("ttsPitch").is_none());
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 1);
+}
+
+#[test]
+fn malformed_skipped_hearing_account_can_be_replaced_without_exposing_it_or_creating_a_card() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"finale", "modules":{"hearing":false},
+            "sttProvider":"openai-audio-transcription: private-account"
+        }),
+    );
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-experience").is_some());
+    let error = w.ui.accessibility_json().to_string();
+    assert!(error.contains("Include Hearing"));
+    assert!(!error.contains("private-account"));
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    w.press("setup-module-hearing");
+    w.jump("hearing");
+    assert!(
+        !w.ui
+            .accessibility_json()
+            .to_string()
+            .contains("private-account")
+    );
+    w.press("setup-stt-local");
+    w.jump("finale");
+    assert_eq!(w.section(SETUP)[DRAFT]["sttProvider"], "whisper-local");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 1);
+}
+
+#[test]
+fn switching_speech_accounts_clears_private_voice_model_and_tuning_without_losing_new_edits() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"speech", "ttsProvider":"kokoro-local:studio",
+            "ttsVoiceId":"studio-voice", "ttsModel":"studio-file.onnx",
+            "ttsRate":1.2, "ttsPitch":1.1
+        }),
+    );
+    w.wait("setup-tts-voice");
+    w.replace("setup-tts-voice", "studio-edit");
+    w.press("setup-tts-kokoro");
+    let current = w.ui.accessibility_json().to_string();
+    assert!(!current.contains("studio-edit"));
+    assert!(!current.contains("studio-file.onnx"));
+    w.replace("setup-tts-voice", "af_bella");
+    w.press("setup-tts-kokoro");
+    w.jump("finale");
+    let saved = w.section(SETUP);
+    let draft = &saved[DRAFT];
+    assert_eq!(draft["ttsProvider"], "kokoro-local");
+    assert_eq!(draft["ttsVoiceId"], "af_bella");
+    assert_eq!(draft["ttsModel"], "");
+    assert!(draft.get("ttsRate").is_none());
+    assert!(draft.get("ttsPitch").is_none());
+}
+
+#[test]
 fn changing_a_preset_preserves_newer_unknown_preferences_and_their_nested_modules() {
     let mut w = Wizard::open(
         SIZE,
@@ -907,9 +1009,13 @@ fn launch_blocks_repeat_activation_until_one_named_card_is_committed() {
     assert!(review.contains("Meet Momo"));
     assert!(review.contains("with the starter model"));
     assert!(review.contains("Reasoning: Anima will choose a default provider"));
+    assert!(review.contains(
+        "Hearing: local Whisper selected. Dictation requires separate microphone access."
+    ));
+    assert!(!review.contains("transcription not tested"));
     assert!(
         review
-            .contains("Hearing: transcription not tested. Your microphone stays off during setup.")
+            .contains("Your microphone stays off during setup unless you explicitly allow a test.")
     );
     assert!(review.contains(
         "Speech: local Kokoro selected. Playback needs an installed model and an enabled voice."

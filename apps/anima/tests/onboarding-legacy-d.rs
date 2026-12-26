@@ -27,7 +27,7 @@ fn node<'a>(tree: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::run
 
 fn text_present(tree: &rune::rune_json::Value, needle: &str) -> bool {
     ["name", "value"].iter().any(|field| {
-        tree.get(*field)
+        tree.get(field)
             .and_then(rune::rune_json::Value::as_str)
             .is_some_and(|text| text.contains(needle))
     }) || tree

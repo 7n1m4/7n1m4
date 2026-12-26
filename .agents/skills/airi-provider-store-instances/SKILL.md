@@ -45,6 +45,11 @@ third-party text. Discovery addresses one enabled exact account, uses a bounded
 request, checks the row did not change in flight, and rejects model ids/owners
 that contain stored or URL-derived secrets.
 
+In guided setup, `onboarding/guidance.rs` checks a saved account only on an
+explicit request. Recheck the enabled account and current selection when
+admitting the probe. A skipped check is not successful verification. Changing
+the selection or leaving the step invalidates the result.
+
 A save is not a validation and does not implicitly call discovery. The Rune
 provider page's `Find models`, `Validate saved account`, and bypass controls are
 separate explicit actions. This is intentional for the local app even though

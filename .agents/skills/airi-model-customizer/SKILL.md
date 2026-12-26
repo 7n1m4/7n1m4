@@ -22,6 +22,11 @@ never recreate or retarget it. Preserve unknown fields and unrelated edits.
   [`apps/anima/src/stage/mod.rs`](../../../apps/anima/src/stage/mod.rs).
   The stage stores the catalog rows and uses them for descriptor lookup and
   cue capability matching.
+- [`Discover Avatars`](../../../apps/anima/src/settings/discover.rs) browses without writing.
+  [`Display Models`](../../../apps/anima/src/settings/display.rs) can change the
+  profile default. Guard both the selected row and the previous default before
+  committing. Resolve an explicit character choice separately; neither a stale
+  catalog ID nor an ambiguous match is permission to substitute another model.
 - `playable_tag` accepts a case-insensitive raw key or label only when the row
   is usable (default true). It returns the raw key used by the backend. Empty
   capability lists preserve the incoming semantic tag; a non-empty list blocks

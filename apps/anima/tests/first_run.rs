@@ -891,7 +891,8 @@ fn skipped_hearing_still_discloses_saved_cloud_audio_without_echoing_custom_spee
         "OpenAI receives audio you submit",
     );
     assert!(!has_text(&inherited, "private-instance"));
-    step(&mut ui, "hearing");
+    press(&mut ui, "setup-edit-hearing");
+    setup(&mut ui, "setup-stt-openai");
     choose(&mut ui, "setup-stt-openai");
     assert!(!has_text(&ui.accessibility_json(), "private-model"));
     step(&mut ui, "experience");
@@ -908,7 +909,18 @@ fn skipped_hearing_still_discloses_saved_cloud_audio_without_echoing_custom_spee
         "setup-step-finale",
         "OpenAI receives audio you submit",
     );
-    shows(&review, "setup-step-finale", "Speech: playback not tested");
+    shows(
+        &review,
+        "setup-step-finale",
+        "unless you explicitly allow a test",
+    );
+    shows(
+        &review,
+        "setup-step-finale",
+        "Speech: review the saved account and voice",
+    );
+    assert!(!has_text(&review, "playback not tested"));
+    assert!(!present(&ui, "setup-edit-hearing"));
     assert!(!has_text(&review, "Pocket TTS"));
     assert!(!has_text(&review, "private-custom-account"));
     press(&mut ui, "setup-launch");
@@ -917,6 +929,58 @@ fn skipped_hearing_still_discloses_saved_cloud_audio_without_echoing_custom_spee
     let hearing = run(h.settings::<anima_core::settings::HearingSettings>()).unwrap();
     assert_eq!(hearing.active_provider, "openai-audio-transcription");
     assert!(hearing.active_model.is_empty());
+}
+
+#[test]
+fn quick_review_updates_cloud_disclosures_without_exposing_account_qualifiers() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"finale", "quickStart":true,
+                "modules":{"hearing":true, "speech":true, "screen":false, "proactivity":false},
+                "sttProvider":"deepgram-transcription:private-listener",
+                "ttsProvider":"elevenlabs-native:private-speaker", "ttsVoiceId":"private-voice"
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-launch");
+    let initial = ui.accessibility_json();
+    shows(&initial, "setup-step-finale", "send audio to Deepgram");
+    shows(
+        &initial,
+        "setup-step-finale",
+        "ElevenLabs can receive reply text",
+    );
+    assert!(!has_text(&initial, "private-"));
+    assert!(!present(&ui, "setup-edit-screen"));
+    assert!(!present(&ui, "setup-edit-check-ins"));
+
+    // A Quick Start review can revisit a guided step without granting microphone access.
+    press(&mut ui, "setup-edit-hearing");
+    setup(&mut ui, "setup-stt-local");
+    choose(&mut ui, "setup-stt-local");
+    press(&mut ui, "setup-next");
+    setup(&mut ui, "setup-tts-azure");
+    choose(&mut ui, "setup-tts-azure");
+    step(&mut ui, "finale");
+    let revised = ui.accessibility_json();
+    shows(&revised, "setup-step-finale", "local Whisper selected");
+    shows(
+        &revised,
+        "setup-step-finale",
+        "Azure Speech can receive reply text through the configured Unspeech proxy",
+    );
+    for stale in [
+        "ElevenLabs",
+        "Deepgram",
+        "private-",
+        "transcription not tested",
+    ] {
+        assert!(!has_text(&revised, stale));
+    }
 }
 
 #[test]
@@ -956,7 +1020,7 @@ fn reasoning_shortcuts_select_exact_ids_without_reusing_another_accounts_model()
     shows(
         &ui.accessibility_json(),
         "setup-step-finale",
-        "connection not tested",
+        "connection not tested with the conversation model",
     );
     press(&mut ui, "setup-launch");
     until(&mut ui, |ui| present(ui, "stage-chat"));
@@ -997,8 +1061,22 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
     choose(&mut ui, "setup-heartbeats");
     press(&mut ui, "setup-edit-screen");
     setup(&mut ui, "setup-screen-enabled");
+    let off = ui.accessibility_json();
+    shows(&off, "setup-expectations", "On demand only");
+    assert!(!has_text(node(&off, "setup-expectations"), "Commentary:"));
     choose(&mut ui, "setup-screen-enabled");
+    choose(&mut ui, "setup-screen-interval-5000");
     let screen = ui.accessibility_json();
+    shows(
+        &screen,
+        "setup-step-screen",
+        "remove passwords and banking details",
+    );
+    shows(
+        &screen,
+        "setup-expectations",
+        "Preferred screen interval: 5000 ms",
+    );
     shows(&screen, "setup-expectations", "Screen preferences only");
     shows(
         &screen,
@@ -1063,8 +1141,10 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
         press(&mut ui, "setup-edit-screen");
         setup(&mut ui, &key);
     }
-    state(&ui.accessibility_json(), "setup-screen-ocr", "unchecked");
-    press(&mut ui, "setup-next");
+    let restored = ui.accessibility_json();
+    state(&restored, "setup-screen-ocr", "unchecked");
+    state(&restored, "setup-screen-interval-5000", "checked");
+    press(&mut ui, "setup-edit-check-ins");
     setup(&mut ui, "setup-heartbeats");
     choose(&mut ui, "setup-heartbeats");
     let both = ui.accessibility_json();
@@ -1080,6 +1160,22 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
         "No background check-ins or screen capture",
     );
     step(&mut ui, "finale");
+    let review = ui.accessibility_json();
+    shows(
+        &review,
+        "setup-expectations",
+        "Preferred interval: 15 minutes",
+    );
+    shows(
+        &review,
+        "setup-expectations",
+        "Preferred screen interval: 5000 ms",
+    );
+    shows(
+        &review,
+        "setup-expectations",
+        "No background check-ins or screen capture",
+    );
     press(&mut ui, "setup-launch");
     until(&mut ui, |ui| present(ui, "stage-chat"));
     let card = starter(&ui);
@@ -1088,6 +1184,7 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
     assert_eq!(data["heartbeats"]["intervalMinutes"], 15.0);
     let watching = &data["screenWatching"];
     assert_eq!(watching["deliveryMode"], "tts_only");
+    assert_eq!(watching["captureIntervalMs"], 5000.0);
     assert_eq!(watching["vlmTier"], "moondream");
     assert_eq!(watching["enabled"], false);
     assert_eq!(watching["enableVlm"], false);
@@ -1360,6 +1457,18 @@ fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
             }
             "speech" => {
                 shows(page, "setup-tts-kokoro-guide", "installed model");
+                shows(page, "setup-tts-preview", "Listen to voice sample");
+                shows(
+                    page,
+                    "setup-tts-azure-guide",
+                    "through the configured Unspeech proxy",
+                );
+                shows(
+                    page,
+                    "setup-tts-elevenlabs-guide",
+                    "sends text to ElevenLabs",
+                );
+                assert!(has_text(page, "Edge TTS isn't available in this version"));
                 shows(
                     page,
                     "setup-tts-pocket-guide",
@@ -1372,8 +1481,17 @@ fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
                     "Try a voice to play a sample with your saved settings"
                 ));
             }
+            "thinking" => {
+                shows(page, "setup-pacing-snappy-guide", "under 800 ms");
+                shows(page, "setup-pacing-balanced-guide", "800 to 2500 ms");
+                shows(page, "setup-pacing-deep-guide", "more than 2500 ms");
+                assert!(has_text(page, "not a guarantee of how fast"));
+            }
             "emotions" => {
                 assert!(has_text(page, "reads the emotion name in lowercase"));
+                assert!(has_text(page, "<|ACT:emotion=\"Happy\"|> requests happy"));
+                assert!(has_text(page, "Ordinary prose is not converted into cues"));
+                assert!(has_text(page, "for the cues that follow in the same reply"));
                 shows(page, "setup-expression-examples", "not a live preview");
                 for example in ["Happy", "Flustered", "Contemplating"] {
                     shows(page, "setup-expression-examples", example);

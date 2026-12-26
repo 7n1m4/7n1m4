@@ -31,9 +31,9 @@ import 'package:anima_control/features/settings/audio_llm_settings_screen.dart';
 import 'package:anima_control/features/settings/avatar_model_settings_editor.dart';
 import 'package:anima_control/features/settings/emotion_calibration_screen.dart';
 import 'package:anima_control/features/settings/memory_signals_screen.dart';
-import 'package:anima_control/features/settings/settings_catalog.dart';
+import 'package:anima_control/legacy/settings/settings_catalog.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
-import 'package:anima_control/features/settings/settings_search.dart';
+import 'package:anima_control/legacy/settings/settings_search.dart';
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';
 import 'package:anima_control/legacy/stickers/sticker_manager_screen.dart';
 

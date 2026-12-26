@@ -11,7 +11,7 @@ library;
 
 import '../../daemon_client/daemon_client.dart';
 import '../../features/onboarding/draft_store.dart';
-import '../../features/onboarding/onboarding_rules.dart';
+import 'onboarding_rules.dart';
 import 'starter_cards.dart';
 
 /// Commits the legacy Flutter wizard draft to the daemon.

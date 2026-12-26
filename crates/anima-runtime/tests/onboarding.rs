@@ -880,7 +880,14 @@ async fn pacing_choices_are_persisted_with_the_thinking_toggle() {
 
 #[tokio::test]
 async fn provider_fallback_respects_saved_order_aliases_and_explicit_values() {
-    let cases: &[(&[&str], Option<&str>, Option<&str>, &str, &str)] = &[
+    type ProviderCase<'a> = (
+        &'a [&'a str],
+        Option<&'a str>,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+    );
+    let cases: &[ProviderCase<'_>] = &[
         (&[], None, None, "openai", "default"),
         (&["groq", "kilo"], None, None, "kilo", "default"),
         (

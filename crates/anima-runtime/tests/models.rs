@@ -94,6 +94,237 @@ async fn editing_the_exact_descriptor_preserves_extended_siblings_after_reorderi
 }
 
 #[tokio::test]
+async fn inventory_selection_preserves_reordered_siblings_and_private_fields_across_reopen() {
+    let (_dir, paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let mut chosen = model("mmd-2");
+    chosen["format"] = json!("pmx-zip");
+    chosen["file"] = json!("/private/chosen.zip");
+    chosen["vendor"] = json!({"token":"private-marker"});
+    let mut section = json!({"modelId":"a", "catalog":[model("a"), chosen]});
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let before = raw(&repo);
+    let inventory = h.model_inventory().await.unwrap();
+    assert_eq!(inventory.default_id.as_deref(), Some("a"));
+    let choice = &inventory.entries[1];
+    assert_eq!(
+        (&*choice.id, &*choice.name, choice.format_label()),
+        ("mmd-2", "Aria", "MMD")
+    );
+    assert_eq!(raw(&repo), before);
+
+    section["catalog"].as_array_mut().unwrap().reverse();
+    section["catalog"][1]["expressionCapabilities"] = json!([{"rawKey":"Joy","label":"Happy"}]);
+    section["scale"] = json!(1.25);
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let saved = h.select_stage_model(choice.target.clone()).await.unwrap();
+    section["modelId"] = json!("mmd-2");
+    assert_eq!(saved.default_id.as_deref(), Some("mmd-2"));
+    assert_eq!(saved.entries[0].id, "mmd-2");
+    assert!(choice.target.same_descriptor(&saved.entries[0].target));
+    assert!(choice.target != saved.entries[0].target);
+    assert_eq!(raw(&repo).unwrap().0, section);
+    drop(repo);
+    runtime.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths).unwrap();
+    let settings = reopened
+        .handle()
+        .settings::<StageModelSettings>()
+        .await
+        .unwrap();
+    assert_eq!(settings.model_id, "mmd-2");
+    assert_eq!(settings.catalog[0].file, "/private/chosen.zip");
+    assert_eq!(
+        settings.catalog[1]
+            .expression_capabilities
+            .as_ref()
+            .unwrap()[0]["label"],
+        "Happy"
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stage_selection_keeps_oversize_extension_ids_exact_and_refuses_rounded_targets() {
+    let (_dir, paths, runtime, _repo) = profile();
+    let h = runtime.handle();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let original = r#"{"vendor":{"id":18446744073709551617},"catalog":[{"id":"a","name":"Aria","format":"vrm","source":"file","file":"a.vrm","url":""}]}"#;
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES (?1, ?2, 0)",
+        [StageModelSettings::KEY, original],
+    )
+    .unwrap();
+    let reviewed = h.model_inventory().await.unwrap().entries.remove(0);
+    h.select_stage_model(reviewed.target).await.unwrap();
+    let (id, vendor): (String, String) = db
+        .query_row(
+            "SELECT value ->> '$.modelId', value -> '$.vendor.id' FROM settings WHERE key = ?1",
+            [StageModelSettings::KEY],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(id, "a");
+    assert_eq!(vendor, "18446744073709551617");
+
+    db.execute(
+        "UPDATE settings SET value = json_set(value, '$.catalog[0].vendor', json(?1)) WHERE key = ?2",
+        [r#"{"id":18446744073709551617}"#, StageModelSettings::KEY],
+    ).unwrap();
+    assert!(matches!(
+        h.model_inventory().await,
+        Err(ModelEditError::Catalog)
+    ));
+    assert!(matches!(
+        h.model_catalog(None).await,
+        Err(ModelEditError::Catalog)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_raw_selection_catalog_or_asset_keys_never_retarget_a_reviewed_edit() {
+    let (_dir, paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let (a, b) = (model("a"), model("b"));
+    repo.set(
+        StageModelSettings::KEY,
+        &json!({"modelId":"a","catalog":[&a,&b]}),
+    )
+    .unwrap();
+    let picked = h.model_inventory().await.unwrap().entries.remove(1).target;
+    let duplicate_file = r#"{"id":"b","name":"Aria","format":"vrm","source":"daemon","file":"other.vrm","file":"a.vrm","url":""}"#;
+    for raw in [
+        format!(r#"{{"modelId":"other","modelId":"a","catalog":[{a},{b}]}}"#),
+        format!(r#"{{"modelId":"a","catalog":[{b}],"catalog":[{a},{b}]}}"#),
+        format!(r#"{{"modelId":"a","catalog":[{a},{duplicate_file}]}}"#),
+    ] {
+        db.execute(
+            "UPDATE settings SET value = ?1, updated_at = 0 WHERE key = ?2",
+            [raw.as_str(), StageModelSettings::KEY],
+        )
+        .unwrap();
+        assert!(matches!(
+            h.model_inventory().await,
+            Err(ModelEditError::Catalog)
+        ));
+        assert!(matches!(
+            h.select_stage_model(picked.clone()).await,
+            Err(ModelEditError::Catalog)
+        ));
+        assert!(matches!(
+            h.edit_model(
+                picked.clone(),
+                ModelChange::Bind(Aura::Fire, "bright".into())
+            )
+            .await,
+            Err(ModelEditError::Catalog)
+        ));
+        let stored: (String, i64) = db
+            .query_row(
+                "SELECT value, updated_at FROM settings WHERE key = ?1",
+                [StageModelSettings::KEY],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (raw, 0));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn inventory_and_customizer_reject_changed_defaults_and_replaced_or_ambiguous_rows() {
+    let (_dir, _paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let section = json!({"modelId":"a", "catalog":[model("a"), model("b"), model("c")]});
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let inventory = h.model_inventory().await.unwrap();
+    let picked = &inventory.entries[1].target;
+    let editor = h
+        .model_catalog(Some("b".into()))
+        .await
+        .unwrap()
+        .selected
+        .unwrap()
+        .target;
+    for (field, value) in [
+        ("/modelId", json!("c")),
+        ("/catalog/1/file", json!("/private/replaced.vrm")),
+        ("/catalog/1/source", json!("imported")),
+        ("/catalog/2", json!({"id":"b"})),
+    ] {
+        let mut changed = section.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        repo.set(StageModelSettings::KEY, &changed).unwrap();
+        let before = raw(&repo);
+        assert!(matches!(
+            h.select_stage_model(picked.clone()).await,
+            Err(ModelEditError::Conflict)
+        ));
+        assert!(matches!(
+            h.edit_model(editor.clone(), ModelChange::SetStageDefault)
+                .await,
+            Err(ModelEditError::Conflict)
+        ));
+        assert_eq!(raw(&repo), before);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn inventory_hides_paths_and_rejects_unselectable_or_ambiguous_identity_without_writing() {
+    let (_dir, _paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let mut remote = model("remote");
+    remote["name"] = json!("https://example.invalid/private?token=marker");
+    remote["file"] = json!("");
+    remote["url"] = remote["name"].clone();
+    let mut absent = model("missing");
+    absent["file"] = json!("");
+    let section = json!({"modelId":"missing", "catalog":[&absent, &remote]});
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let before = raw(&repo);
+    let inventory = h.model_inventory().await.unwrap();
+    assert_eq!(inventory.default_id.as_deref(), Some("missing"));
+    let labels: Vec<_> = inventory
+        .entries
+        .iter()
+        .map(|row| (row.id.as_str(), row.name.as_str()))
+        .collect();
+    assert_eq!(labels, [("remote", "remote")]);
+    let editor = h
+        .model_catalog(None)
+        .await
+        .unwrap()
+        .selected
+        .unwrap()
+        .target;
+    assert!(matches!(
+        h.select_stage_model(editor).await,
+        Err(ModelEditError::Conflict)
+    ));
+    assert_eq!(raw(&repo), before);
+
+    absent["id"] = json!("remote");
+    for broken in [
+        json!({"catalog":null}),
+        json!({"catalog":[&remote, absent]}),
+        json!({"catalog":[model("/private/path.vrm")]}),
+        json!({"modelId":{"token":"private-marker"},"catalog":[&remote]}),
+    ] {
+        repo.set(StageModelSettings::KEY, &broken).unwrap();
+        let before = raw(&repo);
+        assert!(matches!(
+            h.model_inventory().await,
+            Err(ModelEditError::Catalog)
+        ));
+        assert_eq!(raw(&repo), before);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn changed_removed_duplicated_and_deleted_targets_never_write_or_recreate_settings() {
     let (_dir, _paths, runtime, repo) = profile();
     let h = runtime.handle();

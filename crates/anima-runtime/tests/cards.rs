@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Card behavior through the real, profile-scoped runtime and SQLite store.
 
-use anima_core::cards::{CardSpec, CARD_IMPORT_MAX_BYTES};
+use anima_core::cards::{AiriJournalingThreshold, CardSpec, CARD_IMPORT_MAX_BYTES};
+use anima_core::settings::CardsSettings;
 use anima_runtime::cards::{parse_document, CardError, CardImport, CardImportOutcome};
 use anima_runtime::{ProfilePaths, Runtime, RuntimeError};
 use anima_store::{CardMetadata, CardRepo, Database};
@@ -36,6 +37,15 @@ fn fixture(paths: &ProfilePaths, sql: &str) {
         Ok(())
     })
     .unwrap();
+}
+
+async fn activate(runtime: &Runtime, id: &str) {
+    let id = id.to_owned();
+    runtime
+        .handle()
+        .update::<CardsSettings>(move |s| s.active_card_id = id)
+        .await
+        .unwrap();
 }
 
 fn assert_store_failure(error: CardError) {
@@ -580,6 +590,33 @@ async fn failed_writes_do_not_claim_success_or_replace_persisted_state() {
             .await
             .unwrap_err(),
     );
+    activate(&runtime, &original.id).await;
+    let dream = handle.dream_preferences().await.unwrap().unwrap();
+    // A no-op must not reach the rejecting trigger or materialize fallback values.
+    assert_eq!(
+        handle
+            .save_dream_preferences(dream.clone(), dream.settings)
+            .await
+            .unwrap(),
+        dream
+    );
+    let mut edited = dream.settings;
+    edited.enabled = true;
+    assert_store_failure(
+        handle
+            .save_dream_preferences(dream, edited)
+            .await
+            .unwrap_err(),
+    );
+    let emotion = handle.emotion_preferences().await.unwrap().unwrap();
+    let mut edited = emotion.settings.clone();
+    edited.mappings[0] = "smile-1".to_owned();
+    assert_store_failure(
+        handle
+            .save_emotion_preferences(emotion, edited)
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(
         handle.card(&original.id).await.unwrap(),
         Some(original.clone())
@@ -983,6 +1020,22 @@ async fn checked_saves_compare_both_listing_and_document_not_only_the_timestamp(
     let runtime = Runtime::open(paths.clone()).unwrap();
     let handle = runtime.handle();
     let original = handle.create_card("Lain", lain()).await.unwrap();
+    let mut replaced = original.clone();
+    replaced.created_at -= 1;
+    let mut padded = original.clone();
+    padded.id.push(' ');
+    for stale in [replaced, padded] {
+        assert!(matches!(
+            handle
+                .update_card_if_unchanged(stale, "Other", v2("Other"))
+                .await,
+            Err(CardError::Changed)
+        ));
+    }
+    assert_eq!(
+        handle.card(&original.id).await.unwrap(),
+        Some(original.clone())
+    );
     let renamed = handle
         .update_card(
             &original.id,
@@ -1267,6 +1320,251 @@ async fn failed_stage_selection_writes_leave_saved_models_and_backgrounds_unchan
             .unwrap_err(),
     );
     assert_eq!(handle.card(&original.id).await.unwrap(), Some(original));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dream_preferences_merge_into_the_latest_wrapped_card_without_replaying_consumed_chips() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let document = r#"{
+        "spec":"chara_card_v3", "extensions":{"airi":{"dreamState":{"enabled":false}}},
+        "data":{"name":"A", "opaque":184467440737095516199, "extensions":{"airi":{
+            "dream\u0053tate":{"pendingDreamChips":["moon"],"pendingDreamTimestamp":11,
+                "pendingDreamMood":"quiet","afkThresholdMinutes":17,"injectDreamContext":true}
+        }}}
+    }"#;
+    let card = handle.create_card("A", document.into()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.dream_preferences().await.unwrap().unwrap();
+    let mut changed = before.settings;
+    changed.enabled = true;
+    changed.journaling_threshold = AiriJournalingThreshold::Lush;
+    changed.max_sessions_per_day = 24;
+    let latest = document.replace(
+        r#""pendingDreamChips":["moon"],"pendingDreamTimestamp":11"#,
+        r#""vendor":"new","minConversationTurns":7"#,
+    );
+    handle
+        .update_card(&card.id, Some("Renamed"), latest)
+        .await
+        .unwrap();
+    let saved = handle
+        .save_dream_preferences(before, changed)
+        .await
+        .unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.settings.min_conversation_turns, 7);
+    runtime.shutdown().await.unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let reopened = handle.dream_preferences().await.unwrap().unwrap();
+    assert_eq!(reopened.settings, saved.settings);
+    let raw = handle.export_card(&card.id).await.unwrap();
+    assert!(raw.contains("184467440737095516199"));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        doc["extensions"]["airi"]["dreamState"],
+        json!({"enabled":false})
+    );
+    assert_eq!(
+        doc["data"]["extensions"]["airi"]["dreamState"],
+        json!({
+            "enabled":true, "journalingThreshold":"lush", "maxSessionsPerDay":24,
+            "pendingDreamMood":"quiet", "afkThresholdMinutes":17, "injectDreamContext":true,
+            "vendor":"new", "minConversationTurns":7
+        })
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dream_preferences_reject_touched_and_queued_collisions_even_at_the_displayed_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let card = handle.create_card("A", v2("A")).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.dream_preferences().await.unwrap().unwrap();
+    let mut sent = before.settings;
+    sent.enabled = true;
+    let mut queued = sent;
+    queued.session_timeout_minutes = 15;
+    let mut newer: Value = serde_json::from_str(&card.document).unwrap();
+    newer["data"]["extensions"]["airi"]["dreamState"] = json!({
+        "sessionTimeoutMinutes": before.settings.session_timeout_minutes
+    });
+    let stored = handle
+        .update_card(&card.id, None, newer.to_string())
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.save_dream_preferences(before.clone(), queued).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(stored));
+    let saved = handle
+        .save_dream_preferences(before.clone(), sent)
+        .await
+        .unwrap();
+    assert!(!before.can_rebase(sent, queued, &saved));
+    let mut independent = sent;
+    independent.strict_afk_gating = false;
+    assert!(before.can_rebase(sent, independent, &saved));
+    let mut invalid = independent;
+    invalid.min_conversation_turns = 0;
+    assert!(matches!(
+        handle.save_dream_preferences(saved.clone(), invalid).await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert_eq!(handle.dream_preferences().await.unwrap(), Some(saved));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn emotion_preferences_mirror_only_edited_slots_without_selecting_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let mut doc = json!({
+        "name":"Flat", "data":{"extensions":{"airi":{"vendor":true}}},
+        "extensions":{"airi":{
+            "active_state":{"displayModelId":"current"},
+            "emotionMappings":{"smile":"Original", "blush":" ", "pout":"remove", "future":"keep"},
+            "acting":{"emotionMappings":{"smile":"Old", "blush":"Pink", "pout":"Old pout"},
+                "speechMannerismPrompt":"untouched"}
+        }}
+    });
+    let card = handle
+        .create_card("Listing", doc.to_string())
+        .await
+        .unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.emotion_preferences().await.unwrap().unwrap();
+    assert_eq!(before.settings.model_id, "current");
+    assert_eq!(before.settings.mappings[0], "Original");
+    assert_eq!(before.settings.mappings[1], "Pink");
+    let mut edited = before.settings.clone();
+    edited.model_id = "other".into();
+    edited.mappings[0] = "  Bright  ".into();
+    edited.mappings[2].clear();
+    edited.model_expression_prompt = "  literal {example}\n".into();
+    doc["extensions"]["airi"]["acting"]["emotionMappings"]["wink"] = json!("New wink");
+    handle
+        .update_card(&card.id, None, doc.to_string())
+        .await
+        .unwrap();
+    let saved = handle
+        .save_emotion_preferences(before, edited)
+        .await
+        .unwrap();
+    assert!(saved.calibrated);
+    assert_eq!(saved.settings.mappings[4], "New wink");
+    let airi = &mut doc["extensions"]["airi"];
+    airi["acting"]["emotionCalibrationModelId"] = json!("other");
+    airi["acting"]["modelExpressionPrompt"] = json!("  literal {example}\n");
+    for mappings in ["/emotionMappings", "/acting/emotionMappings"] {
+        let map = airi.pointer_mut(mappings).unwrap().as_object_mut().unwrap();
+        map.insert("smile".into(), json!("Bright"));
+        map.remove("pout");
+    }
+    let raw = handle.export_card(&card.id).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), doc);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn emotion_preferences_refuse_shadow_only_mapping_conflicts_and_stage_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let mut doc = json!({"name":"First", "extensions":{"airi":{
+        "emotionMappings":{"smile":"Visible"}, "acting":{"emotionMappings":{"smile":"Shadow"}}
+    }}});
+    let card = handle.create_card("First", doc.to_string()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    let before = handle.emotion_preferences().await.unwrap().unwrap();
+    let mut edited = before.settings.clone();
+    edited.mappings[0] = "Edit".into();
+    edited.model_expression_prompt = "must not be applied".into();
+    doc["extensions"]["airi"]["acting"]["emotionMappings"]["smile"] = json!("Other");
+    let newer = handle
+        .update_card(&card.id, None, doc.to_string())
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .save_emotion_preferences(before, edited.clone())
+            .await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(newer));
+    let before = handle.emotion_preferences().await.unwrap().unwrap();
+    let switched = handle
+        .select_card_model(&card.id, "second-model")
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.save_emotion_preferences(before, edited).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(switched));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn preferences_cannot_retarget_a_switched_card_or_reopened_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_eq!(handle.dream_preferences().await.unwrap(), None);
+    let first = handle.create_card("First", v2("First")).await.unwrap();
+    let other = handle.create_card("Other", v2("Other")).await.unwrap();
+    activate(&runtime, &first.id).await;
+    let draft = handle.dream_preferences().await.unwrap().unwrap();
+    let mut edit = draft.settings;
+    edit.enabled = true;
+    activate(&runtime, &other.id).await;
+    assert!(matches!(
+        handle.save_dream_preferences(draft.clone(), edit).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&other.id).await.unwrap(), Some(other));
+    activate(&runtime, &first.id).await;
+    runtime.shutdown().await.unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.save_dream_preferences(draft, edit).await,
+        Err(CardError::Changed)
+    ));
+    assert_eq!(handle.card(&first.id).await.unwrap(), Some(first));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn preferences_reject_ambiguous_or_ill_typed_saved_values_without_repairing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let document = r#"{"name":"A","extensions":{"airi":{
+        "emotionMappings":{"smile":"One","sm\u0069le":"Two"},
+        "dreamState":{"maxSessionsPerDay":1.5}
+    }}}"#;
+    let card = handle.create_card("A", document.into()).await.unwrap();
+    activate(&runtime, &card.id).await;
+    assert!(matches!(
+        handle.emotion_preferences().await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert!(matches!(
+        handle.dream_preferences().await,
+        Err(CardError::InvalidDocument)
+    ));
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(card));
     runtime.shutdown().await.unwrap();
 }
 

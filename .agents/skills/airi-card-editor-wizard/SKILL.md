@@ -17,6 +17,11 @@ for ownership and verification. The first-run starter instead goes through
 
 ## Trace an edit
 
+The Settings editors for Emotion Calibration and The Dream State use
+`crates/anima-runtime/src/cards/preferences.rs`, not an unsaved Library draft.
+Exercise both a card switch and a competing edit. Saving one field must not
+replace unrelated metadata or restore dream chips already consumed by chat.
+
 1. `card-new` opens a draft. `card-save` requires a trimmed listing name and an
    object document. Use the stored row ID for updates, never a JSON `id` or a
    name. Creation and a changed name also set the name on the identity object.

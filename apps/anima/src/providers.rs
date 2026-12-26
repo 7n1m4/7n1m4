@@ -125,7 +125,7 @@ struct Loaded {
     favorites: Option<ModelFavoritesSettings>,
 }
 
-fn identity(row: &ProviderInfo) -> String {
+pub(crate) fn identity(row: &ProviderInfo) -> String {
     format!(
         "{}:{}",
         row.id,
@@ -143,7 +143,10 @@ fn account_name(row: &ProviderInfo) -> &str {
         .unwrap_or(&row.id)
 }
 
-fn find_selection<'a>(rows: &'a [ProviderInfo], selected: &str) -> Option<&'a ProviderInfo> {
+pub(crate) fn find_selection<'a>(
+    rows: &'a [ProviderInfo],
+    selected: &str,
+) -> Option<&'a ProviderInfo> {
     if selected.contains(':') {
         rows.iter().find(|row| identity(row) == selected)
     } else {
@@ -1644,6 +1647,43 @@ fn account_list(s: &State) -> El {
     body
 }
 
+// Only the explicit chat discovery action can claim a verified connection.
+// Other adapters can pass configuration validation without a network request.
+pub(crate) fn validation_feedback(s: &State, probe: &ValidationResult, connection: bool) -> El {
+    let t = &s.theme;
+    if probe.bypassed {
+        return theme::hint(
+            t,
+            "Validation was bypassed. This is not a successful provider check.",
+        )
+        .role("status");
+    }
+    if connection && probe.cached {
+        return theme::hint(t, "Saved result only. The connection was not tested.").role("status");
+    }
+    if probe.valid && probe.validated {
+        return theme::hint(
+            t,
+            if connection {
+                "Connection verified. The saved account responded to model discovery."
+            } else {
+                "The saved account passed validation."
+            },
+        )
+        .role("status");
+    }
+    let message = if connection {
+        "Connection failed:"
+    } else {
+        "The saved account did not pass validation."
+    };
+    match probe.reason {
+        Some(reason) => theme::hint(t, &format!("{message} {reason}")),
+        None => theme::hint(t, "The saved account did not pass validation."),
+    }
+    .role("alert")
+}
+
 fn editor_view(s: &State, editor: &Editor) -> El {
     let t = &s.theme;
     let mut body = col()
@@ -1774,22 +1814,8 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     ));
                 } else if let Some(probe) = &editor.probe {
                     body = body.child(
-                        theme::hint(
-                            t,
-                            if probe.bypassed {
-                                "Validation was bypassed. This is not a successful provider check."
-                            } else if probe.valid {
-                                "The saved account passed validation."
-                            } else {
-                                "The saved account did not pass validation."
-                            },
-                        )
-                        .key("provider-validation-result")
-                        .role("status"),
+                        validation_feedback(s, probe, false).key("provider-validation-result"),
                     );
-                    if let Some(reason) = &probe.reason {
-                        body = body.child(theme::hint(t, &reason.to_string()));
-                    }
                     if probe.cached {
                         body = body.child(theme::hint(t, "Showing a saved validation result."));
                     }

@@ -15,11 +15,17 @@ use crate::{Screen, State, stage, theme};
 
 pub(crate) mod appearance;
 mod catalog;
+pub(crate) mod discover;
+mod display;
+mod emotions;
+mod health;
 mod profile;
 mod search;
+mod signals;
+mod vision;
 
 use appearance::{ThemeEditor, appearance};
-use catalog::{DESTINATIONS, catalog};
+use catalog::{DESTINATIONS, SHORTCUTS, catalog};
 pub(crate) use search::key;
 use search::{SearchIndex, SearchItem, pick};
 
@@ -30,12 +36,18 @@ pub(crate) enum StagePage {
     Models,
     Stickers,
     Profile,
+    Display,
+    Discover,
+    Emotions,
+    Signals,
+    Vision,
 }
 
 #[derive(Clone, Copy)]
 struct StageRoute {
     page: StagePage,
     origin: Screen,
+    reviewing_discovery: bool,
 }
 
 #[derive(Clone)]
@@ -49,17 +61,131 @@ enum Target {
     Provider { id: String, instance: String },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Area {
+    Cards,
+    Models,
+    Memory,
+    Modules,
+    Providers,
+    Sessions,
+    Data,
+    System,
+    Stage,
+}
+
+impl Area {
+    const ALL: [Self; 9] = [
+        Self::Cards,
+        Self::Models,
+        Self::Memory,
+        Self::Modules,
+        Self::Providers,
+        Self::Sessions,
+        Self::Data,
+        Self::System,
+        Self::Stage,
+    ];
+
+    fn entry(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cards => ("area-card", "Cards"),
+            Self::Models => ("area-models", "Models"),
+            Self::Memory => ("area-memory", "Memory"),
+            Self::Modules => ("area-modules", "Modules"),
+            Self::Providers => ("area-providers", "Providers"),
+            Self::Sessions => ("area-sessions", "Sessions"),
+            Self::Data => ("area-data", "Data"),
+            Self::System => ("area-system", "System"),
+            Self::Stage => ("area-stage", "Stage"),
+        }
+    }
+}
+
+fn area_choice(area: Option<Area>) -> (&'static str, &'static str) {
+    area.map_or(("hub", "All"), Area::entry)
+}
+
 impl Target {
+    fn area(&self) -> Area {
+        match self {
+            Self::Screen(Screen::Cards) | Self::Card(_) | Self::Stage(StagePage::Stickers) => {
+                Area::Cards
+            }
+            Self::Stage(
+                StagePage::Models | StagePage::Display | StagePage::Discover | StagePage::Emotions,
+            ) => Area::Models,
+            Self::Screen(Screen::Memory) | Self::Stage(StagePage::Signals) => Area::Memory,
+            Self::Screen(Screen::Voice | Screen::Story | Screen::Integrations)
+            | Self::StoryPreferences => Area::Modules,
+            Self::Screen(Screen::Providers) | Self::Provider { .. } => Area::Providers,
+            Self::Screen(Screen::Sessions | Screen::Chat) => Area::Sessions,
+            Self::Screen(Screen::Data) => Area::Data,
+            Self::Screen(
+                Screen::Settings | Screen::Appearance | Screen::About | Screen::Onboarding,
+            )
+            | Self::Stage(StagePage::Vision | StagePage::Profile)
+            | Self::General
+            | Self::ReduceMotion => Area::System,
+            Self::Screen(Screen::Stage)
+            | Self::Stage(StagePage::Controls | StagePage::Captions) => Area::Stage,
+        }
+    }
+
     fn icon_screen(&self) -> Screen {
         match self {
             Self::Screen(screen) => *screen,
             Self::Stage(StagePage::Profile) | Self::Card(_) => Screen::Cards,
+            Self::Stage(StagePage::Signals) => Screen::Memory,
+            Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion => Screen::Settings,
             Self::Stage(_) => Screen::Stage,
-            Self::General | Self::ReduceMotion => Screen::Settings,
             Self::StoryPreferences => Screen::Story,
             Self::Provider { .. } => Screen::Providers,
         }
     }
+}
+
+// The area chooser shows the last selection in context. Resolve it against the
+// live catalog, not a second route tree or the search index's dynamic entries.
+fn settings_path(
+    id: &str,
+    scope: Option<Area>,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let mut area = Area::ALL
+        .into_iter()
+        .map(Area::entry)
+        .find(|entry| entry.0 == id);
+    let mut leaf = None;
+    if area.is_none() && !id.is_empty() {
+        let page =
+            |item: &catalog::Destination| (item.target.area().entry(), (item.id, item.title));
+        let selection = DESTINATIONS
+            .iter()
+            .chain(SHORTCUTS)
+            .find(|item| item.id == id)
+            .map(page)
+            .or_else(|| {
+                StagePage::ALL
+                    .into_iter()
+                    .map(StagePage::destination)
+                    .find(|item| item.id == id)
+                    .as_ref()
+                    .map(page)
+            });
+        if let Some((parent, child)) = selection {
+            area = Some(parent);
+            leaf = Some(child);
+        }
+    }
+    // Global search can open a page outside the filtered list. Back restores
+    // that list, so don't show the search result as a child of another area.
+    if let Some(scope) = scope
+        && area != Some(scope.entry())
+    {
+        area = Some(scope.entry());
+        leaf = None;
+    }
+    std::iter::once(("hub", "Settings")).chain(area).chain(leaf)
 }
 
 // Only the language, script and region identify a requested interface locale.
@@ -263,10 +389,18 @@ pub(crate) struct Settings {
     focus_return: String,
     return_key: Option<(String, bool)>,
     selected: Option<&'static str>,
+    area: Option<Area>,
+    area_open: bool,
     scroll: f32,
     index: SearchIndex,
     provider_categories: Option<HashMap<String, ProviderCategory>>,
     stage_route: Option<StageRoute>,
+    discover: discover::Editor,
+    display: display::Editor,
+    emotions: emotions::Editor,
+    signals: signals::Editor,
+    vision: vision::Editor,
+    health: health::Editor,
     profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
     theme: ThemeEditor,
@@ -285,10 +419,18 @@ impl Default for Settings {
             focus_return: "settings-back".into(),
             return_key: None,
             selected: None,
+            area: None,
+            area_open: false,
             scroll: 0.0,
             index: SearchIndex::default(),
             provider_categories: None,
             stage_route: None,
+            discover: discover::Editor::default(),
+            display: display::Editor::default(),
+            emotions: emotions::Editor::default(),
+            signals: signals::Editor::default(),
+            vision: vision::Editor::default(),
+            health: health::Editor::default(),
             profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
             theme: ThemeEditor::default(),
@@ -317,6 +459,24 @@ impl Settings {
                 .is_some_and(|item| matches!(item.target, Target::Screen(Screen::Story)))
     }
 
+    pub(crate) fn editing(&self, page: StagePage) -> bool {
+        self.stage_route.is_some_and(|route| route.page == page)
+    }
+
+    fn reveal_preferences(&mut self, key: &'static str) {
+        self.area_open = false;
+        if self.area.is_some_and(|area| area != Area::System) {
+            self.area = None;
+            self.scroll = 0.0;
+        }
+        self.selected = Some(if key == "general-reduce-motion" {
+            "sys-reduce-motion"
+        } else {
+            "sys-general"
+        });
+        self.reveal_general = Some(key);
+    }
+
     fn dismiss_search(&mut self) {
         self.search_open = false;
         self.reveal_general = None;
@@ -337,7 +497,11 @@ pub(crate) fn open_stage(s: &mut State, page: StagePage) {
     close_editor(s);
     // Set the destination before the shell activates Settings so a direct
     // menu entry does not build an index for an invisible hub.
-    s.settings.stage_route = Some(StageRoute { page, origin });
+    s.settings.stage_route = Some(StageRoute {
+        page,
+        origin,
+        reviewing_discovery: false,
+    });
     if s.screen != Screen::Settings {
         s.settings.return_key = None;
         s.navigate(Screen::Settings);
@@ -350,7 +514,25 @@ pub(crate) fn open_stage(s: &mut State, page: StagePage) {
         StagePage::Models => stage::customizer::open(s),
         StagePage::Stickers => stage::stickers::open(s),
         StagePage::Profile => profile::open(s),
+        StagePage::Display => display::open(s),
+        StagePage::Discover => discover::open(s),
+        StagePage::Emotions => emotions::open(s),
+        StagePage::Signals => signals::open(s),
+        StagePage::Vision => vision::open(s),
     }
+}
+
+// Review is one level within Discover, not a replacement for the route's
+// original menu/search anchor. Leave the catalog and its filters intact.
+fn review_display(s: &mut State, model: anima_runtime::models::ModelEntry) {
+    if !s.interactive() || !s.settings.editing(StagePage::Discover) {
+        return;
+    }
+    if let Some(route) = &mut s.settings.stage_route {
+        route.page = StagePage::Display;
+        route.reviewing_discovery = true;
+    }
+    display::review(s, model);
 }
 
 fn close_editor(s: &mut State) {
@@ -363,14 +545,27 @@ fn close_editor(s: &mut State) {
         StagePage::Models => stage::customizer::leave(s),
         StagePage::Stickers => stage::stickers::leave(s),
         StagePage::Profile => profile::leave(s),
+        StagePage::Display => display::leave(s),
+        StagePage::Discover => discover::leave(s),
+        StagePage::Emotions => emotions::leave(s),
+        StagePage::Signals => signals::leave(s),
+        StagePage::Vision => vision::leave(s),
+    }
+    if route.reviewing_discovery {
+        discover::leave(s);
     }
 }
 
 pub(crate) fn leave(s: &mut State) {
+    if s.screen == Screen::About {
+        health::leave(s);
+        return;
+    }
     if s.settings.stage_route.is_some() {
         close_editor(s);
         s.settings.return_key = None;
     }
+    s.settings.area_open = false;
     s.settings.dismiss_search();
 }
 
@@ -379,6 +574,23 @@ pub(crate) fn leave(s: &mut State) {
 pub(crate) struct PreferenceSaves {
     general: bool,
     appearance: bool,
+}
+
+impl PreferenceSaves {
+    pub(crate) fn interrupt(&mut self, pending: Self) {
+        self.general |= pending.general;
+        self.appearance |= pending.appearance;
+    }
+
+    // Both writes can fail during one Quit. A visit consumes only the warning
+    // the user can actually see, not the other editor's interruption.
+    pub(crate) fn presented(&mut self, target: Screen) {
+        match target {
+            Screen::Settings => self.general = false,
+            Screen::Appearance => self.appearance = false,
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn preference_saves(s: &State) -> PreferenceSaves {
@@ -408,7 +620,7 @@ pub(crate) fn recover_preference(s: &mut State, target: Screen) {
     if target == Screen::Settings {
         leave(s);
         s.settings.return_key = None;
-        s.settings.reveal_general = Some("general-save");
+        s.settings.reveal_preferences("general-save");
     }
 }
 
@@ -421,9 +633,54 @@ pub(crate) fn saving_profile(s: &State) -> bool {
 pub(crate) fn committing(s: &State) -> bool {
     saving_preferences(s)
         || saving_profile(s)
+        || display::saving(s)
+        || emotions::saving(s)
+        || signals::saving(s)
+        || vision::saving(s)
         || stage::caption_settings::committing(s)
         || stage::strip::committing(s)
         || stage::customizer::committing(s)
+}
+
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    s.settings.editing(StagePage::Signals) && signals::poll(s, tx)
+}
+
+pub(crate) fn flush(s: &mut State) {
+    if s.settings.editing(StagePage::Signals) {
+        signals::flush(s);
+    }
+}
+
+// Prefer the visible rejected submission: leaving it can itself dismiss it.
+// Otherwise surface one unresolved editor at a time, including saves made away.
+pub(crate) fn failed_editor(s: &State) -> Option<StagePage> {
+    let failed = |page: &StagePage| match page {
+        StagePage::Profile => s.settings.profile_failed(),
+        StagePage::Display => display::save_failed(s),
+        StagePage::Emotions => emotions::save_failed(s),
+        StagePage::Signals => signals::save_failed(s),
+        StagePage::Vision => vision::save_failed(s),
+        _ => false,
+    };
+    s.settings
+        .stage_route
+        .map(|route| route.page)
+        .filter(failed)
+        .or_else(|| StagePage::ALL.into_iter().find(failed))
+}
+
+pub(crate) fn recover_editor(s: &mut State, page: StagePage) {
+    if s.settings.editing(page) {
+        return;
+    }
+    if s.screen == Screen::Settings {
+        s.settings.dismiss_search();
+        s.settings.area_open = false;
+        s.settings.area = None;
+        s.settings.return_key = Some((format!("settings-route-{}", page.destination().id), true));
+    }
+    open_stage(s, page);
 }
 
 /// An inline editor has no shell stack entry. Direct menu entries do, so after
@@ -432,6 +689,16 @@ pub(crate) fn back(s: &mut State) -> bool {
     let Some(route) = s.settings.stage_route else {
         return false;
     };
+    if route.reviewing_discovery {
+        display::leave(s);
+        s.settings.stage_route = Some(StageRoute {
+            page: StagePage::Discover,
+            reviewing_discovery: false,
+            ..route
+        });
+        discover::refresh(s);
+        return true;
+    }
     match route.page {
         StagePage::Models if stage::customizer::back(s) => return true,
         StagePage::Stickers if stage::stickers::back(s) => return true,
@@ -453,6 +720,11 @@ pub(crate) fn studio_ready(s: &State) -> bool {
         Some(StagePage::Models) => stage::customizer::ready(s),
         Some(StagePage::Stickers) => s.stage.stickers.ready("stickers"),
         Some(StagePage::Profile) => profile::ready(s),
+        Some(StagePage::Display) => display::ready(s),
+        Some(StagePage::Discover) => discover::ready(s),
+        Some(StagePage::Emotions) => emotions::ready(s),
+        Some(StagePage::Signals) => signals::ready(s),
+        Some(StagePage::Vision) => vision::ready(s),
         None => false,
     }
 }
@@ -572,10 +844,15 @@ pub(crate) fn preferences_unavailable(s: &State) -> bool {
 }
 
 pub(crate) fn apply_snapshot(s: &mut State) {
-    if s.settings.editing_profile() {
-        profile::refresh(s);
+    match s.settings.stage_route.map(|route| route.page) {
+        Some(StagePage::Profile) => profile::refresh(s),
+        Some(StagePage::Display) => display::refresh(s),
+        Some(StagePage::Discover) => discover::refresh(s),
+        Some(StagePage::Emotions) => emotions::refresh(s),
+        Some(StagePage::Signals) => signals::refresh(s),
+        Some(StagePage::Vision) => vision::refresh(s),
+        _ => refresh(s),
     }
-    refresh(s);
 }
 
 pub(crate) fn activate(s: &mut State, target: Screen) {
@@ -594,7 +871,10 @@ fn handles_back(s: &State) -> bool {
     match s.screen {
         // Returning from a result can restore the closed field's focus. Back
         // must not dismiss a second, invisible layer before leaving the hub.
-        Screen::Settings => s.settings.stage_route.is_none() && s.settings.search_open,
+        Screen::Settings => {
+            s.settings.stage_route.is_none()
+                && (s.settings.search_open || s.settings.area_open || s.settings.area.is_some())
+        }
         Screen::About => !matches!(s.settings.about, AboutPage::Overview),
         Screen::Appearance => true,
         _ => false,
@@ -603,6 +883,18 @@ fn handles_back(s: &State) -> bool {
 
 fn go_back(s: &mut State, tx: &mut Tx) {
     if s.screen == Screen::Settings && handles_back(s) {
+        if s.settings.area_open {
+            close_areas(s, tx);
+            return;
+        }
+        if !s.settings.search_open {
+            if tx.text_focused() {
+                tx.blur();
+            } else {
+                choose_area(s, tx, None);
+            }
+            return;
+        }
         s.settings.dismiss_search();
         tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
         tx.focus(
@@ -701,7 +993,11 @@ fn route_row(
         .focus_on_press()
         .press_on_return()
         .on_focus_change(move |s: &mut State, focused, _| {
-            if focused && s.screen == Screen::Settings && !s.settings.search_open {
+            if focused
+                && s.screen == Screen::Settings
+                && s.settings.stage_route.is_none()
+                && !s.settings.search_open
+            {
                 s.settings.last_focus = focus_key.clone();
             }
         })
@@ -903,10 +1199,107 @@ fn attention_needed(s: &State, screen: Screen) -> bool {
         }
 }
 
+fn close_areas(s: &mut State, tx: &mut Tx) {
+    s.settings.area_open = false;
+    tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
+    tx.focus("settings-areas", tx.by_keys());
+}
+
+fn choose_area(s: &mut State, tx: &mut Tx, area: Option<Area>) {
+    if s.settings.area != area {
+        s.settings.area = area;
+        s.settings.selected = None;
+        s.settings.scroll = 0.0;
+    }
+    close_areas(s, tx);
+}
+
+fn area_button(s: &State) -> El {
+    let label = s.settings.area.map_or("Areas", |area| area.entry().1);
+    theme::tx_button(&s.theme, "settings-areas", label, |s, tx| {
+        if s.settings.area_open {
+            close_areas(s, tx);
+        } else {
+            s.settings.area_open = true;
+            let (id, _) = area_choice(s.settings.area);
+            let key = format!("settings-filter-{id}");
+            tx.scroll_into_view(key.clone());
+            tx.focus(key, tx.by_keys());
+        }
+    })
+    .px(8.0)
+    .description("Browse settings by area")
+    .on_focus_change(|s: &mut State, focused, _| {
+        if focused {
+            s.settings.last_focus = "settings-areas".into();
+        }
+    })
+}
+
+fn areas(s: &State) -> El {
+    let id = s.settings.selected.unwrap_or_default();
+    let mut path = String::new();
+    for (_, label) in settings_path(id, s.settings.area) {
+        if !path.is_empty() {
+            path.push_str(" / ");
+        }
+        path.push_str(label);
+    }
+    let mut content = col()
+        .w_full()
+        .gap(8.0)
+        .child(theme::hint(&s.theme, &path).key("settings-area-path"));
+    for choice in std::iter::once(None).chain(Area::ALL.map(Some)) {
+        let (id, label) = area_choice(choice);
+        content = content.child(
+            theme::tx_button(
+                &s.theme,
+                &format!("settings-filter-{id}"),
+                label,
+                move |s, tx| {
+                    choose_area(s, tx, choice);
+                },
+            )
+            .w_full()
+            .selected(choice == s.settings.area),
+        );
+    }
+    content
+}
+
+fn area_rows(s: &State, area: Area) -> El {
+    let mut rows = col().w_full().gap(12.0);
+    if area == Area::System {
+        rows = rows.child(general_preferences(s));
+    }
+    for item in DESTINATIONS
+        .iter()
+        .filter(|item| item.target.area() == area)
+    {
+        rows = rows.child(item.row(s));
+    }
+    for item in StagePage::ALL
+        .into_iter()
+        .map(StagePage::destination)
+        .filter(|item| item.target.area() == area)
+    {
+        rows = rows.child(item.row(s));
+    }
+    rows
+}
+
 fn hub(s: &State, wide: bool) -> El {
     let t = &s.theme;
+    let mut title = header(s, "Settings");
+    if !s.settings.search_open {
+        title = title.child(area_button(s));
+    }
     let content = if s.settings.search_open {
         search::results(s)
+    } else if s.settings.area_open {
+        areas(s)
+    } else if let Some(area) = s.settings.area {
+        area_rows(s, area)
     } else {
         let mut content = col().w_full().gap(16.0);
         let columns = || {
@@ -961,8 +1354,24 @@ fn hub(s: &State, wide: bool) -> El {
             .key("settings-studio")
             .gap(12.0)
             .child(theme::title(t, catalog::STUDIO));
+        let mut tools = col()
+            .w_full()
+            .gap(12.0)
+            .child(theme::title(t, "Companion tools"));
         for page in StagePage::ALL {
-            studio = studio.child(page.destination().row(s));
+            let entry = page.destination().row(s);
+            match page {
+                StagePage::Captions
+                | StagePage::Controls
+                | StagePage::Models
+                | StagePage::Stickers
+                | StagePage::Profile => studio = studio.child(entry),
+                StagePage::Display
+                | StagePage::Discover
+                | StagePage::Emotions
+                | StagePage::Signals
+                | StagePage::Vision => tools = tools.child(entry),
+            }
         }
         let mut places = col()
             .key("settings-destinations")
@@ -974,7 +1383,11 @@ fn hub(s: &State, wide: bool) -> El {
         if wide {
             studio = studio.child(general_preferences(s));
         }
-        content = content.child(columns().child(column(studio)).child(column(places)));
+        content = content.child(
+            columns()
+                .child(column(studio.child(tools)))
+                .child(column(places)),
+        );
         if !wide {
             content = content.child(general_preferences(s));
         }
@@ -997,13 +1410,15 @@ fn hub(s: &State, wide: bool) -> El {
         .padding(16.0)
         .gap(16.0)
         .fill(t.bg)
-        .child(header(s, "Settings"))
+        .child(title)
         // The search stays outside the scroll viewport on both phone and desktop.
         .child(search::search_row(s))
         .child(
             col()
                 .key(if s.settings.search_open {
                     "settings-results-scroll"
+                } else if s.settings.area_open {
+                    "settings-areas-scroll"
                 } else {
                     "settings-scroll"
                 })
@@ -1014,7 +1429,7 @@ fn hub(s: &State, wide: bool) -> El {
                     stick_bottom: false,
                 })
                 .on_scroll_offset_state(|s: &mut State, position, tx| {
-                    if !s.settings.search_open {
+                    if !s.settings.search_open && !s.settings.area_open {
                         s.settings.scroll = position.offset[1];
                     }
                     tx.live_only();
@@ -1150,7 +1565,18 @@ const LICENSES: &[Notice] = &[
 
 /// Open the offline catalog from the About overview.
 pub(crate) fn open_notices(s: &mut State) {
+    health::leave(s);
     s.settings.about = AboutPage::Notices;
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn check_health(s: &mut State) {
+    health::check(s);
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn health_ready(s: &State) -> bool {
+    s.screen == Screen::About && matches!(s.settings.about, AboutPage::Overview) && health::ready(s)
 }
 
 #[cfg(feature = "ui-test")]
@@ -1248,7 +1674,7 @@ fn about(s: &State) -> El {
                     tx.focus("settings-back", true);
                 },
             ));
-            ("About", body)
+            ("About", body.child(health::view(s)))
         }
         AboutPage::Notices => {
             let mut body = col().w_full().gap(16.0)
@@ -1296,6 +1722,11 @@ fn stage_pane(s: &State, route: StageRoute) -> El {
         StagePage::Models => stage::customizer::view(s),
         StagePage::Stickers => stage::stickers::view(s),
         StagePage::Profile => profile::view(s),
+        StagePage::Display => display::view(s),
+        StagePage::Discover => discover::view(s),
+        StagePage::Emotions => emotions::view(s),
+        StagePage::Signals => signals::view(s),
+        StagePage::Vision => vision::view(s),
     };
     col()
         .key(format!("settings-page-{}", item.id))
@@ -1395,6 +1826,82 @@ mod tests {
 
     fn ids<'a>(items: &[&'a SearchItem]) -> Vec<&'a str> {
         items.iter().map(|item| item.id.as_str()).collect()
+    }
+
+    fn path_ids(id: &str) -> Vec<&'static str> {
+        settings_path(id, None).map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn area_chooser_resolves_inline_and_nested_pages_and_drops_stale_selections() {
+        assert_eq!(
+            path_ids("sys-general"),
+            ["hub", "area-system", "sys-general"]
+        );
+        assert_eq!(
+            path_ids("mem-dream-signals"),
+            ["hub", "area-memory", "mem-dream-signals"]
+        );
+        assert_eq!(path_ids("area-memory"), ["hub", "area-memory"]);
+        for id in ["hub", "does-not-exist", "", "nope", "no-such-node"] {
+            assert_eq!(path_ids(id), ["hub"]);
+        }
+    }
+
+    #[test]
+    fn ordered_areas_filter_real_modules_and_exclude_retired_destinations() {
+        let size = (450., 900.);
+        let mut ui = crate::test_app("settings", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        ui.frame(0.);
+        ui.click("settings-areas");
+        ui.frame(0.);
+        let elements = ui.elements();
+        let choices: Vec<_> = elements
+            .iter()
+            .filter_map(|e| e.key.as_deref()?.strip_prefix("settings-filter-"))
+            .collect();
+        assert_eq!(
+            choices,
+            [
+                "hub",
+                "area-card",
+                "area-models",
+                "area-memory",
+                "area-modules",
+                "area-providers",
+                "area-sessions",
+                "area-data",
+                "area-system",
+                "area-stage",
+            ]
+        );
+        assert_eq!(path_ids("missing"), ["hub"]);
+        assert_eq!(
+            path_ids("sys-general"),
+            ["hub", "area-system", "sys-general"]
+        );
+        ui.click("settings-filter-area-modules");
+        ui.frame(0.);
+        for key in [
+            "settings-route-area-voice",
+            "settings-route-area-story",
+            "settings-route-area-integrations",
+        ] {
+            assert!(ui.find(key).is_some(), "missing module {key}");
+        }
+        assert!(ui.find("settings-route-area-memory").is_none());
+        assert!(!ui.accessibility_json().to_string().contains("Artistry"));
+    }
+
+    #[test]
+    fn model_review_has_a_complete_area_path_and_no_unknown_leaf() {
+        assert_eq!(path_ids("area-card"), ["hub", "area-card"]);
+        assert_eq!(
+            path_ids("mdl-display-models"),
+            ["hub", "area-models", "mdl-display-models"]
+        );
+        assert_eq!(path_ids("does-not-exist-xyz"), ["hub"]);
     }
 
     #[test]

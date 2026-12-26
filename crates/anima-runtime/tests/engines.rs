@@ -2,6 +2,7 @@
 
 use anima_core::settings::{HearingSettings, SpeechSettings};
 use anima_runtime::engines::{decode_audio, decode_pcm16, MAX_TRANSCRIPTION_SAMPLES};
+use anima_runtime::onboarding::SetupHearing;
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::voice::VoiceError;
 use anima_runtime::{ProfilePaths, Runtime};
@@ -11,7 +12,7 @@ fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
     bytes.extend_from_slice(id);
     bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
     bytes.extend_from_slice(data);
-    if data.len() % 2 != 0 {
+    if !data.len().is_multiple_of(2) {
         bytes.push(0);
     }
     bytes
@@ -310,6 +311,75 @@ async fn missing_or_disabled_transcription_account_never_falls_back_to_local() {
 }
 
 #[tokio::test]
+async fn setup_hearing_resolves_the_exact_draft_without_rerouting_a_held_sample() {
+    let (_directory, runtime) = runtime().await;
+    let handle = runtime.handle();
+    let before = handle
+        .update::<HearingSettings>(|s| {
+            s.active_provider = "openai-audio-transcription:work:studio".into();
+            s.active_model = "custom".into();
+            s.active_custom_model = "/private/previous.bin".into();
+        })
+        .await
+        .unwrap();
+    let family = "openai-audio-transcription";
+    for (instance, enabled, keyed) in [
+        ("work:studio", true, true),
+        ("disabled", false, true),
+        ("keyless", true, false),
+    ] {
+        handle
+            .save_provider(ProviderEdit {
+                id: family.into(),
+                instance_id: instance.into(),
+                enabled,
+                primary: instance == "work:studio",
+                api_key: keyed.then(|| "fixture-only".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let route = handle.voice_route().unwrap();
+    let choice = |provider: &str| SetupHearing {
+        provider: provider.into(),
+        model: "whisper-1".into(),
+    };
+    let selected = choice("openai-audio-transcription:work:studio");
+    route.check_setup_hearing(selected.clone()).await.unwrap();
+    route.check_setup_hearing(choice(family)).await.unwrap();
+    let retained = SetupHearing {
+        model: "custom".into(),
+        ..selected.clone()
+    };
+    assert!(matches!(
+        route.check_setup_hearing(retained).await,
+        Err(VoiceError::Unavailable)
+    ));
+    for id in [
+        "openai-audio-transcription:missing",
+        "openai-audio-transcription:disabled",
+        "openai-audio-transcription:keyless",
+        "openai-audio-transcription:*",
+        "openai-audio-transcription:",
+        "openai-audio-transcription: work:studio",
+        "openai-audio-transcription:openai-audio-transcription:work:studio",
+    ] {
+        assert!(matches!(
+            route.check_setup_hearing(choice(id)).await,
+            Err(VoiceError::Unavailable)
+        ));
+    }
+    assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), before);
+    assert!(handle.delete_provider(family, "work:studio").await.unwrap());
+    assert!(matches!(
+        route.transcribe_setup_sample(selected, vec![1, -2]).await,
+        Err(VoiceError::Cancelled)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn held_recordings_cannot_follow_a_reselected_or_reconfigured_provider() {
     let (_directory, runtime) = runtime().await;
     let handle = runtime.handle();
@@ -410,6 +480,7 @@ async fn deleted_primary_cannot_redirect_speech_or_recordings_to_the_default_aft
 mod profile_speech {
     use super::*;
     use anima_core::settings::{ChatSettings, ThemeSettings};
+    use anima_runtime::onboarding::SetupSpeech;
     use anima_runtime::settings::{VoiceProfile, VoiceProfileError};
     use anima_runtime::voice::{CaptionMode, IntentOptions, VoiceRoute};
     use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
@@ -470,6 +541,51 @@ mod profile_speech {
 
     fn recorded(directory: &TempDir) -> String {
         std::fs::read_to_string(directory.path().join("pet.onnx.spoken")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn setup_preview_honors_mute_and_sends_only_the_disclosed_sentence_without_writeback() {
+        let (directory, runtime) = fixture();
+        let handle = runtime.handle();
+        let request = SetupSpeech {
+            starter: "aria".into(),
+            provider: "piper-local:reader".into(),
+            model: directory.path().join("pet.onnx").to_str().unwrap().into(),
+            voice: String::new(),
+            rate: Some(1.2),
+            pitch: Some(-1.0),
+        };
+        handle
+            .update::<SpeechSettings>(|s| {
+                s.enabled = false;
+                s.output_volume = 0.0;
+            })
+            .await
+            .unwrap();
+        let muted = handle.voice_route().unwrap();
+        assert!(matches!(
+            muted.synthesize_setup_sample(request.clone()).await,
+            Err(VoiceError::Denied)
+        ));
+        let saved = handle
+            .update::<SpeechSettings>(|s| s.output_volume = 0.6)
+            .await
+            .unwrap();
+        assert!(matches!(
+            muted.synthesize_setup_sample(request.clone()).await,
+            Err(VoiceError::Cancelled)
+        ));
+        let current = handle.voice_route().unwrap();
+        assert!(matches!(
+            current.synthesize_setup_sample(request).await,
+            Err(VoiceError::InvalidAudio)
+        ));
+        assert_eq!(
+            recorded(&directory),
+            "Hello! This is a sample of my voice.\n"
+        );
+        assert_eq!(handle.settings::<SpeechSettings>().await.unwrap(), saved);
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]

@@ -27,8 +27,8 @@ import 'memory_signals_screen.dart';
 import '../models/display_models_screen.dart';
 import '../models/model_explore_screen.dart';
 import 'emotion_calibration_screen.dart';
-import 'settings_catalog.dart';
-import 'settings_search.dart';
+import '../../legacy/settings/settings_catalog.dart';
+import '../../legacy/settings/settings_search.dart';
 import '../../legacy/user_profile/user_profile_values.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -108,6 +108,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   RuntimeStatusResult? _runtimeStatus;
   List<Map<String, dynamic>> _providers = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _cards = const <Map<String, dynamic>>[];
+  SettingsSearchIndex? _searchIndex;
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
@@ -196,10 +197,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// The current result slice, shared by the dropdown and key handling so a
   /// keyboard selection resolves against exactly what the user can see.
-  List<SettingsSearchItem> _currentResults() => SettingsSearchIndex.build(
-    providers: _providers,
-    cards: _cards,
-  ).search(_searchQuery);
+  List<SettingsSearchItem> _currentResults() {
+    final index = _searchIndex ??= SettingsSearchIndex.build(
+      providers: _providers,
+      cards: _cards,
+    );
+    return index.search(_searchQuery);
+  }
 
   /// Local key handling while the search field is focused: Enter selects the
   /// first visible result. Ctrl/Cmd+K and Escape are app-global (owned by the
@@ -329,32 +333,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadRuntimeState() async {
+    RuntimeStatusResult? runtime;
+    List<Map<String, dynamic>> providers;
     try {
-      final runtime = await widget.client.runtimeStatus();
-      final providers = await widget.client.providersList();
-      if (!mounted) return;
-      setState(() {
-        _runtimeStatus = runtime;
-        _providers = providers;
-      });
+      runtime = await widget.client.runtimeStatus();
+      providers = await widget.client.providersList();
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          _runtimeStatus = null;
-          _providers = const <Map<String, dynamic>>[];
-        });
-      }
+      runtime = null;
+      providers = const <Map<String, dynamic>>[];
     }
+    if (!mounted) return;
+    setState(() {
+      _runtimeStatus = runtime;
+      _providers = providers;
+      _searchIndex = null;
+    });
   }
 
   /// Card names extend the search index. A failed read only empties that
   /// source: it must not clear the provider/runtime state loaded above.
   Future<void> _loadCards() async {
+    final cards = <Map<String, dynamic>>[];
     try {
       // Drain every page (200 at a time) so the search index covers the
       // whole library. The keyset cursor strictly advances and the
       // non-empty guard stops legacy empty pages from spinning.
-      final cards = <Map<String, dynamic>>[];
       var page = await widget.client.cardsListPage(limit: 200);
       while (true) {
         if (!mounted) return;
@@ -367,11 +370,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           cursor: page.nextCursor,
         );
       }
-      if (!mounted) return;
-      setState(() => _cards = cards.toList(growable: false));
-    } on Object catch (_) {
-      if (mounted) setState(() => _cards = const <Map<String, dynamic>>[]);
+    } catch (_) {
+      cards.clear();
     }
+    if (!mounted) return;
+    setState(() {
+      _cards = cards;
+      _searchIndex = null;
+    });
   }
 
   /// Edit one draft field in memory; nothing reaches the daemon until Save.
@@ -507,9 +513,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _openSearchResult(SettingsSearchItem item) {
-    _searchFocus.unfocus();
-    _searchController.clear();
-    setState(() => _searchQuery = '');
+    _closeSearch();
     switch (item.kind) {
       case SettingsSearchKind.catalog:
         final node = item.node;
@@ -565,7 +569,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final results = _currentResults();
+    final results = _searchFocused ? _currentResults() : const <SettingsSearchItem>[];
     final children = <Widget>[
       TextField(
         key: const Key('settings-search-field'),

@@ -9,9 +9,12 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
 | Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
-| Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `theme.rs` | `settings.rs` |
+| Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `settings/health.rs`, `theme.rs` | `settings.rs`, `profile.rs` |
+| Model browser, stage default and card preferences | `settings/discover.rs`, `settings/display.rs`, `settings/emotions.rs`, `settings/signals.rs` | `models.rs`, `cards/preferences.rs` |
+| Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
 | Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
-| First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs` |
+| First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
+| Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
 | Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |
 | Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
 | Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs`, `settings/caption_preferences.rs` |
@@ -115,7 +118,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
 | **Caption Overlay** | `apps/anima/src/stage/captions.rs`; Flutter comparison: `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart` |
 | **Widgets Host** | RETIRED as host windows (web-death C1); live GenUI surfaces `apps/flutter/lib/features/chat/genui_surface_controller.dart` |
-| **Onboarding V3 (Canonical)** | `apps/flutter/lib/features/onboarding/` (18-step flow) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
+| **Onboarding V3 (Flutter reference)** | `apps/flutter/lib/features/onboarding/` (18-step flow), `apps/flutter/lib/legacy/onboarding/onboarding_rules.dart` (starter, voice and pacing choices) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
 
 ---
 

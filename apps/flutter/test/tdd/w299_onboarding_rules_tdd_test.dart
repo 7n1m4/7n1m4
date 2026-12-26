@@ -8,7 +8,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/onboarding/onboarding_rules.dart';
+import 'package:anima_control/legacy/onboarding/onboarding_rules.dart';
 
 StarterCompanion custom({
   String kokoro = 'k-voice',

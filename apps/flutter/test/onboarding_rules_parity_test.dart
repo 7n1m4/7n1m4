@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Tests for the frozen quick-start rules. References:
-//   Dart: apps/flutter/lib/features/onboarding/onboarding_rules.dart (sole truth; the former Rust mirror in crates/anima-core/src/onboarding_rules.rs retired in w7409)
+//   Dart: apps/flutter/lib/legacy/onboarding/onboarding_rules.dart
 //   Vue:  packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue
 //
 // These exercise pure rules only: no routing, no daemon verb, no completion
@@ -9,7 +9,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/onboarding/onboarding_rules.dart';
+import 'package:anima_control/legacy/onboarding/onboarding_rules.dart';
 
 /// Mirrors Vue's `activeCompanion` computed (fallback to `starterCompanions[0]`).
 StarterCompanion activeCompanion(String id) =>

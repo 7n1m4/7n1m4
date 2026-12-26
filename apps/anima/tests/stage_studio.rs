@@ -9,7 +9,7 @@ use anima_core::{
     settings::{
         AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings, ControlStripButton,
         ControlStripSettings, GeneralSettings, OnboardingSettings, SettingsSection,
-        StageWindowSettings, ThemeSettings,
+        StageModelSettings, StageWindowSettings, ThemeSettings,
     },
 };
 use anima_runtime::{AppEvent, ProfilePaths};
@@ -52,11 +52,15 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
         .find_map(|child| node(child, key))
 }
 
-fn selected(tree: &Value, key: &str) -> bool {
+fn has_state(tree: &Value, key: &str, state: &str) -> bool {
     node(tree, key)
         .and_then(|item| item.get("states"))
         .and_then(Value::as_array)
-        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("selected")))
+        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some(state)))
+}
+
+fn selected(tree: &Value, key: &str) -> bool {
+    has_state(tree, key, "selected")
 }
 
 fn field<'a>(tree: &'a Value, key: &str) -> Option<&'a str> {
@@ -91,6 +95,201 @@ fn preview_stage(
         .unwrap()
         .headless_runtime_with_on_ready((450., 600.), Env::new(true, 1.));
     (root, paths, ui)
+}
+
+fn avatar_library() -> serde_json::Value {
+    serde_json::json!({
+        "modelId": "aria-vrm",
+        "catalog": [
+            {"id":"aria-vrm", "name":"Mira", "format":"vrm", "source":"file",
+             "file":"private-first.vrm", "url":""},
+            {"id":"aria-pmd", "name":"Mira", "format":"pmd", "source":"file",
+             "file":"private-second.pmd", "url":"", "vendor":{"variant":7}},
+            {"id":"dawn", "name":"Dawn", "format":"pmd", "source":"file",
+             "file":"private-third.pmd", "url":""}
+        ],
+        "sectionExtra":"keep"
+    })
+}
+
+fn discover(section: &serde_json::Value) -> (tempfile::TempDir, SettingsRepo, Runtime<State>) {
+    let (root, paths, mut ui) = preview_stage(|store| {
+        store.set(StageModelSettings::KEY, section).unwrap();
+        store
+            .set(
+                StageWindowSettings::KEY,
+                &StageWindowSettings { visible: false },
+            )
+            .unwrap();
+        store
+            .set(
+                ControlStripSettings::KEY,
+                &ControlStripSettings {
+                    buttons: vec![ControlStripButton {
+                        id: "settings".into(),
+                        label: "Settings".into(),
+                        icon: String::new(),
+                        enabled: true,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    until(&mut ui, |ui| ui.find("stage-open-settings").is_some());
+    ui.click("stage-open-settings");
+    until(&mut ui, |ui| {
+        ui.find("settings-route-mdl-explore").is_some()
+    });
+    scroll_click(&mut ui, "settings-route-mdl-explore");
+    until(&mut ui, |ui| ui.find("discover-reload").is_some());
+    let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    (root, store, ui)
+}
+
+fn avatar_row(ui: &Runtime<State>, label: &str) -> Option<String> {
+    ui.elements()
+        .iter()
+        .find(|e| !e.exiting && e.label.as_deref() == Some(label))
+        .and_then(|e| e.key.as_deref().map(str::to_owned))
+}
+
+fn avatar_search(ui: &mut Runtime<State>, query: &str) {
+    ui.update(|_, tx| {
+        tx.scroll_into_view("discover-query");
+        tx.focus("discover-query", true);
+    });
+    ui.frame(0.);
+    ui.key(KeyEvent::from(Key::Text(query.into())));
+    ui.frame(0.);
+}
+
+#[test]
+fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
+    const FIRST: &str = "Review Mira (aria-vrm)";
+    const SECOND: &str = "Review Mira (aria-pmd)";
+    let review_second = |ui: &mut Runtime<State>| {
+        let second = avatar_row(ui, SECOND).unwrap();
+        scroll_click(ui, &second);
+        let choice = "display-model-select-1";
+        until(ui, |ui| {
+            ui.find("display-models-review").is_some()
+                && ui.find(choice).is_some()
+                && ui.find("display-models-busy").is_none()
+        });
+        ui.update(|_, tx| tx.scroll_into_view(choice));
+        ui.frame(0.);
+        assert_eq!(
+            element(&ui.elements(), choice).label.as_deref(),
+            Some("Choose Mira · MMD · PMD · aria-pmd")
+        );
+        assert!(has_state(&ui.accessibility_json(), choice, "checked"));
+    };
+    let mut section = avatar_library();
+    let (_root, store, mut ui) = discover(&section);
+    let saved = || {
+        store
+            .get_with_updated_at::<serde_json::Value>(StageModelSettings::KEY)
+            .unwrap()
+            .unwrap()
+    };
+    let before = saved();
+    assert_eq!(before.0, section);
+    assert!(!ui.accessibility_json().to_string().contains("private-"));
+    let first = avatar_row(&ui, FIRST).unwrap();
+    assert!(selected(&ui.accessibility_json(), &first));
+    assert!(avatar_row(&ui, "Review Dawn (dawn)").is_some());
+    avatar_search(&mut ui, "mIrA");
+    assert!(avatar_row(&ui, FIRST).is_some());
+    assert!(avatar_row(&ui, SECOND).is_some());
+    assert!(avatar_row(&ui, "Review Dawn (dawn)").is_none());
+    scroll_click(&mut ui, "discover-filter-spine");
+    assert!(ui.find("discover-no-match").is_some());
+    assert!(ui.find("discover-empty").is_none());
+    scroll_click(&mut ui, "discover-filter-mmd");
+    assert!(avatar_row(&ui, FIRST).is_none());
+    review_second(&mut ui);
+    assert_eq!(saved(), before, "review is not permission to save");
+    scroll_click(&mut ui, "settings-back");
+    until(&mut ui, |ui| avatar_row(ui, SECOND).is_some());
+    let second = avatar_row(&ui, SECOND).unwrap();
+    assert_eq!(ui.presented_focus_key(), Some(second.as_str()));
+    let tree = ui.accessibility_json();
+    assert_eq!(field(&tree, "discover-query"), Some("mIrA"));
+    assert!(has_state(&tree, "discover-filter-mmd", "checked"));
+    assert!(avatar_row(&ui, FIRST).is_none());
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    until(&mut ui, |ui| {
+        ui.find("settings-route-mdl-explore").is_some()
+    });
+    assert_eq!(ui.presented_focus_key(), Some("settings-route-mdl-explore"));
+    assert_eq!(saved(), before, "Back discards the proposed default");
+    scroll_click(&mut ui, "settings-route-mdl-explore");
+    until(&mut ui, |ui| avatar_row(ui, FIRST).is_some());
+    assert_eq!(field(&ui.accessibility_json(), "discover-query"), Some(""));
+    avatar_search(&mut ui, "-PMD");
+    assert!(avatar_row(&ui, FIRST).is_none());
+    review_second(&mut ui);
+    assert_eq!(saved(), before);
+    scroll_click(&mut ui, "display-models-save");
+    until(&mut ui, |ui| ui.find("display-models-saved").is_some());
+    section["modelId"] = serde_json::json!("aria-pmd");
+    assert_eq!(saved().0, section);
+    ui.click("settings-back");
+    until(&mut ui, |ui| avatar_row(ui, SECOND).is_some());
+    let current = avatar_row(&ui, SECOND).unwrap();
+    assert_eq!(ui.presented_focus_key(), Some(current.as_str()));
+    assert!(selected(&ui.accessibility_json(), &current));
+}
+
+#[test]
+fn discover_retries_ambiguous_libraries_and_does_not_retarget_replaced_results() {
+    let mut section = avatar_library();
+    let mut broken = section.clone();
+    broken["catalog"][1]["id"] = serde_json::json!("aria-vrm");
+    let (_root, store, mut ui) = discover(&broken);
+    assert!(ui.find("discover-error").is_some());
+    assert!(ui.find("discover-empty").is_none());
+    assert!(!ui.accessibility_json().to_string().contains("private-"));
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(StageModelSettings::KEY)
+            .unwrap(),
+        Some(broken)
+    );
+    store
+        .set(StageModelSettings::KEY, &serde_json::json!({"catalog":[]}))
+        .unwrap();
+    scroll_click(&mut ui, "discover-reload");
+    until(&mut ui, |ui| ui.find("discover-empty").is_some());
+    assert!(ui.find("discover-error").is_none());
+    assert!(ui.find("discover-no-match").is_none());
+    store.set(StageModelSettings::KEY, &section).unwrap();
+    scroll_click(&mut ui, "discover-reload");
+    until(&mut ui, |ui| {
+        avatar_row(ui, "Review Mira (aria-pmd)").is_some()
+    });
+    scroll_click(&mut ui, "discover-filter-live2d");
+    assert!(ui.find("discover-no-match").is_some());
+    scroll_click(&mut ui, "discover-reset");
+    let row = avatar_row(&ui, "Review Mira (aria-pmd)").unwrap();
+    // A different descriptor acquired the same ID after the search completed.
+    section["catalog"][1]["file"] = serde_json::json!("private-replacement.pmd");
+    store.set(StageModelSettings::KEY, &section).unwrap();
+    scroll_click(&mut ui, &row);
+    until(&mut ui, |ui| ui.find("display-models-error").is_some());
+    assert!(element(&ui.elements(), "display-models-save").disabled);
+    ui.click("settings-back");
+    until(&mut ui, |ui| {
+        avatar_row(ui, "Review Mira (aria-pmd)").is_some()
+    });
+    assert_eq!(ui.presented_focus_key(), Some("settings-back"));
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(StageModelSettings::KEY)
+            .unwrap(),
+        Some(section)
+    );
 }
 
 #[test]

@@ -17,6 +17,8 @@ use serde_json::Value;
 
 use crate::{AppEvent, RuntimeError, RuntimeHandle};
 
+pub mod preferences;
+
 /// User-safe card failure, without raw JSON, PNG contents, SQL, or paths.
 #[derive(Debug, thiserror::Error)]
 pub enum CardError {
@@ -282,13 +284,7 @@ impl RuntimeHandle {
             let repo = CardRepo::new(s.core.db.clone());
             let existing = current_card(&repo, &id, original.as_ref())?;
             parse_document(&document)?;
-            let name = name.unwrap_or(existing.name);
-            if !repo.update(&id, &document, &name)? {
-                return Err(CardError::NotFound);
-            }
-            let saved = repo.get(&id)?.ok_or(CardError::NotFound)?;
-            s.publish(AppEvent::CardsChanged);
-            Ok(saved)
+            commit_card(s, existing, name, document)
         })
         .await
     }
@@ -562,25 +558,49 @@ fn mutate_document(
     mutation: impl FnOnce(&mut Value) -> Result<(), CardError>,
 ) -> Result<StoredCard, CardError> {
     let repo = CardRepo::new(services.core.db.clone());
-    let mut saved = current_card(&repo, id, original)?;
+    let saved = current_card(&repo, id, original)?;
     let mut document: Value =
         serde_json::from_str(&saved.document).map_err(|_| CardError::InvalidJson)?;
     mutation(&mut document)?;
-    saved.document = serde_json::to_string(&document).map_err(|_| CardError::InvalidDocument)?;
+    let document = serde_json::to_string(&document).map_err(|_| CardError::InvalidDocument)?;
+    commit_card(services, saved, None, document)
+}
+
+// Chat can consume a pending dream outside the runtime writer gate. Compare
+// the exact row used for the edit, not the collision-prone millisecond stamp.
+fn commit_card(
+    services: &crate::Services,
+    mut saved: StoredCard,
+    name: Option<String>,
+    document: String,
+) -> Result<StoredCard, CardError> {
     saved.updated_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| RuntimeError::Store)?
         .as_millis() as i64;
-    // No fallible reload after a successful update: the asset owner must never
-    // roll back a file that the committed card now references.
     let affected = services.core.db.with_connection(|connection| {
         Ok(connection.execute(
-            "update cards set document = ?1, updated_at = ?2 where id = ?3",
-            anima_store::params![saved.document, saved.updated_at, id],
+            "update cards set document = ?1, updated_at = ?2, name = coalesce(?3, name)
+             where id = ?4 and created_at = ?5 and name = ?6 and document = ?7",
+            anima_store::params![
+                document,
+                saved.updated_at,
+                name,
+                saved.id,
+                saved.created_at,
+                saved.name,
+                saved.document,
+            ],
         )?)
     })?;
     if affected != 1 {
-        return Err(CardError::NotFound);
+        return Err(CardError::Changed);
+    }
+    // No fallible reload after a successful update: the asset owner must never
+    // roll back a file that the committed card now references.
+    saved.document = document;
+    if let Some(name) = name {
+        saved.name = name;
     }
     services.publish(AppEvent::CardsChanged);
     Ok(saved)
@@ -592,9 +612,12 @@ fn current_card(
     original: Option<&StoredCard>,
 ) -> Result<StoredCard, CardError> {
     let current = repo.get(id)?.ok_or(CardError::NotFound)?;
-    if original
-        .is_some_and(|before| before.name != current.name || before.document != current.document)
-    {
+    if original.is_some_and(|before| {
+        before.id != current.id
+            || before.created_at != current.created_at
+            || before.name != current.name
+            || before.document != current.document
+    }) {
         return Err(CardError::Changed);
     }
     Ok(current)
@@ -757,33 +780,60 @@ fn scan_cards(
     })?)
 }
 
-// Locate a unique member in an already validated object. Serde consumes each
-// key and value (including escapes and nested content); keep source offsets
-// because even a round trip through Value can round opaque numeric identifiers.
-fn member_span(object: &str, field: &str) -> Option<std::ops::Range<usize>> {
-    let mut rest = object.trim_start().strip_prefix('{')?;
-    let mut found = None;
-    loop {
+// Serde consumes each member of an already validated object, including escapes
+// and nested content. Preserve source spans: Value can round opaque numeric IDs.
+fn visit_members(
+    object: &str,
+    mut visit: impl FnMut(&str, usize, std::ops::Range<usize>) -> Result<(), CardError>,
+) -> Result<(), CardError> {
+    let mut rest = object
+        .trim_start()
+        .strip_prefix('{')
+        .ok_or(CardError::InvalidDocument)?
+        .trim_start();
+    while !rest.starts_with('}') {
+        let key_start = object.len() - rest.len();
         let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-        let key = keys.next()?.ok()?;
+        let key = keys
+            .next()
+            .and_then(Result::ok)
+            .ok_or(CardError::InvalidDocument)?;
         rest = rest[keys.byte_offset()..]
             .trim_start()
-            .strip_prefix(':')?
+            .strip_prefix(':')
+            .ok_or(CardError::InvalidDocument)?
             .trim_start();
         let mut values =
             serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
-        values.next()?.ok()?;
+        values
+            .next()
+            .and_then(Result::ok)
+            .ok_or(CardError::InvalidDocument)?;
         let start = object.len() - rest.len();
         let end = start + values.byte_offset();
-        if key == field && found.replace(start..end).is_some() {
-            return None;
-        }
+        visit(&key, key_start, start..end)?;
         let tail = object[end..].trim_start();
         if tail.starts_with('}') {
-            return found;
+            break;
         }
-        rest = tail.strip_prefix(',')?;
+        rest = tail
+            .strip_prefix(',')
+            .ok_or(CardError::InvalidDocument)?
+            .trim_start();
     }
+    Ok(())
+}
+
+fn member_span(object: &str, field: &str) -> Option<std::ops::Range<usize>> {
+    let mut found = None;
+    visit_members(object, |key, _, value| {
+        if key == field && found.replace(value).is_some() {
+            return Err(CardError::InvalidDocument);
+        }
+        Ok(())
+    })
+    .ok()?;
+    found
 }
 
 fn rename_document(mut document: String, name: &str) -> Result<String, CardError> {

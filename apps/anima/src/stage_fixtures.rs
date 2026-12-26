@@ -89,8 +89,13 @@ pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
     match scene {
         "onboarding" => Some("welcome"),
         "onboarding-experience" => Some("experience"),
+        "onboarding-vessel" => Some("vessel"),
         "onboarding-persona" => Some("persona"),
         "onboarding-reasoning" => Some("consciousness"),
+        "onboarding-hearing" => Some("hearing"),
+        "onboarding-speech" => Some("speech"),
+        "onboarding-tools" => Some("tools"),
+        "onboarding-vision" => Some("vision"),
         "onboarding-review" | "onboarding-quick-review" => Some("finale"),
         _ => None,
     }
@@ -119,34 +124,64 @@ async fn rooftop(h: &RuntimeHandle) {
 }
 
 pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
-    if let Some(step) = setup_step(scene) {
-        if step != "welcome" {
-            let quiet = scene == "onboarding-review";
-            let quick = scene == "onboarding-quick-review";
-            h.update::<OnboardingSettings>(move |s| {
-                let archetype = if quiet { "quiet" } else { "casual" };
-                let draft = &mut s.draft;
-                draft["currentStep"] = json!(step);
-                draft["experienceArchetype"] = json!(archetype);
-                draft["modules"] = onboarding_module_preset(archetype);
-                draft["quickStart"] = json!(quick);
-                draft["userName"] = json!("Alice");
-                draft["personaCardId"] = json!(if quiet { "lupin" } else { "aria" });
-                draft["companionName"] = json!(if quick { "Airi Star" } else { "" });
-                if quiet {
-                    draft["vesselDisplayModelId"] = json!("");
+    if let Some(step) = setup_step(scene).filter(|step| *step != "welcome") {
+        let quiet = scene == "onboarding-review";
+        let quick = scene == "onboarding-quick-review";
+        h.update::<OnboardingSettings>(move |s| {
+            let archetype = if quiet {
+                "quiet"
+            } else if step == "tools" {
+                "copilot"
+            } else {
+                "casual"
+            };
+            let draft = &mut s.draft;
+            draft["currentStep"] = json!(step);
+            draft["experienceArchetype"] = json!(archetype);
+            draft["modules"] = onboarding_module_preset(archetype);
+            draft["quickStart"] = json!(quick);
+            draft["userName"] = json!("Alice");
+            draft["personaCardId"] = json!(if quiet { "lupin" } else { "aria" });
+            draft["companionName"] = json!(if quick { "Airi Star" } else { "" });
+            if quiet {
+                draft["vesselDisplayModelId"] = json!("");
+            }
+            if quick || matches!(step, "consciousness" | "tools" | "vision") {
+                draft["llmProvider"] = json!("openai");
+                draft["llmModel"] = json!("gpt-4o-mini");
+            }
+            // Only draft preferences: no consent, device use or account checks.
+            match step {
+                "vessel" => {
+                    draft["vesselDisplayModelId"] =
+                        json!(anima_runtime::onboarding::starter_vessel("aria"));
                 }
-                if quick || step == "consciousness" {
-                    draft["llmProvider"] = json!("openai");
-                    draft["llmModel"] = json!("gpt-4o-mini");
+                "hearing" => draft["sttProvider"] = json!("whisper-local"),
+                "speech" => {
+                    draft["ttsProvider"] = json!("kokoro-local");
+                    draft["ttsVoiceId"] = json!("af_heart");
                 }
-            })
-            .await
-            .unwrap();
-        }
-        return;
+                "tools" => draft["mcpWebSearchEnabled"] = json!(true),
+                "vision" => {
+                    draft["visionProvider"] = json!("ollama");
+                    draft["visionModel"] = json!("llava");
+                }
+                _ => {}
+            }
+        })
+        .await
+        .unwrap();
     }
-    if matches!(scene, "caption-stage" | "stickers" | "sticker-stage") {
+    if matches!(
+        scene,
+        "caption-stage"
+            | "stickers"
+            | "sticker-stage"
+            | "display-settings"
+            | "discover-avatars"
+            | "emotion-settings"
+            | "signal-settings"
+    ) {
         companion(h).await;
     }
     if matches!(scene, "caption-stage" | "strip-settings") {
@@ -196,7 +231,8 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
             .await
             .unwrap();
         }
-        "model-customizer" => {
+        "model-customizer" | "display-settings" | "discover-avatars" | "emotion-settings"
+        | "onboarding-vessel" => {
             h.update::<StageModelSettings>(|s| {
                 s.model_id = "aria".into();
                 s.catalog = vec![CatalogDescriptor {

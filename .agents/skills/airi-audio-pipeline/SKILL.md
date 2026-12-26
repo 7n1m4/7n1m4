@@ -17,6 +17,12 @@ for ownership and verification. Never add a local audio relay or start sensing o
 
 ## Follow a user action
 
+- **Guided setup** uses `onboarding/hearing.rs` and `onboarding/speech.rs`.
+  Keep the microphone decision separate from checking the selected engine.
+  Changing the route or leaving the step invalidates pending results. Stop only
+  the sample owned by this step; never stop an unrelated reply. A device list,
+  a submitted request and audible output are three different observations.
+
 - **Listening → List audio devices** calls `device::devices` explicitly. `refresh`
   independently loads `SpeechSettings`, `HearingSettings` and `AudioDeviceSettings`.
   Save via `RuntimeHandle::update`; preserve unedited profile and provider options.

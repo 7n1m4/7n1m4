@@ -194,13 +194,7 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
     assert!(rt.find("stickers-add").is_some());
     assert_eq!(rt.state.screen, Screen::Settings);
     drop(rt);
-    for query in [
-        "display models",
-        "emotion calibration",
-        "discover avatars",
-        "the dream state",
-        "zzzznope",
-    ] {
+    for query in ["artistry", "zzzznope"] {
         let mut rt = settings();
         rt.click("settings-search");
         type_text(&mut rt, query);
@@ -217,6 +211,82 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
     rt.key(KeyEvent::from(Key::Enter));
     until(&mut rt, |rt| rt.state.screen == Screen::Data);
     assert_eq!(rt.state.screen, Screen::Data);
+}
+
+#[test]
+fn search_opens_the_named_model_memory_and_vision_editors_then_returns_to_a_closed_hub() {
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    executor().block_on(async {
+        let card = handle
+            .create_card("Hana", r#"{"name":"Hana"}"#.into())
+            .await
+            .unwrap();
+        handle
+            .update::<anima_core::settings::CardsSettings>(move |cards| {
+                cards.active_card_id = card.id;
+            })
+            .await
+            .unwrap();
+    });
+    for (query, id, title, control) in [
+        (
+            "display models",
+            "mdl-display-models",
+            "Display Models",
+            "display-models-reload",
+        ),
+        (
+            "emotion calibration",
+            "mdl-emotions",
+            "Emotion Calibration",
+            "emotion-slot-smile",
+        ),
+        (
+            "discover avatars",
+            "mdl-explore",
+            "Discover Avatars",
+            "discover-query",
+        ),
+        (
+            "the dream state",
+            "mem-dream-signals",
+            "The Dream State",
+            "dream-state-enabled",
+        ),
+        ("vision", "vision", "Vision", "vision-temperature"),
+    ] {
+        rt.click("settings-search");
+        type_text(&mut rt, query);
+        let hit = format!("settings-search-result-{id}");
+        let tree = rt.accessibility_json();
+        assert_eq!(
+            node(&tree, &hit)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(title)
+        );
+        rt.click(&hit);
+        until(&mut rt, |rt| rt.find(control).is_some());
+        assert_eq!(rt.state.screen, Screen::Settings, "{query} → {control}");
+        assert!(rt.find("settings-search").is_none());
+        assert!(rt.elements().iter().any(|el| {
+            !el.exiting
+                && el.key.as_deref() == Some("settings-stage-title")
+                && el.text.as_deref() == Some(title)
+        }));
+        rt.click("settings-back");
+        until(&mut rt, |rt| {
+            rt.presented_focus_key() == Some("settings-search")
+        });
+        let tree = rt.accessibility_json();
+        assert_eq!(search_value(&tree), "");
+        assert!(results(&rt).is_empty());
+        assert!(node(&tree, control).is_none());
+        let row = node(&tree, &format!("settings-route-{id}")).unwrap();
+        assert!(has_state(row, "selected"));
+    }
 }
 
 #[test]
@@ -621,12 +691,29 @@ fn search_groups_card_and_provider_entries_with_flat_destination_categories() {
     assert!(tree.contains("Providers (Chat) · Edit this provider account."));
     rt.click("settings-search-clear");
     type_text(&mut rt, "memory");
-    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
-    assert!(
-        rt.accessibility_json()
-            .to_string()
-            .contains("Settings · Review character-scoped summaries")
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-memory",
+            "settings-search-result-mem-dream-signals"
+        ]
     );
+    let tree = rt.accessibility_json();
+    for (id, category) in [
+        (
+            "area-memory",
+            "Settings · Review character-scoped summaries",
+        ),
+        ("mem-dream-signals", "Memory Systems · "),
+    ] {
+        assert!(
+            node(&tree, &format!("settings-search-result-{id}"))
+                .unwrap()
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|help| help.starts_with(category))
+        );
+    }
 }
 
 #[test]

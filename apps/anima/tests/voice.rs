@@ -398,13 +398,30 @@ fn saving_a_new_input_revokes_the_old_pending_microphone_request() {
 fn changed_hearing_while_awaiting_consent_requires_a_new_request_before_capture() {
     let mut rt = app();
     rt.click("voice-listen");
+    assert!(node(&rt.accessibility_json(), "voice-mic-allow").is_some());
     let handle = rt.state.runtime_handle().unwrap();
     run(handle.update::<HearingSettings>(|s| s.active_provider = "whisper-local".into())).unwrap();
-    rt.click("voice-mic-allow");
+    // Deliver the invalidation first. A stale Allow must not remain actionable
+    // while the updated listening settings are being read.
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "voice-mic-consent").is_none()
+    });
     let tree = rt.accessibility_json();
     assert!(tree.to_string().contains("Listening settings changed"));
     assert!(node(&tree, "voice-mic-opening").is_none());
+    assert!(node(&tree, "voice-mic-capturing").is_none());
+    assert!(node(&tree, "voice-mic-allow").is_none());
     assert!(node(&tree, "voice-mic-consent").is_none());
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "voice-loading").is_none()
+    });
+    assert!(node(&rt.accessibility_json(), "voice-mic-consent").is_none());
+    rt.click("voice-listen");
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "voice-mic-consent").is_some());
+    assert!(node(&tree, "voice-mic-allow").is_some());
+    assert!(node(&tree, "voice-mic-opening").is_none());
+    assert!(node(&tree, "voice-mic-capturing").is_none());
 }
 
 #[test]

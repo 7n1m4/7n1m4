@@ -12,7 +12,7 @@ use anima_core::{
         AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
         ControlStripSettings, DatingSimSettings, GeneralSettings, HearingSettings,
         OnboardingSettings, SettingsSection, SpeechSettings, StageModelSettings, ThemeSettings,
-        UserProfileSettings,
+        UserProfileSettings, VisionSettings,
     },
 };
 use anima_runtime::{
@@ -911,6 +911,8 @@ impl State {
         }
         let mut requested = Reload::default();
         let mut profile_editor = false;
+        let mut model_editor = false;
+        let mut vision_editor = false;
         let mut setup_profile = false;
         let mut audio = false;
         let mut selection = false;
@@ -964,6 +966,8 @@ impl State {
                     requested.theme |= key == ThemeSettings::KEY;
                     profile_editor |=
                         matches!(key.as_str(), UserProfileSettings::KEY | SpeechSettings::KEY);
+                    model_editor |= key == StageModelSettings::KEY;
+                    vision_editor |= key == VisionSettings::KEY;
                     setup_profile |= key == UserProfileSettings::KEY;
                     selection |= matches!(
                         key.as_str(),
@@ -1102,8 +1106,18 @@ impl State {
         if requested.pending() {
             self.reload(requested);
         }
-        if profile_editor && !requested.profile && self.settings.editing_profile() {
+        if !requested.profile
+            && ((profile_editor && self.settings.editing_profile())
+                || (model_editor
+                    && (self.settings.editing(settings::StagePage::Display)
+                        || self.settings.editing(settings::StagePage::Discover)))
+                || ((vision_editor || providers)
+                    && self.settings.editing(settings::StagePage::Vision)))
+        {
             settings::apply_snapshot(self);
+        }
+        if providers && self.screen == Screen::Onboarding {
+            onboarding::provider_changed(self);
         }
         if (setup_profile || resync) && self.screen == Screen::Onboarding {
             onboarding::refresh_profile(self);
@@ -1309,6 +1323,9 @@ impl State {
         self.cards = snapshot.cards;
         self.sessions = snapshot.sessions;
         self.card_name = self.name(&self.card_id);
+        if self.screen == Screen::Onboarding && !self.setup_completed && snapshot.setup.completed {
+            onboarding::interrupt(self);
+        }
         self.setup_completed = snapshot.setup.completed;
         let first_run = !snapshot.setup.completed && !snapshot.setup.skipped;
         if let Some((window, open_chat)) = snapshot.startup {
@@ -1473,7 +1490,8 @@ impl State {
         }
         match self.screen {
             Screen::Stage | Screen::Chat => stage::leave(self),
-            Screen::Settings => settings::leave(self),
+            Screen::Settings | Screen::About => settings::leave(self),
+            Screen::Onboarding => onboarding::interrupt(self),
             Screen::Cards | Screen::Sessions => library::leave(self),
             Screen::Voice => voice::stop(self),
             Screen::Story => story::stop(self),
@@ -1516,6 +1534,7 @@ impl State {
                 }
             }
             Screen::Settings | Screen::Appearance | Screen::About => {
+                self.draining_preferences.presented(target);
                 settings::activate(self, target);
                 if target == Screen::Settings {
                     providers::refresh(self);
@@ -1872,6 +1891,10 @@ impl State {
                 _ => {}
             }
         } else {
+            if self.screen == Screen::Onboarding {
+                onboarding::interrupt(self);
+            }
+            settings::flush(self);
             voice::stop(self);
             chat::flush_on_hide(self);
         }
@@ -1900,6 +1923,10 @@ impl State {
         {
             library::cancel_picker(self);
             self.primary_closed = true;
+            if self.screen == Screen::Onboarding {
+                onboarding::interrupt(self);
+            }
+            settings::flush(self);
             // AppHandle::hide queues a primary-only request. A detached chat
             // can keep delivering updates before any visibility notification.
             stage::interrupt(self);
@@ -1923,7 +1950,11 @@ impl State {
         // A failed save can keep Voice open, but never keep Live, capture or
         // microphone consent alive across the user's request to quit.
         voice::stop(self);
-        if self.interactive() && self.recover_failed_profile() {
+        if self.screen == Screen::Onboarding {
+            onboarding::interrupt(self);
+        }
+        settings::flush(self);
+        if self.interactive() && self.recover_failed_editor() {
             return false;
         }
         self.leave();
@@ -1935,7 +1966,8 @@ impl State {
         {
             self.cancel_window_change();
         }
-        self.draining_preferences = settings::preference_saves(self);
+        self.draining_preferences
+            .interrupt(settings::preference_saves(self));
         self.phase = Phase::Draining;
         self.drain();
         false
@@ -1967,18 +1999,18 @@ impl State {
             self.app.show();
             return;
         }
-        if self.recover_failed_profile() {
-            return;
-        }
-        // Only the write interrupted by this Quit may hold the window open.
-        // A subsequent explicit close is not trapped by an old rejection.
-        let interrupted = std::mem::take(&mut self.draining_preferences);
-        if let Some(target) = settings::failed_preference(self, interrupted) {
+        // Present one-shot preference interruptions before submissions that
+        // stay recoverable until the user explicitly retries or discards them.
+        if let Some(target) = settings::failed_preference(self, self.draining_preferences) {
             self.keep_editing();
             settings::recover_preference(self, target);
             self.navigate(target);
             self.primary_closed = false;
             self.app.show();
+            return;
+        }
+        self.draining_preferences = Default::default();
+        if self.recover_failed_editor() {
             return;
         }
         let mut drafts = chat::unsaved(self);
@@ -2017,9 +2049,9 @@ impl State {
     // Check the editors' current results, not a latched shell error that can
     // outlive a successful retry or an explicit cancellation. Only retire the
     // task epoch after all accepted writes have delivered their callbacks.
-    fn recover_failed_profile(&mut self) -> bool {
-        let user = self.settings.profile_failed();
-        if !user {
+    fn recover_failed_editor(&mut self) -> bool {
+        let page = settings::failed_editor(self);
+        if page.is_none() {
             if !voice::profile_failed(self) {
                 return false;
             }
@@ -2028,10 +2060,8 @@ impl State {
         if self.phase == Phase::Draining {
             self.keep_editing();
         }
-        if user {
-            if !self.settings.editing_profile() {
-                settings::open_stage(self, settings::StagePage::Profile);
-            }
+        if let Some(page) = page {
+            settings::recover_editor(self, page);
         } else if self.screen != Screen::Voice {
             self.navigate(Screen::Voice);
         }
@@ -2083,6 +2113,11 @@ impl State {
             "model-customizer" => Some(StagePage::Models),
             "stickers" => Some(StagePage::Stickers),
             "user-profile" => Some(StagePage::Profile),
+            "display-settings" => Some(StagePage::Display),
+            "discover-avatars" => Some(StagePage::Discover),
+            "emotion-settings" => Some(StagePage::Emotions),
+            "signal-settings" => Some(StagePage::Signals),
+            "vision-settings" => Some(StagePage::Vision),
             _ => None,
         };
         if let Some(page) = page {
@@ -2095,7 +2130,7 @@ impl State {
             "settings" | "settings-search" => Screen::Settings,
             "providers" => Screen::Providers,
             name if crate::stage_fixtures::setup_step(name).is_some() => Screen::Onboarding,
-            "about" | "about-notices" => Screen::About,
+            "about" | "about-notices" | "local-health" => Screen::About,
             "appearance" => Screen::Appearance,
             "cards" => Screen::Cards,
             "sessions" => Screen::Sessions,
@@ -2122,6 +2157,7 @@ impl State {
         match scene {
             "sticker-stage" => stage::stickers::seed_stage(self),
             "about-notices" => settings::open_notices(self),
+            "local-health" => settings::check_health(self),
             "settings-search" => self.settings.set_search("dating sim"),
             _ => {}
         }
@@ -2147,6 +2183,7 @@ impl State {
             }
             "voice-profiles" => voice::profiles_ready(self),
             "about-notices" => settings::notices_ready(self),
+            "local-health" => settings::health_ready(self),
             _ => settings::studio_ready(self),
         }
     }
@@ -2164,6 +2201,7 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.dispatch_reload();
     }
     let mut changed = chat::poll(s)
+        | settings::poll(s, tx)
         | stage::poll(s)
         | s.stage.stickers.expire(tx)
         | s.poll_speech(false)

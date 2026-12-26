@@ -308,20 +308,23 @@ struct IntrusionStaging {
     leases: HashMap<String, IntrusionLease>,
 }
 
-/// One turn's leased journal/artistry moments. Dream values are not
-/// staged in memory (they stay on the active card until commit); the
-/// lease only records whether this turn actually injected the pending
-/// dream, so commit clears the card fields exactly then.
+/// Pending values that produced this turn's dream block. A replacement on
+/// the same card belongs to a later turn, even if its text is identical.
+#[derive(Debug)]
+struct LeasedDream {
+    card_id: String,
+    chips: Option<Vec<String>>,
+    timestamp: Option<f64>,
+}
+
+/// One turn's leased journal/artistry moments and injected dream, if any.
 #[derive(Debug, Clone)]
 struct IntrusionLease {
     /// Leased journal moment, when journal injection was enabled.
     journal: Option<StagedJournalMoment>,
     /// Leased artistry moment, when artistry injection was enabled.
     artistry: Option<StagedArtistryMoment>,
-    /// Whether the card's pending dream was injected this turn.
-    dream_leased: bool,
-    /// Active card id captured at lease time (dream-clear target).
-    dream_card_id: Option<String>,
+    dream: Option<Arc<LeasedDream>>,
 }
 
 /// Rollback guard for a turn's intrusion lease.
@@ -510,58 +513,31 @@ struct ToolRound {
     calls: Vec<anima_llm::ToolCall>,
 }
 
-/// Remove `pendingDreamChips` / `pendingDreamTimestamp` from
-/// `extensions.airi.dreamState` in a stored card document, in place.
-///
-/// Covers exactly the shapes [`parse_card_json`] accepts (cards.rs):
-/// the untagged `RawCard` enum at line 375 tries `Wrapped` first —
-/// `{ spec, spec_version?, data: CardData }` (line 363) — then falls
-/// back to `Flat(CardData)` (line 376), the legacy v1 form with
-/// `extensions` at the top level. `airi_extension()` (line 356) reads
-/// `data.extensions.airi` either way after normalization. This edits
-/// the raw JSON in place instead of round-tripping the typed card, so
-/// unknown fields and the envelope wrapper survive untouched, and it
-/// tries `data.extensions` first, then the flat top-level
-/// `extensions` — matching the parser's precedence. Missing paths are
-/// a silent no-op.
-fn clear_pending_dream_fields(document: &mut serde_json::Value) {
-    fn clear_in_extensions(extensions: &mut serde_json::Map<String, serde_json::Value>) {
-        let Some(airi) = extensions
-            .get_mut("airi")
-            .and_then(|value| value.as_object_mut())
-        else {
-            return;
-        };
-        let Some(dream_state) = airi
-            .get_mut("dreamState")
-            .and_then(|value| value.as_object_mut())
-        else {
-            return;
-        };
-        dream_state.remove("pendingDreamChips");
-        dream_state.remove("pendingDreamTimestamp");
-    }
-
-    let Some(root) = document.as_object_mut() else {
-        return;
+// Remove only the leased fields from the selected envelope. SQLite copies
+// untouched JSON tokens (including opaque integers beyond the u64 range).
+fn clear_pending_dream_fields(
+    connection: &rusqlite::Connection,
+    card_id: &str,
+    document: &str,
+    wrapped: bool,
+) -> Result<()> {
+    let (chips, timestamp) = if wrapped {
+        (
+            "$.data.extensions.airi.dreamState.pendingDreamChips",
+            "$.data.extensions.airi.dreamState.pendingDreamTimestamp",
+        )
+    } else {
+        (
+            "$.extensions.airi.dreamState.pendingDreamChips",
+            "$.extensions.airi.dreamState.pendingDreamTimestamp",
+        )
     };
-    // Spec-wrapped documents nest the card data under `data`; editor
-    // envelopes carry `extensions` at the top level.
-    if let Some(data) = root.get_mut("data").and_then(|value| value.as_object_mut()) {
-        if let Some(extensions) = data
-            .get_mut("extensions")
-            .and_then(|value| value.as_object_mut())
-        {
-            clear_in_extensions(extensions);
-            return;
-        }
-    }
-    if let Some(extensions) = root
-        .get_mut("extensions")
-        .and_then(|value| value.as_object_mut())
-    {
-        clear_in_extensions(extensions);
-    }
+    connection.execute(
+        "update cards set document = json_remove(document, ?1, ?2), updated_at = ?3
+         where id = ?4 and document = ?5",
+        rusqlite::params![chips, timestamp, now_ms(), card_id, document],
+    )?;
+    Ok(())
 }
 
 /// Map one MCP tool descriptor onto the LLM-facing [`ToolSpec`].
@@ -1008,8 +984,7 @@ impl ChatService {
         &self,
         turn_id: &str,
         airi: &AiriExtension,
-        dream_card_id: Option<&str>,
-        dream_injected: bool,
+        dream: Option<Arc<LeasedDream>>,
     ) -> Option<IntrusionLease> {
         let mut staging = self.intrusions.lock().expect("intrusion mutex poisoned");
         if let Some(existing) = staging.leases.get(turn_id) {
@@ -1035,14 +1010,13 @@ impl ChatService {
         } else {
             None
         };
-        if journal.is_none() && artistry.is_none() && !dream_injected {
+        if journal.is_none() && artistry.is_none() && dream.is_none() {
             return None;
         }
         let lease = IntrusionLease {
             journal,
             artistry,
-            dream_leased: dream_injected,
-            dream_card_id: dream_card_id.map(str::to_string),
+            dream,
         };
         staging.leases.insert(turn_id.to_string(), lease.clone());
         Some(lease)
@@ -1061,10 +1035,8 @@ impl ChatService {
         let Some(lease) = lease else {
             return;
         };
-        if lease.dream_leased {
-            if let Some(card_id) = lease.dream_card_id.as_deref() {
-                self.clear_pending_dream(card_id);
-            }
+        if let Some(dream) = lease.dream {
+            self.clear_pending_dream(&dream);
         }
     }
 
@@ -1086,29 +1058,39 @@ impl ChatService {
         }
     }
 
-    /// Clear `extensions.airi.dreamState.pendingDreamChips` and
-    /// `pendingDreamTimestamp` on the stored card document, preserving
-    /// every other field and the document's envelope shape (editor
-    /// envelope or CC v2/v3 spec-wrapped, via the same normalization
-    /// seam as [`parse_card_json`]). A stale in-memory card snapshot is
-    /// never written back. Best-effort: failures log and are swallowed,
-    /// so a card-store error cannot fail a chat turn whose assistant
-    /// reply already persisted.
-    fn clear_pending_dream(&self, card_id: &str) {
-        let repo = CardRepo::new(self.db.clone());
-        let cleared = (|| -> Result<()> {
-            let card = repo
-                .get(card_id)?
-                .with_context(|| format!("pending-dream clear: card {card_id} vanished"))?;
-            let mut document: serde_json::Value =
-                serde_json::from_str(&card.document).context("pending-dream clear: bad JSON")?;
-            clear_pending_dream_fields(&mut document);
-            let document = serde_json::to_string(&document)?;
-            repo.update(card_id, &document, &card.name)?;
-            Ok(())
-        })();
-        if let Err(err) = cleared {
-            tracing::warn!("pending-dream clear failed for card {card_id}: {err:#}");
+    /// Consume only the dream that was actually injected. Resolve the current
+    /// envelope and compare both fields under the same lock as the narrow edit;
+    /// a late turn cannot erase new chips or overwrite a newer card edit.
+    fn clear_pending_dream(&self, leased: &LeasedDream) {
+        let cleared = self.db.with_connection(|connection| {
+            let document: String = connection.query_row(
+                "select document from cards where id = ?1",
+                [&leased.card_id],
+                |row| row.get(0),
+            )?;
+            // As in parse_card_json, try the typed wrapper first. A flat card
+            // can also have a vendor-owned `data.extensions` subdocument.
+            let (wrapped, data) = match serde_json::from_str::<crate::cards::WrappedCard>(&document)
+            {
+                Ok(card) => (true, card.data),
+                Err(_) => (
+                    false,
+                    serde_json::from_str::<crate::cards::CardData>(&document)?,
+                ),
+            };
+            let Some(current) = data.extensions.airi.and_then(|airi| airi.dream_state) else {
+                return Ok(());
+            };
+            if current.pending_dream_chips != leased.chips
+                || current.pending_dream_timestamp != leased.timestamp
+            {
+                return Ok(());
+            }
+            clear_pending_dream_fields(connection, &leased.card_id, &document, wrapped)
+        });
+        // An already-persisted answer must survive a best-effort cleanup failure.
+        if cleared.is_err() {
+            tracing::warn!("pending-dream clear failed");
         }
     }
 
@@ -1658,20 +1640,25 @@ impl ChatService {
             .active_card_and_airi()
             .map(|(id, airi)| (Some(id), airi))
             .unwrap_or_else(|| (None, AiriExtension::default()));
-        // Dream values come from the active card and are NOT cleared at
-        // lease time; the lease only records that this turn injected
-        // them, so commit (not lease) clears them on the card.
+        // Commit (not lease) clears the injected pair on the captured card.
         let dream_state = airi.dream_state.as_ref();
-        let dream_prompt = format_dream_prompt(&DreamIntrusionInput {
+        let input = DreamIntrusionInput {
             inject_dream_context: dream_state.and_then(|d| d.inject_dream_context),
             pending_dream_chips: dream_state.and_then(|d| d.pending_dream_chips.clone()),
             pending_dream_timestamp: dream_state.and_then(|d| d.pending_dream_timestamp),
             template: dream_state.and_then(|d| d.dream_intrusion_prompt.clone()),
             now_ms: now_ms(),
-        });
+        };
+        let dream_prompt = format_dream_prompt(&input);
         let dream_injected = !dream_prompt.is_empty();
-        let lease =
-            self.lease_turn_intrusions(turn_id, &airi, dream_card_id.as_deref(), dream_injected);
+        let dream = dream_card_id.filter(|_| dream_injected).map(|card_id| {
+            Arc::new(LeasedDream {
+                card_id,
+                chips: input.pending_dream_chips,
+                timestamp: input.pending_dream_timestamp,
+            })
+        });
+        let lease = self.lease_turn_intrusions(turn_id, &airi, dream);
         let mut intrusion_blocks: Vec<GroundingBlock> = Vec::new();
         if dream_injected {
             intrusion_blocks.push(GroundingBlock::Intrusion {
@@ -3570,6 +3557,18 @@ fn history_message(role: Role, content: &str) -> ChatMessage {
         tool_calls: Vec::new(),
         images: Vec::new(),
     }
+}
+
+#[cfg(test)]
+fn clear_stored_dream_fixture(document: &mut serde_json::Value, wrapped: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("cards.sqlite")).unwrap();
+    let repo = CardRepo::new(db.clone());
+    let raw = document.to_string();
+    repo.insert("card", &raw, "Card").unwrap();
+    db.with_connection(|conn| clear_pending_dream_fields(conn, "card", &raw, wrapped))
+        .unwrap();
+    *document = serde_json::from_str(&repo.get("card").unwrap().unwrap().document).unwrap();
 }
 
 #[cfg(test)]
@@ -7901,7 +7900,7 @@ mod tests {
         let airi = service.active_airi_extension().unwrap();
         service.stage_journal_intrusion("old", 1000);
         assert!(service
-            .lease_turn_intrusions("turn-x", &airi, None, false)
+            .lease_turn_intrusions("turn-x", &airi, None)
             .is_some());
         service.stage_journal_intrusion("newer", 2000);
         service.rollback_turn_intrusions("turn-x");
@@ -8082,7 +8081,7 @@ mod tests {
         // path): the moment returns to staging.
         let guard = IntrusionRollbackGuard::arm(&service, "turn-guard");
         assert!(service
-            .lease_turn_intrusions("turn-guard", &airi, None, false)
+            .lease_turn_intrusions("turn-guard", &airi, None)
             .is_some());
         assert!(service.pending_journal_intrusion().is_none());
         drop(guard);
@@ -8096,12 +8095,127 @@ mod tests {
         // must not resurrect the moment.
         let mut guard = IntrusionRollbackGuard::arm(&service, "turn-guard-2");
         assert!(service
-            .lease_turn_intrusions("turn-guard-2", &airi, None, false)
+            .lease_turn_intrusions("turn-guard-2", &airi, None)
             .is_some());
         service.commit_turn_intrusions("turn-guard-2");
         guard.resolve();
         drop(guard);
         assert!(service.pending_journal_intrusion().is_none());
+    }
+
+    #[tokio::test]
+    async fn pending_dream_commit_consumes_only_the_leased_pair_on_the_latest_document() {
+        let (_dir, db) = test_db();
+        let mut airi = intrusion_airi(true, false, false);
+        let timestamp = now_ms() - 300_000;
+        airi.dream_state.as_mut().unwrap().pending_dream_timestamp = Some(timestamp as f64);
+        set_active_airi(&db, airi);
+        let service = ChatService::new(db.clone());
+        let repo = CardRepo::new(db);
+        let original = repo.get("card-1").unwrap().unwrap().document;
+        for (chips, time, consumed) in [
+            ("replacement", timestamp, false),
+            ("paper moon", timestamp + 1, false),
+            ("paper moon", timestamp, true),
+        ] {
+            repo.update("card-1", &original, "Before").unwrap();
+            let prompt = service
+                .build_system_prompt_with_persona_for_turn(
+                    "session",
+                    "hi",
+                    false,
+                    "",
+                    None,
+                    None,
+                    vec![],
+                    "turn",
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(prompt.contains("paper moon"));
+            let latest = serde_json::json!({
+                "name": "Card",
+                "data": {"extensions": {"airi": {"dreamState": {"pendingDreamChips": ["vendor"]}}}},
+                "opaque": "vendor-token",
+                "extensions": {"airi": {"dreamState": {
+                    "strictAfkGating": true, "pendingDreamChips": [chips], "pendingDreamTimestamp": time
+                }}}
+            })
+            .to_string()
+            .replace("\"vendor-token\"", "184467440737095516199");
+            repo.update("card-1", &latest, "After").unwrap();
+            service.commit_turn_intrusions("turn");
+            let saved = repo.get("card-1").unwrap().unwrap();
+            assert_eq!(saved.name, "After");
+            assert!(saved.document.contains("184467440737095516199"));
+            if !consumed {
+                assert_eq!(saved.document, latest);
+            } else {
+                let doc: serde_json::Value = serde_json::from_str(&saved.document).unwrap();
+                assert_eq!(
+                    dream_state_of(&doc),
+                    &serde_json::json!({"strictAfkGating":true})
+                );
+                assert_eq!(
+                    dream_state_of(&doc["data"])["pendingDreamChips"][0],
+                    "vendor"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_dream_commit_after_card_switch_consumes_only_the_original_wrapped_pair() {
+        let (_dir, db) = test_db();
+        set_active_airi(&db, intrusion_airi(true, false, false));
+        let mut data = stored_document(&db);
+        data["name"] = serde_json::json!("First");
+        let document = serde_json::json!({
+            "spec": "chara_card_v3", "data": data, "vendor": "opaque-integer",
+            "extensions": {"airi": {"dreamState": {"pendingDreamChips": ["shadow"]}}}
+        })
+        .to_string()
+        .replace("\"opaque-integer\"", "184467440737095516199")
+        .replace("\"dreamState\"", r#""dream\u0053tate""#);
+        let cards = CardRepo::new(db.clone());
+        cards.update("card-1", &document, "Listing").unwrap();
+        let other = cards.insert("card-2", &document, "Other").unwrap();
+        let service = ChatService::new(db.clone());
+        let prompt = service
+            .build_system_prompt_with_persona_for_turn(
+                "session",
+                "hi",
+                false,
+                "",
+                None,
+                None,
+                vec![],
+                "turn",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(prompt.contains("paper moon"));
+        SettingsRepo::new(db.clone())
+            .set(
+                CardsSettings::KEY,
+                &CardsSettings {
+                    active_card_id: "card-2".to_string(),
+                },
+            )
+            .unwrap();
+        service.commit_turn_intrusions("turn");
+        assert_eq!(cards.get("card-2").unwrap(), Some(other));
+        let original = cards.get("card-1").unwrap().unwrap();
+        assert_eq!(original.name, "Listing");
+        assert!(original.document.contains("184467440737095516199"));
+        let saved: serde_json::Value = serde_json::from_str(&original.document).unwrap();
+        assert_eq!(dream_state_of(&saved)["pendingDreamChips"][0], "shadow");
+        let dream = dream_state_of(&saved["data"]);
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert!(dream.get("pendingDreamTimestamp").is_none());
+        assert_eq!(dream["injectDreamContext"], true);
     }
 
     #[test]
@@ -8114,7 +8228,7 @@ mod tests {
                 "pendingDreamMood": "calm", "injectDreamContext": true
             }, "other": 1}, "otherExt": true}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, false);
         let dream = &doc["extensions"]["airi"]["dreamState"];
         assert!(dream.get("pendingDreamChips").is_none());
         assert!(dream.get("pendingDreamTimestamp").is_none());
@@ -8130,7 +8244,7 @@ mod tests {
                 "pendingDreamMood": "calm"
             }}}}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, true);
         assert_eq!(doc["spec"], serde_json::json!("chara_card_v3"));
         let dream = &doc["data"]["extensions"]["airi"]["dreamState"];
         assert!(dream.get("pendingDreamChips").is_none());
@@ -8139,7 +8253,7 @@ mod tests {
 
         // Missing paths are a no-op.
         let mut doc: serde_json::Value = serde_json::json!({"name": "x"});
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, false);
         assert_eq!(doc, serde_json::json!({"name": "x"}));
 
         // A `data` object without `extensions` must not shadow a
@@ -8150,7 +8264,7 @@ mod tests {
                 "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0
             }}}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, false);
         let dream = &doc["extensions"]["airi"]["dreamState"];
         assert!(dream.get("pendingDreamChips").is_none());
         assert!(dream.get("pendingDreamTimestamp").is_none());
@@ -8165,7 +8279,7 @@ mod tests {
                 "pendingDreamMood": "calm"
             }}}}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, true);
         assert!(
             doc.get("extensions").is_none(),
             "no top-level extensions invented: {doc}"
@@ -8185,7 +8299,7 @@ mod tests {
                     "unknownDreamField": true
                 }}}}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, true);
         assert_eq!(doc["extraTop"], serde_json::json!([1, 2]));
         assert_eq!(doc["data"]["unknownDataField"], serde_json::json!({"x": 1}));
         let dream = &doc["data"]["extensions"]["airi"]["dreamState"];
@@ -8358,7 +8472,7 @@ mod tdd_w065_tests {
             "spec":"chara","data":{"extensions":{"airi":{"dreamState":{
                 "pendingDreamChips":[1],"pendingDreamTimestamp":9,"keep":true}}}}
         });
-        clear_pending_dream_fields(&mut doc);
+        clear_stored_dream_fixture(&mut doc, true);
         let ds = &doc["data"]["extensions"]["airi"]["dreamState"];
         assert!(ds.get("pendingDreamChips").is_none());
         assert!(ds.get("pendingDreamTimestamp").is_none());
@@ -8367,7 +8481,7 @@ mod tdd_w065_tests {
         // Flat top-level extensions.
         let mut flat = serde_json::json!({"name":"x","extensions":{"airi":{"dreamState":{
             "pendingDreamChips":[],"pendingDreamTimestamp":1}}}});
-        clear_pending_dream_fields(&mut flat);
+        clear_stored_dream_fixture(&mut flat, false);
         assert!(flat["extensions"]["airi"]["dreamState"]
             .as_object()
             .unwrap()
@@ -8375,10 +8489,10 @@ mod tdd_w065_tests {
 
         // Missing paths / non-object are silent no-ops.
         let mut empty = serde_json::json!({"data":{}});
-        clear_pending_dream_fields(&mut empty);
+        clear_stored_dream_fixture(&mut empty, false);
         assert_eq!(empty, serde_json::json!({"data":{}}));
         let mut nonobj = serde_json::json!([1, 2]);
-        clear_pending_dream_fields(&mut nonobj);
+        clear_stored_dream_fixture(&mut nonobj, false);
         assert_eq!(nonobj, serde_json::json!([1, 2]));
     }
 

@@ -35,9 +35,11 @@ use tokio::{
 use crate::theme::Selected;
 use crate::{State, theme};
 
-const MIC_SECONDS: usize = 30;
+pub(crate) const MIC_SECONDS: usize = 30;
 const MIC_SAMPLES: usize = 16_000 * MIC_SECONDS;
 const WAV_BYTES: usize = 8 * 1024 * 1024;
+const INPUT_CHANGED: &str =
+    "Listening settings changed or audio stopped. Reload saved settings and try again.";
 
 // An account, its model and its voice are one route. A volume-only edit must
 // never restore an older route (or an old Speak replies preference).
@@ -67,27 +69,27 @@ enum Panel {
 }
 
 #[derive(Clone)]
-struct Ticket {
+pub(crate) struct Ticket {
     serial: u64,
     cancel: Arc<AtomicBool>,
 }
 
 impl Ticket {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         self.serial == other.serial && Arc::ptr_eq(&self.cancel, &other.cancel)
     }
 }
 
-struct Work {
-    ticket: Ticket,
-    abort: Option<AbortHandle>,
+pub(crate) struct Work {
+    pub(crate) ticket: Ticket,
+    pub(crate) abort: Option<AbortHandle>,
 }
 
 impl Work {
-    fn new(serial: &mut u64) -> Self {
+    pub(crate) fn new(serial: &mut u64) -> Self {
         *serial = serial.wrapping_add(1);
         Self {
             ticket: Ticket {
@@ -139,6 +141,11 @@ impl DraftTarget {
 enum MicPurpose {
     Draft(DraftTarget),
     Live,
+}
+
+struct MicRequest {
+    id: u64,
+    purpose: MicPurpose,
 }
 
 struct Capture {
@@ -300,7 +307,7 @@ pub struct VoiceView {
     capture: Option<Capture>,
     live: Option<LiveConnection>,
     listing: Option<Work>,
-    pending_mic: Option<MicPurpose>,
+    pending_mic: Option<MicRequest>,
     input_devices: Vec<DeviceChoice>,
     output_devices: Vec<DeviceChoice>,
     devices_listed: bool,
@@ -462,6 +469,22 @@ impl VoiceView {
         self.history.iter_mut().find(|record| record.id == id)
     }
 
+    fn request_mic(&mut self, purpose: MicPurpose) {
+        self.serial = self.serial.wrapping_add(1);
+        self.pending_mic = Some(MicRequest {
+            id: self.serial,
+            purpose,
+        });
+        self.error = None;
+    }
+
+    // A queued Allow or Cancel belongs only to the prompt that rendered it.
+    fn take_mic_request(&mut self, id: u64) -> Option<MicPurpose> {
+        self.pending_mic
+            .take_if(|request| request.id == id)
+            .map(|request| request.purpose)
+    }
+
     fn authorized_input(&mut self) -> Option<VoiceRoute> {
         if self.loading || self.saving[1] || self.saving[2] {
             self.error = Some("Wait for your listening and device settings before trying again.");
@@ -476,9 +499,7 @@ impl VoiceView {
             .as_ref()
             .filter(|route| !route.input_changed())
         else {
-            self.error = Some(
-                "Listening settings changed or audio stopped. Reload saved settings and try again.",
-            );
+            self.error = Some(INPUT_CHANGED);
             return None;
         };
         Some(route.clone())
@@ -492,9 +513,8 @@ impl VoiceView {
 
     /// A sent or switched draft must not receive a late dictation result.
     pub(crate) fn cancel_dictation(&mut self) {
-        if matches!(self.pending_mic, Some(MicPurpose::Draft(_))) {
-            self.pending_mic = None;
-        }
+        self.pending_mic
+            .take_if(|request| matches!(request.purpose, MicPurpose::Draft(_)));
         if self
             .capture
             .as_ref()
@@ -505,9 +525,8 @@ impl VoiceView {
     }
 
     fn end_live(&mut self, status: &'static str) {
-        if matches!(self.pending_mic, Some(MicPurpose::Live)) {
-            self.pending_mic = None;
-        }
+        self.pending_mic
+            .take_if(|request| matches!(request.purpose, MicPurpose::Live));
         if self
             .capture
             .as_ref()
@@ -547,7 +566,7 @@ impl Drop for VoiceView {
     }
 }
 
-fn audio_error(error: &VoiceError) -> &'static str {
+pub(crate) fn audio_error(error: &VoiceError) -> &'static str {
     match error {
         VoiceError::Unavailable => {
             "Voice is unavailable. Check the saved provider, model, and audio device. Missing local models are not downloaded automatically."
@@ -573,15 +592,22 @@ pub(crate) fn committing(s: &State) -> bool {
     s.voice.saving.iter().any(|saving| *saving)
 }
 
+fn reload(s: &mut State) {
+    s.voice.pending_mic = None;
+    refresh(s);
+}
+
 /// Refresh saved settings independently. This does not enumerate or open devices.
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() {
         return;
     }
     speech_changed(s);
-    // Tie permission to the same settings snapshot shown to the user, not a
-    // fresh route minted after an account or device changed in another window.
-    s.voice.pending_mic = None;
+    // Revoke before installing a fresh route. The settings event and a click
+    // can arrive in either order; authorized_input covers the click-first case.
+    if s.voice.pending_mic.take().is_some() {
+        s.voice.error = Some(INPUT_CHANGED);
+    }
     let route = s.runtime_handle().and_then(|h| h.voice_route().ok());
     s.voice.load_generation = s.voice.load_generation.wrapping_add(1);
     let generation = s.voice.load_generation;
@@ -866,12 +892,12 @@ fn save_devices(s: &mut State) {
     );
 }
 
-struct DeviceChoice {
-    name: String,
-    ambiguous: bool,
+pub(crate) struct DeviceChoice {
+    pub(crate) name: String,
+    pub(crate) ambiguous: bool,
 }
 
-fn device_choices(mut names: Vec<String>) -> Vec<DeviceChoice> {
+pub(crate) fn device_choices(mut names: Vec<String>) -> Vec<DeviceChoice> {
     names.sort_unstable_by(|a, b| a.trim().cmp(b.trim()));
     let mut choices = Vec::<DeviceChoice>::new();
     for name in names {
@@ -1013,8 +1039,7 @@ pub(crate) fn listen(s: &mut State) {
     if s.screen != crate::Screen::Voice {
         s.navigate(crate::Screen::Voice);
     }
-    s.voice.pending_mic = Some(MicPurpose::Draft(target));
-    s.voice.error = None;
+    s.voice.request_mic(MicPurpose::Draft(target));
 }
 
 fn request_live_mic(s: &mut State) {
@@ -1022,12 +1047,11 @@ fn request_live_mic(s: &mut State) {
         finish_capture(s);
         return;
     }
-    s.voice.pending_mic = Some(MicPurpose::Live);
-    s.voice.error = None;
+    s.voice.request_mic(MicPurpose::Live);
 }
 
-fn allow_mic(s: &mut State) {
-    let Some(purpose) = s.voice.pending_mic.take() else {
+fn allow_mic(s: &mut State, id: u64) {
+    let Some(purpose) = s.voice.take_mic_request(id) else {
         return;
     };
     let Some(route) = s.voice.authorized_input() else {
@@ -1116,14 +1140,22 @@ fn allow_mic(s: &mut State) {
     }
 }
 
-fn microphone_started(app: &rune::AppHandle<State>, ticket: Ticket) {
+#[derive(Clone, Copy)]
+pub(crate) enum MicStatus {
+    Listening,
+    Heard,
+    Finishing,
+}
+
+fn microphone_status(app: &rune::AppHandle<State>, ticket: Ticket, status: MicStatus) {
     app.update(move |s, _| {
         if let Some(capture) = &mut s.voice.capture
             && capture.work.ticket.same(&ticket)
             && !capture.route.input_changed()
             && !capture.finishing
         {
-            capture.capturing = true;
+            capture.finishing = matches!(status, MicStatus::Finishing);
+            capture.capturing = !capture.finishing;
         }
     });
 }
@@ -1244,7 +1276,7 @@ async fn capture_audio(
     hearing: HearingSettings,
     finish: Arc<AtomicBool>,
     ticket: Ticket,
-    app: rune::AppHandle<State>,
+    report: impl Fn(Ticket, MicStatus),
     sink: mpsc::Sender<Vec<i16>>,
 ) -> Result<(), VoiceError> {
     if ticket.cancelled() {
@@ -1253,16 +1285,11 @@ async fn capture_audio(
     if finish.load(Ordering::Acquire) {
         return Ok(());
     }
-    let cancel = Arc::new(AtomicBool::new(false));
     let (raw_tx, mut raw_rx) = mpsc::channel(8);
-    let capture_cancel = cancel.clone();
-    let mut capture = tokio::spawn(async move {
-        anima_runtime::device::capture(&input, capture_cancel, raw_tx).await
-    });
-    let _children = Children {
-        cancel,
-        aborts: vec![capture.abort_handle()],
-    };
+    // Poll the session here. Dropping the worker drops the device's cancellation
+    // guard too, without leaving a queued task that could still open the input.
+    let capture = anima_runtime::device::capture(&input, Arc::new(AtomicBool::new(false)), raw_tx);
+    tokio::pin!(capture);
     let mut gate = VadGate::new(
         hearing.detection_mode == HearingDetectionMode::Vad,
         hearing.vad_threshold,
@@ -1270,6 +1297,7 @@ async fn capture_audio(
     let mut sent = VecDeque::with_capacity(8);
     let mut count = 0usize;
     let mut started = false;
+    let mut heard = false;
     let deadline = tokio::time::sleep(Duration::from_secs(MIC_SECONDS as u64));
     tokio::pin!(deadline);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
@@ -1282,31 +1310,60 @@ async fn capture_audio(
             }
             _ = &mut deadline => break,
             chunk = raw_rx.recv() => {
-                let Some(mut chunk) = chunk else { return capture.await.map_err(|_| VoiceError::Failed)?; };
+                let Some(mut chunk) = chunk else { return capture.await; };
                 if chunk.is_empty() { continue; }
-                if !started { microphone_started(&app, ticket.clone()); started = true; }
+                if !started { report(ticket.clone(), MicStatus::Listening); started = true; }
                 chunk.truncate(MIC_SAMPLES.saturating_sub(count));
                 count += chunk.len();
                 let was_speaking = gate.speaking;
                 gate.filter(chunk, |chunk| sent.push_back(chunk));
+                if !heard && gate.speaking {
+                    report(ticket.clone(), MicStatus::Heard);
+                    heard = true;
+                }
                 while let Some(chunk) = sent.pop_front() {
                     tokio::time::timeout(Duration::from_secs(1), sink.send(chunk)).await.map_err(|_| VoiceError::Failed)?.map_err(|_| VoiceError::Cancelled)?;
                 }
                 if count >= MIC_SAMPLES || (hearing.tap_to_talk && was_speaking && !gate.speaking) { break; }
             }
-            result = &mut capture => return result.map_err(|_| VoiceError::Failed)?,
+            result = &mut capture => return result,
         }
     }
     gate.reset();
-    app.update(move |s, _| {
-        if let Some(capture) = &mut s.voice.capture
-            && capture.work.ticket.same(&ticket)
-        {
-            capture.capturing = false;
-            capture.finishing = true;
-        }
-    });
+    report(ticket, MicStatus::Finishing);
     Ok(())
+}
+
+/// Collect one bounded utterance without sending it to a provider or a draft.
+pub(crate) async fn record_utterance(
+    input: String,
+    hearing: HearingSettings,
+    finish: Arc<AtomicBool>,
+    ticket: Ticket,
+    report: impl Fn(Ticket, MicStatus),
+) -> Result<Vec<i16>, VoiceError> {
+    let (audio_tx, mut audio_rx) = mpsc::channel(8);
+    let capture = capture_audio(input, hearing, finish, ticket.clone(), report, audio_tx);
+    let collect = async move {
+        let mut samples = Vec::new();
+        while let Some(chunk) = audio_rx.recv().await {
+            if samples.len().saturating_add(chunk.len()) > MIC_SAMPLES {
+                return Err(VoiceError::InvalidAudio);
+            }
+            samples.extend_from_slice(&chunk);
+        }
+        Ok(samples)
+    };
+    let (captured, samples) = tokio::join!(capture, collect);
+    captured?;
+    let samples = samples?;
+    if ticket.cancelled() {
+        return Err(VoiceError::Cancelled);
+    }
+    if samples.is_empty() {
+        return Err(VoiceError::InvalidAudio);
+    }
+    Ok(samples)
 }
 
 async fn dictate(
@@ -1317,39 +1374,14 @@ async fn dictate(
     ticket: Ticket,
     app: rune::AppHandle<State>,
 ) -> Result<(), VoiceError> {
-    let (audio_tx, mut audio_rx) = mpsc::channel(8);
+    let report = |ticket, status| microphone_status(&app, ticket, status);
     if !streaming_only(&hearing) {
-        let capture = capture_audio(
-            input,
-            hearing,
-            finish,
-            ticket.clone(),
-            app.clone(),
-            audio_tx,
-        );
-        let collect = async move {
-            let mut samples = Vec::new();
-            while let Some(chunk) = audio_rx.recv().await {
-                if samples.len().saturating_add(chunk.len()) > MIC_SAMPLES {
-                    return Err(VoiceError::InvalidAudio);
-                }
-                samples.extend_from_slice(&chunk);
-            }
-            Ok(samples)
-        };
-        let (captured, samples) = tokio::join!(capture, collect);
-        captured?;
-        let samples = samples?;
-        if ticket.cancelled() {
-            return Err(VoiceError::Cancelled);
-        }
-        if samples.is_empty() {
-            return Err(VoiceError::InvalidAudio);
-        }
+        let samples = record_utterance(input, hearing, finish, ticket.clone(), report).await?;
         let value = route.transcribe(samples).await?;
         dictation_event(&app, ticket, LiveEvent::User(value));
         return Ok(());
     }
+    let (audio_tx, audio_rx) = mpsc::channel(8);
     let (events_tx, mut events_rx) = mpsc::channel(32);
     let (ready_tx, ready_rx) = oneshot::channel();
     let cancel = ticket.cancel.clone();
@@ -1370,7 +1402,7 @@ async fn dictate(
             hearing,
             finish.clone(),
             ticket.clone(),
-            app.clone(),
+            report,
             audio_tx,
         )
         .await
@@ -1410,7 +1442,8 @@ async fn live_capture(
     live: mpsc::Sender<LiveInput>,
 ) -> Result<(), VoiceError> {
     let (audio_tx, mut audio_rx) = mpsc::channel(8);
-    let capture = capture_audio(input, hearing, finish, ticket, app, audio_tx);
+    let report = |ticket, status| microphone_status(&app, ticket, status);
+    let capture = capture_audio(input, hearing, finish, ticket, report, audio_tx);
     let forward = async {
         while let Some(chunk) = audio_rx.recv().await {
             live.send(LiveInput::Audio(chunk))
@@ -1986,7 +2019,7 @@ fn listening_view(s: &State) -> El {
             |s| {
                 s.voice.resetting_hearing = true;
                 s.voice.error = None;
-                refresh(s);
+                reload(s);
             },
         ));
     }
@@ -2274,7 +2307,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
         body = body.child(tabs).child(
-            theme::button(t, "voice-refresh", "Reload saved settings", refresh)
+            theme::button(t, "voice-refresh", "Reload saved settings", reload)
                 .disabled(v.loading || v.speech_loading || v.saving[0]),
         );
     }
@@ -2311,16 +2344,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .role("status"),
             );
         }
-        if let Some(purpose) = &v.pending_mic {
-            let destination = match purpose {
+        if let Some(request) = &v.pending_mic {
+            let id = request.id;
+            let destination = match &request.purpose {
                 MicPurpose::Draft(_) => "Allow dictation with your saved transcription provider?",
                 MicPurpose::Live => "Share microphone audio with Gemini Live?",
             };
+            // Rune resolves a held press by path at release, before the handler
+            // can check its request ID. A new prompt must have a new path.
+            let actions = col()
+                .key(format!("voice-mic-request-{id}"))
+                .w_full()
+                .gap(16.0)
+                .child(theme::primary(
+                    t,
+                    "voice-mic-allow",
+                    "Allow and listen",
+                    move |s| allow_mic(s, id),
+                ))
+                .child(theme::button(t, "voice-mic-cancel", "Not now", move |s| {
+                    s.voice.take_mic_request(id);
+                }));
             body = body.child(col().key("voice-mic-consent").w_full().gap(16.0).padding(16.0).fill(t.surface).radius(16.0)
                 .child(theme::title(t, destination))
                 .child(theme::hint(t, "Only your saved, explicitly selected input is used, for up to 30 seconds. Leaving this page, pausing, or Stop ends capture. Nothing starts again automatically."))
-                .child(theme::primary(t, "voice-mic-allow", "Allow and listen", allow_mic))
-                .child(theme::button(t, "voice-mic-cancel", "Not now", |s| s.voice.pending_mic = None)));
+                .child(actions));
         }
         if let Some(capture) = &v.capture {
             body = body
@@ -2479,6 +2527,113 @@ mod tests {
         assert!(!ambiguous(&choices, ""));
     }
 
+    #[cfg(feature = "ui-test")]
+    fn ready_voice() -> rune::Runtime<State> {
+        use std::time::{Duration, Instant};
+
+        let size = (960., 1800.);
+        let mut ui = crate::test_app("voice", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let until = |ui: &mut rune::Runtime<State>, ready: fn(&State) -> bool| {
+            loop {
+                ui.frame(1. / 60.);
+                if ready(&ui.state) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Voice did not become ready");
+                std::thread::yield_now();
+            }
+        };
+        until(&mut ui, |s| s.runtime_handle().is_some());
+        ui.click("voice-refresh");
+        until(&mut ui, |s| {
+            !s.voice.loading && s.voice.input_route.is_some()
+        });
+        ui
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn held_allow_and_cancel_cannot_act_on_a_replacement_dictation_request() {
+        let mut ui = ready_voice();
+        assert!(
+            ui.state
+                .voice
+                .audio
+                .as_ref()
+                .unwrap()
+                .selected_input_device
+                .is_empty()
+        );
+        ui.click("voice-listen");
+        for key in ["voice-mic-allow", "voice-mic-cancel"] {
+            let first = ui.state.voice.pending_mic.as_ref().unwrap().id;
+            let (x, y) = ui.find(key).unwrap();
+            ui.pointer_down(x, y);
+            ui.frame(0.);
+            assert!(ui.pressing());
+            ui.update(|_, tx| tx.focus("voice-listen", true));
+            ui.frame(0.);
+            ui.key(rune::KeyEvent::from(rune::Key::Enter));
+            ui.frame(0.);
+            let next = ui.state.voice.pending_mic.as_ref().unwrap().id;
+            assert_ne!(first, next);
+            ui.pointer_up(x, y);
+            ui.frame(0.);
+            assert_eq!(
+                ui.state.voice.pending_mic.as_ref().map(|r| r.id),
+                Some(next)
+            );
+            assert!(ui.find("voice-mic-allow").is_some());
+            assert!(ui.state.voice.capture.is_none());
+            assert!(ui.state.voice.error.is_none());
+        }
+        ui.click("voice-mic-allow");
+        assert!(ui.state.voice.pending_mic.is_none());
+        assert!(
+            ui.state
+                .voice
+                .error
+                .unwrap()
+                .contains("Choose an input device")
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn late_allow_cannot_consume_a_new_prompt_or_use_a_route_revoked_before_event_delivery() {
+        let mut ui = ready_voice();
+        ui.click("voice-listen");
+        let first = ui.state.voice.pending_mic.as_ref().unwrap().id;
+        ui.click("voice-mic-cancel");
+        ui.click("voice-listen");
+        let next = ui.state.voice.pending_mic.as_ref().unwrap().id;
+        ui.update(move |s, _| {
+            allow_mic(s, first);
+            assert_eq!(s.voice.pending_mic.as_ref().map(|r| r.id), Some(next));
+            assert!(s.voice.capture.is_none());
+
+            // Commit on the real profile, then deliver the already rendered
+            // Allow before Rune can drain the settings invalidation.
+            let handle = s.runtime_handle().unwrap();
+            s.executor
+                .block_on(handle.update::<HearingSettings>(|h| {
+                    h.active_provider = "whisper-local".into();
+                }))
+                .unwrap();
+            allow_mic(s, next);
+            assert!(s.voice.pending_mic.is_none());
+            assert!(s.voice.capture.is_none());
+            assert!(
+                s.voice
+                    .error
+                    .unwrap()
+                    .contains("Listening settings changed")
+            );
+        });
+    }
+
     #[test]
     fn leaving_a_draft_revokes_only_its_capture_and_pending_consent() {
         let root = tempfile::tempdir().unwrap();
@@ -2494,7 +2649,7 @@ mod tests {
         });
         for purpose in [draft, MicPurpose::Live] {
             let dictating = matches!(purpose, MicPurpose::Draft(_));
-            voice.pending_mic = Some(purpose.clone());
+            voice.request_mic(purpose.clone());
             voice.cancel_dictation();
             assert_eq!(voice.pending_mic.is_none(), dictating);
             voice.pending_mic = None;

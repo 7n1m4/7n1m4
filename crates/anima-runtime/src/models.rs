@@ -9,10 +9,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anima_core::cards::AiriOutfit;
 use anima_core::settings::{SettingsSection, StageModelSettings};
 use anima_types::{CatalogDescriptor, CatalogFormat};
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -239,16 +241,68 @@ pub struct ModelCatalog {
     pub selected: Option<ModelMappings>,
 }
 
-/// A revision of one exact catalog row, including its unknown fields. A section
-/// revision would unnecessarily invalidate drafts when a sibling is edited.
-#[derive(Clone)]
+/// Selectable catalog references, not an installation or playback report.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ModelInventory {
+    /// Unique, locally recorded choices in catalog order. No asset is opened.
+    pub entries: Vec<ModelEntry>,
+    /// The profile default, even if missing from the catalog. None means unset.
+    pub default_id: Option<String>,
+}
+
+/// A display-safe choice. Neither the asset location nor private metadata is exposed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ModelEntry {
+    /// Exact stable ID, also disambiguating entries with the same display name.
+    pub id: String,
+    /// Display name, or the safe ID if the name is blank or path-like.
+    pub name: String,
+    /// Stored asset format, independent of backend availability and licensing.
+    pub format: CatalogFormat,
+    /// The reviewed descriptor and default required for an explicit selection.
+    pub target: ModelTarget,
+}
+
+impl ModelEntry {
+    /// Format families for browsing the local catalog.
+    pub const FORMAT_LABELS: [&'static str; 4] = ["VRM", "Live2D", "Spine", "MMD"];
+
+    /// Family shown in the catalog, including directory and archive variants.
+    pub fn format_label(&self) -> &'static str {
+        match self.format {
+            CatalogFormat::Vrm => Self::FORMAT_LABELS[0],
+            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => Self::FORMAT_LABELS[1],
+            CatalogFormat::SpineZip => Self::FORMAT_LABELS[2],
+            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
+                Self::FORMAT_LABELS[3]
+            }
+        }
+    }
+}
+
+/// One exact descriptor, including its unknown fields. Only a stage-default
+/// change also depends on the observed default; sibling edits never retarget it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ModelTarget {
     id: String,
     format: CatalogFormat,
-    revision: [u8; 32],
+    revision: sha2::digest::Output<Sha256>,
+    observed_default: Arc<str>,
 }
 
 impl ModelTarget {
+    /// Opaque descriptor fingerprint for a saved setup choice. A profile-default
+    /// change alone does not affect a character's explicit model override.
+    pub fn revision(&self) -> String {
+        revision_hex(&self.revision)
+    }
+
+    /// Match the same reviewed asset when restoring browse focus after a save.
+    /// A subsequent write still checks the observed profile default separately.
+    pub fn same_descriptor(&self, other: &Self) -> bool {
+        self.id == other.id && self.format == other.format && self.revision == other.revision
+    }
+
     /// Whether this descriptor supports VRM mesh outfit slots.
     pub fn supports_outfits(&self) -> bool {
         self.format == CatalogFormat::Vrm
@@ -437,9 +491,35 @@ impl From<RuntimeError> for ModelEditError {
     }
 }
 
-fn revision(row: &Value) -> Result<[u8; 32], ModelEditError> {
+// serde_json falls back to f64 outside its integer range. Two distinct
+// oversized vendor IDs can then have the same serialized representation.
+fn ambiguous_number(value: &Value) -> bool {
+    match value {
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .is_some_and(|v| v <= i64::MIN as f64 || v >= u64::MAX as f64),
+        Value::Object(map) => map.values().any(ambiguous_number),
+        Value::Array(values) => values.iter().any(ambiguous_number),
+        _ => false,
+    }
+}
+
+fn revision(row: &Value) -> Result<sha2::digest::Output<Sha256>, ModelEditError> {
+    if ambiguous_number(row) {
+        return Err(ModelEditError::Catalog);
+    }
     let data = serde_json::to_vec(row).map_err(|_| ModelEditError::Mappings)?;
-    Ok(Sha256::digest(data).into())
+    Ok(Sha256::digest(data))
+}
+
+fn revision_hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut value = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut value, "{byte:02x}").expect("formatting a digest into a string");
+    }
+    value
 }
 
 fn capabilities(rows: Option<Vec<Value>>) -> Result<Vec<ModelCapability>, ModelEditError> {
@@ -506,7 +586,7 @@ fn outfits(rows: Option<Vec<Value>>) -> Result<Vec<AiriOutfit>, ModelEditError> 
         .collect()
 }
 
-fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
+fn mappings(row: &Value, observed_default: &str) -> Result<ModelMappings, ModelEditError> {
     if row
         .get("format")
         .is_some_and(|format| format.is_string() && CatalogFormat::deserialize(format).is_err())
@@ -518,6 +598,7 @@ fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
         id: model.id,
         format: model.format,
         revision: revision(row)?,
+        observed_default: Arc::from(observed_default),
     };
     let keywords = if let Some(value) = model.vfx_mappings {
         let mut bindings: BTreeMap<String, Vec<String>> =
@@ -541,8 +622,8 @@ fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
         })
     };
     Ok(ModelMappings {
+        name: display_name(row, &target.id).to_owned(),
         target,
-        name: model.name,
         expressions: capabilities(model.expression_capabilities)?,
         motions: capabilities(model.motion_capabilities)?,
         outfits: outfits(model.outfits)?,
@@ -550,44 +631,206 @@ fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
     })
 }
 
-fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, ModelEditError> {
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.trim() == id
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | ' '))
+}
+
+fn saved_id(section: &Value) -> Option<&str> {
+    section
+        .get("modelId")
+        .map_or(Some(""), Value::as_str)
+        .filter(|id| id.is_empty() || safe_id(id))
+}
+
+fn display_name<'a>(row: &'a Value, id: &'a str) -> &'a str {
+    let name = row["name"].as_str().unwrap_or_default().trim();
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '?', '@', '='])
+        || name.chars().any(char::is_control)
+        || row["file"].as_str().map(str::trim) == Some(name)
+        || row["url"].as_str().map(str::trim) == Some(name)
+    {
+        id
+    } else {
+        name
+    }
+}
+
+// Check identities before filtering. Even an unavailable or malformed second
+// copy of an ID would make a later stage lookup ambiguous.
+fn catalog_rows(section: &Value) -> Result<&[Value], ModelEditError> {
     let section = section.as_object().ok_or(ModelEditError::Catalog)?;
-    // A malformed default does not make the independently readable catalog
-    // names private, but must never yield a target for an edit or a selection.
-    let saved = section.get("modelId").map_or(Some(""), Value::as_str);
-    let selected_id = match saved {
-        Some(id) => requested.unwrap_or_else(|| id.to_owned()),
-        None => String::new(),
-    };
     let rows = match section.get("catalog") {
         None | Some(Value::Null) => &[][..],
         Some(value) => value.as_array().ok_or(ModelEditError::Catalog)?.as_slice(),
     };
     let mut ids = HashSet::with_capacity(rows.len());
-    let mut choices = Vec::with_capacity(rows.len());
-    let mut selected = None;
     for row in rows {
         let id = row
             .get("id")
             .and_then(Value::as_str)
             .ok_or(ModelEditError::Catalog)?;
-        if id.trim().is_empty() || id.trim() != id || !ids.insert(id) {
+        if !safe_id(id)
+            || !ids.insert(id)
+            || !row["name"].is_string()
+            || row["file"].as_str().map(str::trim) == Some(id)
+            || row["url"].as_str().map(str::trim) == Some(id)
+        {
             return Err(ModelEditError::Catalog);
         }
-        let name = row
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or(ModelEditError::Catalog)?;
-        choices.push((id.to_owned(), name.to_owned()));
+    }
+    Ok(rows)
+}
+
+// Stage prefers a nonblank file to a URL. This checks only the reference:
+// resolution in the current profile, cache access and decoding belong to Stage.
+fn has_reference(row: &Value) -> bool {
+    let file = row["file"].as_str().unwrap_or_default().trim();
+    if !file.is_empty() {
+        return !file.contains('\0')
+            && (!file.contains("://")
+                || file.starts_with("file:///")
+                || file.starts_with("file://localhost/"));
+    }
+    let url = row["url"].as_str().unwrap_or_default().trim();
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.starts_with('/')
+                && !rest.chars().any(char::is_whitespace)
+                && reqwest::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
+        })
+}
+
+fn model_snapshot(services: &crate::Services) -> Result<Option<(String, i64)>, ModelEditError> {
+    services
+        .core
+        .db
+        .with_connection(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT value, updated_at FROM settings WHERE key = ?1",
+                    [StageModelSettings::KEY],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+        .map_err(|_| ModelEditError::Storage)
+}
+
+// Decode the original text, not a Value projection. Duplicate descriptor
+// fields must be rejected before serde_json and SQLite can disagree on which
+// copy owns the ID, file or selection. Value separately retains extensions.
+fn stage_settings(raw: &str) -> Result<StageModelSettings, ModelEditError> {
+    serde_json::from_str(raw).map_err(|_| ModelEditError::Catalog)
+}
+
+fn inventory_snapshot(
+    services: &crate::Services,
+) -> Result<(Value, StageModelSettings), ModelEditError> {
+    let Some((raw, _)) = model_snapshot(services)? else {
+        return Ok((json!({}), StageModelSettings::default()));
+    };
+    let section = serde_json::from_str(&raw).map_err(|_| ModelEditError::Storage)?;
+    Ok((section, stage_settings(&raw)?))
+}
+
+fn visit_inventory(
+    section: &Value,
+    settings: &StageModelSettings,
+    mut visit: impl FnMut(&Value, &CatalogDescriptor) -> Result<(), ModelEditError>,
+) -> Result<(), ModelEditError> {
+    for (row, model) in catalog_rows(section)?.iter().zip(&settings.catalog) {
+        if !row["format"].is_string() {
+            return Err(ModelEditError::Catalog);
+        }
+        if has_reference(row) {
+            visit(row, model)?;
+        }
+    }
+    Ok(())
+}
+
+fn inventory(
+    section: &Value,
+    settings: &StageModelSettings,
+) -> Result<ModelInventory, ModelEditError> {
+    let saved = saved_id(section).ok_or(ModelEditError::Catalog)?;
+    let observed_default: Arc<str> = Arc::from(saved);
+    let mut entries = Vec::with_capacity(settings.catalog.len());
+    visit_inventory(section, settings, |row, model| {
+        entries.push(ModelEntry {
+            name: display_name(row, &model.id).to_owned(),
+            id: model.id.clone(),
+            format: model.format.clone(),
+            target: ModelTarget {
+                id: model.id.clone(),
+                format: model.format.clone(),
+                revision: revision(row)?,
+                observed_default: Arc::clone(&observed_default),
+            },
+        });
+        Ok(())
+    })?;
+    Ok(ModelInventory {
+        entries,
+        default_id: (!saved.is_empty()).then(|| saved.to_owned()),
+    })
+}
+
+/// Match a saved setup choice against the same selectable rows as the picker.
+/// A manual ID has no reviewed revision; a catalog pick must match it exactly.
+pub(crate) fn validate_model_selection(
+    services: &crate::Services,
+    id: &str,
+    expected: Option<&str>,
+) -> Result<bool, ModelEditError> {
+    let (section, settings) = inventory_snapshot(services)?;
+    saved_id(&section).ok_or(ModelEditError::Catalog)?;
+    let mut found = false;
+    visit_inventory(&section, &settings, |row, model| {
+        if model.id == id {
+            found = match expected {
+                Some(hash) => revision_hex(&revision(row)?) == hash,
+                None => !ambiguous_number(row),
+            };
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, ModelEditError> {
+    let rows = catalog_rows(section)?;
+    // A malformed default permits read-only browsing, never an edit target.
+    let saved = saved_id(section);
+    let selected_id = match saved {
+        Some(id) => requested.unwrap_or_else(|| id.to_owned()),
+        None => String::new(),
+    };
+    if !selected_id.is_empty() && !safe_id(&selected_id) {
+        return Err(ModelEditError::Catalog);
+    }
+    let mut choices = Vec::with_capacity(rows.len());
+    let mut selected = None;
+    for row in rows {
+        let id = row["id"].as_str().ok_or(ModelEditError::Catalog)?;
+        choices.push((id.to_owned(), display_name(row, id).to_owned()));
         if id == selected_id {
-            selected = Some(row);
+            selected = Some(mappings(row, saved.ok_or(ModelEditError::Catalog)?)?);
         }
     }
     Ok(ModelCatalog {
         choices,
         default_id: saved.map(str::to_owned),
         selected_id,
-        selected: selected.map(mappings).transpose()?,
+        selected,
     })
 }
 
@@ -706,19 +949,46 @@ fn apply_change(
 }
 
 impl RuntimeHandle {
+    /// Browse the saved catalog without opening, downloading or selecting an asset.
+    pub async fn model_inventory(&self) -> Result<ModelInventory, ModelEditError> {
+        self.read(|services| {
+            let (section, settings) = inventory_snapshot(services)?;
+            inventory(&section, &settings)
+        })
+        .await
+    }
+
+    /// Set the reviewed profile default without modifying any character override.
+    /// The returned inventory reflects the committed selection, not playback.
+    pub async fn select_stage_model(
+        &self,
+        target: ModelTarget,
+    ) -> Result<ModelInventory, ModelEditError> {
+        self.change_model(
+            target,
+            ModelChange::SetStageDefault,
+            |section, settings, _| inventory(section, settings),
+        )
+        .await
+    }
+
     /// None opens the saved model ID. An explicit ID never falls back to a sibling.
     pub async fn model_catalog(
         &self,
         requested: Option<String>,
     ) -> Result<ModelCatalog, ModelEditError> {
         self.read(move |services| {
-            let section = services
-                .core
-                .settings()
-                .load_opt::<Value>(StageModelSettings::KEY)
-                .map_err(|_| ModelEditError::Storage)?
-                .unwrap_or_else(|| json!({}));
-            catalog(&section, requested)
+            let Some((raw, _)) = model_snapshot(services)? else {
+                return catalog(&json!({}), requested);
+            };
+            let section = serde_json::from_str(&raw).map_err(|_| ModelEditError::Storage)?;
+            let catalog = catalog(&section, requested)?;
+            // Preserve read-only browsing when the default is unreadable, but
+            // never issue an edit target from ambiguous raw fields.
+            if catalog.selected.is_some() {
+                stage_settings(&raw)?;
+            }
+            Ok(catalog)
         })
         .await
     }
@@ -730,44 +1000,111 @@ impl RuntimeHandle {
         target: ModelTarget,
         change: ModelChange,
     ) -> Result<ModelCatalog, ModelEditError> {
+        self.change_model(target, change, |section, _, id| catalog(section, Some(id)))
+            .await
+    }
+
+    async fn change_model<T: Send + 'static>(
+        &self,
+        target: ModelTarget,
+        change: ModelChange,
+        project: fn(&Value, &StageModelSettings, String) -> Result<T, ModelEditError>,
+    ) -> Result<T, ModelEditError> {
         self.write(move |services| {
-            let store = services.core.settings();
-            let mut section = store
-                .load_opt::<Value>(StageModelSettings::KEY)
-                .map_err(|_| ModelEditError::Storage)?
-                .ok_or(ModelEditError::Conflict)?;
+            // Retain the original bytes as well as the stamp. The profile gate
+            // serializes runtime writes, but a separate SQLite writer can still
+            // delete the row or replace it within the same millisecond.
+            let (original, stamp) = model_snapshot(services)?.ok_or(ModelEditError::Conflict)?;
+            let mut section: Value =
+                serde_json::from_str(&original).map_err(|_| ModelEditError::Storage)?;
+            let set_default = matches!(change, ModelChange::SetStageDefault);
+            if set_default
+                && saved_id(&section).ok_or(ModelEditError::Catalog)? != &*target.observed_default
+            {
+                return Err(ModelEditError::Conflict);
+            }
             let mut matches = section
                 .get_mut("catalog")
                 .and_then(Value::as_array_mut)
                 .ok_or(ModelEditError::Conflict)?
                 .iter_mut()
-                .filter(|row| row["id"].as_str() == Some(target.id.as_str()));
-            let row = matches.next().ok_or(ModelEditError::Conflict)?;
+                .enumerate()
+                .filter(|(_, row)| row["id"].as_str() == Some(target.id.as_str()));
+            let (index, row) = matches.next().ok_or(ModelEditError::Conflict)?;
             if matches.next().is_some() || revision(row)? != target.revision {
                 return Err(ModelEditError::Conflict);
             }
+            let mut expected = stage_settings(&original)?;
             let rename = matches!(change, ModelChange::Rename(..));
-            if matches!(change, ModelChange::SetStageDefault) {
-                // Validate before replacing: a corrupt selection is not consent
-                // to overwrite the saved value, even with a still-current row.
-                if section.get("modelId").is_some_and(|id| !id.is_string()) {
-                    return Err(ModelEditError::Catalog);
+            if set_default {
+                if !has_reference(row) || !row["format"].is_string() {
+                    return Err(ModelEditError::Conflict);
                 }
+                expected.model_id.clone_from(&target.id);
                 section["modelId"] = Value::String(target.id.clone());
             } else {
                 apply_change(row, &target, change)?;
+                expected.catalog[index] =
+                    CatalogDescriptor::deserialize(&*row).map_err(|_| ModelEditError::Catalog)?;
             }
-            let updated = catalog(&section, Some(target.id)).map_err(|error| {
+            let updated = project(&section, &expected, target.id).map_err(|error| {
                 if rename && error == ModelEditError::Mappings {
                     ModelEditError::Alias
                 } else {
                     error
                 }
             })?;
-            StageModelSettings::deserialize(&section).map_err(|_| ModelEditError::Catalog)?;
-            store
-                .save(StageModelSettings::KEY, &section)
+            // Patch only the intended JSON location. In particular a selection
+            // must never rewrite unrelated vendor numbers through f64.
+            let row_path;
+            let (path, patch) = if set_default {
+                ("$.modelId", &section["modelId"])
+            } else {
+                row_path = format!("$.catalog[{index}]");
+                (row_path.as_str(), &section["catalog"][index])
+            };
+            let encoded = serde_json::to_string(patch).map_err(|_| ModelEditError::Storage)?;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let committed = services
+                .core
+                .db
+                .with_connection(|conn| {
+                    let tx = conn.unchecked_transaction()?;
+                    let written = tx.execute(
+                        "UPDATE settings SET value = json_set(value, ?1, json(?2)), updated_at = ?3
+                     WHERE key = ?4 AND value = ?5 AND updated_at = ?6 AND updated_at <= ?3",
+                        params![path, encoded, now, StageModelSettings::KEY, original, stamp],
+                    )?;
+                    if written != 1 {
+                        return Ok(false);
+                    }
+                    // SQLite path lookup may not match an escaped JSON member name.
+                    // Require the stage's actual typed read before publishing success.
+                    let stored: String = tx.query_row(
+                        "SELECT value FROM settings WHERE key = ?1",
+                        [StageModelSettings::KEY],
+                        |row| row.get(0),
+                    )?;
+                    let Ok(saved) = stage_settings(&stored) else {
+                        return Ok(false);
+                    };
+                    if saved.model_id != expected.model_id || saved.catalog != expected.catalog {
+                        return Ok(false);
+                    }
+                    tx.commit()?;
+                    Ok(true)
+                })
                 .map_err(|_| ModelEditError::Storage)?;
+            if !committed {
+                return Err(ModelEditError::Conflict);
+            }
+            services
+                .core
+                .settings()
+                .notify_changed(StageModelSettings::KEY);
             Ok(updated)
         })
         .await

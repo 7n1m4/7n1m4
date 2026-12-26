@@ -8,8 +8,8 @@ use anima_core::cards::{
 };
 use anima_core::settings::{
     CardsSettings, ChatProviderSettings, ConsciousnessSettings, GeneralSettings, HearingSettings,
-    OnboardingSettings, SettingsSection, SettingsStore, SpeechSettings, StageModelSettings,
-    ThemeSettings, UserProfileSettings, VisionSettings,
+    OnboardingSettings, SettingsSection, SettingsStore, SpeechSettings, ThemeSettings,
+    UserProfileSettings, VisionSettings,
 };
 use rusqlite::params;
 use serde::Deserialize;
@@ -17,7 +17,11 @@ use serde_json::{json, Value};
 
 mod selection;
 mod starters;
-pub use selection::pacing_preset_for_ttft;
+pub use selection::{
+    hearing_engine, pacing_preset_for_ttft, speech_engine, SetupHearing, SetupSpeech,
+    SETUP_SPEECH_SAMPLE,
+};
+pub(crate) use selection::{valid_tts_pitch, valid_tts_rate};
 use starters::{Starter, STARTERS};
 
 /// The persisted V3 routing decision; an unreadable section is an error instead.
@@ -46,6 +50,12 @@ pub enum OnboardingError {
     /// Completed setup has no valid active companion; do not create another one.
     #[error("Your selected companion is unavailable. Choose a companion in the library.")]
     MissingActiveCard,
+    /// A malformed speech selection cannot safely be applied to this profile.
+    #[error("Review the provider, model, voice, rate and pitch in Speech.")]
+    InvalidSpeech,
+    /// A malformed transcription selection must not fall back to a sibling.
+    #[error("Review the provider and model in Hearing.")]
+    InvalidHearing,
     /// The user-supplied vessel is not an entry in this profile's catalog.
     #[error("Choose a catalog ID in Physical vessel. For a local file, continue without a body and use More → Choose a model file on the stage.")]
     UnknownVessel,
@@ -173,20 +183,7 @@ impl crate::RuntimeHandle {
                 .get("llmModel")
                 .and_then(Value::as_str)
                 .unwrap_or("default");
-            let vessel = if draft["experienceArchetype"] == "quiet" {
-                ""
-            } else if let Some(id) = draft.get("vesselDisplayModelId").and_then(Value::as_str) {
-                let id = id.trim();
-                if !id.is_empty() && !STARTERS.iter().any(|entry| entry.vessel == id) {
-                    let models = store.load_section::<StageModelSettings>().map_err(|_| OnboardingError::Store)?;
-                    if !models.catalog.iter().any(|row| row.id == id) {
-                        return Err(OnboardingError::UnknownVessel);
-                    }
-                }
-                id
-            } else {
-                starter.vessel
-            };
+            let vessel = selected_vessel(services, draft, starter)?;
             let document = starter_document(starter, name, draft, &provider, model, vessel)?;
             let document = serde_json::to_string(&document)
                 .map_err(|_| OnboardingError::Store)?;
@@ -317,6 +314,41 @@ fn draft_text<'a>(draft: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+fn selected_vessel<'a>(
+    services: &crate::Services,
+    draft: &'a Value,
+    starter: &Starter,
+) -> Result<&'a str, OnboardingError> {
+    if draft["experienceArchetype"] == "quiet" {
+        return Ok("");
+    }
+    let revision = draft
+        .get("vesselDisplayModelRevision")
+        .map(|value| value.as_str().ok_or(OnboardingError::UnknownVessel))
+        .transpose()?;
+    let id = draft["vesselDisplayModelId"].as_str().map(str::trim);
+    if revision.is_none() {
+        let Some(id) = id else {
+            return Ok(starter.vessel);
+        };
+        if id.is_empty() || STARTERS.iter().any(|entry| entry.vessel == id) {
+            return Ok(id);
+        }
+    }
+    // A picked catalog row is revision-bound even if its ID is also a preset.
+    // Validate its original JSON, including unknown fields, under the writer gate.
+    let id = id
+        .filter(|id| !id.is_empty())
+        .ok_or(OnboardingError::UnknownVessel)?;
+    crate::models::validate_model_selection(services, id, revision)
+        .map_err(|error| match error {
+            crate::models::ModelEditError::Storage => OnboardingError::Store,
+            _ => OnboardingError::UnknownVessel,
+        })?
+        .then_some(id)
+        .ok_or(OnboardingError::UnknownVessel)
+}
+
 fn stage_preferences(
     store: &SettingsStore,
     draft: &Value,
@@ -353,6 +385,13 @@ fn stage_preferences(
                 vision.insert(target.to_owned(), json!(value));
             }
         }
+        if vision.contains_key("activeProvider")
+            && authored["visionModel"]
+                .as_str()
+                .is_some_and(|model| model.trim().is_empty())
+        {
+            vision.insert("activeModel".into(), json!(""));
+        }
         if !vision.is_empty() {
             // A selected vision provider is not ambient-capture consent.
             stage::<VisionSettings>(store, Value::Object(vision), sections)?;
@@ -382,19 +421,34 @@ fn stage_preferences(
     if !module_enabled(draft, "speech") {
         speech.insert("enabled".into(), Value::Bool(false));
     }
-    if let Some(provider) = speech_provider {
-        speech.insert("activeProvider".into(), json!(provider));
+    for (key, field, valid) in [
+        ("ttsRate", "rate", valid_tts_rate as fn(f64) -> bool),
+        ("ttsPitch", "pitch", valid_tts_pitch),
+    ] {
+        if let Some(value) = authored.get(key).filter(|value| !value.is_null()) {
+            if !value.as_f64().is_some_and(valid) {
+                return Err(OnboardingError::InvalidSpeech);
+            }
+            speech.insert(field.into(), value.clone());
+        }
     }
+    let mut voice = draft_text(authored, "ttsVoiceId");
     let speech_model = draft_text(authored, "ttsModel");
-    if speech_provider.is_some() || speech_model.is_some() {
-        let model = match (speech_provider.map(selection::speech_engine), speech_model) {
-            (Some("kokoro-local"), Some("q4")) => "",
-            (_, model) => model.unwrap_or_default(),
-        };
+    if let Some(provider) = speech_provider {
+        let (model, selection) = selection::speech_choice(
+            starter,
+            provider,
+            speech_model.unwrap_or_default(),
+            voice.unwrap_or_default(),
+        )?;
+        voice = selection;
+        speech.insert("activeProvider".into(), json!(provider));
         speech.insert("activeModel".into(), json!(model));
+    } else if speech_model.is_some() || voice.is_some() {
+        // A whitespace-only selector means keep the existing route. The
+        // imported hints have no confirmed destination, which could be remote.
+        return Err(OnboardingError::InvalidSpeech);
     }
-    let voice = draft_text(authored, "ttsVoiceId")
-        .or_else(|| speech_provider.and_then(|provider| starter.voice(provider)));
     if let Some(voice) = voice {
         speech.insert("voice".into(), json!(voice));
     } else if let Some(provider) = speech_provider {
@@ -402,7 +456,7 @@ fn stage_preferences(
         // Keep both the old profiles and a same-account selection intact.
         if crate::settings::saved_section::<SpeechSettings>(store)
             .map_err(|_| OnboardingError::Store)?
-            .is_some_and(|saved| saved.active_provider.trim() != provider)
+            .map_or(Ok(false), |saved| selection::reset_voice(&saved, provider))?
         {
             speech.insert("voice".into(), json!(""));
         }
@@ -412,35 +466,35 @@ fn stage_preferences(
     }
     let hearing_provider = draft_text(draft, "sttProvider");
     let mut hearing = serde_json::Map::new();
+    let hearing_model = draft_text(authored, "sttModel");
     if let Some(provider) = hearing_provider {
         hearing.insert("activeProvider".into(), json!(provider));
-    }
-    let hearing_model = draft_text(authored, "sttModel");
-    if hearing_provider.is_some() || hearing_model.is_some() {
-        let model = match (
-            hearing_provider.map(selection::hearing_engine),
-            hearing_model,
-        ) {
-            (Some("whisper-local"), Some("onnx-community/whisper-tiny")) => "",
-            (_, model) => model.unwrap_or_default(),
-        };
+        let model = selection::hearing_choice(provider, hearing_model.unwrap_or_default())?;
         // A custom model may be a local path. It belongs to the previous
         // account and model, not a newly selected transcription service.
         if crate::settings::saved_section::<HearingSettings>(store)
             .map_err(|_| OnboardingError::Store)?
-            .is_some_and(|saved| {
-                saved.active_model != model
-                    || hearing_provider.is_some_and(|id| id != saved.active_provider.trim())
-            })
+            .map_or(Ok(false), |saved| {
+                selection::reset_custom_model(&saved, provider, model)
+            })?
         {
             hearing.insert("activeCustomModel".into(), json!(""));
         }
         hearing.insert("activeModel".into(), json!(model));
-    }
-    if !hearing.is_empty() {
         stage::<HearingSettings>(store, Value::Object(hearing), sections)?;
+    } else if hearing_model.is_some() {
+        return Err(OnboardingError::InvalidHearing);
     }
     Ok(())
+}
+
+/// Trusted display name for a restored speech family, never its account suffix.
+/// A known label does not imply engine availability or a configured account.
+pub fn setup_speech_name(provider: &str) -> Option<&'static str> {
+    match speech_engine(provider) {
+        "piper-local" => Some("Piper"),
+        family => anima_speech::find_tts_provider(family).map(|entry| entry.name),
+    }
 }
 
 /// Catalog model ID for a starter, not a guarantee that its assets are installed.

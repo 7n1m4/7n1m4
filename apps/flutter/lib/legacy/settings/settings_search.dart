@@ -91,41 +91,34 @@ class SettingsSearchIndex {
       return items.take(8).toList(growable: false);
     }
 
-    final matched = <({int index, SettingsSearchItem item})>[];
-    for (var i = 0; i < items.length; i++) {
-      final item = items[i];
-      if (_matches(item, query)) matched.add((index: i, item: item));
+    // Append in source order, keeping only the possible winners in each tier.
+    const limit = 12;
+    final tiers = <List<SettingsSearchItem>>[
+      for (var i = 0; i < 4; i++) <SettingsSearchItem>[],
+    ];
+    for (final item in items) {
+      final tier = _tier(item, query);
+      if (tier == null) continue;
+      if (tiers[tier].length < limit) tiers[tier].add(item);
+      if (tiers.first.length == limit) break;
     }
-    // Dart's List.sort is not stable; the index keeps same-tier source order.
-    matched.sort((a, b) {
-      final byTier = _tier(a.item, query).compareTo(_tier(b.item, query));
-      return byTier != 0 ? byTier : a.index.compareTo(b.index);
-    });
-    return matched
-        .take(12)
-        .map((entry) => entry.item)
-        .toList(growable: false);
+    return tiers.expand((hits) => hits).take(limit).toList(growable: false);
   }
 
-  /// Vue filters on title/category/description/keywords only: id and route
-  /// may rank a hit but must not make a term match.
-  static bool _matches(SettingsSearchItem item, String query) =>
-      item.title.toLowerCase().contains(query) ||
-      item.category.toLowerCase().contains(query) ||
-      (item.description?.toLowerCase().contains(query) ?? false) ||
-      item.keywords.any((keyword) => keyword.toLowerCase().contains(query));
-
-  /// Vue's 0-3 tiers: title, id/route, keyword, then everything else.
-  static int _tier(SettingsSearchItem item, String query) {
+  /// An id or route can promote a visible match, but never admit one alone.
+  static int? _tier(SettingsSearchItem item, String query) {
     if (item.title.toLowerCase().contains(query)) return 0;
+    final keyword = item.keywords.any((key) => key.toLowerCase().contains(query));
+    if (!keyword &&
+        !item.category.toLowerCase().contains(query) &&
+        !(item.description?.toLowerCase().contains(query) ?? false)) {
+      return null;
+    }
     if (item.id.toLowerCase().contains(query) ||
         item.route.toLowerCase().contains(query)) {
       return 1;
     }
-    if (item.keywords.any((keyword) => keyword.toLowerCase().contains(query))) {
-      return 2;
-    }
-    return 3;
+    return keyword ? 2 : 3;
   }
 
   static SettingsSearchItem _catalogItem(SettingsTopologyNode node) {
@@ -165,12 +158,12 @@ class SettingsSearchIndex {
         'area-models' => 'Companion Avatars',
         'area-memory' => 'Memory Systems',
         'area-card' => 'Character Cards',
-        'prov-cat-chat' => 'Providers (Chat)',
-        'prov-cat-speech' => 'Providers (Speech)',
-        'prov-cat-stt' => 'Providers (Hearing)',
-        'prov-cat-artistry' => 'Providers (Artistry)',
-        'prov-cat-motion' => 'Providers (Motion)',
-        'prov-cat-cloud' => 'Providers (Cloud)',
+        'prov-cat-chat' => _providerCategories['chat'],
+        'prov-cat-speech' => _providerCategories['speech'],
+        'prov-cat-stt' => _providerCategories['transcription'],
+        'prov-cat-artistry' => _providerCategories['artistry'],
+        'prov-cat-motion' => _providerCategories['motion'],
+        'prov-cat-cloud' => _providerCategories['cloud'],
         _ => null,
       };
       if (parent != null) return parent;
@@ -196,7 +189,7 @@ class SettingsSearchIndex {
       if (provider['model'] is String) provider['model'] as String,
       if (provider['deployment'] is String) provider['deployment'] as String,
       ...?switch (provider['tasks']) {
-        final List tasks => tasks.map((task) => task.toString()).toList(),
+        final List tasks => tasks.map((task) => task.toString()),
         _ => null,
       },
     ];

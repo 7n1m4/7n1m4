@@ -145,8 +145,8 @@ pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
         }
         Target::Screen(screen) => s.navigate(screen),
         Target::Stage(page) => open_stage(s, page),
-        Target::General => s.settings.reveal_general = Some("general-language"),
-        Target::ReduceMotion => s.settings.reveal_general = Some("general-reduce-motion"),
+        Target::General => s.settings.reveal_preferences("general-language"),
+        Target::ReduceMotion => s.settings.reveal_preferences("general-reduce-motion"),
         Target::Card(id) => {
             s.navigate(Screen::Cards);
             crate::library::edit_card(s, id);
@@ -191,9 +191,13 @@ fn show_search(s: &mut State, origin: Option<&str>) {
         // A shortcut arrives with the actual focused control. Pointer focus has
         // already moved to the field by the time its focus callback runs.
         let origin = origin.unwrap_or(&s.settings.last_focus);
-        if origin != SEARCH {
+        if origin.starts_with("settings-filter-") {
+            // Opening search unmounts the area chooser, not its opener.
+            "settings-areas".clone_into(&mut s.settings.focus_return);
+        } else if origin != SEARCH {
             origin.clone_into(&mut s.settings.focus_return);
         }
+        s.settings.area_open = false;
         s.settings.search_open = true;
     }
 }

@@ -3,8 +3,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use anima_runtime::{OpenError, ProfilePaths, Runtime};
+use anima_runtime::{profile::ProfileHealth, OpenError, ProfilePaths, Runtime, RuntimeError};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
@@ -80,6 +81,44 @@ fn assert_open_error(paths: ProfilePaths, expected: OpenError) {
         Err(error) => assert_eq!(error, expected),
         Ok(_) => panic!("profile unexpectedly accepted a rejected fixture"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_health_bounds_counts_measures_ownership_and_rejects_closed_handles() {
+    let (_directory, paths) = fixture();
+    let before_open = Instant::now();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let after_open = Instant::now();
+    let handle = runtime.handle();
+    let empty = handle.profile_health().await.unwrap();
+    assert_eq!((empty.sessions, empty.messages), (0, 0));
+
+    let db = Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('s', 'private', 1, 1)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n < ?1)
+         INSERT INTO messages (id, session_id, role, content, created_at)
+         SELECT n, 's', 'user', 'private', n FROM rows",
+        [ProfileHealth::COUNT_LIMIT + 1],
+    )
+    .unwrap();
+    let lower_bound = after_open.elapsed();
+    let report = handle.profile_health().await.unwrap();
+    assert_eq!(
+        (report.sessions, report.messages),
+        (1, ProfileHealth::COUNT_LIMIT)
+    );
+    assert!((lower_bound..=before_open.elapsed()).contains(&report.uptime));
+    drop(db);
+    runtime.shutdown().await.unwrap();
+    assert!(matches!(
+        handle.profile_health().await,
+        Err(RuntimeError::Closed)
+    ));
 }
 
 #[test]

@@ -896,7 +896,13 @@ fn search_shortcuts_focus_and_clear_without_typing() {
         "command chord focuses search without inserting a character"
     );
     type_text(&mut rt, "memory");
-    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-memory",
+            "settings-search-result-mem-dream-signals"
+        ]
+    );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(DT);
     rt.frame(DT);
@@ -993,7 +999,13 @@ fn search_index_returns_only_flat_matching_destinations() {
     assert!(node(&rt.accessibility_json(), "settings-search-empty").is_some());
     rt.click("settings-search-clear");
     type_text(&mut rt, "memory");
-    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-memory",
+            "settings-search-result-mem-dream-signals"
+        ]
+    );
     let tree = rt.accessibility_json().to_string();
     assert!(
         !tree.contains("settings-path-"),

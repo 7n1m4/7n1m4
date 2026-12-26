@@ -5,53 +5,14 @@ import 'package:flutter/foundation.dart';
 enum CatalogNodeKind { root, area, category, page, tool }
 
 @immutable
-class CatalogNodeItem {
-  const CatalogNodeItem({
-    required this.id,
-    required this.label,
-    required this.order,
-    required this.parentId,
-    this.shortLabel,
-    this.titleKey,
-    this.description,
-    this.descriptionKey,
-    this.glyph,
-    this.clusterGroup,
-    this.route,
-    this.kind,
-    this.desktopOnly,
-    this.hidden,
-    this.deprecated,
-    this.keywords = const <String>[],
-  });
-
-  final String id;
-  final String label;
-  final String? shortLabel;
-  final String? titleKey;
-  final String? description;
-  final String? descriptionKey;
-  final String? glyph;
-  final String? clusterGroup;
-  final String? route;
-  final num order;
-  final String? parentId;
-  final CatalogNodeKind? kind;
-  final bool? desktopOnly;
-  final bool? hidden;
-  final bool? deprecated;
-  final List<String> keywords;
-}
-
-@immutable
 class SettingsTopologyNode {
-  const SettingsTopologyNode({
+  SettingsTopologyNode({
     required this.id,
     required this.label,
     required this.shortLabel,
     required this.order,
     required this.parentId,
-    required this.children,
+    List<String>? children,
     this.titleKey,
     this.description,
     this.descriptionKey,
@@ -63,7 +24,7 @@ class SettingsTopologyNode {
     this.deprecated,
     this.clusterGroup,
     this.keywords = const <String>[],
-  });
+  }) : children = children ?? <String>[];
 
   final String id;
   final String label;
@@ -107,8 +68,8 @@ class SettingsTopology {
   }
 }
 
-const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
-  CatalogNodeItem(
+final SettingsTopology settingsCatalogTopology = _catalog(<SettingsTopologyNode>[
+  SettingsTopologyNode(
     id: 'hub',
     label: 'Settings Hub',
     shortLabel: 'Hub',
@@ -119,7 +80,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     parentId: null,
     kind: CatalogNodeKind.root,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-card',
     label: 'AIRI Card Editor',
     shortLabel: 'Cards',
@@ -129,12 +90,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '姿',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/airi-card',
-    keywords: <String>['persona', 'oc', 'character sheet'],
+    keywords: const <String>['persona', 'oc', 'character sheet'],
     order: 1,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-models',
     label: 'Companion Avatars',
     shortLabel: 'Avatars',
@@ -148,7 +109,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-scene',
     label: 'Stage Backgrounds',
     shortLabel: 'Backgrounds',
@@ -163,7 +124,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     kind: CatalogNodeKind.area,
     hidden: true,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-memory',
     label: 'Memory Systems',
     shortLabel: 'Memory',
@@ -173,12 +134,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '憶',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/memory',
-    keywords: <String>['stmm', 'ltmm', 'echo chips'],
+    keywords: const <String>['stmm', 'ltmm', 'echo chips'],
     order: 4,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-modules',
     label: 'Companion Connectors',
     shortLabel: 'Connectors',
@@ -188,12 +149,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '部',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/modules',
-    keywords: <String>['tts', 'stt', 'vlm'],
+    keywords: const <String>['tts', 'stt', 'vlm'],
     order: 5,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-providers',
     label: 'Inference Providers',
     shortLabel: 'Providers',
@@ -203,12 +164,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '供',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/providers',
-    keywords: <String>['api key', 'model setup'],
+    keywords: const <String>['api key', 'model setup'],
     order: 6,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-sessions',
     label: 'Sessions',
     shortLabel: 'Sessions',
@@ -218,12 +179,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '談',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/sessions',
-    keywords: <String>['conversation', 'transcript'],
+    keywords: const <String>['conversation', 'transcript'],
     order: 6,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-data',
     label: 'Data Management',
     shortLabel: 'Data',
@@ -233,12 +194,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '庫',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/data',
-    keywords: <String>['storage', 'export data'],
+    keywords: const <String>['storage', 'export data'],
     order: 7,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-system',
     label: 'System Preferences',
     shortLabel: 'System',
@@ -248,12 +209,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '系',
     clusterGroup: 'SYSTEM 系',
     route: '/settings/system',
-    keywords: <String>['locale', 'appearance'],
+    keywords: const <String>['locale', 'appearance'],
     order: 8,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-stage',
     label: 'Floating Controls',
     shortLabel: 'Controls',
@@ -263,12 +224,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '盤',
     clusterGroup: 'SYSTEM 系',
     route: '/settings/stage',
-    keywords: <String>['control strip', 'shortcut bar'],
+    keywords: const <String>['control strip', 'shortcut bar'],
     order: 9,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-docs',
     label: 'Documentation',
     shortLabel: 'Docs',
@@ -283,7 +244,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     kind: CatalogNodeKind.area,
     hidden: true,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'area-about',
     label: 'About AIRI',
     shortLabel: 'About',
@@ -293,7 +254,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     kind: CatalogNodeKind.area,
     hidden: true,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mem-dream-signals',
     label: 'The Dream State',
     shortLabel: 'Dreams',
@@ -302,12 +263,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '夢',
     clusterGroup: 'INTELLIGENCE 知',
     route: '/settings/memory/dream',
-    keywords: <String>['dream', 'dream state', 'consolidation', 'journaling', 'afk'],
+    keywords: const <String>['dream', 'dream state', 'consolidation', 'journaling', 'afk'],
     order: 1,
     parentId: 'area-memory',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'card-stickers',
     label: 'Stickers',
     shortLabel: 'Stickers',
@@ -316,12 +277,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '貼',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/airi-card/stickers',
-    keywords: <String>['sticker', 'stickers', 'reaction'],
+    keywords: const <String>['sticker', 'stickers', 'reaction'],
     order: 2,
     parentId: 'area-card',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mdl-display-models',
     label: 'Display Models',
     shortLabel: 'Models',
@@ -330,12 +291,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '像',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/models/display-models',
-    keywords: <String>['display model', 'avatar', 'vrm', 'live2d', 'catalog'],
+    keywords: const <String>['display model', 'avatar', 'vrm', 'live2d', 'catalog'],
     order: 1,
     parentId: 'area-models',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mdl-explore',
     label: 'Discover Avatars',
     shortLabel: 'Explore',
@@ -345,12 +306,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '探',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/models/explore',
-    keywords: <String>['explore', 'discover', 'download', 'marketplace'],
+    keywords: const <String>['explore', 'discover', 'download', 'marketplace'],
     order: 2,
     parentId: 'area-models',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mdl-emotions',
     label: 'Emotion Calibration',
     shortLabel: 'Emotions',
@@ -360,12 +321,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '情',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/models/emotions',
-    keywords: <String>['emotion', 'expression', 'calibration', 'act', 'morph'],
+    keywords: const <String>['emotion', 'expression', 'calibration', 'act', 'morph'],
     order: 3,
     parentId: 'area-models',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mod-artistry',
     label: 'Artistry (Deprecated)',
     shortLabel: 'Art',
@@ -381,7 +342,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     hidden: true,
     deprecated: true,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mod-audio-llm',
     label: 'Audio & LLM',
     shortLabel: 'AudioLLM',
@@ -390,13 +351,13 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '音',
     clusterGroup: 'PERCEPTION & FACULTIES 感',
     route: '/settings/modules/audio-llm',
-    keywords: <String>['audio', 'llm', 'consciousness', 'microphone'],
+    keywords: const <String>['audio', 'llm', 'consciousness', 'microphone'],
     order: 6,
     parentId: 'area-modules',
     kind: CatalogNodeKind.page,
   ),
 
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'mod-dating-sim',
     label: 'Dating Sim',
     shortLabel: 'Dating',
@@ -405,13 +366,13 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '恋',
     clusterGroup: 'PERCEPTION & FACULTIES 感',
     route: '/settings/modules/dating-sim',
-    keywords: <String>['dating', 'sim', 'romance', 'scenery'],
+    keywords: const <String>['dating', 'sim', 'romance', 'scenery'],
     order: 7,
     parentId: 'area-modules',
     kind: CatalogNodeKind.page,
   ),
 
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'sys-connection',
     label: 'Connection & Downloads',
     shortLabel: 'Network',
@@ -421,12 +382,12 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '網',
     clusterGroup: 'NETWORK 網',
     route: '/settings/system/connection',
-    keywords: <String>['websocket', 'wss', 'hugging face'],
+    keywords: const <String>['websocket', 'wss', 'hugging face'],
     order: 1,
     parentId: 'area-system',
     kind: CatalogNodeKind.page,
   ),
-  CatalogNodeItem(
+  SettingsTopologyNode(
     id: 'sys-general',
     label: 'General Preferences',
     shortLabel: 'General',
@@ -436,67 +397,26 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     glyph: '通',
     clusterGroup: 'PREFERENCES 設',
     route: '/settings/system/general',
-    keywords: <String>['locale', 'i18n'],
+    keywords: const <String>['locale', 'i18n'],
     order: 3,
     parentId: 'area-system',
     kind: CatalogNodeKind.page,
   ),
-];
+]);
 
-SettingsTopology _buildSettingsCatalogTopology() {
-  final itemById = <String, CatalogNodeItem>{};
-  for (final item in _catalogItems) {
-    itemById[item.id] = item;
-  }
-
-  final childrenById = <String, List<String>>{
-    for (final item in _catalogItems) item.id: <String>[],
-  };
-  for (final entry in itemById.entries) {
-    final item = entry.value;
-    final parentId = item.parentId;
-    if (parentId == null) continue;
-    final parent = itemById[parentId];
-    if (parent == null ||
-        item.hidden == true ||
-        item.deprecated == true ||
-        parent.hidden == true ||
-        parent.deprecated == true) {
-      continue;
+SettingsTopology _catalog(List<SettingsTopologyNode> nodes) {
+  final byId = Map<String, SettingsTopologyNode>.unmodifiable({
+    for (final node in nodes) node.id: node,
+  });
+  // Link only visible pairs, retaining hidden nodes for direct lookup.
+  for (final node in byId.values) {
+    final parent = byId[node.parentId];
+    if (parent != null && parent.visible && node.visible) {
+      parent.children.add(node.id);
     }
-    final children = childrenById[parentId]!;
-    if (!children.contains(entry.key)) children.add(entry.key);
   }
-
-  final nodesById = <String, SettingsTopologyNode>{};
-  for (final item in _catalogItems) {
-    nodesById[item.id] = SettingsTopologyNode(
-      id: item.id,
-      label: item.label,
-      shortLabel: item.shortLabel ?? _shortLabel(item.label),
-      titleKey: item.titleKey,
-      description: item.description,
-      descriptionKey: item.descriptionKey,
-      glyph: item.glyph,
-      route: item.route,
-      parentId: item.parentId,
-      children: childrenById[item.id]!,
-      order: item.order,
-      kind: item.kind ?? CatalogNodeKind.page,
-      desktopOnly: item.desktopOnly,
-      hidden: item.hidden,
-      deprecated: item.deprecated,
-      clusterGroup: item.clusterGroup,
-      keywords: item.keywords,
-    );
-  }
-
-  return SettingsTopology(rootId: 'hub', nodesById: Map<String, SettingsTopologyNode>.unmodifiable(nodesById));
+  return SettingsTopology(rootId: 'hub', nodesById: byId);
 }
-
-String _shortLabel(String label) => label.length <= 6 ? label : label.substring(0, 6);
-
-final SettingsTopology settingsCatalogTopology = _buildSettingsCatalogTopology();
 
 List<String> resolveSettingsPath(SettingsTopology topology, String activeId) {
   if (!topology.nodesById.containsKey(activeId)) {

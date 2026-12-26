@@ -16,7 +16,9 @@ use anima_core::settings::{
 use anima_core::SettingsStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use zeroize::Zeroizing;
 
 mod caption_preferences;
 use caption_preferences::caption_size;
@@ -262,6 +264,83 @@ pub enum ThemeRead {
     Recovered(ThemeSettings),
 }
 
+/// Only a number is safe to display. An invalid stored string is not a blank override.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VisionTemperature {
+    /// No override.
+    Unset,
+    /// A finite, explicitly saved value.
+    Number(f64),
+    /// A malformed scalar that must be corrected before saving.
+    Invalid,
+}
+
+/// An editable Vision preference bound to its original account, model and value.
+/// Neither provider configuration nor the other advanced options leave the worker.
+#[derive(Clone, Copy, PartialEq)]
+pub struct VisionPreference {
+    /// The only advanced option exposed to this editor.
+    pub temperature: VisionTemperature,
+    revision: [u8; 32],
+}
+
+fn vision_row(core: &anima_core::AppCore) -> Result<(Value, VisionPreference), SettingsError> {
+    let fields = display_fields::<VisionSettings>(&core.settings())?.unwrap_or_default();
+    let row = Value::Object(fields);
+    let vision = VisionSettings::deserialize(&row).map_err(|_| SettingsError::Invalid)?;
+    if row.get("activeAdvanced").is_some_and(|v| !v.is_object()) {
+        return Err(SettingsError::Invalid);
+    }
+    let raw = row["activeAdvanced"].get("temperature");
+    let temperature = match raw {
+        None | Some(Value::Null) => VisionTemperature::Unset,
+        Some(Value::Number(n)) => {
+            VisionTemperature::Number(n.as_f64().ok_or(SettingsError::Invalid)?)
+        }
+        Some(Value::String(_) | Value::Bool(_)) => VisionTemperature::Invalid,
+        // Never replace a container that could itself carry private options.
+        Some(Value::Array(_) | Value::Object(_)) => return Err(SettingsError::Invalid),
+    };
+
+    // Follow the selected instance, not the newest sibling or a chat adapter.
+    // A bare family can change owners without changing the Vision row at all.
+    let provider = vision.active_provider.trim();
+    let repo = core.provider_repo();
+    let account = if provider.is_empty() {
+        None
+    } else if let Some((family, instance)) = provider.split_once(':') {
+        let instance = anima_core::providers::clean_instance_infix(family, Some(instance));
+        let instance = if instance == "*" { "" } else { &instance };
+        repo.get_instance(family, instance)
+            .map_err(|_| SettingsError::Storage)?
+    } else {
+        repo.get(provider)
+            .map_err(|_| SettingsError::Storage)?
+            .filter(|account| account.is_primary || account.instance_id.is_empty())
+    };
+    let identity = account.map(|account| {
+        (
+            account.instance_id,
+            account.kind,
+            account.enabled,
+            account.updated_at,
+            crate::providers::config_hash(&account.config).value,
+        )
+    });
+    let bytes = Zeroizing::new(
+        serde_json::to_vec(&(vision.active_provider, vision.active_model, identity, raw))
+            .map_err(|_| SettingsError::Invalid)?,
+    );
+    let revision = Sha256::digest(bytes.as_slice()).into();
+    Ok((
+        row,
+        VisionPreference {
+            temperature,
+            revision,
+        },
+    ))
+}
+
 /// Number of most recently favorited characters kept on the stage.
 pub const CHARACTER_FAVORITES_LIMIT: usize = 3;
 
@@ -278,6 +357,42 @@ impl crate::RuntimeHandle {
     pub async fn settings<S: PublicSection>(&self) -> Result<S, SettingsError> {
         self.read(|services| public_or_default::<S>(&services.core.settings()))
             .await
+    }
+
+    /// Read the advanced temperature and its account together under the write gate.
+    /// These are saved preferences, not the route used for attached chat images.
+    pub async fn vision_preference(&self) -> Result<VisionPreference, SettingsError> {
+        self.write(|services| vision_row(&services.core).map(|(_, preference)| preference))
+            .await
+    }
+
+    /// Set or clear just the Vision temperature, rejecting stale drafts. Never
+    /// resave the projected options map: it omits private fields at any depth.
+    pub async fn update_vision_temperature(
+        &self,
+        expected: VisionPreference,
+        temperature: Option<f64>,
+    ) -> Result<(), SettingsError> {
+        let number = temperature
+            .map(|n| serde_json::Number::from_f64(n).ok_or(SettingsError::Invalid))
+            .transpose()?;
+        self.write(move |services| {
+            let (mut row, current) = vision_row(&services.core)?;
+            if expected != current {
+                return Err(SettingsError::Invalid);
+            }
+            if let Some(number) = number {
+                row["activeAdvanced"]["temperature"] = Value::Number(number);
+            } else if let Some(options) = row["activeAdvanced"].as_object_mut() {
+                options.remove("temperature");
+            }
+            services
+                .core
+                .settings()
+                .save(VisionSettings::KEY, &row)
+                .map_err(|_| SettingsError::Storage)
+        })
+        .await
     }
 
     /// Read a saved section without mistaking unsaved defaults for user data.
@@ -805,6 +920,12 @@ fn validate_draft_changes(changes: &Map<String, Value>) -> Result<(), SettingsEr
                 })
             }),
             "quickStart" => value.is_boolean(),
+            "ttsRate" => value
+                .as_f64()
+                .is_some_and(crate::onboarding::valid_tts_rate),
+            "ttsPitch" => value
+                .as_f64()
+                .is_some_and(crate::onboarding::valid_tts_pitch),
             "themeHue" => value
                 .as_f64()
                 .is_some_and(|hue| (0.0..360.0).contains(&hue)),
@@ -812,6 +933,7 @@ fn validate_draft_changes(changes: &Map<String, Value>) -> Result<(), SettingsEr
             | "userPrompt"
             | "companionName"
             | "vesselDisplayModelId"
+            | "vesselDisplayModelRevision"
             | "llmProvider"
             | "llmModel"
             | "llmBaseUrl"

@@ -53,6 +53,25 @@ fn reveal(ui: &mut Runtime<State>, key: &str) {
     ui.settle_all();
 }
 
+fn assert_label_fits(ui: &Runtime<State>, key: &str, title: &str) {
+    let elements = ui.elements();
+    let row = elements
+        .iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .unwrap();
+    let label = elements
+        .iter()
+        .find(|el| {
+            !el.exiting && el.path.starts_with(&row.path) && el.text.as_deref() == Some(title)
+        })
+        .unwrap();
+    let [w, h] = label.text_size.unwrap();
+    assert!(
+        !label.text_cut && w <= label.visible[2] + 1. && h <= label.visible[3] + 1.,
+        "clipped {title}"
+    );
+}
+
 fn open_settings(ui: &mut Runtime<State>) {
     until(ui, |ui| ui.find("stage-more").is_some());
     ui.click("stage-more");
@@ -104,6 +123,31 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
             Screen::Settings,
             "user-profile-name",
         ),
+        (
+            "mdl-display-models",
+            "Display Models",
+            Screen::Settings,
+            "display-models-reload",
+        ),
+        (
+            "mdl-explore",
+            "Discover Avatars",
+            Screen::Settings,
+            "discover-query",
+        ),
+        (
+            "mdl-emotions",
+            "Emotion Calibration",
+            Screen::Settings,
+            "emotion-calibration-help",
+        ),
+        (
+            "mem-dream-signals",
+            "The Dream State",
+            Screen::Settings,
+            "dream-state-summary",
+        ),
+        ("vision", "Vision", Screen::Settings, "vision-temperature"),
         ("area-card", "Character Cards", Screen::Cards, "card-new"),
         ("area-stage", "Companion Stage", Screen::Stage, "stage-chat"),
         (
@@ -203,26 +247,18 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.trim().is_empty())
         );
-        let elements = ui.elements();
-        let row = elements
-            .iter()
-            .find(|el| !el.exiting && el.key.as_deref() == Some(key.as_str()))
-            .unwrap();
-        let label = elements
-            .iter()
-            .find(|el| {
-                !el.exiting && el.path.starts_with(&row.path) && el.text.as_deref() == Some(title)
-            })
-            .unwrap();
-        let [w, h] = label.text_size.unwrap();
-        assert!(
-            !label.text_cut && w <= label.visible[2] + 1. && h <= label.visible[3] + 1.,
-            "clipped {title}"
-        );
+        assert_label_fits(&ui, &key, title);
         ui.click(&key);
         until(&mut ui, |ui| ui.find(control).is_some());
         assert_eq!(ui.state.screen, screen, "{title} must reach {control}");
         assert!(ui.find("settings-search").is_none());
+        if screen == Screen::Settings {
+            assert!(ui.elements().iter().any(|el| {
+                !el.exiting
+                    && el.key.as_deref() == Some("settings-stage-title")
+                    && el.text.as_deref() == Some(title)
+            }));
+        }
         if screen == Screen::About {
             assert!(ui.find_by_role("link", "Documentation").is_ok());
             assert!(ui.take_url_requests().is_empty());
@@ -276,6 +312,25 @@ fn stage_settings_groups_live_controls_and_persona_opens_the_character_library()
     until(&mut ui, |ui| {
         ui.presented_focus_key() == Some("settings-search")
     });
+    ui.key(Key::Text("dream".into()).into());
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    let row = node(&tree, "settings-search-result-mem-dream-signals").unwrap();
+    assert!(
+        row.get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|help| help.starts_with("Memory Systems · "))
+    );
+    assert!(node(&tree, "settings-search-result-area-memory").is_some());
+    // A title match must beat the broader Memory page's dream keyword.
+    ui.key(Key::Enter.into());
+    until(&mut ui, |ui| ui.find("dream-state-summary").is_some());
+    assert_eq!(ui.state.screen, Screen::Settings);
+    ui.key(Key::BrowserBack.into());
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    assert!(ui.find("settings-results-scroll").is_none());
     for absent in ["websocket", "artistry", "stage backgrounds"] {
         ui.key(Key::Text(absent.into()).into());
         ui.frame(DT);
@@ -312,6 +367,76 @@ fn stage_settings_groups_live_controls_and_persona_opens_the_character_library()
     ui.click("settings-back");
     until(&mut ui, |ui| ui.find("stage-more").is_some());
     assert_eq!(ui.state.screen, Screen::Stage);
+}
+
+#[test]
+fn compact_area_labels_filter_the_hub_and_all_restores_the_hidden_rows() {
+    let size = (320., 640.);
+    let mut ui =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.frame(DT);
+    for (id, label, providers, data) in [
+        ("area-providers", "Providers", true, false),
+        ("area-data", "Data", false, true),
+        ("hub", "All", true, true),
+    ] {
+        ui.click("settings-areas");
+        let key = format!("settings-filter-{id}");
+        reveal(&mut ui, &key);
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            node(&tree, &key)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(label)
+        );
+        assert_label_fits(&ui, &key, label);
+        ui.click(&key);
+        until(&mut ui, |ui| {
+            ui.presented_focus_key() == Some("settings-areas")
+        });
+        let tree = ui.accessibility_json();
+        assert!(node(&tree, &key).is_none());
+        assert_eq!(
+            node(&tree, "settings-route-area-providers").is_some(),
+            providers
+        );
+        assert_eq!(node(&tree, "settings-route-area-data").is_some(), data);
+    }
+}
+
+#[test]
+fn global_search_closes_the_area_chooser_without_losing_focus_or_hiding_preferences() {
+    let mut ui =
+        test_app("settings", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(DT);
+    ui.click("settings-areas");
+    reveal(&mut ui, "settings-filter-area-data");
+    ui.click("settings-filter-area-data");
+    until(&mut ui, |ui| ui.find("general-reduce-motion").is_none());
+    ui.click("settings-areas");
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-filter-area-data")
+    });
+    ui.key(Key::Command('k').into());
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    ui.key(Key::Escape.into());
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-areas")
+    });
+    assert!(ui.find("settings-filter-area-data").is_none());
+    assert!(ui.find("settings-route-area-data").is_some());
+    assert!(ui.find("general-reduce-motion").is_none());
+    search(&mut ui, "reduce motion");
+    ui.key(Key::Enter.into());
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("general-reduce-motion")
+    });
+    assert!(ui.find("settings-results-scroll").is_none());
+    assert!(ui.find("settings-route-area-data").is_some());
 }
 
 #[test]

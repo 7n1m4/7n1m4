@@ -526,6 +526,124 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
 }
 
 #[tokio::test]
+async fn chat_check_rejects_disabled_rotated_and_unprobeable_accounts_without_writing() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let mut account = row("openai", "work", config());
+    account.updated_at = 37;
+    repo.upsert_instance(&account).unwrap();
+    repo.upsert_instance(&row("ollama", "", json!({"model":"local"})))
+        .unwrap();
+    repo.upsert_instance(&row("openai", "empty", json!({"model":"no-key"})))
+        .unwrap();
+    let (provider, calls) = client(vec![]);
+    let runtime = Runtime::open_with_providers(
+        paths,
+        HashMap::from([
+            ("openai:work".into(), provider.clone()),
+            ("ollama".into(), provider),
+        ]),
+    )
+    .unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.prepare_chat_connection("openai").await,
+        Err(ProviderToolsError::MissingAccount)
+    ));
+    assert!(matches!(
+        handle.prepare_chat_connection("openai:").await,
+        Err(ProviderToolsError::InvalidConfiguration)
+    ));
+    assert!(matches!(
+        handle.prepare_chat_connection("openai:empty").await,
+        Err(ProviderToolsError::InvalidConfiguration)
+    ));
+    assert!(matches!(
+        handle.prepare_chat_connection("ollama").await,
+        Err(ProviderToolsError::Unavailable)
+    ));
+    let prepared = handle.prepare_chat_connection("openai:work").await.unwrap();
+    account.enabled = false;
+    repo.upsert_instance(&account).unwrap();
+    assert!(matches!(
+        handle.prepare_chat_connection("openai:work").await,
+        Err(ProviderToolsError::Disabled)
+    ));
+    assert!(matches!(
+        handle.validate_chat_connection(prepared.clone()).await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    account.enabled = true;
+    account.config["apiKey"] = json!("sk-rotated-key");
+    repo.upsert_instance(&account).unwrap();
+    assert!(matches!(
+        handle.validate_chat_connection(prepared).await,
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(SettingsRepo::new(db)
+        .get::<Value>("settings/provider-validation")
+        .unwrap()
+        .is_none());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_check_rejects_a_moved_primary_but_forces_discovery_for_the_exact_default() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    repo.upsert_instance(&row("openai", "", config())).unwrap();
+    let (reply, entered, release) = held(models("stale-success"));
+    let (default, default_calls) = client(vec![reply, models("fresh-success")]);
+    let (work, work_calls) = client(vec![failure()]);
+    let runtime = Runtime::open_with_providers(
+        paths,
+        HashMap::from([("openai".into(), default), ("openai:work".into(), work)]),
+    )
+    .unwrap();
+    let handle = runtime.handle();
+    let family = handle.prepare_chat_connection("openai").await.unwrap();
+    let exact = handle.prepare_chat_connection("openai:*").await.unwrap();
+    let pending = handle.clone();
+    let task = tokio::spawn(async move { pending.validate_chat_connection(family).await });
+    entered.await.unwrap();
+    let mut primary = row("openai", "work", config());
+    primary.is_primary = true;
+    repo.upsert_instance(&primary).unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(ProviderToolsError::ConfigurationChanged)
+    ));
+    assert!(SettingsRepo::new(db)
+        .get::<Value>("settings/provider-validation")
+        .unwrap()
+        .is_none());
+    let bypass = handle
+        .set_provider_validation_bypass("openai", "", true)
+        .await
+        .unwrap();
+    assert!(bypass.bypassed && !bypass.validated);
+    let verified = handle.validate_chat_connection(exact).await.unwrap();
+    assert!(verified.validated && !verified.cached && !verified.bypassed);
+    let selected = handle.prepare_chat_connection("openai").await.unwrap();
+    let failed = handle.validate_chat_connection(selected).await.unwrap();
+    assert_eq!(failed.reason, Some(ValidationFailure::ProbeFailed));
+    assert_eq!(default_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(work_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        handle
+            .provider_validation("openai", "")
+            .await
+            .unwrap()
+            .validation
+            .unwrap()
+            .validated
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_instance_verdicts_preserve_siblings_and_malformed_cache_entries() {
     let (_directory, paths, db) = profile();
     let repo = ProviderRepo::new(db.clone());

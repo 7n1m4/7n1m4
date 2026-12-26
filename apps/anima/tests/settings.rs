@@ -4,7 +4,7 @@
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
     CaptionsSettings, ControlStripSettings, GeneralSettings, SettingsSection, ThemeSettings,
-    UserProfileSettings,
+    UserProfileSettings, VisionSettings,
 };
 use anima_runtime::providers::ProviderEdit;
 use rune::rune_json::Value;
@@ -103,7 +103,13 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
         "focused blank search displays eight actual suggestions"
     );
     type_text(&mut rt, "memory");
-    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-memory",
+            "settings-search-result-mem-dream-signals"
+        ]
+    );
     rt.click("settings-search-clear");
     assert_eq!(
         results(&rt),
@@ -132,7 +138,8 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
             [
                 "settings-search-result-area-memory",
                 "settings-search-result-sys-general",
-                "settings-search-result-area-appearance"
+                "settings-search-result-area-appearance",
+                "settings-search-result-mem-dream-signals"
             ]
         );
         rt.click("settings-search-clear");
@@ -239,7 +246,13 @@ fn find_tabs_through_ranked_hits_and_cancel_returns_to_the_original_control() {
     type_text(&mut rt, "memory");
     rt.key(KeyEvent::from(Key::Command('f')));
     rt.frame(DT);
-    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-memory",
+            "settings-search-result-mem-dream-signals"
+        ]
+    );
     type_text(&mut rt, "zzzznope");
     rt.key(KeyEvent::from(Key::Enter));
     rt.frame(DT);
@@ -537,6 +550,72 @@ fn stage_rows_and_search_open_the_same_editors_and_restore_their_origin() {
     }
     type_text(&mut rt, "subtitles");
     assert_eq!(results(&rt), ["settings-search-result-stage-captions"]);
+}
+
+#[test]
+fn back_from_signals_restores_its_filtered_anchor_before_leaving_the_area() {
+    let size = (320., 560.);
+    let mut ui =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.frame(0.);
+    press_control(&mut ui, "settings-areas");
+    press_control(&mut ui, "settings-filter-area-memory");
+    let signal = "settings-route-mem-dream-signals";
+    assert!(ui.find("settings-route-area-memory").is_some());
+    assert!(ui.find("settings-route-area-card").is_none());
+    press_control(&mut ui, signal);
+    assert!(ui.find("settings-page-mem-dream-signals").is_some());
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    ui.frame(DT);
+    assert_eq!(ui.presented_focus_key(), Some(signal));
+    assert!(ui.find("settings-route-area-card").is_none());
+    press_control(&mut ui, "settings-areas");
+    let tree = ui.accessibility_json();
+    let path = node(&tree, "settings-area-path").unwrap().to_string();
+    assert!(
+        path.contains("Settings / Memory / The Dream State"),
+        "{path}"
+    );
+    assert!(has_state(
+        node(&tree, "settings-filter-area-memory").unwrap(),
+        "selected"
+    ));
+    assert!(ui.back_gesture(BackGestureEvent::Cancelled));
+    ui.frame(DT);
+    assert!(ui.find("settings-filter-area-memory").is_some());
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    ui.frame(DT);
+    assert_eq!(ui.presented_focus_key(), Some("settings-areas"));
+    assert!(ui.find(signal).is_some());
+    assert!(ui.find("settings-route-area-card").is_none());
+    ui.key(KeyEvent::from(Key::Escape));
+    ui.frame(DT);
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.find("settings-route-area-card").is_some());
+    assert!(ui.find("general-preferences").is_some());
+}
+
+#[test]
+fn returning_from_a_global_result_does_not_relabel_the_filtered_area() {
+    let mut ui = settings();
+    press_control(&mut ui, "settings-areas");
+    press_control(&mut ui, "settings-filter-area-data");
+    ui.click("settings-search");
+    type_text(&mut ui, "vision");
+    press_control(&mut ui, "settings-search-result-vision");
+    assert!(ui.find("settings-page-vision").is_some());
+    press_control(&mut ui, "settings-back");
+    assert!(ui.find("settings-route-area-data").is_some());
+    assert!(ui.find("settings-route-vision").is_none());
+    press_control(&mut ui, "settings-areas");
+    let tree = ui.accessibility_json();
+    let path = node(&tree, "settings-area-path").unwrap().to_string();
+    assert!(path.contains("Settings / Data"), "{path}");
+    assert!(!path.contains("Vision"));
+    assert!(has_state(
+        node(&tree, "settings-filter-area-data").unwrap(),
+        "selected"
+    ));
 }
 
 #[test]
@@ -1250,9 +1329,13 @@ fn language_editor(tree: &Value) -> Option<&Value> {
 }
 
 fn replace_language(rt: &mut Runtime<State>, value: &str) {
+    replace_field(rt, "general-language", value);
+}
+
+fn replace_field(rt: &mut Runtime<State>, key: &'static str, value: &str) {
     rt.update(|_, tx| {
-        tx.scroll_into_view("general-language");
-        tx.focus("general-language", true);
+        tx.scroll_into_view(key);
+        tx.focus(key, true);
     });
     rt.frame(DT);
     rt.key(KeyEvent {
@@ -1986,6 +2069,88 @@ fn quit_during_rejected_general_write_reopens_the_exact_draft_for_retry_or_disca
     assert_eq!(field_value(&tree, "general-language"), Some("en"));
     assert_eq!(app.general().language, "en");
     assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+}
+
+#[test]
+fn quit_after_leaving_vision_recovers_the_rejected_submission_not_the_visible_editor() {
+    let mut app = Preferences::new(json!({"language":"en"}), true);
+    app.reject_general();
+    let initial = json!({"activeAdvanced":{"temperature":0.2}});
+    seed_preference(&app.db, VisionSettings::KEY, &initial);
+    press_control(&mut app.ui, "settings-route-vision");
+    wait_for_key(&mut app.ui, "vision-temperature");
+    replace_field(&mut app.ui, "vision-temperature", "0.7");
+    app.db
+        .execute_batch(
+            "CREATE TRIGGER reject_vision BEFORE UPDATE ON settings WHEN NEW.key='settings/vision'
+         BEGIN SELECT RAISE(ABORT, 'private-vision-detail'); END; BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    press_control(&mut app.ui, "vision-save");
+    press_control(&mut app.ui, "settings-back");
+    replace_language(&mut app.ui, "de");
+    save_general(&mut app.ui);
+    press_control(&mut app.ui, "settings-route-stage-captions");
+    assert!(app.ui.find("vision-temperature").is_none());
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    assert!(app.ui.state.runtime_handle().is_some());
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "general-error");
+    let tree = app.ui.accessibility_json();
+    assert_eq!(field_value(&tree, "general-language"), Some("de"));
+    assert!(!tree.to_string().contains("private-write-detail"));
+    assert_eq!(app.stored(GeneralSettings::KEY)["language"], "en");
+    app.ui.request_quit(rune::QuitReason::User);
+    wait_for_key(&mut app.ui, "vision-save-error");
+    let tree = app.ui.accessibility_json();
+    assert_eq!(field_value(&tree, "vision-temperature"), Some("0.7"));
+    assert!(!tree.to_string().contains("private-vision-detail"));
+    assert_eq!(app.stored(VisionSettings::KEY), initial);
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    assert!(app.ui.find("vision-save-error").is_some());
+    app.db.execute_batch("DROP TRIGGER reject_vision").unwrap();
+    press_control(&mut app.ui, "vision-save");
+    wait_for_key(&mut app.ui, "vision-saved");
+    assert_eq!(
+        app.stored(VisionSettings::KEY)["activeAdvanced"]["temperature"],
+        0.7
+    );
+}
+
+#[test]
+fn quit_reveals_both_interrupted_preferences_once_when_both_writes_fail() {
+    let mut app = Preferences::new(json!({"language":"en"}), false);
+    app.reject_general();
+    replace_language(&mut app.ui, "fr");
+    app.db.execute_batch(
+        "CREATE TRIGGER reject_appearance BEFORE UPDATE ON settings WHEN NEW.key='settings/theme'
+         BEGIN SELECT RAISE(ABORT, 'private-theme-detail'); END; BEGIN IMMEDIATE;",
+    ).unwrap();
+    save_general(&mut app.ui);
+    press_control(&mut app.ui, "settings-route-area-appearance");
+    app.ui.click("appearance-dark");
+    app.ui.click("appearance-save");
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "general-error");
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "general-language"),
+        Some("fr")
+    );
+    app.ui.request_quit(rune::QuitReason::User);
+    wait_for_key(&mut app.ui, "appearance-error");
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(
+        node(&tree, "appearance-dark").unwrap(),
+        "checked"
+    ));
+    assert!(!tree.to_string().contains("private-theme-detail"));
+    assert_eq!(app.stored(ThemeSettings::KEY)["dark"], false);
+    app.ui.request_quit(rune::QuitReason::User);
+    until(&mut app.ui, |ui| ui.state.runtime_handle().is_none());
 }
 
 #[test]

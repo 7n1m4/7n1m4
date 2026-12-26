@@ -10,7 +10,7 @@ use anima_core::CoreEvent;
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::{
     ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
-    ThemeRead, VoiceDesignsSettings, VoiceProfileError,
+    ThemeRead, VisionTemperature, VoiceDesignsSettings, VoiceProfileError,
 };
 use anima_runtime::voice::{apply_ust, UstOptions};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
@@ -1360,6 +1360,111 @@ async fn malformed_mirror_prevents_any_primary_write() {
         .is_err());
     assert_eq!(raw(&paths, ChatProviderSettings::KEY), original);
     assert_eq!(raw(&paths, ConsciousnessSettings::KEY), broken);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn vision_temperature_rejects_nonfinite_and_stale_edits_without_replacing_options() {
+    let mut row = json!({
+        "activeAdvanced": {"temperature": 0.3, "nested": [{"token": POISON, "mode": 7}]},
+        "future": {"apiKey": POISON}
+    });
+    let key = VisionSettings::KEY;
+    let (_directory, paths) = seeded_profile(&[(key, &row.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let before = handle.vision_preference().await.unwrap();
+    assert_eq!(before.temperature, VisionTemperature::Number(0.3));
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            handle
+                .update_vision_temperature(before, Some(invalid))
+                .await,
+            Err(SettingsError::Invalid)
+        ));
+    }
+    assert_eq!(stored(&paths, key), row);
+
+    // A neighboring option written after this editor loaded is not its property.
+    row["activeAdvanced"]["detail"] = json!("high");
+    seed(&paths, key, &row.to_string(), 1);
+    let mut events = handle.subscribe();
+    handle
+        .update_vision_temperature(before, None)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, key);
+    row["activeAdvanced"]
+        .as_object_mut()
+        .unwrap()
+        .remove("temperature");
+    assert_eq!(stored(&paths, key), row);
+    assert!(matches!(
+        handle.update_vision_temperature(before, Some(0.8)).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(stored(&paths, key), row);
+
+    for invalid in [json!([POISON]), json!({"temperature": {"token": POISON}})] {
+        row["activeAdvanced"] = invalid;
+        seed(&paths, key, &row.to_string(), 2);
+        assert!(matches!(
+            handle.vision_preference().await,
+            Err(SettingsError::Invalid)
+        ));
+        assert_eq!(stored(&paths, key), row);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn vision_temperature_cannot_follow_a_new_primary_account_or_rotated_instance() {
+    let key = VisionSettings::KEY;
+    let mut row = json!({
+        "activeProvider": "openai", "activeModel": "one",
+        "activeAdvanced": {"temperature": 0.2, "token": POISON}
+    });
+    let (_directory, paths) = seeded_profile(&[(key, &row.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let account = |instance: &str, api_key: &str| ProviderEdit {
+        id: "openai".into(),
+        instance_id: instance.into(),
+        api_key: Some(api_key.into()),
+        enabled: true,
+        primary: true,
+        ..Default::default()
+    };
+    handle.save_provider(account("work", POISON)).await.unwrap();
+    let bare = handle.vision_preference().await.unwrap();
+    handle.save_provider(account("home", POISON)).await.unwrap();
+    assert!(matches!(
+        handle.update_vision_temperature(bare, Some(0.7)).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(stored(&paths, key), row);
+
+    row["activeProvider"] = json!("openai:home");
+    seed(&paths, key, &row.to_string(), 1);
+    let pinned = handle.vision_preference().await.unwrap();
+    handle
+        .save_provider(account("home", "rotated"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.update_vision_temperature(pinned, None).await,
+        Err(SettingsError::Invalid)
+    ));
+    let before_model = handle.vision_preference().await.unwrap();
+    row["activeModel"] = json!("two");
+    seed(&paths, key, &row.to_string(), 2);
+    assert!(matches!(
+        handle
+            .update_vision_temperature(before_model, Some(0.7))
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(stored(&paths, key), row);
     runtime.shutdown().await.unwrap();
 }
 

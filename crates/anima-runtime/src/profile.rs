@@ -9,13 +9,15 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use anima_store::{Database, SCHEMA_VERSION};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::{RuntimeError, RuntimeHandle};
 
 const DATABASE: &str = "airi.sqlite";
 const STABLE_LOCK: &str = "anima.lock";
@@ -112,8 +114,57 @@ pub enum OpenError {
     Backup,
 }
 
+/// A read-only snapshot of the current profile, without identifiers or content.
+#[derive(Clone, Copy, Debug)]
+pub struct ProfileHealth {
+    /// Session rows, a lower bound if equal to [`Self::COUNT_LIMIT`].
+    pub sessions: u64,
+    /// Message rows, a lower bound if equal to [`Self::COUNT_LIMIT`].
+    pub messages: u64,
+    /// Wall-clock time when the counts were read.
+    pub checked_at: SystemTime,
+    /// Monotonic elapsed time since acquiring this profile, not process uptime.
+    pub uptime: Duration,
+}
+
+impl ProfileHealth {
+    /// Maximum rows inspected per table by one diagnostic.
+    pub const COUNT_LIMIT: u64 = 100_000;
+}
+
+impl RuntimeHandle {
+    /// Check local chat storage on demand without publishing an invalidation.
+    ///
+    /// # Errors
+    /// Returns a sanitized runtime error if closed or the read cannot complete.
+    pub async fn profile_health(&self) -> Result<ProfileHealth, RuntimeError> {
+        self.read(|services| {
+            // One SQLite snapshot, bounding both inputs before aggregation. Do not
+            // load conversation content, credentials or the rest of the vault.
+            let (sessions, messages) = services.core.db.with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT (SELECT count(*) FROM (SELECT 1 FROM sessions LIMIT ?1)),
+                                (SELECT count(*) FROM (SELECT 1 FROM messages LIMIT ?1))",
+                        [ProfileHealth::COUNT_LIMIT],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(Into::into)
+            })?;
+            Ok(ProfileHealth {
+                sessions,
+                messages,
+                checked_at: SystemTime::now(),
+                uptime: services._guard.opened.elapsed(),
+            })
+        })
+        .await
+    }
+}
+
 /// Owns the stable OS lock and, on Linux, the legacy compatibility guard.
 pub(crate) struct ProfileGuard {
+    opened: Instant,
     lock: Option<File>,
     #[cfg(target_os = "linux")]
     legacy: Option<anima_core::single_instance::LockGuard>,
@@ -157,6 +208,7 @@ pub(crate) fn open(paths: &ProfilePaths) -> Result<(ProfileGuard, Database), Ope
         legacy
     };
     let guard = ProfileGuard {
+        opened: Instant::now(),
         lock: Some(lock),
         #[cfg(target_os = "linux")]
         legacy: Some(legacy),

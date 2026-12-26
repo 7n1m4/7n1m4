@@ -4,7 +4,15 @@
 use super::*;
 
 #[path = "guidance.rs"]
-mod guidance;
+pub(super) mod guidance;
+#[path = "hearing.rs"]
+pub(super) mod hearing;
+#[path = "speech.rs"]
+pub(super) mod speech;
+#[path = "tools.rs"]
+pub(super) mod tools;
+#[path = "vessel.rs"]
+pub(super) mod vessel;
 
 fn page(s: &State, title: &str) -> El {
     col()
@@ -94,7 +102,7 @@ fn experience(s: &State) -> El {
             &key,
             &format!("{label}: {}", if on { "On" } else { "Off" }),
             move |s| {
-                if !s.setup.busy() && s.interactive() {
+                if active(s, Step::Experience) {
                     let on = s.setup.enabled(module);
                     s.setup.set_module(module, !on);
                 }
@@ -112,69 +120,6 @@ const STARTERS: [(&str, &str, &str); 3] = [
     ("aria", "VRM", "Analytical, witty and thoughtful."),
     ("lupin", "VRM", "Quiet, loyal and grounding."),
 ];
-
-fn vessel(s: &State) -> El {
-    let t = &s.theme;
-    let selection = if s.setup.uses_starter_vessel() {
-        "Using the starter model. It follows your choice of companion."
-    } else if s.setup.fields[4].text.trim().is_empty() {
-        "No body selected. You can still chat."
-    } else {
-        "Launch checks this ID against the model catalog. Do not enter a file path."
-    };
-    let mut body = page(s, "A physical vessel")
-        .child(theme::hint(t, "A body and a personality are separate choices. Models are not downloaded during setup. Live2D needs your own Cubism Core."))
-        .child(theme::hint(t, "Pick a fixed model below or enter a catalog ID. These choices stay fixed when you change personality. A catalog entry does not mean the model is installed."));
-    let mut models = row().w_full().flex_wrap().gap(8.0);
-    for (id, format, _) in STARTERS {
-        let model = anima_runtime::onboarding::starter_vessel(id);
-        let selected = s.setup.fields[4].text.trim() == model;
-        let label = format!("{} · {format}", companion_name(id));
-        models = models.child(radio(
-            s,
-            &format!("setup-model-{id}"),
-            &label,
-            selected,
-            move |setup| {
-                setup.set_text(4, model);
-                setup.error = None;
-            },
-        ));
-        if selected {
-            body = body.child(
-                theme::hint(t, &format!("Selected model: {label}")).key("setup-selected-model"),
-            );
-        }
-    }
-    body.child(models)
-        .child(field(s, 4, "setup-vessel", "Display model catalog ID"))
-        .child(theme::hint(t, selection))
-        .child(theme::button(
-            t,
-            "setup-starter-vessel",
-            "Use starter model",
-            |s| {
-                if !s.setup.busy() && s.interactive() {
-                    s.setup.starter_vessel();
-                }
-            },
-        ))
-        .child(theme::button(
-            t,
-            "setup-no-vessel",
-            "Continue without a body",
-            |s| {
-                if !s.setup.busy() && s.interactive() {
-                    s.setup.no_vessel();
-                    next(s);
-                }
-            },
-        ))
-        .child(theme::hint(
-            t,
-            "To use a local file, open More → Choose a model file on the stage after setup.",
-        ))
-}
 
 fn persona(s: &State) -> El {
     let t = &s.theme;
@@ -201,13 +146,21 @@ fn thinking(s: &State) -> El {
     let mut body = page(s, "Find a comfortable pace")
         .child(theme::hint(&s.theme, "These are preferences for your companion, not a guarantee of how fast a provider will answer."));
     for (id, label, help) in [
-        ("snappy", "Snappy", "Quick exchanges with little pause."),
+        (
+            "snappy",
+            "Snappy",
+            "Quick exchanges with little pause. Suggested for a first token in under 800 ms.",
+        ),
         (
             "balanced",
             "Balanced",
-            "A conversational rhythm with room to think.",
+            "A conversational rhythm with room to think. Suggested for 800 to 2500 ms.",
         ),
-        ("deep", "Deep", "A slower pace for complex questions."),
+        (
+            "deep",
+            "Deep",
+            "A slower pace for complex questions. Suggested for more than 2500 ms.",
+        ),
     ] {
         let key = format!("setup-pacing-{id}");
         body = body.child(guided(
@@ -227,7 +180,7 @@ fn thinking(s: &State) -> El {
             "setup-ttft-apply",
             &format!("Apply {preset} pace"),
             move |s| {
-                if !s.setup.busy() && s.interactive() {
+                if active(s, Step::Thinking) {
                     s.setup.set("pacingPreset", json!(preset));
                 }
             },
@@ -264,7 +217,8 @@ fn emotions(s: &State) -> El {
     }
     page(s, "A little expression")
         .child(theme::hint(t, "Anima reads expression cues in a reply and directs them to the matching character. An emotion is never a separate message."))
-        .child(theme::hint(t, "An ACT marker in a reply can name an expression. Anima reads the emotion name in lowercase. An ACTOR marker identifies the character for the cues that follow."))
+        .child(theme::hint(t, "An ACT marker in a reply can name an expression. Anima reads the emotion name in lowercase: <|ACT:emotion=\"Happy\"|> requests happy. Ordinary prose is not converted into cues.").wrap_anywhere())
+        .child(theme::hint(t, "An ACTOR marker identifies the character for the cues that follow in the same reply. An individual cue can name a different actor."))
         .child(col().key("setup-expression-examples").role("group").w_full().gap(8.0)
             .child(theme::title(t, "Expression examples"))
             .child(theme::hint(t, "These examples are not a live preview. The expressions and motion you see depend on the selected model and what it can play."))
@@ -278,8 +232,9 @@ fn radio(
     selected: bool,
     choose: impl Fn(&mut Setup) + 'static,
 ) -> El {
+    let step = s.setup.step;
     let press = move |s: &mut State| {
-        if !s.setup.busy() && s.interactive() && !s.setup_completed {
+        if active(s, step) {
             choose(&mut s.setup);
         }
     };
@@ -353,7 +308,11 @@ fn expectations(s: &State) -> El {
         .w_full()
         .gap(8.0)
         .child(theme::title(t, "What to expect"))
-        .child(theme::hint(t, summary));
+        .child(
+            theme::hint(t, summary)
+                .key("setup-expectation-summary")
+                .role("status"),
+        );
     if periodic && let Some(minutes) = draft["heartbeatsInterval"].as_f64().filter(|n| *n > 0.0) {
         let unit = if minutes == 1.0 { "minute" } else { "minutes" };
         body = body.child(theme::hint(
@@ -362,6 +321,12 @@ fn expectations(s: &State) -> El {
         ));
     }
     if screen {
+        if let Some(ms) = draft["screenWatcherInterval"].as_f64().filter(|n| *n > 0.0) {
+            body = body.child(theme::hint(
+                t,
+                &format!("Preferred screen interval: {ms} ms."),
+            ));
+        }
         body = body.child(theme::hint(
             t,
             match draft["screenWatcherMode"].as_str().map(str::trim) {
@@ -377,10 +342,26 @@ fn expectations(s: &State) -> El {
 
 fn screen(s: &State) -> El {
     let t = &s.theme;
-    page(s, "Screen awareness")
+    let mut body = page(s, "Screen awareness")
         .child(theme::hint(t, "Setup will remember your preference, but screen capture stays off. This version has no screen observer. Future capture would require a separate opt-in and device permission."))
+        .child(theme::hint(t, "Anima cannot select a display or app, or filter out private windows. If you attach a screenshot in chat, remove passwords and banking details first."))
         .child(toggle(s, "setup-screen-enabled", "Screen interest", "screenWatcherEnabled"))
-        .child(expectations(s))
+        .child(expectations(s));
+    if s.setup.enabled("proactivity") {
+        body = body.child(theme::button(
+            t,
+            "setup-edit-check-ins",
+            "Edit check-ins and quiet hours",
+            |s| perform(s, Action::Go(Step::Proactivity)),
+        ));
+    }
+    body.child(intervals(
+        s,
+        "setup-screen-interval",
+        "Preferred screen interval (ms)",
+        "screenWatcherInterval",
+        &[1000, 2000, 5000, 10000],
+    ))
         .child(theme::title(t, "Reaction delivery"))
         .child(guided(s, "setup-screen-bubble", choice(s, "setup-screen-bubble", "Text bubbles only", "screenWatcherMode", "bubble-only"), "Show text without a spoken reaction."))
         .child(guided(s, "setup-screen-voice", choice(s, "setup-screen-voice", "Voice only", "screenWatcherMode", "voice-only"), "Speak without showing a bubble."))
@@ -421,41 +402,6 @@ fn proactivity(s: &State) -> El {
         .child(field(s, 13, "setup-wake-time", "Wake at (HH:MM)"))
 }
 
-fn tools(s: &State) -> El {
-    let t = &s.theme;
-    let interests = [
-        (
-            "setup-tools-search",
-            "Web search",
-            "mcpWebSearchEnabled",
-            "Look up information from the web. A search service may receive your query.",
-        ),
-        (
-            "setup-tools-files",
-            "Filesystem tools",
-            "mcpFilesystemEnabled",
-            "Work with files through a separately configured tool. This does not let an MCP server read files or run scripts.",
-        ),
-        (
-            "setup-tools-motion",
-            "Motion generation",
-            "toolMotionGeneratorEnabled",
-            "Create movement for a character. Setup does not provide a motion generator or download models.",
-        ),
-    ];
-    let selected = interests
-        .iter()
-        .filter(|entry| s.setup.draft[entry.2] == true)
-        .count();
-    let mut body = page(s, "Helpful tools, on your terms")
-        .child(theme::hint(t, "Remember your interests only. Tools need separate configuration and permission. Setup does not launch a process, grant filesystem access, or start a tool."))
-        .child(theme::hint(t, &format!("Tool interests: {selected} of {} selected. No permissions granted.", interests.len())).key("setup-tool-count").role("status"));
-    for (key, label, field, help) in interests {
-        body = body.child(guided(s, key, toggle(s, key, label, field), help));
-    }
-    body
-}
-
 fn finale(s: &State) -> El {
     let t = &s.theme;
     let draft = &s.setup.draft;
@@ -487,33 +433,53 @@ fn finale(s: &State) -> El {
     } else if s.setup.fields[5].text.trim().is_empty() {
         "Reasoning: the provider ID contains spaces only. Clear it to use the default."
     } else {
-        "Reasoning: provider selected, connection not tested."
+        "Reasoning: provider selected, connection not tested with the conversation model. Checking an account does not send a chat message."
     };
-    // Qualifiers identify accounts. Never show that private suffix in a review
-    // or classify a custom ID just because it contains a known engine name.
-    let family = |field: &str| draft[field].as_str()?.trim().split(':').next();
-    let hearing = match (s.setup.enabled("hearing"), family("sttProvider")) {
+    // Use the same families as launch. Never show account IDs or test content here.
+    let stt = draft["sttProvider"]
+        .as_str()
+        .map(anima_runtime::onboarding::hearing_engine);
+    let hearing = match (s.setup.enabled("hearing"), stt) {
         (false, Some("openai-audio-transcription")) => {
-            "Hearing: setup skipped, but OpenAI transcription is still selected. OpenAI receives audio you submit. Your microphone stays off during setup."
+            "Hearing: setup skipped, but OpenAI transcription is still selected. OpenAI receives audio you submit."
+        }
+        (true, Some("openai-audio-transcription")) => "Hearing: OpenAI receives audio you submit.",
+        (false, Some("deepgram-transcription")) => {
+            "Hearing: setup skipped, but Deepgram is still selected. Cloud transcription can send audio to Deepgram."
+        }
+        (true, Some("deepgram-transcription")) => {
+            "Hearing: Deepgram selected. Cloud transcription can send audio to Deepgram."
+        }
+        (false, Some("whisper-local")) => {
+            "Hearing: setup skipped. Local Whisper is still selected."
+        }
+        (true, Some("whisper-local")) => {
+            "Hearing: local Whisper selected. Dictation requires separate microphone access."
         }
         (false, _) => {
-            "Hearing: setup skipped. Transcription preferences can still be saved. Your microphone stays off."
-        }
-        (true, Some("openai-audio-transcription")) => {
-            "Hearing: OpenAI receives audio you submit. Your microphone stays off during setup."
-        }
-        (true, _) => "Hearing: transcription not tested. Your microphone stays off during setup.",
-    };
-    let speech = match (s.setup.enabled("speech"), family("ttsProvider")) {
-        (false, _) => "Speech: automatic playback will be off.",
-        (true, Some("kokoro-local" | "kokoro")) => {
-            "Speech: local Kokoro selected. Playback needs an installed model and an enabled voice."
-        }
-        (true, Some("pocket-tts-local" | "pocket" | "moss-nano-local" | "moss")) => {
-            "Speech: preference only. Pocket TTS and Moss Nano playback is unavailable."
+            "Hearing: setup skipped. Transcription preferences can still be saved. A cloud service may receive audio you submit."
         }
         (true, _) => {
-            "Speech: playback not tested. Review the saved account and voice in Voice settings."
+            "Hearing: check your transcription provider in Voice settings. A cloud service may receive audio you submit."
+        }
+    };
+    let tts = draft["ttsProvider"]
+        .as_str()
+        .map(anima_runtime::onboarding::speech_engine);
+    let speech = match (s.setup.enabled("speech"), tts) {
+        (false, _) => "Speech: automatic playback will be off.",
+        (true, Some("kokoro-local")) => {
+            "Speech: local Kokoro selected. Playback needs an installed model and an enabled voice."
+        }
+        (true, Some("pocket-tts-local" | "moss-nano-local")) => {
+            "Speech: preference only. Pocket TTS and Moss Nano playback is unavailable."
+        }
+        (true, Some("elevenlabs")) => "Speech: ElevenLabs can receive reply text for playback.",
+        (true, Some("microsoft-speech")) => {
+            "Speech: Azure Speech can receive reply text through the configured Unspeech proxy."
+        }
+        (true, _) => {
+            "Speech: review the saved account and voice in Voice settings. Cloud speech services can receive reply text."
         }
     };
     let mut review = page(s, "Ready for the stage?")
@@ -525,28 +491,39 @@ fn finale(s: &State) -> El {
         .child(greeting(s))
         .child(theme::hint(t, reasoning))
         .child(theme::hint(t, hearing))
-        .child(theme::hint(t, speech))
-        .child(theme::button(
+        .child(theme::hint(
             t,
-            "setup-edit-persona",
-            "Edit your companion",
-            |s| perform(s, Action::Go(Step::Persona)),
+            "Your microphone stays off during setup unless you explicitly allow a test.",
         ))
-        .child(theme::button(
-            t,
-            "setup-edit-provider",
-            "Edit reasoning engine",
-            |s| perform(s, Action::Go(Step::Consciousness)),
-        ));
-    if !quiet {
-        review = review.child(theme::button(
-            t,
-            "setup-edit-vessel",
-            "Edit physical vessel",
-            |s| perform(s, Action::Go(Step::Vessel)),
-        ));
+        .child(theme::hint(t, speech));
+    if !quiet && let Some(summary) = vessel::summary(s) {
+        review = review.child(
+            theme::hint(t, &summary)
+                .wrap_anywhere()
+                .key("setup-review-vessel"),
+        );
     }
-    review.child(theme::button(t, "setup-edit-preferences", "Edit experience & modules", |s| perform(s, Action::Go(Step::Experience))))
+    if s.setup.enabled("screen") || s.setup.enabled("proactivity") {
+        review = review.child(expectations(s));
+    }
+    let mut edits = row().w_full().flex_wrap().gap(8.0);
+    for step in s.setup.visible() {
+        let (key, label) = match step {
+            Step::Experience => ("setup-edit-preferences", "Edit experience & modules"),
+            Step::Vessel => ("setup-edit-vessel", "Edit physical vessel"),
+            Step::Consciousness => ("setup-edit-provider", "Edit reasoning engine"),
+            Step::Persona => ("setup-edit-persona", "Edit your companion"),
+            Step::Hearing => ("setup-edit-hearing", "Edit hearing"),
+            Step::Speech => ("setup-edit-speech", "Edit speech"),
+            Step::Screen => ("setup-edit-screen", "Edit screen preferences"),
+            Step::Proactivity => ("setup-edit-check-ins", "Edit check-ins and quiet hours"),
+            _ => continue,
+        };
+        edits = edits.child(theme::button(t, key, label, move |s| {
+            perform(s, Action::Go(step));
+        }));
+    }
+    review.child(edits)
         .child(theme::hint(t, "Nothing is created until you launch. Launch saves your companion and applies your preferences together. If it fails, your choices stay here so you can try again."))
 }
 
@@ -569,41 +546,21 @@ pub(super) fn content(s: &State) -> El {
         Step::Appearance => guidance::appearance(s),
         Step::Experience => experience(s),
         Step::Profile => guidance::profile(s),
-        Step::Vessel => vessel(s),
+        Step::Vessel => vessel::view(s),
         Step::Consciousness => guidance::reasoning(s),
         Step::Persona => persona(s),
-        Step::Hearing => page(s, "Let your companion hear you")
-            .child(theme::hint(t, "Dictation turns your voice into a draft. Your microphone stays off until you choose to use it."))
-            .child(theme::hint(t, "After setup, open Voice → Listening to list audio devices, save an input and adjust voice activity detection. Dictation asks for microphone access separately."))
-            .child(guided(s, "setup-stt-local", choice(s, "setup-stt-local", "Local Whisper", "sttProvider", "whisper-local"), "Transcribe on this device with an installed Whisper engine and a local GGML file. Choosing this does not check or download a model."))
-            .child(guided(s, "setup-stt-openai", choice(s, "setup-stt-openai", "OpenAI transcription", "sttProvider", "openai-audio-transcription"), "Cloud transcription sends the audio you submit to OpenAI. Configure credentials in Provider settings. Use a model ID, not a file path."))
-            .child(field(s, 9, "setup-stt-model", "Transcription model (optional)"))
-            .child(theme::hint(t, "Leave blank for the configured model. Changing provider clears this field.")),
-        Step::Speech => page(s, "Give your companion a voice")
-            .child(guided(s, "setup-tts-kokoro", choice(s, "setup-tts-kokoro", "Local Kokoro", "ttsProvider", "kokoro-local"), "Synthesize replies on this device. Kokoro requires a build with local speech support and an installed model."))
-            .child(guided(s, "setup-tts-pocket", choice(s, "setup-tts-pocket", "Pocket TTS", "ttsProvider", "pocket-tts-local"), "Save a Pocket TTS preference. Pocket playback is unavailable in this version."))
-            .child(guided(s, "setup-tts-moss", choice(s, "setup-tts-moss", "Moss Nano", "ttsProvider", "moss-nano-local"), "Save a Moss Nano preference. Moss playback is unavailable in this version."))
-            .child(field(s, 8, "setup-tts-model", "Speech model (optional)"))
-            .child(guided(s, "setup-tts-voice", field(s, 7, "setup-tts-voice", "Voice ID"), "For the local engines above, leave this blank to use your companion's default voice."))
-            .child(theme::hint(t, "Kokoro uses a local ONNX file. Leave the model blank for the configured file. Changing provider clears the model field."))
-            .child(theme::hint(t, "A local engine needs its model installed. Choosing a voice here does not download a model or start playback."))
-            .child(theme::hint(t, "After setup, adjust pitch and rate in Voice settings. Open Voice → Try a voice to play a sample with your saved settings.")),
+        Step::Hearing => hearing::view(s),
+        Step::Speech => speech::view(s),
         Step::Thinking => thinking(s),
         Step::Emotions => emotions(s),
-        Step::Vision => page(s, "Share a picture")
-            .child(theme::hint(t, "Chat uses image analysis only when you attach an image. The conversation provider can receive it. This is separate from watching your screen."))
-            .child(field(s, 10, "setup-vision-provider", "Image provider ID"))
-            .child(field(s, 11, "setup-vision-model", "Image model ID"))
-            .child(theme::hint(t, "These are saved preferences. Chat currently uses the conversation model to describe attachments."))
-            .child(choice(s, "setup-vision-direct", "Reply in character", "visionStrategy", "direct"))
-            .child(guided(s, "setup-vision-forward", choice(s, "setup-vision-forward", "Send a description", "visionStrategy", "forward"), "Describe for the conversation model instead of replying in character.")),
+        Step::Vision => tools::vision(s),
         Step::Screen => screen(s),
         Step::Proactivity => proactivity(s),
         Step::Artistry => page(s, "About the image journal")
             .child(theme::hint(t, "Artistry is deprecated and image generation is disabled. Setup does not start an image service."))
             .child(theme::hint(t, "Setup leaves existing images and Artistry preferences in place.")),
         Step::Memory => memory(s),
-        Step::Tools => tools(s),
+        Step::Tools => tools::view(s),
         Step::Finale => finale(s),
     };
     body.key(format!("setup-step-{}", step_id(s.setup.step)))

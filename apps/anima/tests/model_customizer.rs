@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app_with_runtime};
-use anima_core::settings::{SettingsSection, StageModelSettings};
+use anima_core::settings::{CardsSettings, SettingsSection, StageModelSettings};
 use anima_runtime::ProfilePaths;
 use rune::rune_json::Value as Node;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -46,6 +46,13 @@ struct Panel {
 
 impl Panel {
     fn new(section: Value) -> Self {
+        let mut p = Self::hub(section);
+        p.press("settings-route-stage-models");
+        p.settle();
+        p
+    }
+
+    fn hub(section: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::preview(dir.path()).unwrap();
         let workers = tokio::runtime::Builder::new_multi_thread()
@@ -70,9 +77,20 @@ impl Panel {
             _workers: workers,
         };
         p.wait("settings-route-stage-models");
-        p.press("settings-route-stage-models");
-        p.settle();
         p
+    }
+
+    fn display(&mut self) {
+        self.press("settings-route-mdl-display-models");
+        self.until(|p| p.has("display-models-reload") && !p.has("display-models-busy"));
+    }
+
+    fn stage_choice(&mut self, key: &str, id: &str) {
+        self.until(|p| {
+            !p.has("display-models-busy")
+                && find(&p.ui.accessibility_json(), key)
+                    .is_some_and(|node| node.to_string().contains(id))
+        });
     }
 
     fn raw(&self) -> (Value, i64) {
@@ -190,6 +208,112 @@ impl Panel {
             .unwrap_or_default()
             .to_owned()
     }
+}
+
+#[test]
+fn display_default_refreshes_the_stage_without_replacing_a_character_override() {
+    let mut section = catalog();
+    let mut p = Panel::hub(section.clone());
+    let h = p.ui.state.runtime_handle().unwrap();
+    let id = p._workers.block_on(async {
+        h.skip_onboarding().await.unwrap();
+        let card = h
+            .create_card("Aster", r#"{"name":"Aster"}"#.into())
+            .await
+            .unwrap();
+        let active = card.id.clone();
+        h.update::<CardsSettings>(move |s| s.active_card_id = active)
+            .await
+            .unwrap();
+        card.id
+    });
+    p.display();
+    p.stage_choice("display-models-profile", "vrm-1");
+    p.input("display-model-search", "VRM-2");
+    assert!(!p.has("display-model-select-0"));
+    p.press("display-model-select-1");
+    assert!(p.state("display-model-select-1", "checked"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+    p.press("display-models-save");
+    p.wait("display-models-saved");
+    p.stage_choice("display-models-profile", "vrm-2");
+    section["modelId"] = json!("vrm-2");
+    assert_eq!(p.raw().0, section);
+    let bound = p
+        ._workers
+        .block_on(
+            h.update_card(
+                &id,
+                None,
+                json!({
+                    "name":"Aster", "extensions":{"airi":{
+                        "active_state":{"displayModelId":"vrm-2"},
+                        "modules":{"displayModelId":"vrm-1"}, "displayModelId":"unknown"
+                    }}
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+    p.stage_choice("display-models-override", "vrm-2");
+    p.press("display-models-reset");
+    p.press("display-model-select-0");
+    p.press("display-models-save");
+    p.wait("display-models-saved");
+    p.stage_choice("display-models-override", "vrm-2");
+    section["modelId"] = json!("vrm-1");
+    assert_eq!(p.raw().0, section);
+    assert_eq!(
+        p._workers.block_on(h.card(&id)).unwrap().unwrap().document,
+        bound.document
+    );
+    assert!(!p.visible("private.vrm"));
+}
+
+#[test]
+fn rejected_display_choice_survives_back_without_retargeting_the_replacement() {
+    let mut section = catalog();
+    let mut p = Panel::hub(section.clone());
+    p.display();
+    p.wait("display-models-no-character");
+    p.press("display-model-select-1");
+    section["catalog"][1]["file"] = json!("PRIVATE-replacement.vrm");
+    p.replace_section(section.clone());
+    p.press("display-models-save");
+    p.wait("display-models-error");
+    p.press("settings-back");
+    p.display();
+    assert!(p.has("display-models-review") && p.has("display-models-error"));
+    assert!(p.state("display-models-save", "disabled"));
+    assert!(!p.visible("PRIVATE-replacement"));
+    p.press("display-models-discard");
+    p.wait("display-model-select-1");
+    assert!(!p.has("display-models-review") && !p.has("display-models-error"));
+    assert_eq!(p.raw(), (section, 0));
+}
+
+#[test]
+fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_results() {
+    let mut p = Panel::hub(json!({"catalog":[]}));
+    p.display();
+    assert!(p.has("display-models-empty") && !p.has("display-models-error"));
+    p.replace_section(json!({"catalog":"PRIVATE-invalid"}));
+    p.press("display-models-reload");
+    p.wait("display-models-error");
+    assert!(!p.visible("PRIVATE-invalid"));
+    assert!(!p.has("display-models-empty") && !p.has("display-models-default"));
+    let section = catalog();
+    p.replace_section(section.clone());
+    p.press("display-models-reload");
+    p.wait("display-model-select-0");
+    p.press("display-models-filter-mmd");
+    assert!(p.has("display-models-no-match") && !p.has("display-models-empty"));
+    p.press("display-models-reset");
+    p.press("display-model-select-1");
+    p.press("settings-back");
+    p.display();
+    assert!(p.state("display-model-select-0", "checked") && !p.has("display-models-review"));
+    assert_eq!(p.raw(), (section, 0));
 }
 
 #[test]

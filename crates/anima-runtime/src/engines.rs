@@ -13,6 +13,7 @@ use anima_stt::{SttClient, SttRequest};
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
+use crate::onboarding::{SetupHearing, SetupSpeech, SETUP_SPEECH_SAMPLE};
 use crate::voice::{
     apply_ust, caption_text, is_virtual_provider, saved_speech, selected_profile, Pcm, UstOptions,
     VoiceError, VoiceRoute,
@@ -191,6 +192,19 @@ struct CloudStt {
     model: Option<String>,
 }
 
+// Preparing a retained native client is reserved for actual transcription.
+// Setup checks resolve this same configuration without opening either client.
+enum TranscriptionSource {
+    Whisper(Identity, NativeSpec),
+    Cloud(CloudStt),
+}
+
+struct TranscriptionPlan {
+    source: TranscriptionSource,
+    language: Option<String>,
+    prompt: Option<String>,
+}
+
 struct Transcription {
     client: Arc<dyn SttClient>,
     model: Option<String>,
@@ -277,20 +291,83 @@ impl VoiceRoute {
         let source = caption_text(text);
         let transformed = ust.enabled.then(|| apply_ust(&source, Some(&ust)));
         let spoken = transformed.as_deref().map(caption_text).unwrap_or(source);
+        self.render_preview(plan, &spoken).await
+    }
+
+    /// Synthesize only the disclosed setup sentence using the uncommitted
+    /// selection. A virtual profile could redirect the request or transform
+    /// its text; no profile, UST replacements or chat content enter this call.
+    pub async fn synthesize_setup_sample(&self, request: SetupSpeech) -> Result<Pcm, VoiceError> {
+        let _permit = self.handle.acquire()?;
+        let route = self.clone();
+        let plan = self
+            .handle
+            .write(move |services| {
+                route.check_output()?;
+                let mut settings = saved_speech(services)?;
+                let volume = settings.output_volume as f32;
+                if !(volume > 0.0 && volume <= 1.0) {
+                    return Err(VoiceError::Denied);
+                }
+                if is_virtual_provider(&request.provider) {
+                    return Err(VoiceError::Unavailable);
+                }
+                request
+                    .apply(&mut settings)
+                    .map_err(|_| VoiceError::Unavailable)?;
+                engine_plan(services, settings)
+            })
+            .await?;
+        self.render_preview(plan, SETUP_SPEECH_SAMPLE).await
+    }
+
+    async fn render_preview(&self, plan: Synthesis, spoken: &str) -> Result<Pcm, VoiceError> {
+        self.check_output()?;
         let mut revoked = self.output.clone();
         tokio::select! {
             biased;
             _ = revoked.changed() => Err(VoiceError::Cancelled),
-            result = plan.render(&spoken) => {
+            result = plan.render(spoken) => {
                 self.check_output()?;
                 result
             }
         }
     }
 
+    /// Check the draft account and local Whisper asset, not network access,
+    /// inference, microphone consent or model compatibility. No client is started.
+    pub async fn check_setup_hearing(&self, request: SetupHearing) -> Result<(), VoiceError> {
+        let route = self.clone();
+        self.handle
+            .write(move |services| {
+                route.check_input()?;
+                transcription(services, Some(request)).map(|_| ())
+            })
+            .await?;
+        self.check_input()
+    }
+
+    /// Transcribe one explicitly recorded setup sample on the route captured
+    /// before consent. This does not submit a message or save a preference.
+    pub async fn transcribe_setup_sample(
+        &self,
+        request: SetupHearing,
+        pcm: Vec<i16>,
+    ) -> Result<String, VoiceError> {
+        self.transcribe_selected(pcm, Some(request)).await
+    }
+
     /// Transcribe a recording on the route captured before consent or picking.
     /// A changed account or listening configuration never receives the samples.
     pub async fn transcribe(&self, pcm: Vec<i16>) -> Result<String, VoiceError> {
+        self.transcribe_selected(pcm, None).await
+    }
+
+    async fn transcribe_selected(
+        &self,
+        pcm: Vec<i16>,
+        setup: Option<SetupHearing>,
+    ) -> Result<String, VoiceError> {
         if pcm.is_empty() || pcm.len() > MAX_TRANSCRIPTION_SAMPLES {
             return Err(VoiceError::InvalidAudio);
         }
@@ -300,7 +377,7 @@ impl VoiceRoute {
             .handle
             .write(move |services| {
                 route.check_input()?;
-                transcription(services)
+                transcription(services, setup)?.prepare(services)
             })
             .await?;
         selected.recognize(self, pcm).await
@@ -746,46 +823,80 @@ fn hearing_model(settings: &HearingSettings) -> Result<Option<&str>, VoiceError>
     }
 }
 
-fn transcription(services: &Services) -> Result<Transcription, VoiceError> {
-    let settings = services
+fn transcription(
+    services: &Services,
+    setup: Option<SetupHearing>,
+) -> Result<TranscriptionPlan, VoiceError> {
+    let mut settings = services
         .core
         .settings()
         .load_section::<HearingSettings>()
         .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
+    let sample = setup.is_some();
+    if let Some(request) = setup {
+        request
+            .apply(&mut settings)
+            .map_err(|_| VoiceError::Unavailable)?;
+    }
     let (family, instance) = split_selection(&settings.active_provider);
     let family = if family.is_empty() {
         "whisper-local"
     } else {
         family
     };
-    let account = account(services, family, instance, family == "whisper-local")?;
+    let local = family == "whisper-local" && instance.is_none();
+    let account = account(services, family, instance, local)?;
     let language = text_field(&account.config, &["language"])?.map(str::to_owned);
-    let prompt = text_field(&account.config, &["prompt"])?.map(str::to_owned);
-    if family == "whisper-local" {
-        let spec = native_spec(services, &account)?;
-        let client = match services.engines.prepare(&account.identity, spec)? {
-            NativeClient::Hearing(client) => client,
-            NativeClient::Speech(_) => return Err(VoiceError::Unavailable),
-        };
-        // Pin the explicit checked path in the client, not a request hint that
-        // could re-enter Whisper's default model-download path.
-        Ok(Transcription {
-            client,
-            model: None,
-            language,
-            prompt,
-        })
+    // A setup grant covers a sample, not the user's normal dictation prompt.
+    let prompt = if sample {
+        None
     } else {
-        let selected = cloud_stt(family, &account.config, hearing_model(&settings)?)?;
-        let client = Arc::new(anima_stt::OpenAiTranscribeClient::new(
-            selected.base_url,
-            selected.api_key,
-        ));
+        text_field(&account.config, &["prompt"])?.map(str::to_owned)
+    };
+    let hint = hearing_model(&settings)?;
+    let source = if family == "whisper-local" {
+        let spec = whisper_spec(services, &account, hint)?;
+        TranscriptionSource::Whisper(account.identity, spec)
+    } else {
+        let selected = cloud_stt(family, &account.config, hint)?;
+        if sample && family != "openai-compatible-audio-transcription" && selected.api_key.is_none()
+        {
+            return Err(VoiceError::Unavailable);
+        }
+        TranscriptionSource::Cloud(selected)
+    };
+    Ok(TranscriptionPlan {
+        source,
+        language,
+        prompt,
+    })
+}
+
+impl TranscriptionPlan {
+    fn prepare(self, services: &Services) -> Result<Transcription, VoiceError> {
+        let (client, model): (Arc<dyn SttClient>, _) = match self.source {
+            TranscriptionSource::Whisper(identity, spec) => {
+                let NativeClient::Hearing(client) = services.engines.prepare(&identity, spec)?
+                else {
+                    return Err(VoiceError::Unavailable);
+                };
+                // The checked path is pinned in the client. A request hint
+                // could re-enter Whisper's default model-download path.
+                (client, None)
+            }
+            TranscriptionSource::Cloud(selected) => (
+                Arc::new(anima_stt::OpenAiTranscribeClient::new(
+                    selected.base_url,
+                    selected.api_key,
+                )),
+                selected.model,
+            ),
+        };
         Ok(Transcription {
             client,
-            model: selected.model,
-            language,
-            prompt,
+            model,
+            language: self.language,
+            prompt: self.prompt,
         })
     }
 }
@@ -849,12 +960,28 @@ fn present_file(path: &Path) -> Result<(), VoiceError> {
     Ok(())
 }
 
+fn whisper_spec(
+    services: &Services,
+    account: &Account,
+    hint: Option<&str>,
+) -> Result<NativeSpec, VoiceError> {
+    if !cfg!(feature = "whisper-local") {
+        return Err(VoiceError::Unavailable);
+    }
+    let model = chosen_path(
+        hint,
+        &account.config,
+        &["model_path", "modelPath", "model"],
+        "AIRI_QT_WHISPER_MODEL",
+        Some(services.paths.cache.join("models/ggml-base.en.bin")),
+    )?;
+    present_file(&model)?;
+    Ok(NativeSpec::Whisper(model))
+}
+
 fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, VoiceError> {
     match normalize_speech(&account.identity.family) {
         "whisper-local" => {
-            if !cfg!(feature = "whisper-local") {
-                return Err(VoiceError::Unavailable);
-            }
             let settings = services
                 .core
                 .settings()
@@ -870,15 +997,7 @@ fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, Voi
             } else {
                 None
             };
-            let model = chosen_path(
-                hint,
-                &account.config,
-                &["model_path", "modelPath", "model"],
-                "AIRI_QT_WHISPER_MODEL",
-                Some(services.paths.cache.join("models/ggml-base.en.bin")),
-            )?;
-            present_file(&model)?;
-            Ok(NativeSpec::Whisper(model))
+            whisper_spec(services, account, hint)
         }
         "kokoro-local" => {
             let settings = saved_speech(services)?;

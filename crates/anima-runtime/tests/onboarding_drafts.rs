@@ -2,8 +2,8 @@
 //! First-run edits and restoration through the profile's real settings row.
 
 use anima_core::settings::{
-    onboarding_module_preset, OnboardingSettings, SpeechSettings, UserProfileSettings,
-    VisionSettings, VisionStrategy,
+    onboarding_module_preset, HearingSettings, OnboardingSettings, SettingsSection, SpeechSettings,
+    StageModelSettings, UserProfileSettings, VisionSettings, VisionStrategy,
 };
 use anima_runtime::onboarding::{OnboardingError, OnboardingState};
 use anima_runtime::settings::SettingsError;
@@ -469,6 +469,11 @@ async fn malformed_new_choices_fail_atomically_and_a_legacy_bundle_can_be_repair
         json!({"modules":"bogus"}),
         json!({"modules":{"screen":1}}),
         json!({"ttsProvider":false}),
+        json!({"ttsPitch":"1.5"}),
+        json!({"ttsPitch":20.01}),
+        json!({"ttsRate":0.24}),
+        json!({"ttsRate":4.01}),
+        json!({"vesselDisplayModelRevision":false}),
         json!({"pacingPreset":7}),
     ] {
         let mut changes = patch(bad);
@@ -493,6 +498,221 @@ async fn malformed_new_choices_fail_atomically_and_a_legacy_bundle_can_be_repair
         row(&paths),
         json!({(DRAFT):{"userName":"Grace","modules":{"tools":true}}})
     );
+}
+
+#[tokio::test]
+async fn draft_voice_and_vision_choices_apply_only_at_launch_and_survive_reopen() {
+    let (_directory, paths) = profile(&json!({(DRAFT):{"modules":{"vision":true}}}));
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let speech = handle
+        .update::<SpeechSettings>(|s| {
+            s.enabled = false;
+            s.output_volume = 0.35;
+            s.rate = 0.8;
+            s.pitch = 2.0;
+        })
+        .await
+        .unwrap();
+    let hearing = handle
+        .update::<HearingSettings>(|s| {
+            s.active_provider = "whisper-local".into();
+            s.active_model = "custom".into();
+            s.active_custom_model = "/private/previous.bin".into();
+            s.auto_send_enabled = false;
+        })
+        .await
+        .unwrap();
+    let vision = handle
+        .update::<VisionSettings>(|s| {
+            s.active_provider = "previous".into();
+            s.active_model = "previous-model".into();
+        })
+        .await
+        .unwrap();
+    handle.save_onboarding_draft(patch(json!({
+        "ttsProvider":"openai-audio-speech:work:studio", "ttsModel":"tts-1", "ttsVoiceId":"alloy",
+        "ttsRate":1.25, "ttsPitch":-4.0,
+        "sttProvider":"openai-audio-transcription:listener", "sttModel":"whisper-1",
+        "visionProvider":"new-vision:work", "visionModel":""
+    }))).await.unwrap();
+    close(runtime).await;
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert_eq!(handle.settings::<SpeechSettings>().await.unwrap(), speech);
+    assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), hearing);
+    assert_eq!(handle.settings::<VisionSettings>().await.unwrap(), vision);
+    handle.commit_starter("aria", "").await.unwrap();
+    close(runtime).await;
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let speech = handle.settings::<SpeechSettings>().await.unwrap();
+    assert_eq!(speech.active_provider, "openai-audio-speech:work:studio");
+    assert_eq!(speech.active_model, "tts-1");
+    assert_eq!(speech.voice, "alloy");
+    assert_eq!((speech.rate, speech.pitch), (1.25, -4.0));
+    assert_eq!(speech.output_volume, 0.35);
+    assert!(!speech.enabled);
+    let hearing = handle.settings::<HearingSettings>().await.unwrap();
+    assert_eq!(
+        hearing.active_provider,
+        "openai-audio-transcription:listener"
+    );
+    assert_eq!(hearing.active_model, "whisper-1");
+    assert!(hearing.active_custom_model.is_empty());
+    assert!(!hearing.auto_send_enabled);
+    let vision = handle.settings::<VisionSettings>().await.unwrap();
+    assert_eq!(vision.active_provider, "new-vision:work");
+    assert!(vision.active_model.is_empty());
+    close(runtime).await;
+}
+
+#[tokio::test]
+async fn null_adjustments_keep_saved_voice_preferences_after_an_unrelated_edit() {
+    let (_directory, paths) = profile(&json!({(DRAFT):{"ttsRate":null,"ttsPitch":null}}));
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    handle
+        .update::<SpeechSettings>(|speech| {
+            speech.rate = 1.2;
+            speech.pitch = -2.0;
+        })
+        .await
+        .unwrap();
+    handle
+        .save_onboarding_draft(patch(json!({"currentStep":"finale"})))
+        .await
+        .unwrap();
+    handle.commit_starter("aria", "").await.unwrap();
+    let speech = handle.settings::<SpeechSettings>().await.unwrap();
+    assert_eq!((speech.rate, speech.pitch), (1.2, -2.0));
+    close(runtime).await;
+}
+
+#[tokio::test]
+async fn launch_rejects_unbound_and_remote_local_paths_without_touching_saved_routes() {
+    for (draft, speech_error) in [
+        (
+            json!({"ttsProvider":" ","ttsModel":"/private/a.onnx"}),
+            true,
+        ),
+        (
+            json!({"ttsProvider":" ","ttsVoiceId":"/private/a.bin"}),
+            true,
+        ),
+        (
+            json!({"sttProvider":" ","sttModel":"/private/b.bin"}),
+            false,
+        ),
+        (
+            json!({"ttsProvider":"openai-audio-speech:work","ttsVoiceId":"C:\\private\\a.bin"}),
+            true,
+        ),
+        (
+            json!({"sttProvider":"openai-audio-transcription:work","sttModel":"file:///private/b.bin"}),
+            false,
+        ),
+        (json!({"ttsProvider":"openai-audio-speech:work"}), true),
+        (
+            json!({"sttProvider":"openai-audio-transcription:work","sttModel":"custom"}),
+            false,
+        ),
+        (json!({"ttsProvider":"openai-audio-speech:"}), true),
+        (
+            json!({"sttProvider":"openai-audio-transcription: work"}),
+            false,
+        ),
+    ] {
+        let (_directory, paths) = profile(&json!({(DRAFT):draft}));
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        let handle = runtime.handle();
+        let speech = handle
+            .update::<SpeechSettings>(|s| {
+                s.active_provider = "openai-audio-speech:work".into();
+                s.active_model = "tts-1".into();
+                s.voice = "/private/retained-voice.bin".into();
+            })
+            .await
+            .unwrap();
+        let hearing = handle
+            .update::<HearingSettings>(|s| {
+                s.active_provider = "openai-audio-transcription:work".into();
+                s.active_model = "custom".into();
+                s.active_custom_model = "/private/retained-model.bin".into();
+            })
+            .await
+            .unwrap();
+        let error = handle.commit_starter("aria", "").await.unwrap_err();
+        assert!(matches!(
+            (speech_error, error),
+            (true, OnboardingError::InvalidSpeech) | (false, OnboardingError::InvalidHearing)
+        ));
+        assert_eq!(handle.settings::<SpeechSettings>().await.unwrap(), speech);
+        assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), hearing);
+        assert_eq!(
+            handle.onboarding_state().await.unwrap(),
+            OnboardingState::Required
+        );
+        close(runtime).await;
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM cards", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reviewed_vessel_cannot_be_replaced_under_a_preset_id_before_launch() {
+    let (_directory, paths) = profile(&json!({(DRAFT):{}}));
+    let id = "preset-vrm-1";
+    let mut models = json!({"catalog":[{
+        "id":id,"name":"Aria","format":"vrm","source":"file","file":"a.vrm","url":"",
+        "vendor":{"version":1}
+    }]});
+    let repo = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    repo.set(StageModelSettings::KEY, &models).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let reviewed = handle.model_inventory().await.unwrap().entries.remove(0);
+    handle
+        .save_onboarding_draft(patch(json!({
+            "vesselDisplayModelId":id,"vesselDisplayModelRevision":reviewed.target.revision()
+        })))
+        .await
+        .unwrap();
+    close(runtime).await;
+    models["catalog"][0]["vendor"]["version"] = json!(2);
+    repo.set(StageModelSettings::KEY, &models).unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.commit_starter("default", "").await,
+        Err(OnboardingError::UnknownVessel)
+    ));
+    assert_eq!(
+        handle.onboarding_state().await.unwrap(),
+        OnboardingState::Required
+    );
+    let replacement = handle.model_inventory().await.unwrap().entries.remove(0);
+    handle
+        .save_onboarding_draft(patch(json!({
+            "vesselDisplayModelId":id,"vesselDisplayModelRevision":replacement.target.revision()
+        })))
+        .await
+        .unwrap();
+    let card = handle.commit_starter("default", "").await.unwrap();
+    let document: Value = serde_json::from_str(&handle.export_card(&card).await.unwrap()).unwrap();
+    assert_eq!(
+        document["data"]["extensions"]["airi"]["modules"]["displayModelId"],
+        id
+    );
+    assert_eq!(
+        repo.get::<Value>(StageModelSettings::KEY).unwrap().unwrap(),
+        models
+    );
+    close(runtime).await;
 }
 
 #[tokio::test]

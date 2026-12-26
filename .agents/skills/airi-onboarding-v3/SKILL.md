@@ -38,6 +38,9 @@ historical comparison material, not a client to invoke.
   the starter name. An absent vessel follows the starter; an explicit empty
   selection or Quiet means no body. Picking a fixed starter model by name
   pins its ID even when changing persona; it does not install the model.
+  Choosing a catalog row in `onboarding/vessel.rs` also pins its revision.
+  A renamed or replaced descriptor requires a fresh choice, not a silent
+  switch to another row. Discovery, filter changes and review are read-only.
   Preserve both `modules.displayModelId`
   and `active_state.displayModelId` in the [card](../airi-card-schema/SKILL.md).
 - Clearing a provider or model control removes its draft override. Match exact
@@ -61,8 +64,11 @@ historical comparison material, not a client to invoke.
   above that range. Nothing times a request or contacts a provider. The
   saved `pacingPreset` maps `deep` to `deep_cot`, `snappy` to itself and
   other presets to balanced. Thinking gates `acting.pacing.enabled`.
-- Interest in screen awareness isn't a capture grant. No tool runs, model
-  downloads or microphone starts on launch.
+- Interest in screen awareness isn’t a capture grant. Check `onboarding/tools.rs`
+  for saved account and server status. Enabled servers are not running tools.
+  Testing listening or playing a sample is a separate action on the relevant
+  step. Cancel that work on a change, navigation, hiding or shutdown.
+  Launch alone must not start the microphone, run tools or download models.
 
 ## Check durability, not just navigation
 

@@ -147,7 +147,7 @@ Flutter consumes daemon RPCs and keeps no `local:airi-cards` cache.
 | `dating_sim_state` | `key text primary key, value text not null` — one row per persisted dating-sim state key; `value` is the JSON state blob | `anima_store::DatingSimStateRepo` (`crates/anima-store/src/lib.rs:915`) | none — daemon-owned local state; read/written through `dating_sim.get` / `dating_sim.set` (plus `.evaluate` / `.generate_narrative`) (`crates/anima-daemon/src/gateway.rs:2779,2796,2826,2858`); Flutter consumer in `features/dating_sim/` |
 | `echo_chips` | `id text primary key, character_id text not null default '', chip_json text not null, created_at integer not null default 0, universe_id text` + index `idx_echo_chips_character` — one row per echo chip; `universe_id` nullable scoping column (schema v13) | `anima_store::EchoChipRepo` (`crates/anima-store/src/lib.rs:979`) | none — daemon-owned local state; CRUD through `echo.upsert` / `echo.list` / `echo.delete` (`crates/anima-daemon/src/gateway.rs:2949,2993,3012`); Flutter consumer in `features/memory/memory_screen.dart` |
 
-`settings/stage-model` is daemon-owned (`StageModelSettings` in `crates/anima-core/src/settings.rs`) and stores `modelId` plus a `catalog` of `CatalogDescriptor` entries (`id`, `name`, `format`, `source`, `file`, `url`; formats `vrm`, `live2d-zip`, `live2d-directory`, `spine-zip`, `pmx-zip`, `pmx-directory`, `pmd`). Clients resolve an id through `display-model.resolve` (`crates/anima-daemon/src/gateway.rs`); there is no `local:*` mirror of this section.
+`settings/stage-model` (`StageModelSettings`) stores the profile default `modelId` and a `catalog` of `CatalogDescriptor` entries (`id`, `name`, `format`, `source`, `file`, `url`; formats `vrm`, `live2d-zip`, `live2d-directory`, `spine-zip`, `pmx-zip`, `pmx-directory`, `pmd`). Rune browses a projection through `crates/anima-runtime/src/models.rs`. Changing the default must not rewrite catalog metadata or a character’s own display choice. The legacy `display-model.resolve` operation is not part of the native lookup.
 
 `settings/chat-provider` is daemon-owned (`ChatProviderSettings` in
 `crates/anima-core/src/settings.rs`, registered in
@@ -307,6 +307,11 @@ interface ActingConfig {
   idleAnimations?: string[]
 }
 ```
+
+The native Settings editors patch `extensions.airi` on flat documents or `data.extensions.airi` on wrapped cards. They do not create a second copy at the root.
+
+- Emotion Calibration saves `acting.emotionCalibrationModelId` and `acting.modelExpressionPrompt`. An edited expression (`smile`, `blush`, `pout`, `surprise`, `wink` or `shy`) is mirrored in `emotionMappings` and `acting.emotionMappings`. Clearing a slot removes its entries. The calibration model is not the stage default.
+- The Dream State edits only the chosen `dreamState` fields: `enabled` and `strictAfkGating` (booleans), `journalingThreshold` (`minimal`, `balanced`, `lush`), `maxSessionsPerDay` (1–24), `sessionTimeoutMinutes` (1–1440) and `minConversationTurns` (1–100). This does not start a scheduler. Chat consumes a pending `pendingDreamChips` / `pendingDreamTimestamp` pair only if it still matches the pair used in the turn.
 
 ### 1.1.2 Base Card properties (Character Card Spec V2/V3)
 
@@ -1276,7 +1281,9 @@ in-memory only.
 The persisted keys below are now **daemon-backed** in one typed blob,
 `settings/vision` (`VisionSettings`, camelCase fields; enum literals `direct` /
 `forward`). The long prompt defaults are reproduced verbatim from the Vue
-store. `active-advanced` stays an opaque JSON object.
+store. Rune exposes only `activeAdvanced.temperature` for editing. The rest of
+that object stays private and survives a temperature change. An invalid value
+needs correction, not a write of the displayed default.
 
 | Key | Type | Default | File |
 | :--- | :--- | :--- | :--- |
@@ -1554,6 +1561,8 @@ Flutter `local:*` key (`airi-bzu3`, commit `2b249cd3`).
 | `airi:onboarding:magic-wand-seen` | `boolean` | `false` | `apps/stage-tamagotchi/.../InteractiveArea.vue` |
 
 Rune uses the existing profile section `settings/onboarding`. The draft records edited choices, not a copy of every displayed default. An absent profile field preserves the saved value; a deliberate clear or explicit choice of the default is an edit. A step change must not turn inherited voice, model or module defaults into overrides. Unknown extensions survive; credential fields do not belong in the draft. `Setup Later` saves dismissal without a card. Launch commits the starter card, preferences, active selection and completion flags together. An ignored write is a failure, not a completed setup.
+
+A catalog choice stores `vesselDisplayModelId` and an opaque 64-character `vesselDisplayModelRevision` in `onboarding/v3-draft`. If the entry changes, select it again. Manual IDs, starter defaults and no-body choices have no revision. Optional numeric `ttsRate` (0.25–4) and `ttsPitch` (−20 to 20) become `rate` and `pitch` in `settings/speech` on Launch. Null and omitted tuning values leave saved settings unchanged. Listening checks never save microphone consent.
 
 The TS keys above are historical; `onboarding/completed` and `onboarding/skipped` are not V3 flags. The remaining Flutter flow goes from `FirstRunGate` to `OnboardingFlow`. It uses `OnboardingDraftStore.markSkipped` for dismissal and `StarterCardCommit.commit()` for the gated `onboarding.commit_starter` call, not a separate completion write.
 

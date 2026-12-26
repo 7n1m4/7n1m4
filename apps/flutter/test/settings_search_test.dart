@@ -7,8 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/cards/cards_screen.dart';
 import 'package:anima_control/features/providers/providers_screen.dart';
-import 'package:anima_control/features/settings/settings_catalog.dart';
-import 'package:anima_control/features/settings/settings_search.dart';
+import 'package:anima_control/legacy/settings/settings_catalog.dart';
+import 'package:anima_control/legacy/settings/settings_search.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
 
 import 'support/fakes.dart';

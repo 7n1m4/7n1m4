@@ -8,12 +8,17 @@ use super::{Screen, SearchItem, StagePage, State, Target, pick, route_row};
 pub(super) const STUDIO: &str = "Stage & profile";
 
 impl StagePage {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Captions,
         Self::Controls,
         Self::Models,
         Self::Stickers,
         Self::Profile,
+        Self::Display,
+        Self::Discover,
+        Self::Emotions,
+        Self::Signals,
+        Self::Vision,
     ];
 
     pub(super) fn destination(self) -> Destination {
@@ -67,6 +72,36 @@ impl StagePage {
                 "Set your name and what you want your companion to know about you.",
                 &["user profile", "prompt", "voice profile"],
             ),
+            Self::Display => entry(
+                "mdl-display-models",
+                "Display Models",
+                "Review the models available for your companion on stage.",
+                &["model library", "avatar inventory"],
+            ),
+            Self::Discover => entry(
+                "mdl-explore",
+                "Discover Avatars",
+                "Find an avatar in your local collection.",
+                &["explore models", "find an avatar"],
+            ),
+            Self::Emotions => entry(
+                "mdl-emotions",
+                "Emotion Calibration",
+                "Map your character’s emotions to expressions and motions.",
+                &["emotion mapping", "expressions"],
+            ),
+            Self::Signals => entry(
+                "mem-dream-signals",
+                "The Dream State",
+                "Review memory signals for the active character.",
+                &["memory signals", "consolidation", "journaling", "afk"],
+            ),
+            Self::Vision => entry(
+                "vision",
+                "Vision",
+                "Save an advanced image preference. Chat uses the conversation’s provider.",
+                &["temperature", "advanced image preferences"],
+            ),
         }
     }
 }
@@ -76,7 +111,7 @@ pub(super) struct Destination {
     pub(super) title: &'static str,
     description: &'static str,
     keywords: &'static [&'static str],
-    target: Target,
+    pub(super) target: Target,
 }
 
 impl Destination {
@@ -87,7 +122,10 @@ impl Destination {
             Target::General | Target::Screen(Screen::Appearance) => "System Preferences",
             Target::ReduceMotion => "Accessibility",
             Target::StoryPreferences => "Story & Dating Sim",
-            Target::Stage(page) if page != StagePage::Profile => "Stage",
+            Target::Stage(StagePage::Signals) => "Memory Systems",
+            Target::Stage(page) if !matches!(page, StagePage::Profile | StagePage::Vision) => {
+                "Stage"
+            }
             Target::Screen(
                 Screen::Providers | Screen::Voice | Screen::Story | Screen::Integrations,
             ) => "Settings for modules",
@@ -220,7 +258,16 @@ pub(super) const DESTINATIONS: &[Destination] = &[
         id: "area-about",
         title: "About Anima",
         description: "Build information, documentation and bundled third-party licenses.",
-        keywords: &["version", "license", "notices", "documentation", "github"],
+        keywords: &[
+            "version",
+            "license",
+            "notices",
+            "documentation",
+            "github",
+            "health",
+            "diagnostics",
+            "check local profile",
+        ],
         target: Target::Screen(Screen::About),
     },
     Destination {
@@ -263,7 +310,7 @@ pub(super) const DESTINATIONS: &[Destination] = &[
 ];
 
 // These lead to controls inside existing pages, not duplicate hub buttons.
-const SHORTCUTS: &[Destination] = &[
+pub(super) const SHORTCUTS: &[Destination] = &[
     Destination {
         id: "sys-general",
         title: "General Preferences",
