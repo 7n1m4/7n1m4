@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anima_control/features/settings/user_profile_values.dart';
+import 'package:anima_control/legacy/user_profile/user_profile_values.dart';
 
 void main() {
   const err =

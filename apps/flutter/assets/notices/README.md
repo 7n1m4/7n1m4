@@ -5,8 +5,10 @@ repository-root notice set (`/THIRD_PARTY_NOTICES.md`, `/LICENSES/`) — identic
 except for the rebased links in `THIRD_PARTY_NOTICES.md` noted below. They are
 declared as Flutter assets in `apps/flutter/pubspec.yaml` so a release AAB or
 IPA built by `.github/workflows/release-flutter-mobile.yml` carries the notices
-inside the app bundle; `apps/flutter/lib/features/about/about_screen.dart` reads
-them through `rootBundle`.
+inside the app bundle. The retained Flutter About tab in
+`apps/flutter/lib/legacy/about/about_screen.dart` displays the notice path and
+reads individual license texts through `rootBundle`. Rune embeds the root texts
+independently and does not load this bundle.
 
 Do not edit a copy here. Change the repository-root files and re-copy, or the
 in-app text and the repository text will disagree. Exception: after copying

@@ -16,7 +16,7 @@ import 'package:anima_control/features/stage/stage_overlay_state.dart';
 
 import '../daemon_client/daemon_client.dart';
 import '../l10n/app_localizations.dart';
-import '../features/about/about_screen.dart';
+import '../legacy/about/about_screen.dart';
 import '../features/chat/chat_screen.dart';
 import '../features/connections/connections_screen.dart';
 import '../features/home/home_screen.dart';

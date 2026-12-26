@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/user_profile/user_profile_editor.dart';
 import '../../theme/app_theme.dart';
 import '../cards/cards_screen.dart';
 import '../dating_sim/dating_screen.dart';
@@ -27,7 +28,7 @@ import '../stickers/sticker_manager_screen.dart';
 import 'emotion_calibration_screen.dart';
 import 'settings_catalog.dart';
 import 'settings_search.dart';
-import 'user_profile_values.dart';
+import '../../legacy/user_profile/user_profile_values.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -91,10 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   final TextEditingController _language = TextEditingController();
   final TextEditingController _tint = TextEditingController();
-  final TextEditingController _userName = TextEditingController();
-  final TextEditingController _userDescription = TextEditingController();
-  final TextEditingController _userPrompt = TextEditingController();
-  final TextEditingController _userVoiceProfileId = TextEditingController();
+  final _userProfile = UserProfileEditor();
   final TextEditingController _chatTimeout = TextEditingController();
   final Map<_SettingsSection, GlobalKey> _cardKeys =
       <_SettingsSection, GlobalKey>{
@@ -185,10 +183,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _searchController.dispose();
     _language.dispose();
     _tint.dispose();
-    _userName.dispose();
-    _userDescription.dispose();
-    _userPrompt.dispose();
-    _userVoiceProfileId.dispose();
+    _userProfile.dispose();
     _chatTimeout.dispose();
     super.dispose();
   }
@@ -286,18 +281,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // so an in-progress edit keeps its controller and survives reloads.
             _captionsLoadGeneration++;
           } else if (section == _SettingsSection.userProfile) {
-            // Same rule as captions: fill only absent fields. A present
-            // malformed value stays in the draft so Save fails closed; the
-            // controller is display-only and never writes back on Save.
             draft.values = normalizeUserProfile(values);
-            _userName.text = _userProfileText(draft.values['name']);
-            _userDescription.text = _userProfileText(
-              draft.values['description'],
-            );
-            _userPrompt.text = _userProfileText(draft.values['prompt']);
-            _userVoiceProfileId.text = _userProfileText(
-              draft.values['voiceProfileId'],
-            );
+            _userProfile.display(draft.values);
           } else if (section == _SettingsSection.chat) {
             // Fill only absent fields; a present malformed value stays in the
             // draft (and the controller reads as empty) so Save fails closed.
@@ -319,10 +304,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           } else if (section == _SettingsSection.controlStrip) {
             _tint.text = '';
           } else if (section == _SettingsSection.userProfile) {
-            _userName.text = '';
-            _userDescription.text = '';
-            _userPrompt.text = '';
-            _userVoiceProfileId.text = '';
+            _userProfile.display(const {});
           } else if (section == _SettingsSection.chat) {
             _chatTimeout.text = '';
           }
@@ -433,40 +415,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           );
         }
       }
-      if (section == _SettingsSection.captions) {
-        final validation = validateCaptions(draft.values);
-        if (!validation.isValid) {
-          setState(() {
-            _settingsError = validation.error;
-            _settingsStatus = null;
-          });
-          return;
-        }
-      }
-      if (section == _SettingsSection.userProfile) {
-        // The draft is the source of truth: edits land there via _edit, so a
-        // malformed persisted value the user never touched still fails closed
-        // before settingsSet is called.
-        final validation = validateUserProfile(draft.values);
-        if (!validation.isValid) {
-          setState(() {
-            _settingsError = validation.error;
-            _settingsStatus = null;
-          });
-          return;
-        }
-      }
-      if (section == _SettingsSection.chat) {
-        // Same rule as user profile: the draft carries both edits and any
-        // malformed persisted value, so nothing unsafe reaches settingsSet.
-        final validation = validateChat(draft.values);
-        if (!validation.isValid) {
-          setState(() {
-            _settingsError = validation.error;
-            _settingsStatus = null;
-          });
-          return;
-        }
+      // Validate the draft, not a field's display fallback. An untouched
+      // malformed value must still prevent the entire section from being sent.
+      final error = switch (section) {
+        _SettingsSection.captions => validateCaptions(draft.values).error,
+        _SettingsSection.userProfile => validateUserProfile(draft.values).error,
+        _SettingsSection.chat => validateChat(draft.values).error,
+        _ => null,
+      };
+      if (error != null) {
+        setState(() => _settingsError = error);
+        return;
       }
       final updated = Map<String, dynamic>.from(draft.values);
       try {
@@ -671,7 +630,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _openCatalogNode(node),
             ),
       _buildCaptionsCard(context),
-      _buildUserProfileCard(context),
+      _buildCard(
+        _SettingsSection.userProfile,
+        children: _userProfile.fields(
+          enabled: _drafts[_SettingsSection.userProfile]!.loaded && !_settingsBusy,
+          onChanged: (key, text) => _edit(_SettingsSection.userProfile, key, text),
+        ),
+      ),
       _buildChatCard(context),
       if (_settingsError != null)
         Padding(
@@ -1067,50 +1032,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  Widget _buildUserProfileCard(BuildContext context) {
-    final draft = _drafts[_SettingsSection.userProfile]!;
-    final enabled = draft.loaded && !_settingsBusy;
-    return _buildCard(
-      _SettingsSection.userProfile,
-      children: <Widget>[
-        TextField(
-          key: const Key('user-profile-name'),
-          enabled: enabled,
-          controller: _userName,
-          decoration: const InputDecoration(labelText: 'Display name'),
-          onChanged: (text) =>
-              _edit(_SettingsSection.userProfile, 'name', text),
-        ),
-        TextField(
-          key: const Key('user-profile-description'),
-          enabled: enabled,
-          controller: _userDescription,
-          maxLines: 3,
-          decoration: const InputDecoration(labelText: 'Description'),
-          onChanged: (text) =>
-              _edit(_SettingsSection.userProfile, 'description', text),
-        ),
-        TextField(
-          key: const Key('user-profile-prompt'),
-          enabled: enabled,
-          controller: _userPrompt,
-          maxLines: 3,
-          decoration: const InputDecoration(labelText: 'Extra prompt'),
-          onChanged: (text) =>
-              _edit(_SettingsSection.userProfile, 'prompt', text),
-        ),
-        TextField(
-          key: const Key('user-profile-voice-profile-id'),
-          enabled: enabled,
-          controller: _userVoiceProfileId,
-          decoration: const InputDecoration(labelText: 'Voice profile id'),
-          onChanged: (text) =>
-              _edit(_SettingsSection.userProfile, 'voiceProfileId', text),
-        ),
-      ],
-    );
-  }
-
   Widget _buildChatCard(BuildContext context) {
     final draft = _drafts[_SettingsSection.chat]!;
     final values = draft.values;
@@ -1503,10 +1424,6 @@ final RegExp _localePattern = RegExp(r'^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$');
 
 bool _isValidLocale(String value) =>
     value.isEmpty || _localePattern.hasMatch(value);
-
-/// Display text for a persisted user-profile field. A non-string blob value is
-/// shown as empty but kept in the draft, so Save still fails closed on it.
-String _userProfileText(Object? value) => value is String ? value : '';
 
 /// Display value of a stored chat shortcut. An unrecognized value reads as
 /// the daemon default; the raw value stays in the draft so Save fails closed.

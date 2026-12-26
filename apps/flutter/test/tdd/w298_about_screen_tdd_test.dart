@@ -14,7 +14,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:anima_control/features/about/about_screen.dart';
+import 'package:anima_control/legacy/about/about_screen.dart';
 
 ByteData _assetBytes(String text) =>
     ByteData.sublistView(Uint8List.fromList(utf8.encode(text)));

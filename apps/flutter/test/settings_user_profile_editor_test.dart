@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/settings/settings_screen.dart';
-import 'package:anima_control/features/settings/user_profile_values.dart';
+import 'package:anima_control/legacy/user_profile/user_profile_values.dart';
 
 import 'support/fakes.dart';
 

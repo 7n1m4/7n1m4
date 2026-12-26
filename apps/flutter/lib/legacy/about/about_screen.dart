@@ -77,65 +77,32 @@ const List<({String label, String url, IconData icon})> aboutLinks =
   ),
 ];
 
-/// Build metadata stamped with
-/// `--dart-define=VERSION=... --dart-define=BRANCH=... --dart-define=COMMIT=... --dart-define=BUILT_ON=...`.
-/// Blank defines fall back to [_bundledBuildInfo], so an unstamped build shows
-/// honest bundled values instead of guessing repo state or reaching the network.
-typedef _BuildInfo = ({
-  String version,
-  String branch,
-  String commit,
-  String builtOn,
-});
+/// Reads a build stamp by its `--dart-define` name.
 typedef BuildDefineLookup = String Function(String name);
 
-const _BuildInfo _bundledBuildInfo = (
-  version: 'unspecified',
-  branch: 'unspecified',
-  commit: 'unspecified',
-  builtOn: 'bundled build (no --dart-define values)',
-);
-
-const Map<String, String> _compiledDefines = <String, String>{
-  'VERSION': String.fromEnvironment('VERSION'),
-  'BRANCH': String.fromEnvironment('BRANCH'),
-  'COMMIT': String.fromEnvironment('COMMIT'),
-  'BUILT_ON': String.fromEnvironment('BUILT_ON'),
-};
-
-/// Resolves each stamp independently: a blank define falls back on its own,
-/// while a supplied value is trimmed and shown verbatim.
-_BuildInfo _resolveBuildInfo(BuildDefineLookup define) {
-  String stamp(String key, String fallback) {
-    final String value = define(key).trim();
-    return value.isEmpty ? fallback : value;
-  }
-
-  return (
-    version: stamp('VERSION', _bundledBuildInfo.version),
-    branch: stamp('BRANCH', _bundledBuildInfo.branch),
-    commit: stamp('COMMIT', _bundledBuildInfo.commit),
-    builtOn: stamp('BUILT_ON', _bundledBuildInfo.builtOn),
-  );
-}
-
-String _compiledLookup(String name) => _compiledDefines[name] ?? '';
-
-/// Build provenance card. [lookup] is injectable so tests can supply stamped
-/// values without recompiling with `--dart-define`; production uses the
-/// compiled-in [_compiledDefines].
-// Scope: the TS reference (about.vue:74-88) shows version and branch@commit on
-// one line; this slice deliberately uses labeled version/branch/commit/built-on
-// lines instead.
+/// Displays this Flutter build's stamps without querying the repository or network.
 class AboutBuildInfoCard extends StatelessWidget {
   const AboutBuildInfoCard({super.key, this.lookup});
 
+  /// Overrides the compiled stamps in widget tests.
   @visibleForTesting
   final BuildDefineLookup? lookup;
 
+  String _stamp(String key, String compiled, [String fallback = 'unspecified']) {
+    final String value = (lookup?.call(key) ?? compiled).trim();
+    return value.isEmpty ? fallback : value;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final _BuildInfo info = _resolveBuildInfo(lookup ?? _compiledLookup);
+    final version = _stamp('VERSION', const String.fromEnvironment('VERSION'));
+    final branch = _stamp('BRANCH', const String.fromEnvironment('BRANCH'));
+    final commit = _stamp('COMMIT', const String.fromEnvironment('COMMIT'));
+    final builtOn = _stamp(
+      'BUILT_ON',
+      const String.fromEnvironment('BUILT_ON'),
+      'bundled build (no --dart-define values)',
+    );
     return Card(
       color: AppTheme.surface,
       child: Padding(
@@ -148,10 +115,10 @@ class AboutBuildInfoCard extends StatelessWidget {
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
-            Text('Version: ${info.version}'),
-            Text('Branch: ${info.branch}'),
-            Text('Commit: ${info.commit}'),
-            Text('Built on: ${info.builtOn}'),
+            Text('Version: $version'),
+            Text('Branch: $branch'),
+            Text('Commit: $commit'),
+            Text('Built on: $builtOn'),
           ],
         ),
       ),

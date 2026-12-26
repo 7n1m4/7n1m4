@@ -4,7 +4,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anima_control/features/about/about_screen.dart';
+import 'package:anima_control/legacy/about/about_screen.dart';
 
 void main() {
   testWidgets('Anima opens the MIT terms and copyright attribution', (

@@ -8,7 +8,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anima_control/features/about/about_screen.dart';
+import 'package:anima_control/legacy/about/about_screen.dart';
 
 // Pinned independently of production's `aboutLinks`: a typo in a canonical URL
 // must fail this suite, not silently redefine what "correct" means.

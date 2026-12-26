@@ -5,7 +5,7 @@
 // licenseTextAssetPath and BundledLicenseNotice; no real assets, file system,
 // or network is touched.
 
-import 'package:anima_control/features/about/third_party_notices.dart';
+import 'package:anima_control/legacy/about/third_party_notices.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

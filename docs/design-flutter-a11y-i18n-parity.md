@@ -15,7 +15,7 @@
 | Settings | `lib/features/settings/settings_screen.dart` | ListTile titles as labels; disabled items marked `button: false`. |
 | Connections | `lib/features/connections/connections_screen.dart` | Status card live region; error text `Semantics` error. |
 | Connection form | `lib/connection/connection_settings_screen.dart` | Field labels, validation errors, derived endpoint announced. |
-| About | `lib/features/about/about_screen.dart` | Headings as `header: true`. |
+| About | `lib/legacy/about/about_screen.dart` | Headings as `header: true`. |
 
 ## 2. i18n key parity
 
