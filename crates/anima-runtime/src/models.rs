@@ -638,7 +638,8 @@ impl Aura {
         }
     }
 
-    fn defaults(self) -> &'static [&'static str] {
+    /// Canonical keywords used when no saved VFX mappings are present.
+    pub fn defaults(self) -> &'static [&'static str] {
         match self {
             Self::Fire => &["angry", "anger", "rage", "furious", "fire", "burn"],
             Self::Electric => &[

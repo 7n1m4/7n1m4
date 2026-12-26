@@ -62,7 +62,7 @@ class DisplayModelsScreen extends StatefulWidget {
 }
 
 class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
-  static const String _section = 'stage-model';
+  static const String _section = kStageModelSection;
 
   final TextEditingController _search = TextEditingController();
 

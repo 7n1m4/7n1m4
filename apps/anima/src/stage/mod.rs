@@ -18,13 +18,13 @@ use anima_core::settings::{
 use anima_render::contract::BackendKind;
 use anima_runtime::events::ActCue;
 use anima_runtime::models::{
-    MODEL_ASSET_PREFIX, ModelImport, local_path, resolve_asset, valid_remote,
+    Aura, MODEL_ASSET_PREFIX, ModelImport, local_path, resolve_asset, valid_remote,
 };
 use anima_runtime::scenes::SceneLibrary;
 use anima_types::{CatalogDescriptor, CatalogFormat, CueKind};
 use rune::{
-    Cx, El, FileDialogOptions, FileHandle, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el,
-    row, text,
+    Beat, Cx, El, FileDialogOptions, FileHandle, Pixels, ScrollSpec, Sequence, SurfaceFit,
+    TextEdit, Tx, WakeKey, col, el, row, text,
 };
 use serde_json::Value;
 
@@ -35,6 +35,14 @@ const MISSING_FILE: &str = "The model file does not exist on this device.";
 const INVALID_MODEL: &str =
     "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
 const UNKNOWN_MODEL: &str = "The selected model is no longer in your library. Choose it again.";
+const DEFAULT_CUE_MS: u64 = 3_000;
+const DEFAULT_AURA_MS: u64 = 4_000;
+const CUE_WAKE: WakeKey = WakeKey::new(u64::from_be_bytes(*b"stagecue"));
+const AURA_FRAMES: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0),
+    Beat::new(0.09).opacity(1.0),
+    Beat::new(0.18).opacity(0.0),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelKind {
@@ -88,7 +96,11 @@ struct Background {
 
 struct Cue {
     value: ActCue,
-    expires: Instant,
+    expires: f64,
+    duration_ms: u64,
+    aura: Option<String>,
+    emotion: bool,
+    fresh: bool,
 }
 
 #[derive(Default)]
@@ -135,7 +147,7 @@ pub(crate) struct Stage {
     placement: PositionScale,
     catalogue: Vec<CatalogDescriptor>,
     cue: Option<Cue>,
-    cue_timer: Option<tokio::task::JoinHandle<()>>,
+    clock_ms: u64,
     load_timer: Option<tokio::task::JoinHandle<()>>,
     blink_timer: Option<tokio::task::JoinHandle<()>>,
     blinking: bool,
@@ -160,9 +172,6 @@ impl Drop for Stage {
         if let Some(operation) = self.model_import.take() {
             operation.cancel();
         }
-        if let Some(timer) = self.cue_timer.take() {
-            timer.abort();
-        }
         if let Some(timer) = self.load_timer.take() {
             timer.abort();
         }
@@ -173,6 +182,10 @@ impl Drop for Stage {
 }
 
 impl Stage {
+    fn cue_clock(&self) -> f64 {
+        self.clock_ms as f64 / 1000.0
+    }
+
     fn dock_collapsed(&self) -> bool {
         self.strip_error.is_none() && self.strip.collapsed
     }
@@ -192,18 +205,41 @@ impl Stage {
                 .iter()
                 .find(|model| model.id == descriptor.id)
         });
-        let Some(tag) = playable_tag(model, value.kind, &value.tag) else {
+        let semantic_tag = value.tag.clone();
+        let aura = matches!(value.kind, CueKind::Emotion | CueKind::Vfx)
+            .then(|| resolve_aura(model, &semantic_tag))
+            .flatten();
+        let resolved = playable_tag(model, value.kind, &semantic_tag);
+        if resolved.is_none() && !(value.kind == CueKind::Emotion && aura.is_some()) {
             return false;
-        };
-        value.tag = tag.to_owned();
-        value.intensity = value.intensity.clamp(0.0, 1.0);
-        let duration = Duration::from_millis(value.duration_ms.unwrap_or(3000).min(60_000));
-        if value.kind != CueKind::Emotion {
+        }
+        let emotion = resolved.is_some();
+        let tag_for_cue = resolved.unwrap_or(&semantic_tag).to_owned();
+        let old_active = self
+            .cue
+            .as_ref()
+            .is_some_and(|cue| cue.value.kind == CueKind::Emotion && cue.emotion);
+        if old_active {
             self.release_emotion();
         }
+        value.tag = tag_for_cue;
+        value.intensity = value.intensity.clamp(0.0, 1.0);
+        let duration = value
+            .duration_ms
+            .map(|ms| ms.min(60_000))
+            .unwrap_or(if aura.is_some() {
+                DEFAULT_AURA_MS
+            } else {
+                DEFAULT_CUE_MS
+            });
+        let expires = self.clock_ms.saturating_add(duration) as f64 / 1000.0;
         self.cue = Some(Cue {
             value,
-            expires: Instant::now() + duration,
+            expires,
+            duration_ms: duration,
+            aura,
+            emotion,
+            fresh: true,
         });
         true
     }
@@ -211,6 +247,7 @@ impl Stage {
     fn release_emotion(&mut self) {
         if let Some(cue) = &self.cue
             && cue.value.kind == CueKind::Emotion
+            && cue.emotion
             && (self.player.pixels().is_some() || self.player.loading())
         {
             // VRM treats "neutral" as an unmanaged preset. Fade the actual
@@ -231,8 +268,18 @@ impl Stage {
     fn clear_cue(&mut self) {
         self.release_emotion();
         self.cue = None;
-        if let Some(timer) = self.cue_timer.take() {
-            timer.abort();
+    }
+
+    fn advance_cue(&mut self) -> bool {
+        if self
+            .cue
+            .as_ref()
+            .is_some_and(|cue| self.cue_clock() >= cue.expires)
+        {
+            self.clear_cue();
+            true
+        } else {
+            false
         }
     }
 
@@ -283,9 +330,6 @@ impl Stage {
         self.mouth = 0.0;
         self.spoken_sequence = None;
         self.error = None;
-        if let Some(timer) = self.cue_timer.take() {
-            timer.abort();
-        }
     }
 }
 
@@ -633,31 +677,13 @@ pub(crate) fn cue(s: &mut State, value: ActCue) {
     }
     let active = s.stage.cue.as_ref().unwrap();
     if active.value.kind == CueKind::Emotion
+        && active.emotion
         && (s.stage.player.pixels().is_some() || s.stage.player.loading())
     {
         s.stage
             .player
             .emotion(&active.value.tag, active.value.intensity);
     }
-    let expires = active.expires;
-    let epoch = s.stage.actor_epoch;
-    if let Some(timer) = s.stage.cue_timer.take() {
-        timer.abort();
-    }
-    let app = s.app.clone();
-    s.stage.cue_timer = Some(s.executor.spawn(async move {
-        tokio::time::sleep_until(tokio::time::Instant::from_std(expires)).await;
-        app.update(move |s, _| {
-            if s.stage.actor_epoch == epoch
-                && s.stage
-                    .cue
-                    .as_ref()
-                    .is_some_and(|cue| cue.expires == expires)
-            {
-                s.stage.clear_cue();
-            }
-        });
-    }));
 }
 
 /// Adding a scene still needs a second write to select it, and a visibility
@@ -728,8 +754,22 @@ pub(crate) fn spoken_level(s: &mut State, weight: f32) {
     s.stage.set_mouth(weight);
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
-    let changed = s.stage.player.poll();
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = s.stage.player.poll();
+    let now = tx.clock();
+    s.stage.clock_ms = (now.max(0.0) * 1_000.0).round() as u64;
+    if let Some(cue) = &mut s.stage.cue
+        && cue.fresh
+    {
+        cue.expires = s.stage.clock_ms.saturating_add(cue.duration_ms) as f64 / 1000.0;
+        cue.fresh = false;
+    }
+    changed |= s.stage.advance_cue();
+    if let Some(cue) = &s.stage.cue {
+        tx.wake_at_key(CUE_WAKE, cue.expires);
+    } else {
+        tx.cancel_wake(CUE_WAKE);
+    }
     if s.stage.loading_since.is_some() && !s.stage.resolving && !s.stage.player.loading() {
         finish_loading(&mut s.stage);
         return true;
@@ -918,11 +958,104 @@ fn descriptor(
     }))
 }
 
+/// Colour accents for the four saved aura groups, with a neutral fallback.
+fn aura_colour(aura: &str) -> rune::Color {
+    let hex = match aura {
+        "fire" => "#f97316",
+        "electric" => "#facc15",
+        "magic" => "#a855f7",
+        "verdant" => "#22c55e",
+        _ => "#9ca3af",
+    };
+    rune::color::hex(hex).unwrap_or(rune::Color::WHITE)
+}
+
+/// Saved bindings take precedence over canonical defaults; keys and keywords
+/// are compared exactly, case-insensitively, without substring matching.
+fn resolve_aura(model: Option<&CatalogDescriptor>, tag: &str) -> Option<String> {
+    let tag = tag.trim();
+    if tag.is_empty() {
+        return None;
+    }
+    let bindings = model
+        .and_then(|model| model.vfx_mappings.as_ref())
+        .and_then(Value::as_object);
+    if let Some(bindings) = bindings
+        && let Some((key, _)) = bindings.iter().find(|(key, words)| {
+            key.trim().eq_ignore_ascii_case(tag)
+                && words
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))
+        })
+    {
+        return Some(key.trim().to_ascii_lowercase());
+    }
+    if let Some(aura) = Aura::ALL
+        .into_iter()
+        .find(|aura| aura.key().eq_ignore_ascii_case(tag))
+    {
+        return Some(aura.key().to_owned());
+    }
+    if let Some(bindings) = bindings {
+        for (key, words) in bindings {
+            let key = key.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let Some(words) = words.as_array() else {
+                continue;
+            };
+            if !words.iter().all(Value::is_string) {
+                continue;
+            }
+            if words
+                .iter()
+                .filter_map(|word| word.as_str())
+                .map(str::trim)
+                .any(|word| word.eq_ignore_ascii_case(tag))
+            {
+                return Some(key);
+            }
+        }
+    }
+    Aura::ALL
+        .into_iter()
+        .find(|aura| {
+            aura.defaults()
+                .iter()
+                .any(|word| word.eq_ignore_ascii_case(tag))
+        })
+        .map(|aura| aura.key().to_owned())
+}
+
+fn cue_label(cue: &Cue) -> String {
+    let bounded = |value: &str| {
+        value
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(32)
+            .collect()
+    };
+    if let Some(aura) = cue.aura.as_deref() {
+        if let Some(known) = Aura::ALL
+            .into_iter()
+            .find(|group| group.key().eq_ignore_ascii_case(aura))
+        {
+            return known.key().to_owned();
+        }
+        return bounded(aura);
+    }
+    bounded(&cue.value.tag)
+}
+
 fn playable_tag<'a>(
     model: Option<&'a CatalogDescriptor>,
     kind: CueKind,
     tag: &'a str,
 ) -> Option<&'a str> {
+    if kind == CueKind::Vfx {
+        return Some(tag);
+    }
     let rows = model.and_then(|model| match kind {
         CueKind::Emotion => model.expression_capabilities.as_ref(),
         CueKind::Motion => model.motion_capabilities.as_ref(),
@@ -2365,16 +2498,24 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
                         ]),
                 );
             if !stage.paused
-                && !s.theme.reduced_motion
                 && let Some(cue) = &stage.cue
-                && cue.value.kind == CueKind::Vfx
+                && cue.aura.is_some()
             {
-                actor = actor.child(
-                    el().key("stage-vfx-aura")
-                        .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
-                        .radius(32.0)
-                        .border(2.0, t.accent.alpha(cue.value.intensity * 0.6)),
-                );
+                let colour = cue.aura.as_deref().map(aura_colour).unwrap_or(t.accent);
+                let alpha = if s.theme.reduced_motion {
+                    0.6
+                } else {
+                    cue.value.intensity * 0.6
+                };
+                let mut effect = el()
+                    .key("stage-vfx-aura")
+                    .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
+                    .radius(32.0)
+                    .border(2.0, colour.alpha(alpha));
+                if !s.theme.reduced_motion {
+                    effect = effect.sequence(Sequence::new(AURA_FRAMES).release());
+                }
+                actor = actor.child(effect);
             }
             root = root.child(actor);
         } else {
@@ -2396,16 +2537,17 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
     }
     if accepts_reply(s)
         && let Some(cue) = &stage.cue
-        && cue.value.kind != CueKind::Emotion
+        && (cue.value.kind != CueKind::Emotion || cue.aura.is_some())
     {
-        let channel = match cue.value.kind {
-            CueKind::Motion => "Motion",
-            CueKind::Vfx => "VFX",
-            CueKind::Emotion => unreachable!(),
+        let channel = if cue.value.kind == CueKind::Motion {
+            "Motion"
+        } else {
+            "VFX"
         };
+        let label = cue_label(cue);
         let [left, _, _, bottom] = overlay_insets(s, cx);
         root = root.child(
-            text(format!("{channel} · {}", cue.value.tag))
+            text(format!("{channel} · {label}"))
                 .key("stage-cue")
                 .role("status")
                 .pin(Some(left.max(16.0)), None, None, Some(bottom.max(16.0)))
@@ -3572,5 +3714,226 @@ mod tests {
         stage.paused = false;
         assert!(stage.accept_cue("aster", make("aster", CueKind::Vfx, "sparkle", 0.8)));
         assert_eq!(stage.cue.as_ref().unwrap().value.kind, CueKind::Vfx);
+    }
+
+    fn descriptor_with_vfx(id: &str, mappings: Value) -> CatalogDescriptor {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "format": "vrm",
+            "source": "file",
+            "file": "/models/a.vrm",
+            "url": "",
+            "vfxMappings": mappings
+        }))
+        .unwrap()
+    }
+
+    fn stage_with_model(model: CatalogDescriptor) -> Stage {
+        let mut stage = Stage::default();
+        stage.descriptor = Some(Descriptor {
+            kind: ModelKind::Vrm,
+            source: "file".into(),
+            value: model.file.clone(),
+            id: model.id.clone(),
+            sprite: None,
+            outfits: None,
+        });
+        stage.catalogue = vec![model];
+        stage
+    }
+
+    fn vfx(tag: &str, duration_ms: Option<u64>) -> ActCue {
+        ActCue {
+            actor_id: "aster".into(),
+            kind: CueKind::Vfx,
+            tag: tag.into(),
+            intensity: 0.8,
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn saved_vfx_keywords_resolve_exactly_and_case_insensitively() {
+        let model = descriptor_with_vfx("model", json!({"magic":["celebrate"], "ice":["COLD"]}));
+        assert_eq!(
+            resolve_aura(Some(&model), "MAGIC").as_deref(),
+            Some("magic")
+        );
+        assert_eq!(
+            resolve_aura(Some(&model), "Celebrate").as_deref(),
+            Some("magic")
+        );
+        assert_eq!(resolve_aura(Some(&model), "cold").as_deref(), Some("ice"));
+        assert_eq!(
+            resolve_aura(Some(&model), "electric").as_deref(),
+            Some("electric")
+        );
+        assert_eq!(
+            resolve_aura(Some(&model), "spark").as_deref(),
+            Some("electric")
+        );
+        assert_eq!(
+            resolve_aura(Some(&model), "verdant").as_deref(),
+            Some("verdant")
+        );
+        assert_eq!(resolve_aura(Some(&model), "angry-ish"), None);
+        assert_eq!(resolve_aura(Some(&model), "not a keyword"), None);
+        assert_eq!(resolve_aura(Some(&model), ""), None);
+    }
+
+    #[test]
+    fn saved_vfx_bindings_override_defaults_and_direct_names_work() {
+        let model = descriptor_with_vfx("model", json!({"joy":["anger"]}));
+        assert_eq!(resolve_aura(Some(&model), "ANGER").as_deref(), Some("joy"));
+        assert_eq!(
+            resolve_aura(Some(&model), "magic").as_deref(),
+            Some("magic")
+        );
+        assert_eq!(
+            resolve_aura(Some(&model), "spark").as_deref(),
+            Some("electric")
+        );
+        assert_eq!(resolve_aura(Some(&model), "nope"), None);
+        assert_eq!(resolve_aura(None, "fire").as_deref(), Some("fire"));
+        assert_eq!(resolve_aura(None, "spark").as_deref(), Some("electric"));
+        let malformed = descriptor_with_vfx("bad", json!({"ice": 7, "fire": ["anger"]}));
+        assert_eq!(resolve_aura(Some(&malformed), "ice"), None);
+        assert_eq!(
+            resolve_aura(Some(&malformed), "anger").as_deref(),
+            Some("fire")
+        );
+    }
+
+    #[test]
+    fn mapped_emotion_creates_saved_aura_without_changing_emotion_channel() {
+        let mut stage = stage_with_model(descriptor_with_vfx("model", json!({"joy":["anger"]})));
+        assert!(stage.accept_cue(
+            "aster",
+            ActCue {
+                actor_id: "aster".into(),
+                kind: CueKind::Emotion,
+                tag: "anger".into(),
+                intensity: 0.8,
+                duration_ms: None,
+            }
+        ));
+        let cue = stage.cue.as_ref().unwrap();
+        assert_eq!(cue.value.kind, CueKind::Emotion);
+        assert_eq!(cue.value.tag, "anger");
+        assert_eq!(cue.aura.as_deref(), Some("joy"));
+    }
+
+    #[test]
+    fn mapped_emotion_with_unplayable_capability_keeps_aura_but_no_morph() {
+        let mut model = descriptor_with_vfx("model", json!({"joy":["anger"]}));
+        model.expression_capabilities = Some(vec![json!({
+            "rawKey": "anger", "label": "Anger", "usable": false
+        })]);
+        let mut stage = stage_with_model(model);
+        assert!(stage.accept_cue(
+            "aster",
+            ActCue {
+                actor_id: "aster".into(),
+                kind: CueKind::Emotion,
+                tag: "anger".into(),
+                intensity: 0.8,
+                duration_ms: None,
+            }
+        ));
+        let cue = stage.cue.as_ref().unwrap();
+        assert_eq!(cue.value.tag, "anger");
+        assert_eq!(cue.aura.as_deref(), Some("joy"));
+        assert!(!cue.emotion);
+    }
+
+    #[test]
+    fn literal_vfx_resolves_builtin_aura_without_a_model_and_displays_it() {
+        assert_eq!(resolve_aura(None, "fire").as_deref(), Some("fire"));
+        assert_eq!(resolve_aura(None, "spark").as_deref(), Some("electric"));
+        let mut stage = Stage::default();
+        assert!(stage.accept_cue("aster", vfx("fire", None)));
+        let cue = stage.cue.as_ref().unwrap();
+        assert_eq!(cue.aura.as_deref(), Some("fire"));
+        assert_eq!(cue_label(cue), "fire");
+        assert_eq!(cue.expires, 4.0);
+    }
+
+    #[test]
+    fn aura_lifetime_defaults_overrides_and_expiry_are_fenced_by_replacement() {
+        let mut stage =
+            stage_with_model(descriptor_with_vfx("model", json!({"magic":["celebrate"]})));
+        assert!(stage.accept_cue("aster", vfx("celebrate", None)));
+        let first = stage.cue.as_ref().unwrap();
+        assert_eq!(first.aura.as_deref(), Some("magic"));
+        assert_eq!(first.expires, 4.0);
+        stage.clock_ms = 3_750;
+        stage.advance_cue();
+        assert!(stage.cue.is_some());
+        stage.clock_ms = 4_000;
+        stage.advance_cue();
+        assert!(stage.cue.is_none());
+
+        assert!(stage.accept_cue("aster", vfx("fire", Some(250))));
+        assert_eq!(stage.cue.as_ref().unwrap().expires, 4.25);
+        stage.clock_ms = 4_100;
+        stage.advance_cue();
+        assert!(stage.cue.is_some());
+        assert!(stage.accept_cue("aster", vfx("electric", Some(50))));
+        stage.clock_ms = 4_120;
+        stage.advance_cue();
+        assert_eq!(stage.cue.as_ref().unwrap().value.tag, "electric");
+        stage.clock_ms = 4_200;
+        stage.advance_cue();
+        assert!(stage.cue.is_none());
+    }
+
+    fn foreign(mut cue: ActCue, actor: &'static str) -> ActCue {
+        cue.actor_id = actor.into();
+        cue
+    }
+
+    #[test]
+    fn aura_bearing_vfx_keeps_its_canonical_label() {
+        let mut stage =
+            stage_with_model(descriptor_with_vfx("model", json!({"magic":["celebrate"]})));
+        assert!(stage.accept_cue("aster", vfx("celebrate", None)));
+        let cue = stage.cue.as_ref().unwrap();
+        assert_eq!(cue.aura.as_deref(), Some("magic"));
+        assert_eq!(cue_label(cue), "magic");
+    }
+
+    #[test]
+    fn aura_label_is_bounded_and_control_free_for_unknown_groups() {
+        let mut stage = Stage::default();
+        assert!(stage.accept_cue("aster", vfx(&format!("\u{7}\n{}", "x".repeat(80)), None)));
+        let cue = stage.cue.as_ref().unwrap();
+        assert_eq!(cue.aura, None);
+        let label = cue_label(cue);
+        assert_eq!(label.chars().count(), 32);
+        assert!(label.chars().all(|ch| !ch.is_control()));
+    }
+
+    #[test]
+    fn unknown_wrong_actor_motion_and_hidden_cues_cannot_create_aura() {
+        let mut stage = stage_with_model(descriptor_with_vfx("model", json!({"magic":[]})));
+        assert!(!stage.accept_cue("aster", foreign(vfx("not-mapped", None), "other")));
+        assert!(stage.cue.is_none());
+        assert!(stage.accept_cue("aster", vfx("not-mapped", None)));
+        assert_eq!(stage.cue.as_ref().unwrap().aura, None);
+        assert!(stage.accept_cue(
+            "aster",
+            ActCue {
+                actor_id: "default".into(),
+                kind: CueKind::Motion,
+                tag: "magic".into(),
+                intensity: 1.0,
+                duration_ms: None,
+            }
+        ));
+        assert_eq!(stage.cue.as_ref().unwrap().aura, None);
+        stage.hidden = true;
+        assert!(!stage.accept_cue("aster", vfx("magic", None)));
+        assert_eq!(stage.cue.as_ref().unwrap().aura, None);
     }
 }

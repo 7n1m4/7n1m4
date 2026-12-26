@@ -213,7 +213,7 @@ impl Player {
     ) {
         let notify: Notify = Arc::new(move |notice| match notice {
             Notice::Frame => app.wake(),
-            Notice::Failed => app.update_if(|state, _| crate::stage::poll(state)),
+            Notice::Failed => app.wake(),
         });
         #[cfg(all(test, feature = "ui-test"))]
         let attempts = self.attempts.clone();

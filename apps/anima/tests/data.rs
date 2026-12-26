@@ -998,6 +998,60 @@ async fn native_documents_keep_exact_utf8_and_accept_unknown_length_without_a_pa
     }
 }
 
+#[test]
+fn unknown_length_vault_picker_reviews_valid_bytes_and_stops_at_limit_plus_one() {
+    let (_root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let mut ui = export_page(runtime);
+    let pick = |ui: &mut rune::Runtime<State>, bytes| {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let file = FileHandle::from_provider(
+            "private-source.zip",
+            Document {
+                bytes,
+                advertised: None,
+                opens: Arc::default(),
+                reads: reads.clone(),
+                fail_after_prefix: false,
+                cancel: None,
+            },
+        );
+        assert!(file.path().is_none() && file.size().is_none());
+        ui.click("data-import-vault");
+        wait_for(ui, "data-cancel-read");
+        ui.resolve_file_dialog_handle(Some(file)).unwrap();
+        reads
+    };
+    let archive = vault::zip_stored(&[
+        ("manifest.json", br#"{"format":"airi-vault","version":1,"includes_secrets":false,"domains":["chats","characters"]}"#),
+        ("chats/sessions.json", br#"[{"id":"incoming","title":"private-title","created_at":1,"updated_at":7,"metadata":{}}]"#),
+        ("chats/messages.json", br#"[{"id":"m1","session_id":"incoming","role":"user","content":"private-turn","created_at":2,"metadata":{}}]"#),
+        ("characters/manifest.json", br#"["private-name"]"#),
+    ])
+    .unwrap();
+    let length = archive.len();
+    let reads = pick(&mut ui, archive);
+    let review = wait_for(&mut ui, "data-confirm-import");
+    assert_eq!(reads.load(Ordering::SeqCst), length);
+    assert!(review.contains("1 sessions · 1 messages") && review.contains("Companions listed: 1"));
+    assert!(!review.contains("private-") && !review.contains("data-error"));
+    assert!(executor.block_on(h.sessions()).unwrap().is_empty());
+    ui.click("data-cancel-import");
+    wait_for(&mut ui, "data-import-vault");
+
+    // Leave a real tail: reading to EOF and then checking the size must fail this assertion.
+    let mut oversized = b"private-content".to_vec();
+    oversized.resize(VAULT_MAX_BYTES + 32_768, b'x');
+    let reads = pick(&mut ui, oversized);
+    let error = wait_for(&mut ui, "data-error");
+    assert_eq!(reads.load(Ordering::SeqCst), VAULT_MAX_BYTES + 1);
+    assert!(error.contains("780288 byte import limit") && error.contains("nothing was imported"));
+    assert!(!error.contains("private-") && !error.contains("data-status"));
+    assert!(!error.contains("data-confirm-import") && ui.state.data.review().is_none());
+    assert!(executor.block_on(h.sessions()).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn advertised_limits_reject_before_open_and_actual_reads_stop_at_limit_plus_one() {
     for (kind, name, limit) in [

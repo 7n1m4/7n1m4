@@ -2,6 +2,9 @@
 
 import 'package:material_ui/material_ui.dart';
 
+/// The settings section both display-model editors read and write.
+const String kStageModelSection = 'stage-model';
+
 /// Declaration order and names are also the picker order and chip key suffixes.
 enum ModelFormatGroup {
   vrm('VRM', 'VRM (3D)', Icons.view_in_ar_outlined),

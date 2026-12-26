@@ -35,7 +35,7 @@ import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../legacy/models/model_formats.dart';
 
-const String _kSection = 'stage-model';
+const String _kSection = kStageModelSection;
 
 /// Default VFX keyword bindings, mirrored from the deleted TS
 /// AuraController (`DEFAULT_VFX_MAPPINGS` in

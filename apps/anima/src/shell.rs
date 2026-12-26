@@ -2555,7 +2555,7 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     }
     let mut changed = chat::poll(s)
         | settings::poll(s, tx)
-        | stage::poll(s)
+        | stage::poll(s, tx)
         | s.stage.stickers.expire(tx)
         | s.poll_speech(false)
         | s.advance_window();

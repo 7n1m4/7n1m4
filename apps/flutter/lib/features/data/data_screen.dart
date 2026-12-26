@@ -36,10 +36,11 @@ class _DataScreenState extends State<DataScreen> {
 
   /// Local guard matching the daemon's decoded archive limit. Enforced before
   /// a picked file is read into memory and base64-encoded for the wire.
-  static const int _maxArchiveBytes = (1024 * 1024 - 8192) * 3 ~/ 4;
-  /// The daemon accepts JSONL inside one WebSocket frame; leave room for the
-  /// JSON-RPC envelope and the 4/3 base64 expansion of the decoded payload.
-  static const int _maxImportBytes = (1024 * 1024 - 8192) * 3 ~/ 4;
+  ///
+  /// Also used for JSONL imports: the daemon accepts JSONL inside one
+  /// WebSocket frame, leaving room for the JSON-RPC envelope and the 4/3
+  /// base64 expansion of the decoded payload.
+  static const int _maxBytes = (1024 * 1024 - 8192) * 3 ~/ 4;
   /// Mirrors the daemon's `VAULT_ARCHIVE_DOMAINS` (gateway.rs): `providers`
   /// carries API credentials and must never be offered for archive export.
   static const List<String> _archiveDomains = <String>[
@@ -120,7 +121,7 @@ class _DataScreenState extends State<DataScreen> {
     PlatformFile picked, {
     required bool archive,
   }) async {
-    final limit = archive ? _maxArchiveBytes : _maxImportBytes;
+    final limit = _maxBytes;
     final size = (archive ? picked.lengthSync() : null) ?? await picked.length();
     if (!mounted) return null;
     if (size == null) {
@@ -254,8 +255,8 @@ class _DataScreenState extends State<DataScreen> {
       final archive = await widget.client.vaultArchiveCollect(domains);
       if (!mounted) return;
       final bytes = base64.decode(archive.archive);
-      if (bytes.length > _maxArchiveBytes) {
-        _fail('The daemon archive exceeds the $_maxArchiveBytes byte limit; nothing was saved.');
+      if (bytes.length > _maxBytes) {
+        _fail('The daemon archive exceeds the $_maxBytes byte limit; nothing was saved.');
         return;
       }
       final saved = await _files.saveZip('airi-vault-archive.zip', bytes);
