@@ -8,7 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app.dart';
 import 'daemon_client/daemon_client.dart';
-import 'features/chat/chat_terminal_frame.dart';
+import 'legacy/chat/chat_terminal_frame.dart';
 import 'features/chat/chat_screen.dart';
 import 'navigation/navigation_shell.dart';
 import 'speech/pcm_player.dart';

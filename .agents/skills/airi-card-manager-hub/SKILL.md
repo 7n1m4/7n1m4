@@ -42,8 +42,10 @@ bytes to `CardImport::Png`; UTF-8 JSON files and `card-import-json` use
 flat card may itself have a vendor `card` object;
 keep the root in that case. Do not add an internal base64 envelope. `import_card`
 creates a new ID; show `CardImportOutcome::Renamed` if a collision changed the
-name. `pick_export` uses `save_card` for a path or writes `export_card` bytes
-to a handle. Export is saved JSON only, never the draft or library flags.
+name. `pick_export` prepares the selected card’s saved JSON **before** the
+save picker opens. On failure, keep the unsaved draft and skip the picker.
+Use `CardExport::save` for a path or `CardExport::into_bytes` for a handle.
+The snapshot never includes unsaved edits or library flags.
 
 See [editor](../airi-card-editor-wizard/SKILL.md),
 [schema](../airi-card-schema/SKILL.md) and

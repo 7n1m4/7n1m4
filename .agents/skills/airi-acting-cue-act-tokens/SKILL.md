@@ -23,7 +23,7 @@ Start at `apps/anima/src/chat/mod.rs` for a bubble problem, or at `crates/anima-
 - Intensity is finite and clamped to 0–1. Explicit milliseconds take precedence and cap at 60,000; seconds outside 0–60 are ignored. Do not normalize authored case indiscriminately: JSON motion/VFX names can be case-sensitive.
 - `apps/anima/src/shell.rs::apply_events` checks session/character ownership. `apps/anima/src/stage/mod.rs::accept_cue` checks visibility, actor and playable tag; `cue` schedules expiry and sends only emotion to the player’s facial channel. A parsed motion or VFX is not proof that a particular model plays it.
 
-`apps/flutter/lib/features/chat/chat_message_display.dart` is a display comparison only. No event topic or daemon parser belongs in the native path.
+`apps/flutter/lib/legacy/chat/chat_message_display.dart` is a display comparison only. No event topic or daemon parser belongs in the native path.
 
 ## Focused coordinator checks
 

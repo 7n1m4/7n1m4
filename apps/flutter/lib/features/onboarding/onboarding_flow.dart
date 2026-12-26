@@ -15,11 +15,11 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/onboarding/use_starter_card_commit.dart';
 import 'draft_store.dart';
 import 'onboarding_strings.dart';
 import 'step_defs.dart';
 import 'steps/onboarding_step_view.dart';
-import 'use_starter_card_commit.dart';
 
 /// The sliding window stepper: at most five step chips around the active one.
 class OnboardingSlidingStepper extends StatelessWidget {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::{
-    CaptionsSettings, ChatProviderSettings, ChatSendMode, ChatSettings, ChatSuggestMode,
-    ConsciousnessSettings, ControlStripSettings, GeneralSettings, HearingSettings,
+    CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSendMode, ChatSettings,
+    ChatSuggestMode, ConsciousnessSettings, ControlStripSettings, GeneralSettings, HearingSettings,
     OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings, UserProfileSettings,
     VisionSettings,
 };
@@ -10,9 +10,11 @@ use anima_core::CoreEvent;
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::{
     ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
-    VoiceDesignsSettings, VoiceProfileError,
+    ThemeRead, VoiceDesignsSettings, VoiceProfileError,
 };
+use anima_runtime::voice::{apply_ust, UstOptions};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
+use anima_store::{Database, SettingsRepo};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,15 @@ const POISON: &str = "MT-PRIVATE-SETTINGS-POISON-9427";
 fn profile() -> (TempDir, ProfilePaths) {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
+    (directory, paths)
+}
+
+fn seeded_profile(rows: &[(&str, &str, i64)]) -> (TempDir, ProfilePaths) {
+    let (directory, paths) = profile();
+    drop(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    for &(key, value, stamp) in rows {
+        seed(&paths, key, value, stamp);
+    }
     (directory, paths)
 }
 
@@ -127,6 +138,209 @@ async fn defaults_are_not_saved_until_an_explicit_update() {
         .unwrap()
         .is_none());
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn selected_speech_voice_changes_the_spoken_copy_and_survives_reopen() {
+    let source = json!({
+        "activeProvider":"openai-audio-speech:work", "activeModel":"studio", "voice":"alloy",
+        "futureSetting":{"keep":true},
+        "voiceProfiles":[
+            {"id":"home", "baseProvider":"openai-audio-speech:home", "baseVoice":"alloy"},
+            {"id":"narrator", "baseProvider":"openai-audio-speech:work", "baseVoice":"alloy",
+             "ust":{"enabled":true,"asterisks":"flatten"}, "options":{"token":POISON}},
+            {"id":"guide", "baseProvider":"openai-audio-speech:work", "baseVoice":"nova",
+             "ust":{"enabled":true,"asterisks":"mute"}}
+        ]
+    });
+    let (_directory, paths) = seeded_profile(&[("settings/speech", &source.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let (speech, profiles) = handle
+        .voice_profile_settings()
+        .await
+        .unwrap()
+        .into_current()
+        .unwrap()
+        .unwrap();
+    assert_eq!(speech.voice, "alloy");
+    assert_eq!(profiles.unwrap().selected_id.as_deref(), Some("narrator"));
+    assert!(!serde_json::to_string(&speech).unwrap().contains(POISON));
+    let spoken =
+        |s: &SpeechSettings| apply_ust("*softly* Hello", Some(&UstOptions::from_settings(s)));
+    assert_eq!(spoken(&speech), "softly Hello");
+    assert!(stored(&paths, SpeechSettings::KEY) == source);
+
+    let route = handle.voice_route().unwrap();
+    let updated = handle
+        .update_speech(
+            Some((speech.active_provider, speech.active_model, speech.voice)),
+            |speech| speech.voice = "nova".into(),
+        )
+        .await
+        .unwrap();
+    assert!(route.output_changed());
+    assert_eq!(updated.voice, "nova");
+    assert_eq!(
+        handle.settings::<SpeechSettings>().await.unwrap().voice,
+        "nova"
+    );
+    runtime.shutdown().await.unwrap();
+    let row = stored(&paths, SpeechSettings::KEY);
+    assert_eq!(row["voice"], "nova");
+    assert_eq!(row["futureSetting"], source["futureSetting"]);
+    assert!(row["voiceProfiles"] == source["voiceProfiles"]);
+    let reopened = open(&paths).await;
+    let handle = reopened.handle();
+    let saved = handle
+        .saved_settings::<SpeechSettings>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.voice, "nova");
+    assert_eq!(
+        handle
+            .voice_profiles()
+            .await
+            .unwrap()
+            .selected_id
+            .as_deref(),
+        Some("guide")
+    );
+    assert_eq!(spoken(&saved), "Hello");
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn settings_prefix_filter_and_structured_replacement_survive_unrelated_deletion() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<ThemeSettings>(|theme| theme.dark = false)
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+
+    let repo = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    assert!(
+        !repo
+            .get::<ThemeSettings>("settings/theme")
+            .unwrap()
+            .unwrap()
+            .dark
+    );
+    assert!(repo.get::<String>("ui.theme").unwrap().is_none());
+    assert!(!repo.delete("ui.theme").unwrap());
+    for polarity in ["dark", "light"] {
+        repo.set("ui.theme", &polarity).unwrap();
+        assert_eq!(
+            repo.get::<String>("ui.theme").unwrap().as_deref(),
+            Some(polarity)
+        );
+    }
+    for voice in [
+        json!({"profile":"old","rate":2,"obsolete":true}),
+        json!({"profile":"kokoro","rate":1}),
+    ] {
+        repo.set("voice/kokoro", &voice).unwrap();
+        assert_eq!(repo.get::<Value>("voice/kokoro").unwrap(), Some(voice));
+    }
+    let keys = repo.list_keys(None).unwrap();
+    assert!(keys.iter().any(|key| key == "ui.theme"));
+    assert!(keys.iter().any(|key| key == "voice/kokoro"));
+    assert_eq!(repo.list_keys(Some("voice")).unwrap(), ["voice/kokoro"]);
+    assert!(repo.delete("ui.theme").unwrap());
+    assert!(repo.get::<String>("ui.theme").unwrap().is_none());
+    assert!(!repo.delete("ui.theme").unwrap());
+    assert_eq!(repo.list_keys(Some("voice")).unwrap(), ["voice/kokoro"]);
+    drop(repo);
+    let reopened = open(&paths).await;
+    assert!(
+        !reopened
+            .handle()
+            .settings::<ThemeSettings>()
+            .await
+            .unwrap()
+            .dark
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn optional_display_reads_separate_invalid_data_from_storage_failure_without_rewriting() {
+    let theme = r#"{"hue":12.5,"chromaMultiplier":"invalid","dark":false,"future":3}"#;
+    let (_directory, paths) = seeded_profile(&[
+        (ThemeSettings::KEY, theme, 0),
+        (GeneralSettings::KEY, r#"{"language":17}"#, 0),
+        (
+            ControlStripSettings::KEY,
+            r#"{"chatOpen":"yes","voiceFavorites":42}"#,
+            0,
+        ),
+    ]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let ThemeRead::Recovered(palette) = handle.theme_for_display().await.unwrap() else {
+        panic!("a malformed swatch must not become an editable palette")
+    };
+    assert_eq!(palette.hue, 12.5);
+    assert!(!palette.dark);
+    assert_eq!(palette.chroma_multiplier, 1.0);
+    assert!(matches!(
+        handle.general_for_display().await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        handle.strip_for_display().await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        handle
+            .update::<ThemeSettings>(|theme| theme.dark = true)
+            .await,
+        Err(SettingsError::Storage)
+    ));
+    assert!(matches!(
+        handle
+            .update::<GeneralSettings>(|s| s.language = "ja".into())
+            .await,
+        Err(SettingsError::Storage)
+    ));
+    runtime.shutdown().await.unwrap();
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some(theme));
+    assert_eq!(stored(&paths, GeneralSettings::KEY), json!({"language":17}));
+
+    seed(&paths, ThemeSettings::KEY, "[]", 0);
+    seed(&paths, GeneralSettings::KEY, "{broken", 0);
+    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    connection
+        .execute(
+            "UPDATE settings SET value = X'FF' WHERE key = ?1",
+            [ControlStripSettings::KEY],
+        )
+        .unwrap();
+    drop(connection);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.theme_for_display().await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        handle.general_for_display().await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        handle.strip_for_display().await,
+        Err(SettingsError::Storage)
+    ));
+    runtime.shutdown().await.unwrap();
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some("[]"));
+    assert_eq!(
+        raw(&paths, GeneralSettings::KEY).as_deref(),
+        Some("{broken")
+    );
 }
 
 #[tokio::test]
@@ -314,6 +528,120 @@ async fn caption_edits_preserve_untouched_nested_siblings_and_stored_extensions(
 }
 
 #[tokio::test]
+async fn caption_visibility_rolls_back_both_sections_when_either_write_is_denied() {
+    let captions = r#"{"enabled":false,"docking":"none","font_size":125,"futureHint":7}"#;
+    let strip = r#"{"captionOpen":false,"buttons":[{"id":"caption","enabled":true,"future":42}],"collapsed":true}"#;
+    for denied in [CaptionsSettings::KEY, ControlStripSettings::KEY] {
+        let stamp = |key| if key == denied { i64::MAX / 2 } else { 0 };
+        let (_directory, paths) = seeded_profile(&[
+            (
+                CaptionsSettings::KEY,
+                captions,
+                stamp(CaptionsSettings::KEY),
+            ),
+            (
+                ControlStripSettings::KEY,
+                strip,
+                stamp(ControlStripSettings::KEY),
+            ),
+        ]);
+        let runtime = open(&paths).await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+        assert!(matches!(
+            handle.set_caption_visibility(true).await,
+            Err(SettingsError::Storage)
+        ));
+        handle
+            .update::<GeneralSettings>(|s| s.language = "ja".into())
+            .await
+            .unwrap();
+        assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+        runtime.shutdown().await.unwrap();
+        assert_eq!(
+            raw(&paths, CaptionsSettings::KEY).as_deref(),
+            Some(captions)
+        );
+        assert_eq!(
+            raw(&paths, ControlStripSettings::KEY).as_deref(),
+            Some(strip)
+        );
+    }
+
+    let (_directory, paths) = seeded_profile(&[
+        (CaptionsSettings::KEY, captions, 0),
+        (ControlStripSettings::KEY, strip, 0),
+    ]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    let shown = handle.set_caption_visibility(true).await.unwrap();
+    assert!(shown.enabled);
+    assert_eq!(shown.docking, "bottom");
+    assert_eq!(shown.font_size, 125.0);
+    assert_eq!(next_setting(&mut events).await, CaptionsSettings::KEY);
+    assert_eq!(next_setting(&mut events).await, ControlStripSettings::KEY);
+    assert!(handle.control_strip_for_edit().await.unwrap().caption_open);
+    runtime.shutdown().await.unwrap();
+    let mut expected: Value = serde_json::from_str(strip).unwrap();
+    expected["captionOpen"] = json!(true);
+    assert_eq!(stored(&paths, ControlStripSettings::KEY), expected);
+    assert_eq!(stored(&paths, CaptionsSettings::KEY)["futureHint"], 7);
+}
+
+#[tokio::test]
+async fn deleted_active_card_cannot_commit_any_part_of_a_pending_strip_edit() {
+    let sparse = r#"{"buttons":[{"id":"actor","extra":17}],"characterFavoritesGlobal":["a","b","c"],"future":9}"#;
+    let (_directory, paths) = seeded_profile(&[(ControlStripSettings::KEY, sparse, 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let card = handle
+        .create_card(
+            "D",
+            r#"{"spec":"chara_card_v2","data":{"name":"D"}}"#.into(),
+        )
+        .await
+        .unwrap();
+    let mut events = handle.subscribe();
+    let id = card.id.clone();
+    handle
+        .update::<CardsSettings>(move |s| s.active_card_id = id)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, CardsSettings::KEY);
+    let pending = handle.control_strip_for_edit().await.unwrap();
+    assert!(pending.buttons[0].enabled);
+    assert!(handle.delete_card(&card.id).await.unwrap());
+    let edit = handle
+        .update_control_strip(Some((card.id, true)), |strip| strip.collapsed = true)
+        .await;
+    assert!(matches!(edit, Err(SettingsError::Invalid)));
+    assert_eq!(
+        raw(&paths, ControlStripSettings::KEY).as_deref(),
+        Some(sparse)
+    );
+    handle
+        .update::<GeneralSettings>(|s| s.language = "ja".into())
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    handle
+        .update_control_strip(None, |strip| strip.collapsed = true)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ControlStripSettings::KEY);
+    runtime.shutdown().await.unwrap();
+    let stored_strip = stored(&paths, ControlStripSettings::KEY);
+    assert_eq!(stored_strip["collapsed"], true);
+    assert_eq!(stored_strip["buttons"], json!([{"id":"actor","extra":17}]));
+    assert_eq!(
+        stored_strip["characterFavoritesGlobal"],
+        json!(["a", "b", "c"])
+    );
+    assert_eq!(stored_strip["future"], 9);
+}
+
+#[tokio::test]
 async fn strip_button_extensions_follow_id_across_reorder_without_reviving_removed_buttons() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
@@ -355,6 +683,82 @@ async fn strip_button_extensions_follow_id_across_reorder_without_reviving_remov
     assert_eq!(persisted["buttons"], json!([mic, buttons[0]]));
     assert_eq!(persisted["chatOpen"], true);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sparse_duplicate_buttons_keep_their_own_extensions_during_completion_and_reordering() {
+    let sparse = json!({"buttons":[
+        {"id":"future","label":"One","vendor":{"slot":1}},
+        {"id":"future","label":"Two","vendor":{"slot":2}},
+        {"id":"actor","vendor":{"slot":3}}
+    ]});
+    let (_directory, paths) =
+        seeded_profile(&[(ControlStripSettings::KEY, &sparse.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update_control_strip(None, |strip| {
+            strip.docked_edge = anima_core::settings::ControlStripDockedEdge::Left;
+            strip
+                .buttons
+                .push(anima_core::settings::ControlStripButton {
+                    id: "mic".into(),
+                    label: "Microphone".into(),
+                    enabled: false,
+                    icon: String::new(),
+                });
+        })
+        .await
+        .unwrap();
+    let saved = stored(&paths, ControlStripSettings::KEY);
+    assert_eq!(saved["buttons"][0]["vendor"], json!({"slot":1}));
+    assert_eq!(saved["buttons"][1]["vendor"], json!({"slot":2}));
+    assert!(saved["buttons"][3].get("vendor").is_none());
+    handle
+        .update_control_strip(None, |strip| {
+            strip.buttons.reverse();
+            strip.buttons[2].enabled = false;
+        })
+        .await
+        .unwrap();
+    let saved = stored(&paths, ControlStripSettings::KEY);
+    let rows = &saved["buttons"];
+    assert!(rows[0].get("vendor").is_none());
+    assert_eq!(rows[1]["id"], "actor");
+    assert_eq!(rows[1]["vendor"], json!({"slot":3}));
+    assert_eq!(rows[2]["label"], "Two");
+    assert_eq!(rows[2]["enabled"], false);
+    assert_eq!(rows[2]["vendor"], json!({"slot":2}));
+    assert_eq!(rows[3]["label"], "One");
+    assert_eq!(rows[3]["vendor"], json!({"slot":1}));
+    let result = handle
+        .update_control_strip(None, |strip| strip.buttons[2].label = "One".into())
+        .await;
+    assert!(matches!(result, Err(SettingsError::Invalid)));
+    runtime.shutdown().await.unwrap();
+    assert_eq!(stored(&paths, ControlStripSettings::KEY), saved);
+}
+
+#[tokio::test]
+async fn ambiguous_button_removal_cannot_reassign_a_siblings_hidden_metadata() {
+    let source = json!({"buttons":[
+        {"id":"future","label":"Shared","icon":"", "enabled":true,"vendor":{"slot":1}},
+        {"id":"future","label":"Shared","icon":"", "enabled":false,"vendor":{"slot":2}}
+    ]});
+    let (_directory, paths) =
+        seeded_profile(&[(ControlStripSettings::KEY, &source.to_string(), 0)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let result = handle
+        .update::<ControlStripSettings>(|strip| {
+            strip.buttons.remove(0);
+            strip.buttons[0].enabled = true;
+            strip.collapsed = true;
+        })
+        .await;
+    assert!(matches!(result, Err(SettingsError::Invalid)));
+    runtime.shutdown().await.unwrap();
+    assert_eq!(stored(&paths, ControlStripSettings::KEY), source);
 }
 
 #[tokio::test]
@@ -1218,6 +1622,33 @@ async fn voice_designs_and_favorite_tombstones_survive_independent_edits_and_reo
     assert_eq!(voices.designs["ming3"][0]["id"], "v1");
     assert_eq!(voices.designs["ming3"][0]["name"], "Soft");
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_setup_hue_cannot_commit_an_unrelated_name_change() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let choices = |name: &str, hue: Value| {
+        serde_json::Map::from_iter([("userName".into(), json!(name)), ("themeHue".into(), hue)])
+    };
+    handle
+        .save_onboarding_draft(choices("Ada", json!(262.88)))
+        .await
+        .unwrap();
+    for invalid in [json!(-0.1), json!(360.0), json!("12.5")] {
+        assert!(matches!(
+            handle
+                .save_onboarding_draft(choices("Other", invalid))
+                .await,
+            Err(SettingsError::Invalid)
+        ));
+    }
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        stored(&paths, OnboardingSettings::KEY)["onboarding/v3-draft"],
+        json!({"themeHue":262.88, "userName":"Ada"})
+    );
 }
 
 #[tokio::test]

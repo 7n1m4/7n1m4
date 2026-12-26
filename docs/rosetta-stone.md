@@ -9,12 +9,12 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
 | Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
-| Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `theme.rs` | `settings.rs` |
+| Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `theme.rs` | `settings.rs` |
 | Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
-| First run and starter choices | `onboarding.rs`, `onboarding/pages.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs` |
+| First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs` |
 | Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |
 | Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
-| Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs` |
+| Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs`, `settings/caption_preferences.rs` |
 | Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
 | User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |
 | Providers and integrations | `providers.rs`, `integrations.rs` | `providers.rs`, `provider_tools.rs`, `integrations.rs` |
@@ -124,7 +124,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | Concept | Path |
 | :--- | :--- |
 | **AIRI Card Editor** | `apps/flutter/lib/features/cards/cards_screen.dart` (daemon `cards.*`); legacy `packages/stage-pages/.../airi-card/index.vue` RETIRED (web-death C1) |
-| **Character Wizard (Guided)** | `apps/flutter/lib/features/onboarding/` (draft store + starter-card commit); legacy `guided.vue` RETIRED (web-death C1) |
+| **Character Wizard (Guided)** | Flutter flow and draft store: `apps/flutter/lib/features/onboarding/`; retained starter catalog and commit: `apps/flutter/lib/legacy/onboarding/`. Legacy `guided.vue` RETIRED (web-death C1) |
 | — Identity Tab | RETIRED — `CardCreationTabIdentity.vue` (web-death C1); live: Flutter cards/onboarding screens |
 | — Behavior Tab | RETIRED — `CardCreationTabBehavior.vue` (web-death C1); live: Flutter cards screen |
 | — Generation Tab | RETIRED — `CardCreationTabGeneration.vue` (web-death C1); live: Flutter cards screen |
@@ -148,7 +148,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Assistant Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart` (message rendering); legacy `assistant-item.vue` RETIRED (web-death C3) |
 | **User Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart`; legacy `user-item.vue` RETIRED (web-death C3) |
 | **Bubble Actions Menu** | `apps/flutter/lib/features/chat/chat_screen.dart` (action menu); legacy `action-menu/index.vue` RETIRED (web-death C3) |
-| **Bubble Render Parts** | `apps/flutter/lib/features/chat/chat_message_display.dart` + GenUI surfaces (`genui_surface_controller.dart`); legacy `response-part.vue`/`tool-call-block.vue` RETIRED (web-death C3) |
+| **Bubble Render Parts** | Flutter display and fence handling: `apps/flutter/lib/legacy/chat/`; GenUI: `apps/flutter/lib/features/chat/genui_surface_controller.dart`. Legacy `response-part.vue`/`tool-call-block.vue` RETIRED (web-death C3) |
 | **Reasoning Drawer Width** | RETIRED — Vue `assistant-item.vue`/`response-part.vue` sizing rules (web-death C3); live sizing in Flutter `chat_screen.dart` |
 | **Director Note Bubble** | RETIRED — `DirectorNoteBubble.vue` (web-death C3); live: Flutter chat feed (director notes via daemon events) |
 | **Chat Layout (Widget)** | `apps/flutter/lib/features/chat/chat_screen.dart`; legacy `stage-layouts/ChatArea.vue` RETIRED (web-death C1) |
@@ -475,7 +475,7 @@ Canonical contract (upstream-aligned, historical):
 | **Custom VRM Animations** | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); no live equivalent (Flutter model stage has no custom-VRMA store) |
 | **Spine Store** | RETIRED — `packages/stage-ui-spine/src/stores/spine.ts` (web-death C3); live: `crates/anima-render/src/spine/` + `packages/flutter_anima_render` |
 | **MMD Store** | RETIRED — `packages/stage-ui-mmd/src/stores/mmd.ts` (web-death C3); live: `crates/anima-render/src/mmd_native/` + `packages/flutter_anima_render` |
-| **Character Artistry DNA** | RETIRED — `packages/stage-ui/src/constants/prompts/character-defaults.ts` (web-death C3); live: Flutter `features/onboarding/starter_cards.dart` |
+| **Character Artistry DNA** | RETIRED — `packages/stage-ui/src/constants/prompts/character-defaults.ts` (web-death C3); native starter data: `crates/anima-runtime/src/onboarding/starters.rs`; Flutter reference: `apps/flutter/lib/legacy/onboarding/starter_cards.dart` |
 | **STT / Microphone** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/index.vue` (T3-5a) + `apps/stage-web/src/pages/index.vue` (web-death C1); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
 | **Gemini Live (Bidi WebSocket)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` + Flutter `live_session_client.dart` |
 | **LLM Meta-Tools** | RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/` (T3-5a); live: daemon tool bridge (`crates/anima-core/src/tool_bridge.rs`) |

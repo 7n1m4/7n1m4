@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
+mod caption_preferences;
+use caption_preferences::caption_size;
+pub use caption_preferences::valid_captions;
+
 mod voice_profiles;
 pub(crate) use voice_profiles::valid_voice_profile_base;
 pub use voice_profiles::{
@@ -72,7 +76,11 @@ macro_rules! public_sections {
         /// Do not reserialize the typed value: unknown stored extensions must survive intact.
         pub(crate) fn validate_restored_section(key: &str, json: &str) -> anyhow::Result<()> {
             fn validate<S: SettingsSection>(json: &str) -> anyhow::Result<()> {
-                let fields = serde_json::from_str(json).map_err(|_| SettingsError::Invalid)?;
+                let mut fields = serde_json::from_str(json).map_err(|_| SettingsError::Invalid)?;
+                if S::KEY == ControlStripSettings::KEY {
+                    ControlStripSettings::complete_button_metadata(&mut fields)
+                        .map_err(|_| SettingsError::Invalid)?;
+                }
                 decode_section::<S>(fields).map_err(|_| SettingsError::Invalid)?;
                 Ok(())
             }
@@ -119,26 +127,6 @@ public_sections!(
     ModelFavoritesSettings,
 );
 
-/// The editor can display and correct out-of-range legacy values. Never clamp
-/// them on read, or commit a partial edit over an invalid sibling field.
-pub fn valid_captions(settings: &CaptionsSettings) -> bool {
-    let offset = settings.head_tethered_caption_offset;
-    matches!(
-        settings.docking.as_str(),
-        "top" | "bottom" | "head" | "none"
-    ) && (50.0..=200.0).contains(&settings.font_size)
-        && (0.0..=100.0).contains(&settings.opacity)
-        && (0.0..=100.0).contains(&settings.head_tethered_caption_follow_strength)
-        && offset.x.is_finite()
-        && offset.y.is_finite()
-}
-
-impl sealed::Sealed for CaptionsSettings {
-    fn valid_for_update(&self) -> bool {
-        valid_captions(self)
-    }
-}
-
 // Opaque provider options are not credentials. Nevertheless, legacy blobs can
 // contain credential-shaped extras: remove them before handing an editor its
 // value, not merely when serializing its output.
@@ -184,6 +172,13 @@ impl sealed::Sealed for OnboardingSettings {
     fn valid_for_update(&self) -> bool {
         self.draft.is_object()
     }
+}
+
+// The setup read has already loaded the original row to distinguish inherited
+// profile fields from authored choices. Apply the same projection as settings().
+pub(crate) fn project_onboarding(settings: &mut OnboardingSettings, stored: &Value) {
+    sealed::Sealed::project_authored(settings, stored);
+    sealed::Sealed::project(settings);
 }
 
 impl sealed::Sealed for VoiceDesignsSettings {
@@ -250,12 +245,32 @@ pub enum SettingsError {
     /// A stored section could not be read or a write did not commit.
     #[error("Settings could not be read or saved. Retry without discarding your changes.")]
     Storage,
-    /// An edit or a stored user-profile field has an unsupported typed shape.
+    /// An edit or a stored preference has an unsupported shape or value.
     #[error("The settings change contains an invalid value.")]
     Invalid,
     /// The profile runtime is closed or its worker is unavailable.
     #[error(transparent)]
     Runtime(#[from] crate::RuntimeError),
+}
+
+/// Theme used for display, distinguishing an editable row from a read-only recovery.
+#[derive(Debug)]
+pub enum ThemeRead {
+    /// A valid saved theme, or the default when no row exists.
+    Valid(ThemeSettings),
+    /// Valid fields of a malformed row. Never use this as a replacement draft.
+    Recovered(ThemeSettings),
+}
+
+/// Number of most recently favorited characters kept on the stage.
+pub const CHARACTER_FAVORITES_LIMIT: usize = 3;
+
+// Only direct strip actions may complete sparse button metadata. A caption
+// visibility action also mirrors its outcome, never an unrelated caption edit.
+enum StripPolicy {
+    Unchanged,
+    Edit,
+    CaptionOpen(bool),
 }
 
 impl crate::RuntimeHandle {
@@ -271,6 +286,137 @@ impl crate::RuntimeHandle {
             .await
     }
 
+    /// Load general preferences for the shell, separating a malformed optional
+    /// section from an unavailable profile. Neither failure writes defaults.
+    pub async fn general_for_display(&self) -> Result<GeneralSettings, SettingsError> {
+        self.read(|services| {
+            let fields = display_fields::<GeneralSettings>(&services.core.settings())?;
+            fields
+                .map(decode_section)
+                .transpose()
+                .map(Option::unwrap_or_default)
+                .map_err(|_| SettingsError::Invalid)
+        })
+        .await
+    }
+
+    /// Read the shell palette without making partially recovered values editable.
+    pub async fn theme_for_display(&self) -> Result<ThemeRead, SettingsError> {
+        self.read(|services| {
+            let Some(fields) = display_fields::<ThemeSettings>(&services.core.settings())? else {
+                return Ok(ThemeRead::Valid(ThemeSettings::default()));
+            };
+            let row = Value::Object(fields);
+            Ok(match ThemeSettings::deserialize(&row) {
+                Ok(theme) => ThemeRead::Valid(theme),
+                Err(_) => ThemeRead::Recovered(ThemeSettings::for_display(
+                    row.as_object().expect("theme fields are an object"),
+                )),
+            })
+        })
+        .await
+    }
+
+    /// Recover usable stage controls without granting a save over a malformed row.
+    pub async fn strip_for_display(&self) -> Result<ControlStripSettings, SettingsError> {
+        self.read(|services| {
+            let fields = display_fields::<ControlStripSettings>(&services.core.settings())?;
+            fields
+                .map(ControlStripSettings::for_display)
+                .transpose()
+                .map(Option::unwrap_or_default)
+                .map_err(|_| SettingsError::Invalid)
+        })
+        .await
+    }
+
+    /// Read the editable strip, admitting only omitted legacy button metadata.
+    /// Malformed rows are errors, not the stage's display-only fallback.
+    pub async fn control_strip_for_edit(&self) -> Result<ControlStripSettings, SettingsError> {
+        self.read(|services| editable_strip(&services.core.settings()))
+            .await
+    }
+
+    /// Save touched stage controls and, optionally, the desired favorite state
+    /// of the active character `(id, included)`. Reject a changed selection or
+    /// removed card before committing any part of the draft.
+    pub async fn update_control_strip(
+        &self,
+        favorite: Option<(String, bool)>,
+        change: impl FnOnce(&mut ControlStripSettings) + Send + 'static,
+    ) -> Result<ControlStripSettings, SettingsError> {
+        self.update_checked::<ControlStripSettings>(
+            StripPolicy::Edit,
+            move |strip, before, services| {
+                if let Some((id, _)) = &favorite {
+                    let active = public_or_default::<CardsSettings>(&services.core.settings())?;
+                    if id.trim().is_empty() || active.active_card_id != *id {
+                        return Err(SettingsError::Invalid);
+                    }
+                    let exists = services
+                        .core
+                        .db
+                        .with_connection(|db| {
+                            Ok(db.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM cards WHERE id = ?1)",
+                                [id],
+                                |row| row.get::<_, bool>(0),
+                            )?)
+                        })
+                        .map_err(|_| SettingsError::Storage)?;
+                    if !exists {
+                        return Err(SettingsError::Invalid);
+                    }
+                }
+                change(strip);
+                let favorites = &mut strip.character_favorites_global;
+                if !before["characterFavoritesGlobal"]
+                    .as_array()
+                    .is_some_and(|old| {
+                        old.iter()
+                            .map(Value::as_str)
+                            .eq(favorites.iter().map(|id| Some(id.as_str())))
+                    })
+                {
+                    return Err(SettingsError::Invalid);
+                }
+                if let Some((id, included)) = favorite {
+                    if !included {
+                        favorites.retain(|item| item != &id);
+                    } else if !favorites.contains(&id) {
+                        let evict = favorites
+                            .len()
+                            .saturating_sub(CHARACTER_FAVORITES_LIMIT - 1);
+                        favorites.drain(..evict);
+                        favorites.push(id);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    /// Toggle captions from the stage and atomically update the strip indicator.
+    /// Showing a previously undocked caption restores bottom docking; other
+    /// placements and independent layout preferences are retained.
+    pub async fn set_caption_visibility(
+        &self,
+        visible: bool,
+    ) -> Result<CaptionsSettings, SettingsError> {
+        self.update_checked::<CaptionsSettings>(
+            StripPolicy::CaptionOpen(visible),
+            move |captions, _, _| {
+                captions.enabled = visible;
+                if visible && captions.docking == "none" {
+                    captions.docking = "bottom".into();
+                }
+                Ok(())
+            },
+        )
+        .await
+    }
+
     /// Change the latest saved value, preserving untouched fields and extras.
     ///
     /// The closure never receives raw secret fields. It runs on a blocking
@@ -281,7 +427,7 @@ impl crate::RuntimeHandle {
         &self,
         change: impl FnOnce(&mut S) + Send + 'static,
     ) -> Result<S, SettingsError> {
-        self.update_checked(move |section, _| {
+        self.update_checked(StripPolicy::Unchanged, move |section, _, _| {
             change(section);
             Ok(())
         })
@@ -317,7 +463,7 @@ impl crate::RuntimeHandle {
         expected_route: Option<(String, String, String)>,
         change: impl FnOnce(&mut SpeechSettings) + Send + 'static,
     ) -> Result<SpeechSettings, SettingsError> {
-        self.update_checked::<SpeechSettings>(move |speech, before| {
+        self.update_checked::<SpeechSettings>(StripPolicy::Unchanged, move |speech, before, _| {
             if let Some((provider, model, voice)) = &expected_route {
                 if provider != &speech.active_provider
                     || model != &speech.active_model
@@ -349,7 +495,7 @@ impl crate::RuntimeHandle {
         expected_route: Option<(String, String, String)>,
         change: impl FnOnce(&mut HearingSettings) + Send + 'static,
     ) -> Result<HearingSettings, SettingsError> {
-        self.update_checked::<HearingSettings>(move |hearing, before| {
+        self.update_checked::<HearingSettings>(StripPolicy::Unchanged, move |hearing, before, _| {
             if expected_route
                 .as_ref()
                 .is_some_and(|(provider, model, custom)| {
@@ -375,13 +521,19 @@ impl crate::RuntimeHandle {
 
     async fn update_checked<S: PublicSection>(
         &self,
-        change: impl FnOnce(&mut S, &Value) -> Result<(), SettingsError> + Send + 'static,
+        strip: StripPolicy,
+        change: impl FnOnce(&mut S, &Value, &crate::Services) -> Result<(), SettingsError>
+            + Send
+            + 'static,
     ) -> Result<S, SettingsError> {
         self.write(move |services| {
             let store = services.core.settings();
-            let mut section = public_or_default::<S>(&store)?;
+            let mut section = match strip {
+                StripPolicy::Edit => editable_strip::<S>(&store)?,
+                _ => public_or_default::<S>(&store)?,
+            };
             let before = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
-            change(&mut section, &before)?;
+            change(&mut section, &before, services)?;
             section.project();
             if !section.valid_for_update() {
                 return Err(SettingsError::Invalid);
@@ -390,6 +542,15 @@ impl crate::RuntimeHandle {
             // JSON cannot represent non-finite floats; rejecting the edited
             // shape here prevents null from being mistaken for a reset patch.
             S::deserialize(&after).map_err(|_| SettingsError::Invalid)?;
+            if matches!(strip, StripPolicy::Edit) {
+                if before != after {
+                    let saved = strip_edit(&store, &before, after)?;
+                    store
+                        .save(S::KEY, &saved)
+                        .map_err(|_| SettingsError::Storage)?;
+                }
+                return Ok(section);
+            }
             let patch = changed_fields(&before, after, S::KEY == OnboardingSettings::KEY)?;
             let changed = !patch.is_empty();
             let mirrored = matches!(
@@ -409,18 +570,29 @@ impl crate::RuntimeHandle {
             let mut result = S::deserialize(&saved).map_err(|_| SettingsError::Invalid)?;
             result.project_authored(&saved);
             result.project();
-            match (S::KEY, mirrored) {
-                (ChatProviderSettings::KEY, Some(selection)) => {
+            match (S::KEY, mirrored, strip) {
+                (ChatProviderSettings::KEY, Some(selection), _) => {
                     let mirror =
                         merged_section::<ConsciousnessSettings>(&store, Value::Object(selection))
                             .map_err(settings_error)?;
                     store.save_pair((S::KEY, &saved), (ConsciousnessSettings::KEY, &mirror))
                 }
-                (ConsciousnessSettings::KEY, Some(selection)) => {
+                (ConsciousnessSettings::KEY, Some(selection), _) => {
                     let mirror =
                         merged_section::<ChatProviderSettings>(&store, Value::Object(selection))
                             .map_err(settings_error)?;
                     store.save_pair((S::KEY, &saved), (ChatProviderSettings::KEY, &mirror))
+                }
+                (CaptionsSettings::KEY, _, StripPolicy::CaptionOpen(visible)) => {
+                    let current = editable_strip::<ControlStripSettings>(&store)?;
+                    if current.caption_open == visible {
+                        store.save(S::KEY, &saved)
+                    } else {
+                        let mut fields =
+                            display_fields::<ControlStripSettings>(&store)?.unwrap_or_default();
+                        fields.insert("captionOpen".into(), Value::Bool(visible));
+                        store.save_pair((S::KEY, &saved), (ControlStripSettings::KEY, &fields))
+                    }
                 }
                 _ => store.save(S::KEY, &saved),
             }
@@ -434,12 +606,46 @@ impl crate::RuntimeHandle {
     }
 }
 
-// Older caption profiles used `font_size`. Resolve it before serde supplies
-// defaults, and before extension preservation can resurrect the legacy key.
-fn caption_size(fields: &mut Map<String, Value>) {
-    if let Some(size) = fields.remove("font_size") {
-        fields.entry("fontSize").or_insert(size);
-    }
+// SettingsRepo propagates serde failures separately from database failures.
+// The shell can isolate malformed optional data, never a failed storage read.
+fn display_fields<S: PublicSection>(
+    store: &SettingsStore,
+) -> Result<Option<Map<String, Value>>, SettingsError> {
+    store.load_opt(S::KEY).map_err(|error| {
+        if error.is::<serde_json::Error>() {
+            SettingsError::Invalid
+        } else {
+            SettingsError::Storage
+        }
+    })
+}
+
+pub(crate) fn profile_for_setup(
+    store: &SettingsStore,
+) -> Result<Option<UserProfileSettings>, SettingsError> {
+    display_fields::<UserProfileSettings>(store)?
+        .map(decode_section)
+        .transpose()
+        .map_err(|_| SettingsError::Invalid)
+}
+
+fn editable_strip<S: PublicSection>(store: &SettingsStore) -> Result<S, SettingsError> {
+    let mut fields = display_fields::<ControlStripSettings>(store)?.unwrap_or_default();
+    ControlStripSettings::complete_button_metadata(&mut fields)
+        .map_err(|_| SettingsError::Invalid)?;
+    decode_section(fields).map_err(|_| SettingsError::Invalid)
+}
+
+fn strip_edit(store: &SettingsStore, before: &Value, after: Value) -> Result<Value, SettingsError> {
+    let stored = display_fields::<ControlStripSettings>(store)?.unwrap_or_default();
+    let schema = before.as_object().ok_or(SettingsError::Invalid)?;
+    let Value::Object(mut saved) = after else {
+        return Err(SettingsError::Invalid);
+    };
+    let buttons_edited = schema.get("buttons") != saved.get("buttons");
+    preserve_extensions(&stored, schema, &mut saved, None);
+    preserve_button_extensions(&stored, schema, &mut saved, buttons_edited)?;
+    Ok(Value::Object(saved))
 }
 
 // Serde can accept sequences for structs. Both storage reads and vault restores
@@ -472,9 +678,14 @@ pub(crate) fn saved_section<S: PublicSection>(
 // Only the settings worker may access unprojected fields, e.g. to bind a
 // profile revision to the original row before stripping provider options.
 fn stored_section<S: PublicSection>(store: &SettingsStore) -> Result<Option<S>, SettingsError> {
-    store
-        .load_opt::<Map<String, Value>>(S::KEY)
-        .map_err(|_| SettingsError::Storage)?
+    let fields = if S::KEY == CaptionsSettings::KEY {
+        display_fields::<S>(store)?
+    } else {
+        store
+            .load_opt::<Map<String, Value>>(S::KEY)
+            .map_err(|_| SettingsError::Storage)?
+    };
+    fields
         .map(|stored| {
             if S::KEY == OnboardingSettings::KEY {
                 let stored = Value::Object(stored);
@@ -483,7 +694,7 @@ fn stored_section<S: PublicSection>(store: &SettingsStore) -> Result<Option<S>, 
                 return Ok(section);
             }
             decode_section::<S>(stored).map_err(|_| {
-                if S::KEY == UserProfileSettings::KEY {
+                if matches!(S::KEY, UserProfileSettings::KEY | CaptionsSettings::KEY) {
                     SettingsError::Invalid
                 } else {
                     SettingsError::Storage
@@ -594,6 +805,9 @@ fn validate_draft_changes(changes: &Map<String, Value>) -> Result<(), SettingsEr
                 })
             }),
             "quickStart" => value.is_boolean(),
+            "themeHue" => value
+                .as_f64()
+                .is_some_and(|hue| (0.0..360.0).contains(&hue)),
             "currentStep"
             | "userPrompt"
             | "companionName"
@@ -667,7 +881,7 @@ pub(crate) fn merged_section<S: PublicSection>(
     };
     preserve_extensions(stored, shape, &mut saved, Some(patch));
     if S::KEY == ControlStripSettings::KEY {
-        preserve_button_extensions(stored, shape, &mut saved, patch.contains_key("buttons"));
+        preserve_button_extensions(stored, shape, &mut saved, patch.contains_key("buttons"))?;
     }
     if editing_favorites {
         if let (
@@ -730,47 +944,104 @@ fn preserve_extensions(
     }
 }
 
-/// Button order is editable. Match the first stored row for an ID, never its old position,
-/// and copy extensions only onto surviving rows. Other arrays have no such identity contract.
+/// Follow the ID when a button moves. Repeated IDs need their label and icon
+/// too; if those collide, only an unchanged ordered subgroup has safe owners.
 fn preserve_button_extensions(
     stored: &Map<String, Value>,
     schema: &Map<String, Value>,
     saved: &mut Map<String, Value>,
     edited: bool,
-) {
+) -> Result<(), SettingsError> {
     let (Some(Value::Array(original)), Some(Value::Array(known)), Some(Value::Array(buttons))) = (
         stored.get("buttons"),
         schema.get("buttons"),
         saved.get_mut("buttons"),
     ) else {
-        return;
+        return Ok(());
     };
     if original == known {
-        return;
+        return Ok(());
     }
     if !edited {
         buttons.clone_from(original);
-        return;
+        return Ok(());
     }
-    let mut by_id = HashMap::with_capacity(original.len());
+
+    // Count only IDs owning opaque data. Missing optional metadata in a legacy
+    // row isn't an extension, and must not prevent ordinary catalog cleanup.
+    let mut protected = HashMap::new();
     for (row, shape) in original.iter().zip(known) {
-        if let (Some(id), Some(row), Some(shape)) = (
-            row.get("id").and_then(Value::as_str),
-            row.as_object(),
-            shape.as_object(),
-        ) {
-            by_id.entry(id).or_insert((row, shape));
+        let fields = row.as_object().ok_or(SettingsError::Invalid)?;
+        if fields.keys().any(|key| shape.get(key).is_none()) {
+            protected.insert(
+                shape["id"].as_str().ok_or(SettingsError::Invalid)?,
+                [0usize; 2],
+            );
         }
     }
-    for button in buttons.iter_mut().filter_map(Value::as_object_mut) {
-        if let Some((row, shape)) = button
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| by_id.remove(id))
-        {
-            preserve_extensions(row, shape, button, None);
+    if protected.is_empty() {
+        return Ok(());
+    }
+    for (side, rows) in [known.as_slice(), buttons.as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        for row in rows {
+            if let Some(count) = row["id"].as_str().and_then(|id| protected.get_mut(id)) {
+                count[side] += 1;
+            }
         }
     }
+    type ButtonIdentity<'a> = (&'a str, Option<(&'a str, &'a str)>);
+    fn identity<'a>(
+        row: &'a Value,
+        counts: &HashMap<&str, [usize; 2]>,
+    ) -> Option<ButtonIdentity<'a>> {
+        let id = row["id"].as_str()?;
+        let [old, new] = *counts.get(id)?;
+        let detail = if old > 1 || new > 1 {
+            Some((row["label"].as_str()?, row["icon"].as_str()?))
+        } else {
+            None
+        };
+        Some((id, detail))
+    }
+    let mut owners = HashMap::<_, (Vec<usize>, usize)>::new();
+    for (index, row) in known.iter().enumerate() {
+        if let Some(key) = identity(row, &protected) {
+            owners.entry(key).or_default().0.push(index);
+        }
+    }
+    let mut matches = Vec::with_capacity(owners.len());
+    for (target, button) in buttons.iter().enumerate() {
+        let Some(key) = identity(button, &protected) else {
+            continue;
+        };
+        let (sources, used) = owners.get_mut(&key).ok_or(SettingsError::Invalid)?;
+        let index = *sources.get(*used).ok_or(SettingsError::Invalid)?;
+        if sources.len() > 1 && *button != known[index] {
+            return Err(SettingsError::Invalid);
+        }
+        *used += 1;
+        matches.push((index, target));
+    }
+    if owners
+        .values()
+        .any(|(sources, used)| *used != 0 && *used != sources.len())
+    {
+        return Err(SettingsError::Invalid);
+    }
+    for (source, target) in matches {
+        preserve_extensions(
+            original[source].as_object().ok_or(SettingsError::Invalid)?,
+            known[source].as_object().ok_or(SettingsError::Invalid)?,
+            buttons[target]
+                .as_object_mut()
+                .ok_or(SettingsError::Invalid)?,
+            None,
+        );
+    }
+    Ok(())
 }
 
 fn favorite_identity(row: &Value) -> Option<(&str, &str, Option<&str>)> {

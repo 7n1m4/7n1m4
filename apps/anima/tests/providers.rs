@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app, test_app_with_runtime};
-use anima_core::settings::ChatProviderSettings;
+use anima_core::settings::{ChatProviderSettings, ConsciousnessSettings};
 use anima_llm::{ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::ModelFavoritesSettings;
@@ -234,6 +234,16 @@ fn actual_model_discovery_keeps_saved_choice_renders_owners_and_recovers_from_fa
     assert!(!failed.contains("/etc/anima"));
     assert_eq!(value(&rt, "provider-chat-model"), "gpt-4o");
 
+    rt.click("provider-model-choice-gpt-4o-mini");
+    assert_eq!(value(&rt, "provider-chat-model"), "gpt-4o-mini");
+    assert!(node(&rt.accessibility_json(), "provider-status").is_none());
+    assert_eq!(
+        run(handle.settings::<ChatProviderSettings>())
+            .unwrap()
+            .active_model,
+        "gpt-4o"
+    );
+    rt.click("provider-model-choice-gpt-4o");
     rt.click("provider-load-models");
     pump_until(&mut rt, |rt| {
         let tree = rt.accessibility_json();
@@ -243,6 +253,53 @@ fn actual_model_discovery_keeps_saved_choice_renders_owners_and_recovers_from_fa
     assert!(node(&rt.accessibility_json(), "provider-model-choice-gpt-4o").is_none());
     assert!(node(&rt.accessibility_json(), "provider-load-models").is_some());
     assert_eq!(value(&rt, "provider-chat-model"), "gpt-4o");
+}
+
+#[test]
+fn live_selection_and_favorite_updates_keep_discovery_only_on_its_account() {
+    let (_directory, mut rt) = injected_app(vec![Ok(vec![ModelInfo {
+        id: "work-only".into(),
+        owned_by: None,
+    }])]);
+    let handle = rt.state.runtime_handle().unwrap();
+    seed(&mut rt, "work", "Work", "work-default", None);
+    seed(&mut rt, "home", "Home", "home-default", None);
+    run(handle.select_provider("openai:work", "first-model")).unwrap();
+    refresh(&mut rt);
+    click(&mut rt, "provider-load-models");
+    let discovered = |rt: &Runtime<State>| {
+        node(&rt.accessibility_json(), "provider-model-choice-work-only").is_some()
+    };
+    pump_until(&mut rt, discovered);
+
+    run(handle.update::<ModelFavoritesSettings>(|settings| {
+        settings.favorites.push(serde_json::json!({
+            "provider":"openai:home", "model":"home-favorite"
+        }));
+    }))
+    .unwrap();
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "provider-favorite-0").is_some()
+    });
+    assert!(discovered(&rt));
+    run(handle.select_provider("openai:work", "second-model")).unwrap();
+    pump_until(&mut rt, |rt| {
+        value(rt, "provider-chat-model") == "second-model"
+    });
+    assert!(discovered(&rt));
+
+    run(handle.select_provider("openai:home", "outside-choice")).unwrap();
+    pump_until(&mut rt, |rt| {
+        value(rt, "provider-chat-model") == "outside-choice"
+    });
+    assert!(!discovered(&rt));
+    // Deliver account and selection changes together, without an intervening frame.
+    seed(&mut rt, "travel", "Travel", "travel-default", None);
+    run(handle.select_provider("openai:travel", "travel-choice")).unwrap();
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "provider-choose-openai:travel").is_some()
+            && value(rt, "provider-chat-model") == "travel-choice"
+    });
 }
 
 #[test]
@@ -572,6 +629,81 @@ fn picker_restores_saved_model_and_persists_an_explicit_replacement() {
     assert_eq!(settings.active_model, "explicit-model");
     refresh(&mut rt);
     assert_eq!(value(&rt, "provider-chat-model"), "explicit-model");
+}
+
+#[test]
+fn chat_confirmation_tracks_only_the_committed_consciousness_selection() {
+    let mut rt = app();
+    let handle = rt.state.runtime_handle().unwrap();
+    for (id, instance, model) in [
+        ("a", "", "original"),
+        ("b", "", "chosen"),
+        ("b", "work", "different-primary"),
+    ] {
+        run(handle.save_provider(ProviderEdit {
+            id: id.into(),
+            instance_id: instance.into(),
+            model: model.into(),
+            enabled: true,
+            primary: instance == "work",
+            ..ProviderEdit::default()
+        }))
+        .unwrap();
+    }
+    let previous = run(handle.update::<ConsciousnessSettings>(|s| {
+        s.active_provider = "a".into();
+        s.active_model = "original".into();
+        s.active_custom_model = "old-override".into();
+    }))
+    .unwrap();
+    refresh(&mut rt);
+    click(&mut rt, "provider-choose-b:*");
+    assert_eq!(value(&rt, "provider-chat-model"), "chosen");
+    assert!(node(&rt.accessibility_json(), "provider-status").is_none());
+    assert_eq!(
+        run(handle.settings::<ConsciousnessSettings>()).unwrap(),
+        previous
+    );
+
+    click(&mut rt, "provider-use-chat");
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "provider-status")
+            .is_some_and(|status| status.to_string().contains("Chat provider saved."))
+    });
+    let saved = run(handle.saved_settings::<ConsciousnessSettings>())
+        .unwrap()
+        .unwrap();
+    let chat = run(handle.saved_settings::<ChatProviderSettings>())
+        .unwrap()
+        .unwrap();
+    // Bare b would pick the named primary instead of the chosen default account.
+    assert_eq!(saved.active_provider, "b:*");
+    assert_eq!(saved.active_model, "chosen");
+    assert!(saved.active_custom_model.is_empty());
+    assert_eq!(chat.active_provider, saved.active_provider);
+    assert_eq!(chat.active_model, saved.active_model);
+    refresh(&mut rt);
+    assert_eq!(value(&rt, "provider-chat-model"), "chosen");
+
+    type_into(&mut rt, "provider-chat-model", "   ");
+    assert!(node(&rt.accessibility_json(), "provider-status").is_none());
+    click(&mut rt, "provider-use-chat");
+    assert!(
+        node(&rt.accessibility_json(), "provider-error")
+            .is_some_and(|error| error.to_string().contains("Enter the model"))
+    );
+    type_into(&mut rt, "provider-chat-model", "next-draft");
+    assert!(node(&rt.accessibility_json(), "provider-error").is_none());
+    refresh(&mut rt);
+    assert_eq!(value(&rt, "provider-chat-model"), "next-draft");
+    assert_eq!(
+        run(handle.settings::<ConsciousnessSettings>()).unwrap(),
+        saved
+    );
+    assert_eq!(
+        run(handle.settings::<ChatProviderSettings>()).unwrap(),
+        chat
+    );
 }
 
 #[test]

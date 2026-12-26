@@ -226,11 +226,13 @@ impl RuntimeHandle {
     }
 }
 
-/// Only editable metadata crosses the view boundary, never file paths or opaque
-/// descriptor extensions. Choosing a row here does not select it for playback.
+/// The saved stage default and editable metadata, without paths or opaque
+/// descriptor extensions. Browsing a row does not change the default.
 pub struct ModelCatalog {
     /// Unique (stable ID, display name) pairs in catalog order.
     pub choices: Vec<(String, String)>,
+    /// Empty when unset. An unreadable ID leaves only the read-only choices.
+    pub default_id: Option<String>,
     /// Requested or saved ID, retained even when missing; empty means no selection.
     pub selected_id: String,
     /// Validated mappings for the exact ID, never a substitute row.
@@ -370,6 +372,8 @@ impl Aura {
 
 /// No action can change a descriptor's identity, format, file, card, or source.
 pub enum ModelChange {
+    /// Use the exact reviewed descriptor for characters without a model override.
+    SetStageDefault,
     /// Set the label for a kind and exact raw key; blank restores the key.
     Rename(CapabilityKind, String, String),
     /// Set whether a kind and exact raw key may resolve future cues.
@@ -548,11 +552,13 @@ fn mappings(row: &Value) -> Result<ModelMappings, ModelEditError> {
 
 fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, ModelEditError> {
     let section = section.as_object().ok_or(ModelEditError::Catalog)?;
-    let saved = match section.get("modelId") {
-        Some(value) => value.as_str().ok_or(ModelEditError::Catalog)?,
-        None => "",
+    // A malformed default does not make the independently readable catalog
+    // names private, but must never yield a target for an edit or a selection.
+    let saved = section.get("modelId").map_or(Some(""), Value::as_str);
+    let selected_id = match saved {
+        Some(id) => requested.unwrap_or_else(|| id.to_owned()),
+        None => String::new(),
     };
-    let selected_id = requested.unwrap_or_else(|| saved.to_owned());
     let rows = match section.get("catalog") {
         None | Some(Value::Null) => &[][..],
         Some(value) => value.as_array().ok_or(ModelEditError::Catalog)?.as_slice(),
@@ -579,6 +585,7 @@ fn catalog(section: &Value, requested: Option<String>) -> Result<ModelCatalog, M
     }
     Ok(ModelCatalog {
         choices,
+        default_id: saved.map(str::to_owned),
         selected_id,
         selected: selected.map(mappings).transpose()?,
     })
@@ -716,9 +723,8 @@ impl RuntimeHandle {
         .await
     }
 
-    /// A generic section update cannot reject stale closures or retain opaque
-    /// descriptor fields in a rewritten array. Patch just the original row under
-    /// the same profile write gate, validate, then notify through SettingsStore.
+    /// Check the reviewed row under the profile write gate. Patch only that row
+    /// or the stage default, preserving the latest sibling and extension values.
     pub async fn edit_model(
         &self,
         target: ModelTarget,
@@ -741,7 +747,16 @@ impl RuntimeHandle {
                 return Err(ModelEditError::Conflict);
             }
             let rename = matches!(change, ModelChange::Rename(..));
-            apply_change(row, &target, change)?;
+            if matches!(change, ModelChange::SetStageDefault) {
+                // Validate before replacing: a corrupt selection is not consent
+                // to overwrite the saved value, even with a still-current row.
+                if section.get("modelId").is_some_and(|id| !id.is_string()) {
+                    return Err(ModelEditError::Catalog);
+                }
+                section["modelId"] = Value::String(target.id.clone());
+            } else {
+                apply_change(row, &target, change)?;
+            }
             let updated = catalog(&section, Some(target.id)).map_err(|error| {
                 if rename && error == ModelEditError::Mappings {
                     ModelEditError::Alias

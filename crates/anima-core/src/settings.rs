@@ -12,8 +12,9 @@
 //! The Electron app persisted each setting under a flat key
 //! (`settings/chat/send-mode`, ...); the desktop port stores one typed blob
 //! per section instead. A 1:1 flat-key migration is intentionally out of
-//! scope (desktop-only port). Unknown fields inside a blob are rejected at
-//! the type boundary, and missing fields fall back to the defaults below.
+//! scope (desktop-only port). Missing fields use the defaults below. A
+//! display projection is not a replacement for validating the stored row
+//! before an edit; the runtime preserves existing extensions on writes.
 //!
 //! Saving emits [`crate::CoreEvent::SettingsChanged`] on the core broadcast
 //! bus so Slint/UI layers can react without polling.
@@ -156,6 +157,28 @@ fn default_mcp_transport() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+// Externally tagged unit enums also accept objects such as {"single":null}.
+// A stored choice is a string, not a nested object that an edit can flatten.
+fn string_choice<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    struct Choice<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for Choice<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a settings choice string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<T, E> {
+            T::deserialize(serde::de::value::StrDeserializer::new(value))
+        }
+    }
+    deserializer.deserialize_str(Choice::<T>(std::marker::PhantomData))
 }
 
 // ============================================================================
@@ -332,6 +355,35 @@ impl SettingsSection for ThemeSettings {
     const KEY: &'static str = "settings/theme";
 }
 
+impl ThemeSettings {
+    /// Recover individual palette components for display from a decoded object.
+    /// Never use this projection as an editable or restorable section: a bad
+    /// stored member must still fail strict deserialization before a write.
+    pub fn for_display(fields: &serde_json::Map<String, serde_json::Value>) -> Self {
+        use serde_json::Value;
+
+        let defaults = Self::default();
+        Self {
+            hue: fields
+                .get("hue")
+                .and_then(Value::as_f64)
+                .unwrap_or(defaults.hue),
+            hue_dynamic: fields
+                .get("hueDynamic")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.hue_dynamic),
+            chroma_multiplier: fields
+                .get("chromaMultiplier")
+                .and_then(Value::as_f64)
+                .unwrap_or(defaults.chroma_multiplier),
+            dark: fields
+                .get("dark")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.dark),
+        }
+    }
+}
+
 // ============================================================================
 // Control strip
 // ============================================================================
@@ -381,6 +433,41 @@ pub enum ControlStripDockedEdge {
     Top,
     /// Bottom edge.
     Bottom,
+}
+
+// A derived struct also accepts positional arrays. A strip edit must not
+// silently turn these into objects and then write them back to the profile.
+fn strip_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a control strip object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_map(Object::<T>(std::marker::PhantomData))
+}
+
+fn strip_buttons<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ControlStripButton>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Button(#[serde(deserialize_with = "strip_object")] ControlStripButton);
+
+    Ok(Vec::<Button>::deserialize(deserializer)?
+        .into_iter()
+        .map(|button| button.0)
+        .collect())
 }
 
 /// Free-floating strip position in pixels.
@@ -577,7 +664,7 @@ pub fn default_control_strip_buttons() -> Vec<ControlStripButton> {
 }
 
 fn default_background_tint() -> String {
-    "#171717".to_string()
+    ControlStripSettings::DEFAULT_BACKGROUND_TINT.to_owned()
 }
 
 fn default_buttons_version() -> String {
@@ -601,10 +688,10 @@ fn default_enabled_buttons() -> HashMap<String, bool> {
 #[serde(rename_all = "camelCase")]
 pub struct ControlStripSettings {
     /// Strip orientation.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_choice")]
     pub orientation: ControlStripOrientation,
     /// Stage interaction mode.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_choice")]
     pub stage_mode: ControlStripStageMode,
     /// Whether the advanced positioning panel is open.
     #[serde(default)]
@@ -628,13 +715,13 @@ pub struct ControlStripSettings {
     #[serde(default = "default_true")]
     pub selfie_include_bg: bool,
     /// Edge the strip docks to when collapsed.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_choice")]
     pub docked_edge: ControlStripDockedEdge,
     /// Free-floating position in pixels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "strip_object")]
     pub position: ControlStripPosition,
     /// Strip button layout.
-    #[serde(default = "default_buttons")]
+    #[serde(default = "default_buttons", deserialize_with = "strip_buttons")]
     pub buttons: Vec<ControlStripButton>,
     /// Catalog version of [`Self::buttons`].
     #[serde(default = "default_buttons_version")]
@@ -683,6 +770,107 @@ impl Default for ControlStripSettings {
 
 impl SettingsSection for ControlStripSettings {
     const KEY: &'static str = "settings/control-strip";
+}
+
+enum ButtonShape {
+    Editable,
+    DisplayOnly,
+    Invalid,
+}
+
+// Legacy rows may store just an id. Damaged decoration must not discard the
+// first occurrence of a disabled action and re-enable it via a later alias.
+fn complete_strip_button(row: &mut serde_json::Value) -> ButtonShape {
+    use serde_json::Value;
+
+    let Some(button) = row.as_object_mut() else {
+        return ButtonShape::Invalid;
+    };
+    if button
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return ButtonShape::Invalid;
+    }
+    match button.get("enabled") {
+        Some(value) if !value.is_boolean() => return ButtonShape::Invalid,
+        None => {
+            button.insert("enabled".into(), Value::Bool(true));
+        }
+        Some(_) => (),
+    }
+    let mut shape = ButtonShape::Editable;
+    for key in ["label", "icon"] {
+        if let Some(value) = button.get(key) {
+            if value.is_string() {
+                continue;
+            }
+            shape = ButtonShape::DisplayOnly;
+        }
+        button.insert(key.to_owned(), Value::String(String::new()));
+    }
+    shape
+}
+
+impl ControlStripSettings {
+    /// Tint used by both a missing preference and the stage controls reset.
+    pub const DEFAULT_BACKGROUND_TINT: &'static str = "#171717";
+
+    /// Complete omitted legacy button fields on a working copy for the editor.
+    /// Reject malformed rows rather than dropping them. The caller must still
+    /// validate the entire section and preserve the original on error.
+    pub fn complete_button_metadata(
+        fields: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> serde_json::Result<()> {
+        let Some(buttons) = fields.get_mut("buttons") else {
+            return Ok(());
+        };
+        if buttons.as_array_mut().is_some_and(|rows| {
+            rows.iter_mut()
+                .all(|row| matches!(complete_strip_button(row), ButtonShape::Editable))
+        }) {
+            Ok(())
+        } else {
+            Err(serde::de::Error::custom("invalid control strip buttons"))
+        }
+    }
+
+    /// Recover the visible dock without writing repairs to the profile. A
+    /// malformed button cannot hide its valid siblings. An intentionally empty
+    /// catalog is different from a list containing only unreadable entries.
+    pub fn for_display(
+        mut fields: serde_json::Map<String, serde_json::Value>,
+    ) -> serde_json::Result<Self> {
+        let mut read_only = false;
+        fields.retain(|key, value| {
+            let keep = match key.as_str() {
+                "collapsed" | "chatOpen" | "captionOpen" | "stageEnabled" => value.is_boolean(),
+                "backgroundTint" => value.is_string(),
+                "dockedEdge" => {
+                    value.is_string() && ControlStripDockedEdge::deserialize(&*value).is_ok()
+                }
+                "buttons" => value.as_array_mut().is_some_and(|rows| {
+                    let empty = rows.is_empty();
+                    rows.retain_mut(|row| {
+                        let shape = complete_strip_button(row);
+                        read_only |= !matches!(shape, ButtonShape::Editable);
+                        !matches!(shape, ButtonShape::Invalid)
+                    });
+                    empty || !rows.is_empty()
+                }),
+                _ => true,
+            };
+            read_only |= !keep;
+            keep
+        });
+        // Expand normally requires a successful write. Keep More reachable even
+        // when this particular row cannot be edited, without changing storage.
+        if read_only {
+            fields.remove("collapsed");
+        }
+        Self::deserialize(serde_json::Value::Object(fields))
+    }
 }
 
 // ============================================================================
@@ -859,7 +1047,7 @@ pub struct CaptionsSettings {
     #[serde(default = "default_true")]
     pub follow_stage_position: bool,
     /// Whether to show the active sentence only or the full dialog block.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_choice")]
     pub layout_mode: CaptionLayoutMode,
     /// Monotonic trigger used by clients to reset the caption panel; `0` means none.
     #[serde(default)]
@@ -2564,6 +2752,33 @@ mod tests {
         assert_eq!(theme.hue, 220.44);
         assert_eq!(theme.chroma_multiplier, 1.0);
         assert!(!theme.hue_dynamic);
+        assert!(theme.dark);
+
+        store
+            .save(
+                "settings/chat",
+                &serde_json::json!({
+                    "suggestMode": "disabled", "streamIdleTimeoutMs": 7500
+                }),
+            )
+            .unwrap();
+        store
+            .save(
+                "settings/theme",
+                &serde_json::json!({
+                    "dark": false, "chromaMultiplier": 0.5
+                }),
+            )
+            .unwrap();
+        let chat = store.load_section::<ChatSettings>().unwrap();
+        assert_eq!(chat.send_mode, ChatSendMode::Enter);
+        assert_eq!(chat.suggest_mode, ChatSuggestMode::Disabled);
+        assert_eq!(chat.stream_idle_timeout_ms, 7500);
+        let theme = store.load_section::<ThemeSettings>().unwrap();
+        assert_eq!(theme.hue, 220.44);
+        assert!(!theme.hue_dynamic);
+        assert_eq!(theme.chroma_multiplier, 0.5);
+        assert!(!theme.dark);
     }
 
     #[test]
@@ -2768,6 +2983,95 @@ mod tests {
         store.save_section(&strip).unwrap();
         let reloaded = store.load_section::<ControlStripSettings>().unwrap();
         assert_eq!(reloaded, strip);
+    }
+
+    #[test]
+    fn damaged_dock_stays_reachable_without_granting_an_editor_write() {
+        use serde_json::{json, Map, Value};
+
+        let dir = tempdir().unwrap();
+        let (store, _rx) = store_and_rx(open_db(&dir));
+        let key = "settings/control-strip";
+        for row in [
+            json!({"id":3}),
+            json!({"id":" "}),
+            json!({"id":"mic","enabled":"true"}),
+            json!(["chat", true, "Chat", "icon"]),
+        ] {
+            let corrupt = json!({
+                "collapsed":true, "dockedEdge":"left", "backgroundTint":"#123456",
+                "buttons":[row, {"id":"actor"}, {"id":"caption","enabled":false}]
+            });
+            store.save(key, &corrupt).unwrap();
+            let fields = store.load::<Map<String, Value>>(key).unwrap();
+            let display = ControlStripSettings::for_display(fields).unwrap();
+            assert!(!display.collapsed, "Expand would need a rejected write");
+            assert_eq!(display.docked_edge, ControlStripDockedEdge::Left);
+            assert_eq!(display.background_tint, "#123456");
+            assert_eq!(
+                display
+                    .buttons
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.enabled))
+                    .collect::<Vec<_>>(),
+                [("actor", true), ("caption", false)]
+            );
+            let mut edit = store.load::<Map<String, Value>>(key).unwrap();
+            assert!(ControlStripSettings::complete_button_metadata(&mut edit).is_err());
+            assert_eq!(store.load::<Value>(key).unwrap(), corrupt);
+        }
+        store
+            .save(
+                key,
+                &json!({"collapsed":true,"buttons":[
+                    {"id":"actor","enabled":false,"icon":42}, {"id":"actor-characters"}
+                ]}),
+            )
+            .unwrap();
+        let damaged = ControlStripSettings::for_display(store.load(key).unwrap()).unwrap();
+        assert!(!damaged.collapsed);
+        assert_eq!(damaged.buttons[0].id, "actor");
+        assert!(!damaged.buttons[0].enabled);
+        let mut edit = store.load::<Map<String, Value>>(key).unwrap();
+        assert!(ControlStripSettings::complete_button_metadata(&mut edit).is_err());
+
+        store
+            .save(key, &json!({"collapsed":true,"buttons":[{"id":"actor"}]}))
+            .unwrap();
+        let mut fields = store.load::<Map<String, Value>>(key).unwrap();
+        ControlStripSettings::complete_button_metadata(&mut fields).unwrap();
+        let editable = ControlStripSettings::deserialize(Value::Object(fields)).unwrap();
+        assert!(editable.collapsed && editable.buttons[0].enabled);
+        let visible = ControlStripSettings::for_display(store.load(key).unwrap()).unwrap();
+        assert_eq!(
+            visible, editable,
+            "a valid sparse dock can still expand normally"
+        );
+    }
+
+    #[test]
+    fn positional_controls_and_object_choices_cannot_be_rewritten_as_valid_fields() {
+        use serde_json::json;
+
+        let dir = tempdir().unwrap();
+        let (store, _rx) = store_and_rx(open_db(&dir));
+        for malformed in [
+            json!({"orientation":{"vertical":null}}),
+            json!({"stageMode":{"dragMode":null}}),
+            json!({"dockedEdge":{"left":null}}),
+            json!({"position":[1,2]}),
+            json!({"buttons":[["chat",false,"Chat","icon"]]}),
+        ] {
+            store.save("settings/control-strip", &malformed).unwrap();
+            assert!(
+                store.load_section::<ControlStripSettings>().is_err(),
+                "{malformed}"
+            );
+        }
+        store
+            .save("settings/captions", &json!({"layoutMode":{"single":null}}))
+            .unwrap();
+        assert!(store.load_section::<CaptionsSettings>().is_err());
     }
 
     #[test]
@@ -2995,6 +3299,18 @@ mod tests {
 
     #[test]
     fn p6_sections_defaults_and_keys() {
+        let dir = tempdir().unwrap();
+        let (store, _rx) = store_and_rx(open_db(&dir));
+        for key in [
+            "settings/spine",
+            "settings/mmd",
+            "settings/live2d",
+            "settings/positioning",
+            "settings/audio-device",
+            "settings/user-profile",
+        ] {
+            store.save(key, &serde_json::json!({})).unwrap();
+        }
         assert_eq!(SpineSettings::KEY, "settings/spine");
         assert_eq!(MmdSettings::KEY, "settings/mmd");
         assert_eq!(Live2dSettings::KEY, "settings/live2d");
@@ -3004,7 +3320,11 @@ mod tests {
         #[cfg(feature = "local-llm")]
         {
             assert_eq!(LocalLlmSettings::KEY, "settings/local-llm");
-            let local_llm = LocalLlmSettings::default();
+            store
+                .save("settings/local-llm", &serde_json::json!({}))
+                .unwrap();
+            let local_llm = store.load_section::<LocalLlmSettings>().unwrap();
+            assert_eq!(local_llm, LocalLlmSettings::default());
             assert_eq!(local_llm.context_size, 2048);
             assert_eq!(local_llm.temperature, 0.8);
             assert_eq!(local_llm.max_tokens, 512);
@@ -3012,7 +3332,8 @@ mod tests {
             assert_eq!(local_llm.model_path, "");
         }
 
-        let spine = SpineSettings::default();
+        let spine = store.load_section::<SpineSettings>().unwrap();
+        assert_eq!(spine, SpineSettings::default());
         assert_eq!(spine.max_fps, 0);
         assert_eq!(spine.render_scale, 1.0);
         assert_eq!(spine.mix_duration, 0.2);
@@ -3027,11 +3348,13 @@ mod tests {
             }
         );
 
-        let mmd = MmdSettings::default();
+        let mmd = store.load_section::<MmdSettings>().unwrap();
+        assert_eq!(mmd, MmdSettings::default());
         assert!(mmd.mmd_idle_animation_enabled);
         assert_eq!(mmd.mmd_render_scale, 1.0);
 
-        let live2d = Live2dSettings::default();
+        let live2d = store.load_section::<Live2dSettings>().unwrap();
+        assert_eq!(live2d, Live2dSettings::default());
         assert!(!live2d.live2d_disable_focus);
         assert_eq!(live2d.live2d_follow_speed, 0.5);
         assert!(live2d.live2d_idle_animation_enabled);
@@ -3040,23 +3363,78 @@ mod tests {
         assert!(live2d.live2d_shadow_enabled);
         assert_eq!(live2d.live2d_max_fps, 0);
 
-        let positioning = PositioningSettings::default();
+        let positioning = store.load_section::<PositioningSettings>().unwrap();
+        assert_eq!(positioning, PositioningSettings::default());
         assert!(positioning.models.is_empty());
 
-        let audio = AudioDeviceSettings::default();
+        let audio = store.load_section::<AudioDeviceSettings>().unwrap();
+        assert_eq!(audio, AudioDeviceSettings::default());
         assert_eq!(audio.selected_input_device, "");
         assert_eq!(audio.selected_output_device, "");
         assert!(!audio.input_enabled);
 
-        let profile = UserProfileSettings::default();
+        let profile = store.load_section::<UserProfileSettings>().unwrap();
+        assert_eq!(profile, UserProfileSettings::default());
         assert_eq!(profile.name, "Richy");
         assert!(profile.description.contains("hands-on"));
         assert_eq!(profile.prompt, "");
         assert_eq!(profile.voice_profile_id, "");
+
+        // A remembered microphone is not consent to open it.
+        store
+            .save(
+                "settings/audio-device",
+                &serde_json::json!({"selectedInputDevice":"mic-1"}),
+            )
+            .unwrap();
+        let audio = store.load_section::<AudioDeviceSettings>().unwrap();
+        assert_eq!(audio.selected_input_device, "mic-1");
+        assert!(!audio.input_enabled);
+        store
+            .save(
+                "settings/spine",
+                &serde_json::json!({"scalePos":{"y":-12.0}}),
+            )
+            .unwrap();
+        assert_eq!(
+            store.load_section::<SpineSettings>().unwrap().scale_pos,
+            PositionScale {
+                x: 0.0,
+                y: -12.0,
+                scale: 1.0
+            }
+        );
     }
 
     #[test]
     fn p6_sections_round_trip() {
+        use serde_json::json;
+
+        fn check<S: SettingsSection + std::fmt::Debug + PartialEq>(
+            store: &SettingsStore,
+            key: &str,
+            expected: &S,
+            fixture: serde_json::Value,
+        ) {
+            store.save_section(expected).unwrap();
+            assert_eq!(
+                store.load::<serde_json::Value>(key).unwrap(),
+                fixture,
+                "writing {key}"
+            );
+            assert_eq!(
+                &store.load_section::<S>().unwrap(),
+                expected,
+                "reloading {key}"
+            );
+            assert!(store.delete(key).unwrap());
+            store.save(key, &fixture).unwrap();
+            assert_eq!(
+                &store.load_section::<S>().unwrap(),
+                expected,
+                "reading {key}"
+            );
+        }
         let dir = tempdir().unwrap();
         let db = open_db(&dir);
         let (store, _rx) = store_and_rx(db);
@@ -3073,15 +3451,28 @@ mod tests {
                 scale: 1.25,
             },
         };
-        store.save_section(&spine).unwrap();
-        assert_eq!(store.load_section::<SpineSettings>().unwrap(), spine);
+        check(
+            &store,
+            "settings/spine",
+            &spine,
+            json!({
+                "maxFps":60, "renderScale":2.0, "mixDuration":0.35, "animationSpeed":1.5,
+                "idleAnimationEnabled":false, "scalePos":{"x":10.0,"y":-20.0,"scale":1.25}
+            }),
+        );
 
         let mmd = MmdSettings {
             mmd_idle_animation_enabled: false,
             mmd_render_scale: 2.0,
         };
-        store.save_section(&mmd).unwrap();
-        assert_eq!(store.load_section::<MmdSettings>().unwrap(), mmd);
+        check(
+            &store,
+            "settings/mmd",
+            &mmd,
+            json!({
+                "mmdIdleAnimationEnabled":false, "mmdRenderScale":2.0
+            }),
+        );
 
         let live2d = Live2dSettings {
             live2d_disable_focus: true,
@@ -3092,8 +3483,16 @@ mod tests {
             live2d_shadow_enabled: false,
             live2d_max_fps: 30,
         };
-        store.save_section(&live2d).unwrap();
-        assert_eq!(store.load_section::<Live2dSettings>().unwrap(), live2d);
+        check(
+            &store,
+            "settings/live2d",
+            &live2d,
+            json!({
+                "live2dDisableFocus":true, "live2dFollowSpeed":0.9, "live2dIdleAnimationEnabled":false,
+                "live2dAutoBlinkEnabled":false, "live2dForceAutoBlinkEnabled":true,
+                "live2dShadowEnabled":false, "live2dMaxFps":30
+            }),
+        );
 
         let positioning = PositioningSettings {
             models: HashMap::from([
@@ -3115,10 +3514,14 @@ mod tests {
                 ),
             ]),
         };
-        store.save_section(&positioning).unwrap();
-        assert_eq!(
-            store.load_section::<PositioningSettings>().unwrap(),
-            positioning
+        check(
+            &store,
+            "settings/positioning",
+            &positioning,
+            json!({"models":{
+                "model-a":{"x":1.0,"y":2.0,"scale":1.5},
+                "model-b:dating-sim":{"x":-5.0,"y":7.0,"scale":0.75}
+            }}),
         );
 
         let audio = AudioDeviceSettings {
@@ -3126,8 +3529,14 @@ mod tests {
             selected_output_device: "speaker-1".to_string(),
             input_enabled: true,
         };
-        store.save_section(&audio).unwrap();
-        assert_eq!(store.load_section::<AudioDeviceSettings>().unwrap(), audio);
+        check(
+            &store,
+            "settings/audio-device",
+            &audio,
+            json!({
+                "selectedInputDevice":"mic-1", "selectedOutputDevice":"speaker-1", "inputEnabled":true
+            }),
+        );
 
         let profile = UserProfileSettings {
             name: "Ada".to_string(),
@@ -3135,10 +3544,13 @@ mod tests {
             prompt: "be terse".to_string(),
             voice_profile_id: "voice-42".to_string(),
         };
-        store.save_section(&profile).unwrap();
-        assert_eq!(
-            store.load_section::<UserProfileSettings>().unwrap(),
-            profile
+        check(
+            &store,
+            "settings/user-profile",
+            &profile,
+            json!({
+                "name":"Ada", "description":"test description", "prompt":"be terse", "voiceProfileId":"voice-42"
+            }),
         );
     }
 

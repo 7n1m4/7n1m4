@@ -15,7 +15,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../speech/lip_sync_rms_data.dart';
-import '../chat/chat_terminal_frame.dart';
+import '../../legacy/chat/chat_terminal_frame.dart';
 import 'model_expression.dart';
 import 'stage_atmosphere.dart';
 import 'head_tethered_caption.dart';

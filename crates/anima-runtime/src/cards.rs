@@ -120,6 +120,35 @@ pub enum CardImportOutcome {
     Renamed(StoredCard),
 }
 
+/// The saved JSON captured when the user requested export. A chooser must not
+/// keep the profile alive or substitute a later edit for this document.
+pub struct CardExport {
+    runtime: RuntimeHandle,
+    document: String,
+}
+
+impl CardExport {
+    /// Consume the snapshot for a pathless native document, without re-encoding it.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.document.into_bytes()
+    }
+
+    /// Atomically save the snapshot outside the originating profile's protected
+    /// roots. A closed profile can no longer authorize a destination.
+    pub async fn save(
+        self,
+        destination: std::path::PathBuf,
+    ) -> Result<usize, crate::transfer::TransferError> {
+        let Self { runtime, document } = self;
+        runtime
+            .read(move |s| {
+                crate::transfer::save_document(s, &destination, document.as_bytes())?;
+                Ok(document.len())
+            })
+            .await
+    }
+}
+
 /// Parse a raw editor document with the existing CCv2/CCv3/flat-card parser.
 ///
 /// Failures are typed and never carry the submitted document. Successful parsing
@@ -432,6 +461,16 @@ impl RuntimeHandle {
                 .ok_or(CardError::NotFound)
         })
         .await
+    }
+
+    /// Fetch the selected card before opening a destination chooser. Both local
+    /// paths and native document providers receive this same saved revision.
+    pub async fn prepare_card_export(&self, id: &str) -> Result<CardExport, CardError> {
+        let document = self.export_card(id).await?;
+        Ok(CardExport {
+            runtime: self.clone(),
+            document,
+        })
     }
 
     /// Import one document without executing its extension contents. Name

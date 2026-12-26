@@ -1,6 +1,6 @@
 # Starter Character "Gold Standard" Specification (v2 - Rich)
 
-> **wave58 rewrite pointer:** Live homes: daemon starter cards (`crates/anima-core/src/cards.rs`); Flutter onboarding starter commit (`apps/flutter/lib/features/onboarding/starter_cards.dart`). Character content below is preserved as data, not tied to any deleted Vue surface.
+> **Starter characters:** Native setup uses `crates/anima-runtime/src/onboarding/starters.rs`. The remaining Flutter flow uses `apps/flutter/lib/legacy/onboarding/starter_cards.dart`. Character content below is preserved independently of the retired Vue surface.
 
 This document defines the high-fidelity defaults for the three primary starter characters in AIRI. These definitions are meticulously reconstructed from recovery data to ensure a premium, character-consistent onboarding experience.
 

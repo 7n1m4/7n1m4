@@ -27,6 +27,20 @@ caption text, active sentence and speech progress are not saved settings.
 Editing a catalog label does not rename the model’s raw key, change a card’s
 wardrobe or confer permission to load a file.
 
+In the Rune preview, a display default is not permission to overwrite a
+malformed `settings/general` or `settings/theme` row. A decode error blocks
+only that section; Retry reads it again. A storage failure is not a missing
+row. The stage caption switch updates `settings/captions.enabled` and
+`settings/control-strip.captionOpen` in one transaction. Showing from `none`
+selects `bottom`. Ordinary style edits do not mirror visibility into the dock.
+The dock editor uses the existing `characterFavoritesGlobal` array (last three
+card IDs, oldest first), not the per-character favorites maps.
+
+A chosen setup swatch records `themeHue` (degrees, 0 inclusive to 360
+exclusive) in the onboarding draft. Applying a pacing suggestion records
+`pacingPreset`, not a timing log. These are choices for launch, not an
+immediate edit of the active theme or character.
+
 ### Local-only `settings/chat-window`
 
 Register one future `SettingsSection` key, **`settings/chat-window`**, in the existing SQLite `settings` table. Its owner is the in-process runtime; only local view actions update it. It is **not implemented at the baseline**, is **not** another member of the 27 legacy RPC-registered sections in §4.22, and must stay outside the legacy `settings.get`/`settings.set` allowlist. Do not add transport adapters, an internal JSON-RPC dispatcher or a duplicate preference file for it. These are device-local window preferences, not chat content or a manual-transfer domain.
@@ -1660,7 +1674,7 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 | `settings/vision` | `VisionSettings` | `strategy`, provider/model keys, witness/schedule flags | see `Default for VisionSettings` | `modules_screen.dart:195` (section `vision`, §4.6) |
 | `settings/mcp` | `McpSettings` = `Record<name, McpServerSettings>` | `transport`, `command`, `cwd`, `url`, `args`, `env`, `headers`, `token`, `enabled` | `{}` | read/write console `mcp_config_screen.dart` (`McpConfigScreen` over `mcp.config.get` / `mcp.status` / `mcp.list_servers` / `mcp.tools_list`; its `_McpEditDialog` writes through the gated `mcp.config.set` via `DaemonClient.mcpConfigSet`) (§4.21) |
 | `settings/discord` | `DiscordSettings` | token + `hasToken` (read-only bit) | see `Default for DiscordSettings` | `modules_screen.dart:1029` (read), write at `:1075`; `discord_settings_patch.dart:3` (§4.7) |
-| `settings/onboarding` | `OnboardingSettings` | `draft` (opaque JSON), `completed`, `skipped` | `{}`, `false`, `false` | `draft_store.dart` (`onboardingSettingsSection = 'onboarding'` at `:17`; `OnboardingDraftStore.load` reads at `:313`, `save` PATCHes the draft at `:327`, `markSkipped` at `:331`); `first_run_gate.dart:36` (`FirstRunGate.decide()` reads the flags) gates `app.dart:115` (`OnboardingFlow`); the first-run flow is landed — its finale runs `StarterCardCommit.commit()` (`use_starter_card_commit.dart`), which calls only the gated daemon verb `onboarding.commit_starter`: one SQLite transaction creates the starter card and writes `onboarding/v3-completed=true` / `onboarding/v3-skipped=false` (§4.19) |
+| `settings/onboarding` | `OnboardingSettings` | `draft` (opaque JSON), `completed`, `skipped` | `{}`, `false`, `false` | `draft_store.dart` (`onboardingSettingsSection = 'onboarding'` at `:17`; `OnboardingDraftStore.load` reads at `:313`, `save` PATCHes the draft at `:327`, `markSkipped` at `:331`); `first_run_gate.dart:36` (`FirstRunGate.decide()` reads the flags) gates `app.dart:115` (`OnboardingFlow`); Flutter runs `StarterCardCommit.commit()` (`apps/flutter/lib/legacy/onboarding/use_starter_card_commit.dart`), which calls only the gated daemon verb `onboarding.commit_starter`: one SQLite transaction creates the starter card and writes `onboarding/v3-completed=true` / `onboarding/v3-skipped=false` (§4.19) |
 | `settings/dating-sim` | `DatingSimSettings` | `intimacyGating`, `autoTicks`, `branchingChoices`, `lightningRounds`, `inlineCaption`, `contextDepth`, `gameMode`, `showChoiceWeights`, `maxScore`, `maxTurns`, `sceneryRoute` | `true`, `true`, `true`, `false`, `true`, `6`, `goal_driven`, `false`, `15`, `18`, `inherit` | no editor — daemon-only (`DatingSimSettings` in `crates/anima-core/src/settings.rs`; the Flutter dating screen uses the `dating_sim.*` state verbs, not this section) |
 | `settings/voices` | `VoiceDesignsSettings` (daemon-local, `crates/anima-daemon/src/core.rs`) | `designs: Record<providerId, opaque JSON[]>` | `{}` | no generic settings editor — reached through the `providers.voices` / voice-design verbs (`providers_engine.dart`) |
 | `settings/model-favorites` | `ModelFavoritesSettings` (daemon-local, `crates/anima-daemon/src/core.rs`) | `favorites` (opaque JSON records), `deletedKeys` | `[]`, `[]` | `providers_screen.dart` (`_favoritesSection = 'model-favorites'`, via `settings.get` / `settings.set`) |

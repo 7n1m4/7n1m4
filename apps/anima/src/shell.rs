@@ -9,14 +9,19 @@ use crate::{
 use anima_core::{
     CoreEvent,
     settings::{
-        CaptionsSettings, CardsSettings, ChatSettings, ControlStripSettings, GeneralSettings,
+        AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
+        ControlStripSettings, DatingSimSettings, GeneralSettings, HearingSettings,
         OnboardingSettings, SettingsSection, SpeechSettings, StageModelSettings, ThemeSettings,
+        UserProfileSettings,
     },
 };
 use anima_runtime::{
     AppEvent, OpenError, Runtime, RuntimeHandle,
     chat::TurnOutcome,
-    settings::{ChatWindowMode, ChatWindowPlacement, ChatWindowSettings},
+    settings::{
+        ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings,
+        SettingsError, ThemeRead,
+    },
     voice::{CaptionMode, VoiceError, VoiceEvent, VoiceRoute},
 };
 use anima_store::{StoredCard, StoredSession};
@@ -70,6 +75,9 @@ enum FirstRun {
 }
 
 type OpenedProfile = (Runtime, broadcast::Receiver<AppEvent>, Snapshot);
+
+const PREFERENCE_NOTICE: &str = "Some preferences could not be loaded. Open Settings to retry.";
+const COLOR_INTERVAL_MS: i64 = 1000;
 
 /// Only count a frame for which Rune reports actual presentation, not a
 /// skeleton, CPU render completion, or an offscreen frame.
@@ -125,44 +133,141 @@ impl Launch {
     }
 }
 
-pub(crate) struct Snapshot {
-    theme: ThemeSettings,
-    general: GeneralSettings,
+#[derive(Clone, Copy, Default)]
+struct Reload {
+    profile: bool,
+    theme: bool,
+    general: bool,
+    // Refresh the stage only after resolving its potentially changed owner.
+    stage: bool,
+}
+
+impl Reload {
+    const ALL: Self = Self {
+        profile: true,
+        theme: true,
+        general: true,
+        stage: false,
+    };
+
+    fn pending(self) -> bool {
+        self.profile || self.theme || self.general
+    }
+
+    fn include(&mut self, other: Self) {
+        self.profile |= other.profile;
+        self.theme |= other.theme;
+        self.general |= other.general;
+        self.stage |= other.stage;
+    }
+}
+
+struct ProfileSnapshot {
     setup: OnboardingSettings,
-    window: ChatWindowSettings,
-    open_chat: bool,
+    startup: Option<(ChatWindowSettings, bool)>,
     card: String,
     session: Option<StoredSession>,
     sessions: Vec<StoredSession>,
     cards: Vec<StoredCard>,
 }
-impl Snapshot {
-    pub(crate) async fn read(h: &RuntimeHandle) -> Result<Self, OpenError> {
-        let (theme, general, setup, window, strip, cards, session, sessions, library) = tokio::join!(
-            h.settings::<ThemeSettings>(),
-            h.settings::<GeneralSettings>(),
-            h.settings::<OnboardingSettings>(),
-            h.settings::<ChatWindowSettings>(),
-            h.settings::<ControlStripSettings>(),
+
+impl ProfileSnapshot {
+    async fn read(h: &RuntimeHandle, initial: bool) -> Result<Self, OpenError> {
+        let (setup, startup, cards, session, sessions, library) = tokio::join!(
+            async {
+                if initial {
+                    h.onboarding_for_setup().await
+                } else {
+                    h.settings::<OnboardingSettings>().await
+                }
+            },
+            async {
+                if !initial {
+                    return Ok(None);
+                }
+                let (window, strip) =
+                    tokio::join!(h.settings::<ChatWindowSettings>(), h.strip_for_display());
+                let mut window = window.map_err(|_| OpenError::Storage)?;
+                if window.mode == ChatWindowMode::Fullscreen && !window.fullscreen_enabled {
+                    window.mode = ChatWindowMode::Floating;
+                }
+                let open_chat = match strip {
+                    Ok(strip) => strip.chat_open,
+                    Err(SettingsError::Invalid) => false,
+                    Err(_) => return Err(OpenError::Storage),
+                };
+                Ok(Some((window, open_chat)))
+            },
             h.settings::<CardsSettings>(),
             h.active_session(),
             h.sessions(),
             h.cards()
         );
-        let mut window = window.map_err(|_| OpenError::Storage)?;
-        if window.mode == ChatWindowMode::Fullscreen && !window.fullscreen_enabled {
-            window.mode = ChatWindowMode::Floating;
-        }
         Ok(Self {
-            theme: theme.map_err(|_| OpenError::Storage)?,
-            general: general.map_err(|_| OpenError::Storage)?,
+            startup: startup?,
             setup: setup.map_err(|_| OpenError::Storage)?,
-            window,
-            open_chat: strip.map_err(|_| OpenError::Storage)?.chat_open,
             card: cards.map_err(|_| OpenError::Storage)?.active_card_id,
             session: session.map_err(|_| OpenError::Storage)?,
             sessions: sessions.map_err(|_| OpenError::Storage)?,
             cards: library.map_err(|_| OpenError::Storage)?,
+        })
+    }
+}
+
+/// None means this section was not invalidated. A failed read must never be
+/// treated as an absent row: the corresponding editor remains unavailable.
+pub(crate) struct Snapshot {
+    theme: Option<Result<ThemeRead, SettingsError>>,
+    general: Option<Result<GeneralSettings, SettingsError>>,
+    profile: Option<ProfileSnapshot>,
+}
+
+impl Snapshot {
+    pub(crate) async fn read(h: &RuntimeHandle) -> Result<Self, OpenError> {
+        Self::load(h, Reload::ALL, true).await
+    }
+
+    async fn load(h: &RuntimeHandle, requested: Reload, initial: bool) -> Result<Self, OpenError> {
+        let (theme, general, profile) = tokio::join!(
+            async {
+                if requested.theme {
+                    Some(h.theme_for_display().await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if requested.general {
+                    Some(h.general_for_display().await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if requested.profile {
+                    Some(ProfileSnapshot::read(h, initial).await)
+                } else {
+                    None
+                }
+            }
+        );
+        // Only known local decode errors are recoverable at startup. Never
+        // attach a profile whose storage or service could not actually be read.
+        if initial
+            && (matches!(
+                theme,
+                Some(Err(SettingsError::Storage | SettingsError::Runtime(_)))
+            ) || matches!(
+                general,
+                Some(Err(SettingsError::Storage | SettingsError::Runtime(_)))
+            ))
+        {
+            return Err(OpenError::Storage);
+        }
+        Ok(Self {
+            theme,
+            general,
+            profile: profile.transpose()?,
         })
     }
 }
@@ -182,7 +287,7 @@ enum ReplySpeech {
     Playing {
         route: VoiceRoute,
         cancel: Box<dyn Fn() + Send + Sync>,
-        progress: watch::Receiver<(usize, usize, f32)>,
+        progress: watch::Receiver<(usize, usize, f32, u64)>,
         mode: CaptionMode,
         position: Option<(usize, usize)>,
     },
@@ -196,6 +301,7 @@ pub struct State {
     pub(crate) chat: chat::Chat,
     pub(crate) stage: stage::Stage,
     pub(crate) setup: onboarding::Setup,
+    pub(crate) setup_completed: bool,
     pub(crate) settings: settings::Settings,
     pub(crate) providers: providers::Providers,
     pub(crate) library: library::Library,
@@ -231,13 +337,16 @@ pub struct State {
     changing: Option<WindowChange>,
     stack: Vec<Screen>,
     refresh_busy: bool,
-    refresh_again: bool,
+    refresh_again: Reload,
+    draining_preferences: settings::PreferenceSaves,
     task_epoch: u64,
     first_run: FirstRun,
     hidden: bool,
     primary_width: std::cell::Cell<f32>,
+    reduce_motion: bool,
     system_reduced_motion: std::cell::Cell<bool>,
-    next_color: f64,
+    preview: Option<theme::Theme>,
+    color_sample: Option<i64>,
     activation: u64,
     selecting_chat: bool,
     cue_message: Option<String>,
@@ -277,6 +386,7 @@ impl State {
             chat: Default::default(),
             stage: Default::default(),
             setup: Default::default(),
+            setup_completed: false,
             settings: Default::default(),
             providers: Default::default(),
             library: Default::default(),
@@ -312,13 +422,16 @@ impl State {
             changing: None,
             stack: Vec::new(),
             refresh_busy: false,
-            refresh_again: false,
+            refresh_again: Reload::default(),
+            draining_preferences: Default::default(),
             task_epoch: 0,
             first_run: FirstRun::Inactive,
             hidden: false,
             primary_width: std::cell::Cell::new(0.),
+            reduce_motion: true,
             system_reduced_motion: std::cell::Cell::new(false),
-            next_color: 0.,
+            preview: None,
+            color_sample: None,
             activation: 0,
             selecting_chat: false,
             cue_message: None,
@@ -357,12 +470,13 @@ impl State {
                 let mut events = h.subscribe();
                 launch.subscribed();
                 let snapshot = loop {
-                    let snapshot = Snapshot::read(&h).await?;
-                    if matches!(
-                        events.try_recv(),
-                        Err(broadcast::error::TryRecvError::Empty)
-                    ) {
-                        break snapshot;
+                    let snapshot = Snapshot::read(&h).await;
+                    match events.try_recv() {
+                        Err(broadcast::error::TryRecvError::Empty) => break snapshot?,
+                        Err(broadcast::error::TryRecvError::Closed) => {
+                            return Err(OpenError::Storage);
+                        }
+                        Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
                     }
                     // Discard only invalidations that the next read supersedes.
                     events = events.resubscribe();
@@ -383,7 +497,6 @@ impl State {
             Ok((profile, events, snapshot)) => {
                 self.attach(profile, events);
                 self.apply(snapshot, true);
-                stage::refresh(self);
                 if self.screen == Screen::Chat && self.free_chat() {
                     self.open_detached();
                 }
@@ -391,9 +504,13 @@ impl State {
         }
     }
 
-    fn attach(&mut self, profile: Runtime, mut events: broadcast::Receiver<AppEvent>) {
+    fn attach(&mut self, profile: Runtime, events: broadcast::Receiver<AppEvent>) {
         self.owner = Some(Arc::new(profile));
         self.phase = Phase::Ready;
+        self.listen(events);
+    }
+
+    fn listen(&mut self, mut events: broadcast::Receiver<AppEvent>) {
         let app = self.app.clone();
         self.relay = Some(self.executor.spawn(async move {
             loop {
@@ -422,9 +539,7 @@ impl State {
                 }
                 let (next, applied) = tokio::sync::oneshot::channel();
                 app.update(move |s, _| {
-                    if s.phase == Phase::Ready {
-                        s.apply_events(pending);
-                    }
+                    s.apply_events(pending);
                     let _ = next.send(());
                 });
                 if applied.await.is_err() {
@@ -459,6 +574,19 @@ impl State {
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
+        self.task_with_tx(run, move |s, value, _| apply(s, value));
+    }
+
+    /// Complete a worker operation in the current UI transaction, subject to
+    /// the same profile and shutdown fence as other task receipts.
+    pub(crate) fn task_with_tx<T, F>(
+        &self,
+        run: impl FnOnce(RuntimeHandle) -> F + Send + 'static,
+        apply: impl FnOnce(&mut State, T, &mut Tx) + Send + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
         let Some(handle) = self.runtime_handle() else {
             return;
         };
@@ -466,9 +594,9 @@ impl State {
         let epoch = self.task_epoch;
         self.executor.spawn(async move {
             let result = run(handle).await;
-            app.update(move |s, _| {
+            app.update(move |s, tx| {
                 if s.ready() && s.task_epoch == epoch {
-                    apply(s, result)
+                    apply(s, result, tx)
                 }
             });
         });
@@ -476,6 +604,71 @@ impl State {
 
     pub(crate) fn window_hidden(&self) -> bool {
         self.hidden || self.primary_closed
+    }
+
+    /// Only the primary Appearance page sees a draft. A detached conversation
+    /// shares this state but always paints the persisted palette.
+    pub(crate) fn page_theme(&self) -> &theme::Theme {
+        self.preview.as_ref().unwrap_or(&self.theme)
+    }
+
+    fn reduced_motion(&self) -> bool {
+        self.reduce_motion || self.system_reduced_motion.get()
+    }
+
+    fn cycles(&self) -> bool {
+        let reduced = self.reduced_motion();
+        (!self.window_hidden()
+            && theme::Theme::cycles(settings::appearance::active_theme(self), reduced))
+            || (self.detached.is_some() && theme::Theme::cycles(&self.theme_settings, reduced))
+    }
+
+    // Shared windows have separate Rune clocks. Only one schedules the shared
+    // palette: the companion, or the conversation if it is the last window.
+    fn window_motion(&self, cx: &mut Cx<State>, detached: bool) {
+        let system = cx.system_reduced_motion();
+        cx.reduced_motion(self.reduce_motion || system);
+        if self.primary_closed != detached {
+            return;
+        }
+        if self.system_reduced_motion.replace(system) != system {
+            // Only Cx exposes the host preference. Rebuild control tokens in
+            // the next mutable pass without modifying the user's preference.
+            self.app.wake();
+        }
+        if self.interactive() && self.cycles() {
+            let now = cx.unix_ms();
+            cx.wake_at_unix(
+                now.saturating_add(COLOR_INTERVAL_MS - now.rem_euclid(COLOR_INTERVAL_MS)),
+            );
+        }
+    }
+
+    pub(crate) fn repaint_theme(&mut self) {
+        let reduced = self.reduced_motion();
+        let millis = self.color_sample.unwrap_or_default().rem_euclid(3_600_000) as u64;
+        self.theme = theme::Theme::at_millis(&self.theme_settings, reduced, millis);
+        let active = settings::appearance::active_theme(self);
+        self.preview = (active != &self.theme_settings)
+            .then(|| theme::Theme::at_millis(active, reduced, millis));
+    }
+
+    fn poll_color(&mut self, tx: &Tx) -> bool {
+        if self.window_hidden() && self.detached.is_none() {
+            return false;
+        }
+        // Use the same wall-clock boundary as the view-owned wake. Repeated
+        // commits in a bucket cannot rotate again or postpone the next tick.
+        let sample = self.cycles().then(|| {
+            let now = tx.unix_ms();
+            now.saturating_sub(now.rem_euclid(COLOR_INTERVAL_MS))
+        });
+        if self.color_sample == sample && self.theme.reduced_motion == self.reduced_motion() {
+            return false;
+        }
+        self.color_sample = sample;
+        self.repaint_theme();
+        true
     }
 
     fn side_by_side(&self) -> bool {
@@ -566,7 +759,10 @@ impl State {
     /// Wait for both independent reads: a session can change speaker without
     /// changing ID, and a terminal notification does not carry reply text.
     pub(crate) fn admit_completed_speech(&mut self) {
-        if !matches!(self.speech, Some(ReplySpeech::Pending(_))) || self.refresh_busy {
+        if !matches!(self.speech, Some(ReplySpeech::Pending(_)))
+            || self.refresh_busy
+            || self.refresh_again.profile
+        {
             return;
         }
         let Some(enabled) = self.chat.automatic_speech() else {
@@ -595,7 +791,7 @@ impl State {
         let message_id = turn.message_id.clone();
         let generation = self.speech_generation;
         let mode = stage::captions::mode(self);
-        let (sender, progress) = watch::channel((0, 0, 0.));
+        let (sender, progress) = watch::channel((0, 0, 0., 0u64));
         let app = self.app.clone();
         let ticket = {
             // Admission is synchronous: a subsequent Stop owns the exact
@@ -606,7 +802,9 @@ impl State {
                 Default::default(),
                 mode,
                 move |index, chunk, level| {
-                    sender.send_replace((index, chunk, level));
+                    sender.send_modify(|sample| {
+                        *sample = (index, chunk, level, sample.3.wrapping_add(1));
+                    });
                     app.wake();
                 },
             )
@@ -679,7 +877,7 @@ impl State {
         if !completed && !progress.has_changed().unwrap_or(false) {
             return false;
         }
-        let (index, chunk, level) = {
+        let (index, chunk, level, sequence) = {
             let latest = progress.borrow_and_update();
             if !latest.has_changed() {
                 return false;
@@ -703,12 +901,19 @@ impl State {
             let message = message.to_owned();
             stage::captions::progress(self, &message, index, chunk);
         }
-        stage::spoken_level(self, level);
+        self.stage.spoken_sample(&self.card_id, sequence, level);
         true
     }
 
     fn apply_events(&mut self, events: Vec<AppEvent>) {
-        let mut full = false;
+        if !self.interactive() {
+            return;
+        }
+        let mut requested = Reload::default();
+        let mut profile_editor = false;
+        let mut setup_profile = false;
+        let mut audio = false;
+        let mut selection = false;
         let mut transcript = false;
         let mut actor = false;
         let mut captions = false;
@@ -739,10 +944,10 @@ impl State {
             }
             match event {
                 AppEvent::CoreResyncRequired => {
-                    full = true;
+                    requested = Reload::ALL;
                     transcript = true;
                     actor = true;
-                    speech = true;
+                    audio = true;
                     integrations = true;
                     providers = true;
                     story_cards = true;
@@ -753,14 +958,29 @@ impl State {
                     meter = Some(0.);
                 }
                 AppEvent::Core(CoreEvent::SettingsChanged { key }) => {
-                    full = true;
+                    requested.profile |=
+                        matches!(key.as_str(), CardsSettings::KEY | OnboardingSettings::KEY);
+                    requested.general |= key == GeneralSettings::KEY;
+                    requested.theme |= key == ThemeSettings::KEY;
+                    profile_editor |=
+                        matches!(key.as_str(), UserProfileSettings::KEY | SpeechSettings::KEY);
+                    setup_profile |= key == UserProfileSettings::KEY;
+                    selection |= matches!(
+                        key.as_str(),
+                        ChatProviderSettings::KEY | ModelFavoritesSettings::KEY
+                    );
+                    audio |= matches!(
+                        key.as_str(),
+                        HearingSettings::KEY | AudioDeviceSettings::KEY
+                    );
                     speech |= key == SpeechSettings::KEY;
                     transcript |= matches!(key.as_str(), SpeechSettings::KEY | ChatSettings::KEY);
                     integrations |=
                         matches!(key.as_str(), "settings/mcp" | "settings/discord" | "acp");
                     captions |= key == CaptionsSettings::KEY;
                     strip |= key == ControlStripSettings::KEY;
-                    story_cards |= key == CardsSettings::KEY;
+                    story_cards |=
+                        matches!(key.as_str(), CardsSettings::KEY | DatingSimSettings::KEY);
                     actor |= matches!(
                         key.as_str(),
                         CardsSettings::KEY
@@ -799,13 +1019,13 @@ impl State {
                     }
                 }
                 AppEvent::Core(CoreEvent::SessionCreated { .. }) | AppEvent::SessionsChanged => {
-                    full = true;
+                    requested.profile = true;
                     transcript = true;
                     memory_changed = true;
                 }
                 AppEvent::Core(CoreEvent::ProvidersChanged) => providers = true,
                 AppEvent::CardsChanged => {
-                    full = true;
+                    requested.profile = true;
                     actor = true;
                     story_cards = true;
                 }
@@ -845,7 +1065,7 @@ impl State {
                         if outcome == TurnOutcome::Complete {
                             self.cue_message = None;
                             self.prepare_speech(message_id);
-                            full = true;
+                            requested.profile = true;
                         } else {
                             self.retire_speech();
                         }
@@ -878,8 +1098,15 @@ impl State {
         if memory_changed && self.screen == Screen::Memory {
             memory::refresh(self);
         }
-        if full {
-            self.refresh();
+        requested.stage = actor && requested.profile;
+        if requested.pending() {
+            self.reload(requested);
+        }
+        if profile_editor && !requested.profile && self.settings.editing_profile() {
+            settings::apply_snapshot(self);
+        }
+        if (setup_profile || resync) && self.screen == Screen::Onboarding {
+            onboarding::refresh_profile(self);
         }
         if story_cards && self.screen == Screen::Story {
             story::cards_changed(self);
@@ -889,16 +1116,22 @@ impl State {
         }
         if providers && matches!(self.screen, Screen::Settings | Screen::Providers) {
             providers::refresh(self);
+        } else if selection && self.screen == Screen::Providers {
+            providers::refresh_selection(self);
         }
-        if speech && self.screen == Screen::Voice && !self.window_hidden() {
-            voice::speech_changed(self);
+        if self.screen == Screen::Voice && !self.window_hidden() {
+            if audio {
+                voice::refresh(self);
+            } else if speech {
+                voice::speech_changed(self);
+            }
         }
         if stickers {
             stage::stickers::invalidate(self);
         }
-        if actor {
+        if actor && !requested.profile {
             stage::refresh(self);
-        } else {
+        } else if !actor {
             if captions {
                 stage::caption_settings::refresh(self);
             }
@@ -911,46 +1144,80 @@ impl State {
         }
     }
 
-    /// Re-read the profile snapshot. App tests drive this to prove that a late
-    /// refresh cannot clobber an in-progress draft.
+    /// Re-read the current profile and preferences without replacing local drafts.
     pub fn refresh(&mut self) {
+        self.reload(Reload::ALL);
+    }
+
+    /// A pre-save read can be delivered after the writer's receipt but before
+    /// its invalidation. Retire it now, not when the notification happens to arrive.
+    pub(crate) fn begin_preference_save(&mut self) {
+        if self.refresh_busy {
+            self.refresh_again.theme = true;
+            self.refresh_again.general = true;
+        }
+    }
+
+    fn reload(&mut self, requested: Reload) {
         if !self.interactive() {
             return;
         }
-        // A draft save and a starter commit can publish separate invalidations.
-        // Never apply a snapshot that read the gate before the commit and the
-        // library after it. The receipt (or the next poll) re-reads both.
-        if self.refresh_busy || onboarding::committing(self) {
-            self.refresh_again = true;
+        self.refresh_again.include(requested);
+        self.dispatch_reload();
+    }
+
+    fn take_reload(&mut self) -> Option<Reload> {
+        // A starter commit can change the gate, library and preferences together.
+        // Defer the read until every accepted preference write has a receipt.
+        if self.refresh_busy || onboarding::committing(self) || settings::saving_preferences(self) {
+            return None;
+        }
+        self.refresh_busy = true;
+        Some(std::mem::take(&mut self.refresh_again))
+    }
+
+    fn dispatch_reload(&mut self) {
+        let Some(requested) = self.take_reload() else {
+            return;
+        };
+        self.task(
+            move |h| async move { Snapshot::load(&h, requested, false).await },
+            move |s, result| s.finish_reload(requested, result),
+        );
+    }
+
+    fn finish_reload(&mut self, requested: Reload, result: Result<Snapshot, OpenError>) {
+        if !self.interactive() {
             return;
         }
-        self.refresh_again = false;
-        self.refresh_busy = true;
-        self.task(
-            |h| async move { Snapshot::read(&h).await },
-            |s, result| {
-                if !s.interactive() {
-                    return;
+        self.refresh_busy = false;
+        let pending = self.refresh_again;
+        if (requested.profile && pending.profile)
+            || (requested.theme && pending.theme)
+            || (requested.general && pending.general)
+            || onboarding::committing(self)
+            || settings::saving_preferences(self)
+        {
+            self.reload(requested);
+            return;
+        }
+        match result {
+            Ok(snapshot) => self.apply(snapshot, requested.stage),
+            Err(_) if self.first_run == FirstRun::Refreshing => {
+                self.first_run = FirstRun::RetryRead
+            }
+            Err(_) => {
+                self.cancel_pending_speech();
+                self.notice =
+                    Some("Could not refresh the profile. Your last view is still here.".into());
+                if requested.stage {
+                    stage::refresh(self);
                 }
-                s.refresh_busy = false;
-                if s.refresh_again || onboarding::committing(s) {
-                    s.refresh();
-                    return;
-                }
-                match result {
-                    Ok(snapshot) => s.apply(snapshot, false),
-                    Err(_) if s.first_run == FirstRun::Refreshing => {
-                        s.first_run = FirstRun::RetryRead;
-                    }
-                    Err(_) => {
-                        s.cancel_pending_speech();
-                        s.notice = Some(
-                            "Could not refresh the profile. Your last view is still here.".into(),
-                        )
-                    }
-                }
-            },
-        );
+            }
+        }
+        if self.refresh_again.pending() {
+            self.dispatch_reload();
+        }
     }
 
     /// A successful save must not expose chat until its selected identity is loaded.
@@ -987,30 +1254,69 @@ impl State {
         true
     }
 
-    fn apply(&mut self, snapshot: Snapshot, initial: bool) {
+    fn apply(&mut self, snapshot: Snapshot, refresh_stage: bool) {
+        let initial = snapshot
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.startup.is_some());
+        let mut repaint = false;
+        let mut warn = false;
+        if let Some(general) = snapshot.general {
+            match general {
+                Ok(value) => {
+                    repaint = self.reduce_motion != value.disable_transitions;
+                    self.reduce_motion = value.disable_transitions;
+                    settings::apply_general(self, Some(value));
+                }
+                Err(_) => {
+                    warn = self.screen != Screen::Settings;
+                    settings::apply_general(self, None);
+                }
+            }
+        }
+        if let Some(theme) = snapshot.theme {
+            let loaded = matches!(theme, Ok(ThemeRead::Valid(_)));
+            warn |= !loaded && self.screen != Screen::Appearance;
+            if let Ok(ThemeRead::Valid(value) | ThemeRead::Recovered(value)) = theme
+                && (loaded || initial)
+            {
+                repaint |= self.theme_settings != value;
+                self.theme_settings = value;
+            }
+            settings::apply_theme(self, loaded);
+            repaint |= self.screen == Screen::Appearance;
+        }
+        if repaint {
+            self.repaint_theme();
+        }
+        if let Some(profile) = snapshot.profile {
+            self.apply_profile(profile, refresh_stage);
+        }
+        if warn && self.notice.is_none() {
+            self.notice = Some(PREFERENCE_NOTICE.into());
+        } else if self.notice.as_deref() == Some(PREFERENCE_NOTICE)
+            && !settings::preferences_unavailable(self)
+        {
+            self.notice = None;
+        }
+        self.admit_completed_speech();
+    }
+
+    fn apply_profile(&mut self, snapshot: ProfileSnapshot, refresh_stage: bool) {
+        let initial = snapshot.startup.is_some();
         let previous_card = std::mem::replace(&mut self.card_id, snapshot.card);
         library::apply_snapshot(self, &snapshot.cards, &snapshot.sessions);
         self.cards = snapshot.cards;
         self.sessions = snapshot.sessions;
         self.card_name = self.name(&self.card_id);
-        if initial
-            || self.theme_settings.hue != snapshot.theme.hue
-            || self.theme_settings.dark != snapshot.theme.dark
-            || self.theme_settings.hue_dynamic != snapshot.theme.hue_dynamic
-            || self.theme_settings.chroma_multiplier != snapshot.theme.chroma_multiplier
-            || self.theme.reduced_motion != snapshot.general.disable_transitions
-        {
-            self.theme_settings = snapshot.theme;
-            self.theme =
-                theme::Theme::new(&self.theme_settings, snapshot.general.disable_transitions);
-        }
+        self.setup_completed = snapshot.setup.completed;
         let first_run = !snapshot.setup.completed && !snapshot.setup.skipped;
-        if initial {
-            self.window = snapshot.window;
+        if let Some((window, open_chat)) = snapshot.startup {
+            self.window = window;
             self.screen = if first_run {
                 self.first_run = FirstRun::Required;
                 Screen::Onboarding
-            } else if snapshot.open_chat && !self.mobile {
+            } else if open_chat && !self.mobile {
                 Screen::Chat
             } else {
                 Screen::Stage
@@ -1046,11 +1352,10 @@ impl State {
         } else {
             self.bind_speaker(previous_card != self.card_id);
         }
-        if !initial && self.card_id != previous_card {
+        if refresh_stage || (!initial && self.card_id != previous_card) {
             stage::refresh(self);
         }
-        self.admit_completed_speech();
-        settings::apply_snapshot(self, snapshot.general);
+        settings::apply_snapshot(self);
         if self.screen == Screen::Memory {
             memory::refresh(self);
         }
@@ -1188,7 +1493,12 @@ impl State {
             self.cancel_pending_speech();
             self.app.open();
         }
+        let reopening_setup = self.screen != Screen::Onboarding && target == Screen::Onboarding;
+        let preview_changed = (self.screen == Screen::Appearance) != (target == Screen::Appearance);
         self.screen = target;
+        if preview_changed {
+            self.repaint_theme();
+        }
         self.more = false;
         self.notice = None;
         stage::pause(
@@ -1211,6 +1521,7 @@ impl State {
                     providers::refresh(self);
                 }
             }
+            Screen::Onboarding if reopening_setup => onboarding::refresh_profile(self),
             Screen::Providers => providers::refresh(self),
             Screen::Cards | Screen::Sessions => library::refresh(self),
             Screen::Memory => memory::refresh(self),
@@ -1244,7 +1555,7 @@ impl State {
             let open = target == Screen::Chat;
             self.task(
                 move |h| async move {
-                    h.update::<ControlStripSettings>(move |s| s.chat_open = open)
+                    h.update_control_strip(None, move |s| s.chat_open = open)
                         .await
                 },
                 |s, result| {
@@ -1311,7 +1622,9 @@ impl State {
         let app = self.app.clone();
         let spec = SharedWindowSpec::new("conversation", "Conversation", size, chat_window)
             .min_size(if legacy { (760., 480.) } else { (440., 360.) })
-            .poll(|s, _, _| chat::poll(s))
+            .poll(|s, _, tx| {
+                chat::poll(s) | (s.primary_closed && s.interactive() && s.poll_color(tx))
+            })
             .on_key(|s, event, tx| s.screen == Screen::Chat && key(s, event, tx))
             .on_ready(move |_| app.wake())
             .on_close(|s, _| {
@@ -1545,14 +1858,17 @@ impl State {
             return;
         }
         if visible {
-            self.refresh();
+            self.reload(Reload {
+                stage: true,
+                ..Reload::ALL
+            });
             chat::refresh(self);
             stage::stickers::invalidate(self);
-            stage::refresh(self);
             match self.screen {
                 Screen::Integrations => integrations::refresh(self),
                 Screen::Settings | Screen::Providers => providers::refresh(self),
                 Screen::Voice if self.interactive() => voice::refresh(self),
+                Screen::Onboarding if self.interactive() => onboarding::refresh_profile(self),
                 _ => {}
             }
         } else {
@@ -1582,6 +1898,7 @@ impl State {
                 .as_ref()
                 .is_some_and(|w| !w.is_closed() && w.failure().is_none())
         {
+            library::cancel_picker(self);
             self.primary_closed = true;
             // AppHandle::hide queues a primary-only request. A detached chat
             // can keep delivering updates before any visibility notification.
@@ -1618,6 +1935,7 @@ impl State {
         {
             self.cancel_window_change();
         }
+        self.draining_preferences = settings::preference_saves(self);
         self.phase = Phase::Draining;
         self.drain();
         false
@@ -1650,6 +1968,17 @@ impl State {
             return;
         }
         if self.recover_failed_profile() {
+            return;
+        }
+        // Only the write interrupted by this Quit may hold the window open.
+        // A subsequent explicit close is not trapped by an old rejection.
+        let interrupted = std::mem::take(&mut self.draining_preferences);
+        if let Some(target) = settings::failed_preference(self, interrupted) {
+            self.keep_editing();
+            settings::recover_preference(self, target);
+            self.navigate(target);
+            self.primary_closed = false;
+            self.app.show();
             return;
         }
         let mut drafts = chat::unsaved(self);
@@ -1716,7 +2045,7 @@ impl State {
         // Retire old callbacks before restarting the authoritative snapshots.
         self.task_epoch = self.task_epoch.wrapping_add(1);
         self.refresh_busy = false;
-        self.refresh_again = false;
+        self.refresh_again = Reload::default();
         self.cue_message = None;
         self.phase = Phase::Ready;
         chat::recover_after_close(self);
@@ -1738,7 +2067,7 @@ impl State {
     ) {
         self.temp = temp;
         self.attach(profile, events);
-        self.apply(snapshot, true);
+        self.apply(snapshot, false);
         self.present_scene(scene);
     }
     #[cfg(feature = "ui-test")]
@@ -1823,7 +2152,7 @@ impl State {
     }
 }
 
-pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     if s.phase == Phase::Draining {
         s.drain();
         return s.phase != Phase::Draining;
@@ -1831,8 +2160,8 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.phase != Phase::Ready {
         return false;
     }
-    if s.refresh_again && !s.refresh_busy && !onboarding::committing(s) {
-        s.refresh();
+    if s.refresh_again.pending() {
+        s.dispatch_reload();
     }
     let mut changed = chat::poll(s)
         | stage::poll(s)
@@ -1842,22 +2171,11 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.screen == Screen::Integrations {
         changed |= integrations::poll(s);
     }
-    if s.theme_settings.hue_dynamic
-        && !s.theme.reduced_motion
-        && !s.system_reduced_motion.get()
-        && !s.hidden
-        && now >= s.next_color
-        && s.screen != Screen::Appearance
-    {
-        s.theme = theme::Theme::at_millis(&s.theme_settings, false, (now * 1000.) as u64);
-        s.next_color = now + 1.;
-        changed = true;
-    }
-    changed
+    changed | (!s.primary_closed && s.poll_color(tx))
 }
 
 pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.phase != Phase::Ready {
+    if s.phase != Phase::Ready || (s.screen == Screen::Settings && s.window_hidden()) {
         return false;
     }
     if settings::key(s, event, tx) {
@@ -1895,6 +2213,7 @@ pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn chat_window(s: &State, cx: &mut Cx<State>) -> El {
+    s.window_motion(cx, true);
     if s.phase != Phase::Ready {
         return status(s);
     }
@@ -1953,17 +2272,13 @@ fn status(s: &State) -> El {
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
-    s.system_reduced_motion.set(cx.system_reduced_motion());
-    cx.reduced_motion(s.theme.reduced_motion || cx.system_reduced_motion());
+    s.window_motion(cx, false);
     if s.phase != Phase::Ready
         || (s.screen == Screen::Onboarding
             && matches!(s.first_run, FirstRun::Refreshing | FirstRun::RetryRead))
     {
         s.launch.character.store(false, Ordering::Relaxed);
         return status(s);
-    }
-    if s.theme_settings.hue_dynamic && !s.theme.reduced_motion && !cx.system_reduced_motion() {
-        cx.wake_at_unix(cx.unix_ms() + 1000);
     }
     s.primary_width.set(cx.window_size().0);
     let side = s.side_by_side();
@@ -1993,28 +2308,29 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Data => data::view(s, cx),
     };
     if let Some(message) = &s.notice {
+        let t = s.page_theme();
         col()
             .w_full()
             .h_full()
-            .fill(s.theme.bg)
+            .fill(t.bg)
             .child(
                 row()
                     .w_full()
                     .padding(12.)
                     .gap(8.)
                     .center_y()
-                    .fill(s.theme.surface)
+                    .fill(t.surface)
                     .child(
                         text(message.clone())
                             .key("app-notice")
                             .role("status")
-                            .color(s.theme.text)
+                            .color(t.text)
                             .grow(1.)
                             .min_w(0.)
                             .shrink()
                             .max_lines(2),
                     )
-                    .child(theme::button(&s.theme, "dismiss-notice", "Dismiss", |s| {
+                    .child(theme::button(t, "dismiss-notice", "Dismiss", |s| {
                         s.notice = None
                     })),
             )
@@ -2052,6 +2368,514 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
             std::thread::yield_now();
+        }
+    }
+
+    fn painted(ui: &rune::Runtime<State>, key: &str) -> rune::Color {
+        ui.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .and_then(|el| el.effective_fill)
+            .unwrap_or_else(|| panic!("unpainted {key}"))
+    }
+
+    fn changed(key: &str) -> AppEvent {
+        AppEvent::Core(CoreEvent::SettingsChanged { key: key.into() })
+    }
+
+    // Freeze only delivery, not the runtime. Tests can now advance durable
+    // state before releasing an exact notification or a lagged real receiver.
+    fn pause_delivery(ui: &mut rune::Runtime<State>) {
+        let relay = ui.state.relay.take().unwrap();
+        relay.abort();
+        let _ = ui.state.executor.block_on(relay);
+        until(ui, |s| !s.refresh_busy && !s.refresh_again.pending());
+    }
+
+    #[test]
+    fn theme_does_not_rebind_cards_sessions_or_captions_and_unknown_keys_are_ignored() {
+        let size = (900., 950.);
+        let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| {
+            stage::capture_ready(s, "stage") && s.stage.caption_editor.ready()
+        });
+        pause_delivery(&mut ui);
+        let h = ui.state.runtime_handle().unwrap();
+        let initial = ui.state.stage.caption_settings.docking.clone();
+        let (card, session) = ui.state.executor.block_on(async {
+            let card = h
+                .create_card("June", r#"{"name":"June"}"#.into())
+                .await
+                .unwrap();
+            let session = h.create_session("Other conversation").await.unwrap();
+            let id = card.id.clone();
+            h.update::<CardsSettings>(move |v| v.active_card_id = id)
+                .await
+                .unwrap();
+            h.update::<CaptionsSettings>(|v| v.docking = "top".into())
+                .await
+                .unwrap();
+            h.update::<ThemeSettings>(|v| v.dark = false).await.unwrap();
+            (card, session)
+        });
+        ui.update(|s, _| s.apply_events(vec![changed(ThemeSettings::KEY)]));
+        until(&mut ui, |s| !s.theme.dark);
+        assert!(painted(&ui, "stage-backdrop").luminance() > 0.9);
+        assert!(!ui.state.cards.iter().any(|row| row.id == card.id));
+        assert!(!ui.state.sessions.iter().any(|row| row.id == session.id));
+        assert_eq!(ui.state.stage.caption_settings.docking, initial);
+        ui.update(|s, _| s.apply_events(vec![changed(CaptionsSettings::KEY)]));
+        until(&mut ui, |s| s.stage.caption_settings.docking == "top");
+        ui.state
+            .executor
+            .block_on(h.update::<CaptionsSettings>(|v| v.docking = "bottom".into()))
+            .unwrap();
+        ui.update(|s, _| {
+            s.apply_events(vec![
+                changed("42"),
+                changed("settings/captions/extra"),
+                changed(""),
+            ])
+        });
+        assert!(ui.state.stage.caption_editor.ready() && !ui.state.refresh_busy);
+        assert_eq!(ui.state.stage.caption_settings.docking, "top");
+        ui.update(|s, _| s.apply_events(vec![changed(CardsSettings::KEY)]));
+        until(&mut ui, |s| {
+            s.card_id == card.id && s.stage.caption_settings.docking == "bottom"
+        });
+        assert_eq!(ui.state.card_name, "June");
+        assert!(ui.state.sessions.iter().any(|row| row.id == session.id));
+    }
+
+    #[test]
+    fn superseded_preferences_cannot_undo_a_save_after_back() {
+        let size = (960., 1400.);
+        let mut ui = crate::test_app("settings", size).headless_runtime(size, rune::Env::default());
+        pause_delivery(&mut ui);
+        let h = ui.state.runtime_handle().unwrap();
+        ui.state
+            .executor
+            .block_on(h.update::<GeneralSettings>(|g| {
+                g.language = "ja".into();
+                g.disable_transitions = false;
+            }))
+            .unwrap();
+        ui.update(|s, _| s.navigate(Screen::Appearance));
+        ui.frame(0.);
+        // Hold the real worker result at the UI handoff. Neither the save nor
+        // the subsequent peer update can rely on their notifications arriving first.
+        ui.state.refresh_again = Reload::ALL;
+        let requested = ui.state.take_reload().unwrap();
+        let old = ui
+            .state
+            .executor
+            .block_on(Snapshot::load(&h, requested, false));
+        ui.click("appearance-dark");
+        ui.frame(0.);
+        ui.click("appearance-save");
+        ui.key(KeyEvent::from(Key::BrowserBack));
+        until(&mut ui, |s| {
+            s.screen == Screen::Settings && !settings::saving_preferences(s)
+        });
+        assert!(painted(&ui, "settings-page").luminance() > 0.9);
+        ui.update(|_, tx| tx.scroll_into_view("general-language"));
+        ui.frame(0.);
+        ui.click("general-language");
+        ui.key(KeyEvent::from(Key::Text("ko".into())));
+        ui.frame(0.);
+        ui.update(|_, tx| tx.scroll_into_view("general-save"));
+        ui.frame(0.);
+        ui.click("general-save");
+        until(&mut ui, |s| !settings::saving_preferences(s));
+        let locale = "Requested: ko. Interface: English only.";
+        assert!(ui.accessibility_json().to_string().contains(locale));
+        ui.update(|s, _| {
+            s.finish_reload(requested, old);
+            assert!(!s.theme.dark, "a pre-save reply was painted after the save");
+            assert!(
+                s.reduce_motion,
+                "motion came from the superseded Japanese snapshot"
+            );
+        });
+        ui.frame(0.);
+        assert!(ui.accessibility_json().to_string().contains(locale));
+        until(&mut ui, |s| !s.refresh_busy && !s.reduce_motion);
+        assert!(ui.accessibility_json().to_string().contains(locale));
+        let light = painted(&ui, "settings-page");
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let rows = anima_store::SettingsRepo::new(
+            anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+        );
+        rows.set(
+            GeneralSettings::KEY,
+            &serde_json::json!({"language":false,"disableTransitions":"false"}),
+        )
+        .unwrap();
+        rows.set(ThemeSettings::KEY, &serde_json::json!({"dark":"bad"}))
+            .unwrap();
+        ui.update(|s, _| {
+            s.apply_events(vec![
+                changed(GeneralSettings::KEY),
+                changed(ThemeSettings::KEY),
+            ])
+        });
+        until(&mut ui, |s| !s.refresh_busy);
+        assert!(ui.find("general-load-error").is_some());
+        assert!(ui.accessibility_json().to_string().contains(locale));
+        assert!(!ui.reduced_motion());
+        assert_eq!(painted(&ui, "settings-page"), light);
+    }
+
+    #[test]
+    fn single_section_recovery_dismisses_only_the_last_preference_warning() {
+        let size = (450., 600.);
+        let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
+        pause_delivery(&mut ui);
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let rows = anima_store::SettingsRepo::new(
+            anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+        );
+        for key in [GeneralSettings::KEY, ThemeSettings::KEY] {
+            rows.set(key, &serde_json::json!([])).unwrap();
+        }
+        ui.update(|s, _| {
+            s.apply_events(vec![
+                changed(ThemeSettings::KEY),
+                changed(GeneralSettings::KEY),
+            ])
+        });
+        until(&mut ui, |s| !s.refresh_busy);
+        assert!(ui.find("app-notice").is_some());
+        rows.set(ThemeSettings::KEY, &serde_json::json!({"dark":false}))
+            .unwrap();
+        ui.update(|s, _| s.apply_events(vec![changed(ThemeSettings::KEY)]));
+        until(&mut ui, |s| !s.theme.dark);
+        assert!(
+            ui.find("app-notice").is_some(),
+            "General is still unavailable"
+        );
+        rows.set(
+            GeneralSettings::KEY,
+            &serde_json::json!({"disableTransitions":false}),
+        )
+        .unwrap();
+        ui.update(|s, _| s.apply_events(vec![changed(GeneralSettings::KEY)]));
+        until(&mut ui, |s| !s.reduce_motion);
+        assert!(ui.find("app-notice").is_none());
+    }
+
+    #[test]
+    fn lagged_preferences_repair_the_live_composer_stage_and_palette_then_accept_later_general() {
+        use anima_core::settings::ChatSendMode;
+        let size = (970., 800.);
+        let mut ui = crate::test_app("floating", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| s.chat.automatic_speech().is_some());
+        pause_delivery(&mut ui);
+        let h = ui.state.runtime_handle().unwrap();
+        let lagged = h.subscribe();
+        let mut witness = h.subscribe();
+        ui.state.executor.block_on(async {
+            h.update::<ChatSettings>(|v| v.send_mode = ChatSendMode::CtrlEnter).await.unwrap();
+            h.update::<ThemeSettings>(|v| v.dark = false).await.unwrap();
+            h.update::<CaptionsSettings>(|v| v.docking = "top".into()).await.unwrap();
+            h.update::<GeneralSettings>(|v| v.language = "ja".into()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !matches!(witness.recv().await.unwrap(), AppEvent::Core(CoreEvent::SettingsChanged { key }) if key == GeneralSettings::KEY) {}
+            }).await.unwrap();
+            // Overflow the actual 256-entry subscriber with another session's
+            // draft events. None of its surviving tail can repair this composer.
+            for i in 0..257 {
+                h.set_draft("", i.to_string()).await.unwrap();
+            }
+        });
+        assert!(lagged.len() > 256);
+        assert!(ui.state.theme.dark);
+        ui.state.listen(lagged);
+        until(&mut ui, |s| {
+            !s.theme.dark
+                && s.stage.caption_settings.docking == "top"
+                && s.chat.automatic_speech().is_some()
+        });
+        assert!(painted(&ui, "composer").luminance() > 0.9);
+        ui.click("composer");
+        ui.key(KeyEvent::from(Key::Text("keep editing".into())));
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(0.);
+        assert_eq!(chat::persist(&ui.state).unwrap().1, "keep editing\n");
+        assert!(
+            ui.state
+                .executor
+                .block_on(h.history(&ui.state.session_id))
+                .unwrap()
+                .is_empty()
+        );
+        ui.update(|s, _| s.navigate(Screen::Settings));
+        ui.frame(0.);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Requested: ja.")
+        );
+        ui.state
+            .executor
+            .block_on(h.update::<GeneralSettings>(|v| {
+                v.language = "ko".into();
+                v.disable_transitions = false;
+            }))
+            .unwrap();
+        until(&mut ui, |s| !s.reduce_motion);
+        assert!(
+            ui.accessibility_json()
+                .to_string()
+                .contains("Requested: ko.")
+        );
+    }
+
+    fn dynamic_appearance(system_reduced: bool) -> (tempfile::TempDir, rune::Runtime<State>) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let runtime = Runtime::open(paths).unwrap();
+        let h = runtime.handle();
+        crate::executor().unwrap().block_on(async {
+            h.skip_onboarding().await.unwrap();
+            h.update::<GeneralSettings>(|g| g.disable_transitions = false)
+                .await
+                .unwrap();
+            h.update::<ThemeSettings>(|t| t.hue_dynamic = true)
+                .await
+                .unwrap();
+        });
+        let size = (920., 1200.);
+        let mut ui = crate::test_app_with_runtime("appearance", size, runtime)
+            .headless_runtime(size, rune::Env::default());
+        ui.set_wall_time(std::time::UNIX_EPOCH);
+        ui.set_system_reduced_motion(system_reduced);
+        ui.frame(0.);
+        ui.frame(0.);
+        (root, ui)
+    }
+
+    #[test]
+    fn one_wall_clock_rotates_the_appearance_then_disarms_on_a_live_fixed_palette() {
+        let (_root, mut ui) = dynamic_appearance(false);
+        let original = painted(&ui, "appearance-save");
+        assert_eq!(ui.next_wake(), Some(Duration::from_secs(1)));
+        ui.frame(0.25);
+        ui.update(|s, _| s.navigate(Screen::Settings));
+        ui.frame(0.);
+        assert_eq!(painted(&ui, "general-save"), original);
+        ui.key(KeyEvent::from(Key::BrowserBack));
+        ui.frame(0.);
+        assert_eq!(painted(&ui, "appearance-save"), original);
+        assert_eq!(ui.next_wake(), Some(Duration::from_millis(750)));
+        ui.advance_wall_time(Duration::from_secs(899));
+        ui.frame(0.75);
+        assert_ne!(painted(&ui, "appearance-save"), original);
+        assert_eq!(ui.state.color_sample, Some(900_000));
+        let h = ui.state.runtime_handle().unwrap();
+        ui.state
+            .executor
+            .block_on(h.update::<ThemeSettings>(|v| v.hue_dynamic = false))
+            .unwrap();
+        until(&mut ui, |s| {
+            !s.theme_settings.hue_dynamic && s.color_sample.is_none()
+        });
+        assert_eq!(painted(&ui, "appearance-save"), original);
+        assert_eq!(ui.next_wake(), None);
+        ui.frame(5.);
+        assert_eq!(painted(&ui, "appearance-save"), original);
+        assert!(ui.state.color_sample.is_none());
+    }
+
+    #[test]
+    fn live_reduce_motion_stops_and_restarts_dynamic_color() {
+        let (_root, mut ui) = dynamic_appearance(true);
+        let original = painted(&ui, "appearance-save");
+        assert!(ui.reduced_motion());
+        ui.frame(3.);
+        assert_eq!(ui.next_wake(), None);
+        assert_eq!(ui.state.color_sample, None);
+        ui.set_system_reduced_motion(false);
+        ui.frame(0.);
+        ui.frame(0.);
+        assert_eq!(ui.state.color_sample, Some(3000));
+        ui.frame(1.);
+        assert_eq!(ui.state.color_sample, Some(4000));
+        assert_ne!(painted(&ui, "appearance-save"), original);
+        ui.set_system_reduced_motion(true);
+        ui.frame(0.);
+        ui.frame(0.);
+        ui.update(|s, _| s.navigate(Screen::Settings));
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::BrowserBack));
+        ui.frame(3.);
+        assert_eq!(ui.state.color_sample, None);
+        assert_eq!(ui.next_wake(), None);
+        assert_eq!(painted(&ui, "appearance-save"), original);
+    }
+
+    #[test]
+    fn a_clock_correction_replaces_the_pending_color_deadline_without_an_early_tick() {
+        let (_root, mut ui) = dynamic_appearance(false);
+        let original = painted(&ui, "appearance-save");
+        assert_eq!(ui.next_wake(), Some(Duration::from_secs(1)));
+        // A one-second clock correction moves the scheduled wall deadline
+        // from one to two seconds away without changing the saved palette.
+        ui.set_wall_time(std::time::UNIX_EPOCH - Duration::from_secs(1));
+        ui.notify_clock_change(rune::ClockChangeKind::SystemClockAdjusted);
+        assert_eq!(ui.next_wake(), Some(Duration::from_secs(2)));
+        ui.frame(1.);
+        assert_eq!(painted(&ui, "appearance-save"), original);
+        assert_eq!(ui.state.color_sample, Some(0));
+        ui.frame(1.);
+        assert_eq!(ui.state.color_sample, Some(1000));
+        assert_ne!(painted(&ui, "appearance-save"), original);
+        assert_eq!(ui.next_wake(), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn quitting_disarms_color_and_rejects_late_preferences_and_events() {
+        let (_root, mut ui) = dynamic_appearance(false);
+        ui.frame(1.);
+        let last = ui.state.color_sample;
+        assert_eq!(last, Some(1000));
+        let h = ui.state.runtime_handle().unwrap();
+        let late = ui.state.executor.block_on(async {
+            h.update::<GeneralSettings>(|g| g.disable_transitions = true)
+                .await
+                .unwrap();
+            h.update::<ThemeSettings>(|t| t.dark = false).await.unwrap();
+            Snapshot::load(&h, Reload::ALL, false).await
+        });
+        ui.request_quit(rune::QuitReason::User);
+        ui.update(|s, _| s.finish_reload(Reload::ALL, late));
+        until(&mut ui, |s| s.phase == Phase::Closed);
+        assert!(!ui.state.reduce_motion && ui.state.theme.dark);
+        assert!(ui.find("appearance-page").is_none());
+        ui.frame(3.);
+        assert_eq!(ui.state.color_sample, last);
+        assert_eq!(ui.next_wake(), None);
+        assert!(ui.state.runtime_handle().is_none());
+        assert!(
+            ui.state
+                .executor
+                .block_on(h.settings::<GeneralSettings>())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn malformed_general_uses_system_and_reduced_motion_and_quit_rejects_a_late_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Runtime::open(paths.clone()).unwrap();
+        let rows = anima_store::SettingsRepo::new(
+            anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+        );
+        rows.set(GeneralSettings::KEY, &serde_json::json!([]))
+            .unwrap();
+        let size = (960., 1300.);
+        let mut ui = crate::test_app_with_runtime("settings", size, profile)
+            .headless_runtime(size, rune::Env::default());
+        ui.frame(0.);
+        let assert_defaults = |ui: &rune::Runtime<State>| {
+            assert!(ui.reduced_motion());
+            assert!(
+                ui.accessibility_json()
+                    .to_string()
+                    .contains("Using system default. Interface: English only.")
+            );
+            assert!(ui.find("general-load-error").is_some());
+        };
+        assert_defaults(&ui);
+        rows.set(
+            GeneralSettings::KEY,
+            &serde_json::json!({"language":false,"disableTransitions":"false"}),
+        )
+        .unwrap();
+        ui.update(|s, _| s.apply_events(vec![changed(GeneralSettings::KEY)]));
+        until(&mut ui, |s| !s.refresh_busy);
+        assert_defaults(&ui);
+        rows.set(
+            GeneralSettings::KEY,
+            &serde_json::json!({"language":"ja","disableTransitions":false}),
+        )
+        .unwrap();
+        let h = ui.state.runtime_handle().unwrap();
+        let request = Reload {
+            general: true,
+            ..Reload::default()
+        };
+        let late = ui
+            .state
+            .executor
+            .block_on(Snapshot::load(&h, request, false));
+        ui.request_quit(rune::QuitReason::User);
+        ui.update(|s, _| {
+            s.finish_reload(request, late);
+            s.apply_events(vec![changed(GeneralSettings::KEY)]);
+        });
+        until(&mut ui, |s| s.phase == Phase::Closed);
+        assert!(ui.state.reduce_motion && settings::preferences_unavailable(&ui.state));
+        assert!(!ui.state.refresh_busy && !ui.state.refresh_again.pending());
+        assert!(ui.find("settings-page").is_none());
+    }
+
+    #[test]
+    fn navigation_replaces_pages_immediately_in_both_motion_modes() {
+        let size = (900., 900.);
+        let mut ui = crate::test_app("settings", size).headless_runtime(size, rune::Env::default());
+        let h = ui.state.runtime_handle().unwrap();
+        let assert_page = |ui: &rune::Runtime<State>, page: &str, previous: &str| {
+            let elements = ui.elements();
+            // Rune can retain a removed node until unmount. It must already
+            // be inert and unable to paint any part of the previous page.
+            for old in elements
+                .iter()
+                .filter(|e| e.key.as_deref() == Some(previous))
+            {
+                assert!(
+                    old.exiting
+                        && old.inert
+                        && (old.opacity * old.layer_opacity == 0.
+                            || old.visible[2] == 0.
+                            || old.visible[3] == 0.),
+                    "stale {previous}: {old:?}"
+                );
+            }
+            let el = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(page))
+                .unwrap();
+            assert!(!el.moving && !el.inert && !el.flying);
+            assert_eq!(el.rect, el.target);
+            assert_eq!(el.opacity, 1.);
+            assert_eq!(el.layer_opacity, 1.);
+            assert_eq!(el.scale, 1.);
+            assert!(el.visible[2] > 0. && el.visible[3] > 0.);
+        };
+        for reduced in [true, false] {
+            ui.state
+                .executor
+                .block_on(h.update::<GeneralSettings>(move |g| g.disable_transitions = reduced))
+                .unwrap();
+            until(&mut ui, |s| s.reduce_motion == reduced);
+            assert_eq!(ui.reduced_motion(), reduced);
+            let route = "settings-route-area-appearance";
+            ui.update(|_, tx| {
+                tx.scroll_into_view(route);
+                tx.focus(route, true);
+            });
+            ui.frame(0.);
+            assert_eq!(ui.presented_focus_key(), Some(route));
+            let start = ui.clock();
+            ui.key(KeyEvent::from(Key::Enter));
+            ui.frame(0.);
+            assert_page(&ui, "appearance-page", "settings-page");
+            ui.key(KeyEvent::from(Key::BrowserBack));
+            ui.frame(0.);
+            assert_page(&ui, "settings-page", "appearance-page");
+            assert_eq!(ui.clock(), start);
         }
     }
 

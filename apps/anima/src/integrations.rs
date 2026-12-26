@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use anima_core::providers::MCP_SECRET_MASK;
 use anima_core::settings::DiscordSettingsView;
 use anima_runtime::integrations::{
     AcpEdit, AcpSessionView, DiscordEdit, DiscordStatus, IntegrationError, IntegrationKind,
@@ -230,6 +231,7 @@ impl PeerForm {
         Ok(match self.kind {
             IntegrationKind::Mcp => Change::Mcp(McpEdit {
                 name,
+                create_only: !self.existing,
                 enabled: self.enabled,
                 transport: self.transport,
                 command,
@@ -242,6 +244,7 @@ impl PeerForm {
             }),
             IntegrationKind::Acp => Change::Acp(AcpEdit {
                 name,
+                create_only: !self.existing,
                 enabled: self.enabled,
                 command,
                 cwd,
@@ -419,7 +422,7 @@ fn take_secret(value: &mut TextEdit, clear: bool) -> SecretUpdate {
     if clear {
         text.zeroize();
         SecretUpdate::Clear
-    } else if text.trim().is_empty() || text.trim() == "********" {
+    } else if matches!(text.trim(), "" | MCP_SECRET_MASK) {
         text.zeroize();
         SecretUpdate::Keep
     } else {
@@ -480,6 +483,12 @@ fn error_message(error: &IntegrationError) -> &'static str {
         IntegrationError::Expired => "That request was already answered or timed out.",
         IntegrationError::Invalid => {
             "Some integration settings are invalid. Check the fields and try again."
+        }
+        IntegrationError::AlreadyExists => {
+            "That name already exists. Go back to edit it, or choose a different name and re-enter the private fields."
+        }
+        IntegrationError::UnmatchedMask => {
+            "A masked header or environment variable has no matching saved value. Re-enter the private fields."
         }
         IntegrationError::Storage => {
             "Couldn’t read or save integration settings. Check the local profile and refresh to try again."
@@ -657,6 +666,8 @@ fn close_form(s: &mut State) {
     }
     s.integrations.editor = None;
     s.integrations.error = None;
+    // An edit can outlive a change in another window. Refreshes were suspended while it was open.
+    refresh(s);
 }
 
 fn save_peer(s: &mut State) {

@@ -9,6 +9,12 @@ description: >-
 # Conversational pacing: preference versus playback
 
 Start with `apps/anima/src/onboarding.rs` and `crates/anima-runtime/src/onboarding.rs`.
+If the user already knows the delay until their first token, they can enter
+milliseconds under Thinking and apply a suggestion. A delay below 800 ms
+suggests Snappy; 800–2500 ms inclusive suggests Balanced; above 2500 ms
+suggests Deep. Typing alone must not replace a chosen preset. This option
+neither calls a provider nor measures a turn.
+
 The Rune choices `setup-pacing-snappy`, `setup-pacing-balanced` and `setup-pacing-deep`
 set `pacingPreset`. `starter_document` writes `snappy`, `balanced` or `deep_cot`
 to `data.extensions.airi.acting.pacing.pacingProfile`; an unknown preset becomes

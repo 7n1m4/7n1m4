@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Theme settings parsing, startup polarity, malformed storage and palette behavior from Flutter.
+//! Settings navigation, startup polarity, malformed storage and palette behavior.
 #![cfg(feature = "ui-test")]
 
 use anima_app::theme::Theme;
-use anima_app::{State, test_app, test_app_with_runtime};
-use anima_core::settings::{SettingsSection, ThemeSettings};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
+use anima_core::settings::{OnboardingSettings, SettingsSection, ThemeSettings};
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime as AppRuntime};
 use rune::rune_json::Value;
-use rune::{Env, Runtime};
+use rune::{Env, Key, Runtime};
 use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (920.0, 1400.0);
@@ -37,6 +37,453 @@ fn until(rt: &mut Runtime<State>, condition: impl Fn(&Runtime<State>) -> bool) {
         );
         std::thread::yield_now();
     }
+}
+
+fn state(tree: &Value, key: &str, flag: &str) -> bool {
+    node(tree, key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| flags.iter().any(|v| v.as_str() == Some(flag)))
+}
+
+fn reveal(ui: &mut Runtime<State>, key: &str) {
+    ui.update(|_, tx| tx.scroll_into_view(key));
+    ui.frame(DT);
+    ui.settle_all();
+}
+
+fn open_settings(ui: &mut Runtime<State>) {
+    until(ui, |ui| ui.find("stage-more").is_some());
+    ui.click("stage-more");
+    reveal(ui, "stage-settings");
+    ui.click("stage-settings");
+    until(ui, |ui| ui.find("settings-search").is_some());
+    assert_eq!(ui.state.screen, Screen::Settings);
+}
+
+fn search(ui: &mut Runtime<State>, query: &str) {
+    ui.click("settings-search");
+    ui.key(Key::Text(query.into()).into());
+    ui.frame(DT);
+}
+
+#[test]
+fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
+    let size = (390., 760.);
+    let mut ui = test_app("stage", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    open_settings(&mut ui);
+    let rows = [
+        (
+            "stage-captions",
+            "Captions",
+            Screen::Settings,
+            "caption-enabled",
+        ),
+        (
+            "stage-controls",
+            "Stage controls",
+            Screen::Settings,
+            "strip-collapsed",
+        ),
+        (
+            "stage-models",
+            "Model customizer",
+            Screen::Settings,
+            "model-customizer-reload",
+        ),
+        (
+            "stage-stickers",
+            "Stickers",
+            Screen::Settings,
+            "stickers-add",
+        ),
+        (
+            "user-profile",
+            "Your profile",
+            Screen::Settings,
+            "user-profile-name",
+        ),
+        ("area-card", "Character Cards", Screen::Cards, "card-new"),
+        ("area-stage", "Companion Stage", Screen::Stage, "stage-chat"),
+        (
+            "area-memory",
+            "Memory Systems",
+            Screen::Memory,
+            "memory-tab-journal",
+        ),
+        (
+            "area-providers",
+            "Inference Providers",
+            Screen::Providers,
+            "providers-new",
+        ),
+        ("area-sessions", "Sessions", Screen::Sessions, "session-new"),
+        (
+            "area-data",
+            "Data Management",
+            Screen::Data,
+            "data-export-vault",
+        ),
+        (
+            "area-appearance",
+            "Appearance",
+            Screen::Appearance,
+            "appearance-dark",
+        ),
+        (
+            "area-voice",
+            "Voice & Hearing",
+            Screen::Voice,
+            "voice-tab-listening",
+        ),
+        ("area-about", "About Anima", Screen::About, "about-notices"),
+        ("area-chat", "Conversation", Screen::Chat, "composer"),
+        ("area-setup", "Setup", Screen::Onboarding, "setup-next"),
+        (
+            "area-story",
+            "Story & Dating Sim",
+            Screen::Story,
+            "story-tab-scene",
+        ),
+        (
+            "area-integrations",
+            "Integrations & Permissions",
+            Screen::Integrations,
+            "integrations-mcp",
+        ),
+    ];
+    let elements = ui.elements();
+    let ids: Vec<_> = elements
+        .iter()
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.key.as_deref()?.strip_prefix("settings-route-"))
+        .collect();
+    assert_eq!(
+        ids,
+        rows.map(|(id, ..)| id),
+        "missing, repeated or unexpected hub destination"
+    );
+    for (id, title, screen, control) in rows {
+        // A rendered row can still disappear from search if two routes collapse
+        // to the same key. Use the words people type, not the internal IDs.
+        let query = match id {
+            "stage-controls" => "shortcut bar",
+            "stage-models" => "avatars",
+            "area-card" => "character sheet",
+            "area-providers" => "Providers",
+            "area-data" => "Data",
+            "area-voice" => "AudioLLM",
+            _ => title,
+        };
+        search(&mut ui, query);
+        let hits = ui.accessibility_json();
+        let hit = node(&hits, &format!("settings-search-result-{id}"))
+            .unwrap_or_else(|| panic!("{query} lost {title}"));
+        assert_eq!(hit.get("name").and_then(Value::as_str), Some(title));
+        if id == "stage-controls" {
+            assert!(
+                hit.get("description")
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .starts_with("Stage · ")
+            );
+        }
+        ui.key(Key::Escape.into());
+        ui.frame(DT);
+        let key = format!("settings-route-{id}");
+        reveal(&mut ui, &key);
+        let tree = ui.accessibility_json();
+        let action = node(&tree, &key).unwrap();
+        assert_eq!(action.get("role").and_then(Value::as_str), Some("button"));
+        assert_eq!(action.get("name").and_then(Value::as_str), Some(title));
+        assert!(
+            action
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        );
+        let elements = ui.elements();
+        let row = elements
+            .iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key.as_str()))
+            .unwrap();
+        let label = elements
+            .iter()
+            .find(|el| {
+                !el.exiting && el.path.starts_with(&row.path) && el.text.as_deref() == Some(title)
+            })
+            .unwrap();
+        let [w, h] = label.text_size.unwrap();
+        assert!(
+            !label.text_cut && w <= label.visible[2] + 1. && h <= label.visible[3] + 1.,
+            "clipped {title}"
+        );
+        ui.click(&key);
+        until(&mut ui, |ui| ui.find(control).is_some());
+        assert_eq!(ui.state.screen, screen, "{title} must reach {control}");
+        assert!(ui.find("settings-search").is_none());
+        if screen == Screen::About {
+            assert!(ui.find_by_role("link", "Documentation").is_ok());
+            assert!(ui.take_url_requests().is_empty());
+        }
+        let back = match screen {
+            Screen::Settings | Screen::About | Screen::Appearance => "settings-back",
+            Screen::Voice => "voice-back",
+            Screen::Data => "data-back",
+            Screen::Onboarding => "setup-back",
+            Screen::Chat | Screen::Stage => {
+                // These are workspaces, not editors stacked on top of the hub.
+                if screen == Screen::Chat {
+                    ui.click("chat-fold");
+                }
+                open_settings(&mut ui);
+                continue;
+            }
+            _ => "back",
+        };
+        reveal(&mut ui, back);
+        ui.click(back);
+        until(&mut ui, |ui| ui.presented_focus_key() == Some(key.as_str()));
+        assert_eq!(ui.state.screen, Screen::Settings);
+        assert!(state(&ui.accessibility_json(), &key, "selected"));
+    }
+}
+
+#[test]
+fn stage_settings_groups_live_controls_and_persona_opens_the_character_library() {
+    let mut ui = test_app("stage", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    open_settings(&mut ui);
+    let tree = ui.accessibility_json();
+    assert!(node(&tree, "general-language").is_some());
+    assert!(node(&tree, "general-reduce-motion").is_some());
+    assert!(node(&tree, "settings-route-area-scene").is_none());
+    assert!(node(&tree, "settings-route-mod-artistry").is_none());
+    search(&mut ui, "system preferences");
+    let tree = ui.accessibility_json();
+    for id in ["sys-general", "area-appearance"] {
+        let row = node(&tree, &format!("settings-search-result-{id}")).unwrap();
+        assert!(
+            row.get("description")
+                .and_then(Value::as_str)
+                .unwrap()
+                .starts_with("System Preferences · ")
+        );
+    }
+    ui.click("settings-search-result-area-appearance");
+    until(&mut ui, |ui| ui.find("appearance-hue").is_some());
+    ui.click("settings-back");
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    for absent in ["websocket", "artistry", "stage backgrounds"] {
+        ui.key(Key::Text(absent.into()).into());
+        ui.frame(DT);
+        assert!(
+            ui.find("settings-search-empty").is_some(),
+            "unexpected destination for {absent}"
+        );
+        ui.click("settings-search-clear");
+    }
+    ui.key(Key::Text("persona".into()).into());
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    let row = node(&tree, "settings-search-result-area-card").unwrap();
+    assert_eq!(
+        row.get("name").and_then(Value::as_str),
+        Some("Character Cards")
+    );
+    assert!(
+        row.get("description")
+            .and_then(Value::as_str)
+            .unwrap()
+            .starts_with("Settings · ")
+    );
+    ui.key(Key::Enter.into());
+    until(&mut ui, |ui| ui.find("card-new").is_some());
+    assert_eq!(ui.state.screen, Screen::Cards);
+    assert!(ui.find("user-profile-name").is_none());
+    ui.click("back");
+    until(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("settings-search")
+    });
+    assert!(ui.find("settings-route-area-card").is_some());
+    assert!(ui.find("settings-results-scroll").is_none());
+    ui.click("settings-back");
+    until(&mut ui, |ui| ui.find("stage-more").is_some());
+    assert_eq!(ui.state.screen, Screen::Stage);
+}
+
+#[test]
+fn modules_search_keeps_connectors_first_then_audio_and_story_without_artistry() {
+    let mut ui =
+        test_app("settings", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    let modules = [
+        (
+            "area-integrations",
+            "Integrations & Permissions",
+            "integrations-mcp",
+            "back",
+        ),
+        (
+            "area-providers",
+            "Inference Providers",
+            "providers-new",
+            "back",
+        ),
+        (
+            "area-voice",
+            "Voice & Hearing",
+            "voice-tab-listening",
+            "voice-back",
+        ),
+        (
+            "area-story",
+            "Story & Dating Sim",
+            "story-tab-scene",
+            "back",
+        ),
+    ];
+    for (id, _, control, back) in modules {
+        search(&mut ui, "modules");
+        let tree = ui.accessibility_json();
+        let elements = ui.elements();
+        let results: Vec<_> = elements
+            .iter()
+            .filter(|el| !el.exiting)
+            .filter_map(|el| {
+                let key = el.key.as_deref()?;
+                let id = key.strip_prefix("settings-search-result-")?;
+                let hit = node(&tree, key).unwrap();
+                assert!(
+                    hit.get("description")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .starts_with("Settings for modules · ")
+                );
+                Some((id, hit.get("name").and_then(Value::as_str).unwrap()))
+            })
+            .collect();
+        assert_eq!(results, modules.map(|(id, title, ..)| (id, title)));
+        if id == "area-integrations" {
+            ui.key(Key::Enter.into());
+        } else {
+            ui.click(&format!("settings-search-result-{id}"));
+        }
+        until(&mut ui, |ui| ui.find(control).is_some());
+        if id == "area-story" {
+            assert!(state(
+                &ui.accessibility_json(),
+                "story-tab-scene",
+                "selected"
+            ));
+        }
+        assert!(ui.find("voice-mic-consent").is_none());
+        ui.click(back);
+        until(&mut ui, |ui| {
+            ui.presented_focus_key() == Some("settings-search")
+        });
+    }
+}
+
+#[test]
+fn motion_aliases_reveal_the_switch_without_editing_language_or_toggling_on_arrival() {
+    let size = (360., 540.);
+    let mut ui =
+        test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.frame(0.);
+    let switch = "general-reduce-motion";
+    let initial = state(&ui.accessibility_json(), switch, "checked");
+    for query in [
+        "reduce motion",
+        "animations",
+        "transitions",
+        "accessibility",
+    ] {
+        search(&mut ui, query);
+        let key = "settings-search-result-sys-reduce-motion";
+        let tree = ui.accessibility_json();
+        let hit = node(&tree, key).unwrap();
+        assert_eq!(
+            hit.get("name").and_then(Value::as_str),
+            Some("Reduce motion")
+        );
+        assert!(
+            hit.get("description")
+                .and_then(Value::as_str)
+                .unwrap()
+                .starts_with("Accessibility · ")
+        );
+        assert!(node(&tree, "settings-search-result-sys-general").is_none());
+        ui.key(Key::Enter.into());
+        until(&mut ui, |ui| ui.presented_focus_key() == Some(switch));
+        let tree = ui.accessibility_json();
+        assert_eq!(state(&tree, switch, "checked"), initial, "{query}");
+        assert!(state(&tree, "general-save", "disabled"));
+        assert!(ui.find("settings-search-clear").is_none());
+        let target = ui
+            .elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(switch))
+            .unwrap();
+        assert!(target.visible[3] >= target.rect[3] - 0.5 && target.visible[2] >= 48.);
+    }
+    ui.key(Key::Enter.into());
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert_eq!(state(&tree, switch, "checked"), !initial);
+    assert!(!state(&tree, "general-save", "disabled"));
+}
+
+#[test]
+fn unmatched_search_preserves_the_hub_and_back_unwinds_each_notice_level() {
+    let mut ui =
+        test_app("settings", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    search(&mut ui, "does-not-exist-xyz");
+    ui.key(Key::Enter.into());
+    ui.frame(DT);
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.find("settings-search-empty").is_some());
+    ui.key(Key::Escape.into());
+    until(&mut ui, |ui| ui.find("settings-route-area-about").is_some());
+    for (key, title) in [
+        ("settings-route-area-about", "About"),
+        ("about-notices", "Third-party notices"),
+        ("about-license-MIT.txt", "MIT.txt"),
+    ] {
+        reveal(&mut ui, key);
+        ui.click(key);
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            node(&tree, "settings-title")
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(title)
+        );
+    }
+    assert!(ui.find("about-license-text").is_some());
+    for (origin, title) in [
+        ("about-license-MIT.txt", "Third-party notices"),
+        ("about-notices", "About"),
+        ("settings-route-area-about", "Settings"),
+    ] {
+        ui.click("settings-back");
+        until(&mut ui, |ui| ui.presented_focus_key() == Some(origin));
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            node(&tree, "settings-title")
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(title)
+        );
+        assert!(node(&tree, "about-license-text").is_none());
+    }
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.take_url_requests().is_empty());
 }
 
 fn executor() -> tokio::runtime::Runtime {
@@ -280,47 +727,109 @@ fn startup_theme_uses_saved_light_polarity_and_live_change_updates_the_mounted_a
     });
 }
 
-#[test]
-fn failed_theme_read_keeps_the_dark_defaults_without_resetting_the_profile() {
+const BROKEN_THEME: &str = r#"{"dark":"off"}"#;
+
+fn broken_theme_profile(setup: &str) -> (tempfile::TempDir, rusqlite::Connection, Runtime<State>) {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
-    let original = r#"{"dark":"off"}"#;
-    seed(&paths, ThemeSettings::KEY, original);
-    let mut rt = anima_app::preview_app(directory.path().to_owned())
+    seed(&paths, ThemeSettings::KEY, BROKEN_THEME);
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute(
+        "insert or replace into settings (key,value,updated_at) values (?1,?2,0)",
+        [OnboardingSettings::KEY, setup],
+    )
+    .unwrap();
+    let mut ui = anima_app::preview_app(directory.path().to_owned())
         .unwrap()
-        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
-    rt.frame(0.0);
-    until(&mut rt, |rt| {
-        node(&rt.accessibility_json(), "retry-profile").is_some()
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    (directory, db, ui)
+}
+
+fn stored(db: &rusqlite::Connection, key: &str) -> String {
+    db.query_row("select value from settings where key = ?1", [key], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn failed_theme_read_keeps_the_dark_defaults_without_resetting_the_profile() {
+    let (_directory, db, mut ui) = broken_theme_profile(r#"{"onboarding/v3-skipped":true}"#);
+    until(&mut ui, |ui| {
+        ui.find("app-notice").is_some() && ui.find("stage-more").is_some()
     });
-    let tree = rt.accessibility_json().to_string();
+    assert!(ui.state.runtime_handle().is_some());
+    assert!(ui.find("retry-profile").is_none());
+    let tree = ui.accessibility_json();
     assert!(
-        tree.contains("Your profile could not be opened"),
-        "corrupt theme fails closed"
+        node(&tree, "app-notice")
+            .unwrap()
+            .to_string()
+            .contains("Open Settings to retry")
     );
-    assert!(
-        rt.state.runtime_handle().is_none(),
-        "refused startup does not attach the profile"
+    ui.click("dismiss-notice");
+    open_settings(&mut ui);
+    assert!(ui.find("general-language").is_some());
+    reveal(&mut ui, "settings-route-area-appearance");
+    ui.click("settings-route-area-appearance");
+    until(&mut ui, |ui| ui.find("appearance-retry").is_some());
+    let tree = ui.accessibility_json();
+    assert_eq!(
+        node(&tree, "appearance-load-error")
+            .unwrap()
+            .get("role")
+            .and_then(Value::as_str),
+        Some("alert")
     );
+    assert!(state(&tree, "appearance-save", "disabled"));
+    assert!(ui.find("appearance-dark").is_none());
+    let background = |ui: &Runtime<State>| {
+        ui.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some("appearance-page"))
+            .unwrap()
+            .fill
+    };
     let defaults = Theme::at_millis(&ThemeSettings::default(), false, 0);
     assert!(defaults.dark);
-    rt.click("retry-profile");
-    until(&mut rt, |rt| {
-        node(&rt.accessibility_json(), "retry-profile").is_some()
-            && rt.state.runtime_handle().is_none()
+    assert_eq!(background(&ui), defaults.bg);
+    assert_eq!(stored(&db, ThemeSettings::KEY), BROKEN_THEME);
+
+    // Repair outside the view without notifying it. Retry must reread the stored
+    // preference, not make the temporary fallback editable or persist it.
+    let repaired = r#"{"dark":false,"extension":"keep"}"#;
+    db.execute(
+        "update settings set value=?1 where key=?2",
+        [repaired, ThemeSettings::KEY],
+    )
+    .unwrap();
+    ui.click("appearance-retry");
+    until(&mut ui, |ui| ui.find("appearance-dark").is_some());
+    let tree = ui.accessibility_json();
+    assert!(!state(&tree, "appearance-dark", "disabled"));
+    assert!(!state(&tree, "appearance-dark", "checked"));
+    assert!(background(&ui).luminance() > 0.85);
+    assert!(ui.find("appearance-load-error").is_none());
+    assert_eq!(stored(&db, ThemeSettings::KEY), repaired);
+}
+
+#[test]
+fn a_broken_theme_cannot_bypass_a_corrupt_required_setup_decision() {
+    let invalid = r#"{"onboarding/v3-skipped":"private-invalid"}"#;
+    let (_directory, db, mut ui) = broken_theme_profile(invalid);
+    until(&mut ui, |ui| ui.find("retry-profile").is_some());
+    let tree = ui.accessibility_json().to_string();
+    assert!(tree.contains("Your profile could not be opened"));
+    assert!(!tree.contains("private-invalid"));
+    assert!(ui.state.runtime_handle().is_none());
+    ui.click("retry-profile");
+    until(&mut ui, |ui| {
+        ui.find("retry-profile").is_some() && ui.state.runtime_handle().is_none()
     });
-    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
-    let stored: String = connection
-        .query_row(
-            "select value from settings where key = ?1",
-            [ThemeSettings::KEY],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        stored, original,
-        "refused startup preserves the stored theme row"
-    );
+    assert!(ui.find("stage-more").is_none());
+    assert_eq!(stored(&db, OnboardingSettings::KEY), invalid);
+    assert_eq!(stored(&db, ThemeSettings::KEY), BROKEN_THEME);
 }
 
 #[test]

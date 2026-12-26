@@ -199,6 +199,19 @@ impl Wizard {
         ] {
             assert!(self.ui.find(key).is_none(), "{key} still accepts input");
         }
+        if action != "setup-skip" {
+            let label = if action == "setup-launch" {
+                "Launching…"
+            } else {
+                "Continue"
+            };
+            let busy = self.ui.accessibility_json();
+            let button = node(&busy, "setup-pending-action").unwrap();
+            assert_eq!(button.get("name").and_then(Node::as_str), Some(label));
+            assert!(state(&busy, "setup-pending-action", "disabled"));
+            assert!(!self.element("setup-pending-action").focusable);
+            self.press("setup-pending-action");
+        }
         self.key(Key::Enter);
         self.key(Key::BrowserBack);
         assert!(self.ui.find("setup-saving").is_some());
@@ -444,6 +457,329 @@ fn rejected_continue_keeps_profile_edits_for_one_retry_and_back_applies_a_delibe
     assert_eq!(user["prompt"], "");
     assert_eq!(user["description"], "Saved biography");
     assert_eq!(user["voiceProfileId"], "voice-42");
+}
+
+#[test]
+fn multiline_profile_edits_keep_line_breaks_and_scroll_without_submitting() {
+    let mut w = Wizard::open(
+        (390., 690.),
+        json!({"currentStep":"profile", "userDescription":"multi"}),
+    );
+    let original = w.ui.accessibility_json();
+    let bio = node(&original, "setup-user-bio").unwrap();
+    let editor = node(bio, "input").unwrap();
+    assert_eq!(editor.get("value").and_then(Node::as_str), Some("multi"));
+    for field in ["description", "placeholder"] {
+        assert!(
+            editor
+                .get(field)
+                .and_then(Node::as_str)
+                .is_none_or(str::is_empty)
+        );
+    }
+    let height = w.element("setup-user-bio").rect[3];
+    assert!(
+        (height - 84.).abs() < 1.,
+        "three lines and editor padding: {height}"
+    );
+    assert!((w.element("setup-user-prompt").rect[3] - 64.).abs() < 1.);
+    w.replace("setup-user-bio", "multi");
+    for line in ["second", "third", "fourth"] {
+        w.key(Key::Enter);
+        w.key(Key::Text(line.into()));
+    }
+    assert_eq!(w.element("setup-user-bio").rect[3], height);
+    assert_eq!(w.count("SELECT count(*) FROM setup_writes"), 0);
+    w.replace("setup-user-prompt", "first\nnext");
+    w.press("setup-next");
+    w.saved_step("vessel", 1);
+    let draft = w.section(SETUP);
+    assert_eq!(
+        draft[DRAFT]["userDescription"],
+        "multi\nsecond\nthird\nfourth"
+    );
+    assert_eq!(draft[DRAFT]["userPrompt"], "first\nnext");
+    assert_eq!(w.section(PROFILE)["description"], "Saved biography");
+    w.press("setup-back");
+    w.saved_step("profile", 2);
+    let profile = w.ui.accessibility_json();
+    assert!(
+        node(&profile, "setup-user-bio")
+            .unwrap()
+            .to_string()
+            .contains("fourth")
+    );
+}
+
+#[test]
+fn greeting_card_belongs_to_the_chosen_starter_not_the_profile_heading() {
+    let mut w = Wizard::open(SIZE, json!({"currentStep":"profile"}));
+    let profile = w.ui.accessibility_json();
+    assert!(
+        node(&profile, "setup-progress")
+            .unwrap()
+            .to_string()
+            .contains("Your profile")
+    );
+    assert!(
+        node(&profile, "setup-subtitle")
+            .unwrap()
+            .to_string()
+            .contains("how to address you")
+    );
+    assert!(node(&profile, "setup-greeting").is_none());
+    w.replace("setup-user-name", "User");
+    w.jump("persona");
+    for (step, horizontal, vertical) in [("persona", 0., 8.), ("finale", 24., 24.)] {
+        if step == "finale" {
+            w.jump(step);
+        }
+        let tree = w.ui.accessibility_json();
+        let page = node(&tree, &format!("setup-step-{step}")).unwrap();
+        let card = node(page, "setup-greeting").unwrap();
+        assert!(
+            node(card, "setup-greeting-title")
+                .unwrap()
+                .to_string()
+                .contains("Opening dialogue preview")
+        );
+        assert!(
+            node(card, "setup-greeting-text")
+                .unwrap()
+                .to_string()
+                .contains("Good morning, Richy!")
+        );
+        let [x, y, width, height] = w.element("setup-greeting-frame").rect;
+        let [cx, cy, cw, ch] = w.element("setup-greeting").rect;
+        assert!((cx - x - horizontal).abs() < 1. && (x + width - cx - cw - horizontal).abs() < 1.);
+        assert!((cy - y - vertical).abs() < 1. && (y + height - cy - ch - vertical).abs() < 1.);
+    }
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    assert!(
+        w.single_card()["data"]["first_mes"]
+            .as_str()
+            .unwrap()
+            .starts_with("Good morning, Richy!")
+    );
+}
+
+#[test]
+fn expression_examples_explain_draft_saving_without_editing_or_continuing() {
+    let mut w = Wizard::open((360., 660.), json!({"currentStep":"thinking"}));
+    w.press("setup-asides");
+    w.press("setup-next");
+    w.saved_step("emotions", 1);
+    let saved = w.section(SETUP);
+    assert_eq!(saved[DRAFT]["subconsciousAsides"], false);
+    assert!(saved[DRAFT].get("userName").is_none());
+    let tree = w.ui.accessibility_json();
+    let page = node(&tree, "setup-step-emotions").unwrap();
+    let examples = node(page, "setup-expression-examples").unwrap();
+    assert!(examples.to_string().contains("Expression examples"));
+    assert!(examples.to_string().contains("not a live preview"));
+    let note = node(page, "setup-expression-draft").unwrap().to_string();
+    assert!(note.contains("saved in the setup draft as you change steps"));
+    assert!(note.contains("examples do not change it"));
+    for (key, label) in [
+        ("setup-expression-surprised", "Surprised"),
+        ("setup-expression-wink", "Playful Wink"),
+    ] {
+        assert!(node(examples, key).unwrap().to_string().contains(label));
+        w.press(key);
+        assert!(!w.element(key).focusable);
+        assert!(w.ui.find("setup-step-emotions").is_some());
+        assert!(w.ui.find("setup-saving").is_none());
+    }
+    assert_eq!(w.count("SELECT count(*) FROM setup_writes"), 1);
+    assert_eq!(w.section(SETUP), saved);
+}
+
+#[test]
+fn cloud_draft_requires_explicit_local_storage_before_continue_or_launch() {
+    let mut w = Wizard::open(
+        (390., 680.),
+        json!({"currentStep":"welcome", "architecture":"cloud"}),
+    );
+    w.press("setup-guided");
+    w.saved_step("triage", 1);
+    let tree = w.ui.accessibility_json();
+    let local = node(&tree, "setup-local").unwrap();
+    assert_eq!(
+        local.get("name").and_then(Node::as_str),
+        Some("Use local storage")
+    );
+    assert!(state(&tree, "setup-local", "unchecked"));
+    assert!(state(&tree, "setup-next", "disabled"));
+    assert!(state(&tree, "setup-next-step", "disabled"));
+    assert_eq!(
+        node(&tree, "setup-next")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Continue")
+    );
+    assert!(tree.to_string().contains("Cloud sync is unavailable"));
+    w.press("setup-next");
+    w.press("setup-next-step");
+    assert!(w.ui.find("setup-saving").is_none());
+    w.saved_step("triage", 1);
+    w.jump("finale");
+    let review = w.ui.accessibility_json();
+    assert_eq!(
+        node(&review, "setup-launch")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Choose storage")
+    );
+    assert!(!review.to_string().contains("Launch Anima Stage"));
+    assert!(node(&review, "setup-next").is_none());
+    w.press("setup-launch");
+    w.saved_step("triage", 3);
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    assert_eq!(w.section(SETUP)[DRAFT]["architecture"], "cloud");
+    w.press("setup-local");
+    let selected = w.ui.accessibility_json();
+    assert!(state(&selected, "setup-local", "checked"));
+    assert!(!state(&selected, "setup-next", "disabled"));
+    assert_eq!(
+        node(&selected, "setup-local")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Local storage selected")
+    );
+    assert_eq!(
+        node(&selected, "setup-next")
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Continue locally")
+    );
+    assert!(selected.to_string().contains("No account is required"));
+    assert!(
+        selected
+            .to_string()
+            .contains("stored in this device's local profile")
+    );
+    assert!(
+        selected
+            .to_string()
+            .contains("Cloud providers can still receive what you send")
+    );
+    assert!(!selected.to_string().contains("Cloud sync is unavailable"));
+    assert_eq!(w.section(SETUP)[DRAFT]["architecture"], "cloud");
+    w.press("setup-next");
+    w.saved_step("appearance", 4);
+    assert_eq!(w.section(SETUP)[DRAFT]["architecture"], "local");
+    w.press("setup-back");
+    w.saved_step("triage", 5);
+    assert!(state(&w.ui.accessibility_json(), "setup-local", "checked"));
+    w.jump("finale");
+    assert!(
+        w.ui.accessibility_json()
+            .to_string()
+            .contains("Launch Anima Stage")
+    );
+}
+
+#[test]
+fn failed_setup_reentry_keeps_stale_fields_hidden_until_retry_reads_the_profile() {
+    let mut w = Wizard::open(SIZE, json!({"currentStep":"profile", "userPrompt":""}));
+    w.press("setup-skip");
+    w.wait("stage-chat");
+    w.press("stage-more");
+    w.press("stage-settings");
+    w.wait("settings-route-area-setup");
+    let saved = w.section(SETUP);
+    w.db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        [
+            r#"{"onboarding/v3-completed":"invalid-private-value"}"#,
+            SETUP,
+        ],
+    )
+    .unwrap();
+    w.press("settings-route-area-setup");
+    w.wait("setup-profile-error");
+    let failed = w.ui.accessibility_json();
+    assert!(!failed.to_string().contains("invalid-private-value"));
+    for key in [
+        "setup-user-bio",
+        "setup-next",
+        "setup-skip",
+        "setup-all-steps",
+    ] {
+        assert!(node(&failed, key).is_none(), "stale {key}");
+    }
+    w.db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        [saved.to_string().as_str(), SETUP],
+    )
+    .unwrap();
+    w.db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        [
+            r#"{"name":"Pia","description":"Latest biography","prompt":"Must not replace clear"}"#,
+            PROFILE,
+        ],
+    )
+    .unwrap();
+    w.press("setup-retry-profile");
+    w.wait("setup-user-bio");
+    let refreshed = w.ui.accessibility_json();
+    assert!(
+        node(&refreshed, "setup-user-bio")
+            .unwrap()
+            .to_string()
+            .contains("Latest biography")
+    );
+    assert!(!refreshed.to_string().contains("Must not replace clear"));
+    assert_eq!(w.section(SETUP), saved);
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+}
+
+#[test]
+fn completed_setup_reviews_steps_without_rewriting_the_draft_or_relaunching() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"finale", "companionName":"Juno"}),
+    );
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let card = w.single_card();
+    let before = w.section(SETUP);
+    let writes = w.count("SELECT count(*) FROM setup_writes");
+    w.press("stage-more");
+    w.press("stage-settings");
+    w.wait("settings-route-area-setup");
+    w.press("settings-route-area-setup");
+    w.wait("setup-step-finale");
+    let review = w.ui.accessibility_json();
+    assert!(review.to_string().contains("Starter: Juno"));
+    assert!(review.to_string().contains("Read-only"));
+    for key in ["setup-skip", "setup-launch", "setup-edit-persona"] {
+        assert!(node(&review, key).is_none());
+    }
+    w.jump("experience");
+    w.press("setup-module-hearing");
+    assert!(state(
+        &w.ui.accessibility_json(),
+        "setup-module-hearing",
+        "checked"
+    ));
+    assert!(!w.element("setup-module-hearing").focusable);
+    w.jump("profile");
+    let fields = w.ui.accessibility_json();
+    let bio = node(&fields, "setup-user-bio").unwrap();
+    assert!(bio.to_string().contains("Saved biography"));
+    assert!(node(bio, "input").is_none());
+    w.press("setup-close-review");
+    w.wait("settings-search");
+    assert_eq!(w.count("SELECT count(*) FROM setup_writes"), writes);
+    assert_eq!(w.section(SETUP), before);
+    assert_eq!(w.single_card(), card);
 }
 
 #[test]

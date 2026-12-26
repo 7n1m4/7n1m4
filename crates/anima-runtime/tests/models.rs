@@ -121,12 +121,41 @@ async fn changed_removed_duplicated_and_deleted_targets_never_write_or_recreate_
             repo.delete(StageModelSettings::KEY).unwrap();
         }
         let before = raw(&repo);
-        let result = h
-            .edit_model(token.clone(), ModelChange::Bind(Aura::Fire, "new".into()))
-            .await;
-        assert!(matches!(result, Err(ModelEditError::Conflict)));
-        assert_eq!(raw(&repo), before);
+        for change in [
+            ModelChange::Bind(Aura::Fire, "new".into()),
+            ModelChange::SetStageDefault,
+        ] {
+            let result = h.edit_model(token.clone(), change).await;
+            assert!(matches!(result, Err(ModelEditError::Conflict)));
+            assert_eq!(raw(&repo), before);
+        }
     }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_default_after_review_cannot_be_overwritten_or_issue_a_new_target() {
+    let (_dir, _paths, runtime, repo) = profile();
+    let h = runtime.handle();
+    let mut section = json!({"modelId":"a", "catalog":[model("a"), model("b")]});
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let target = h
+        .model_catalog(Some("b".into()))
+        .await
+        .unwrap()
+        .selected
+        .unwrap()
+        .target;
+    section["modelId"] = json!({"private":"unreadable"});
+    repo.set(StageModelSettings::KEY, &section).unwrap();
+    let before = raw(&repo);
+    assert!(matches!(
+        h.edit_model(target, ModelChange::SetStageDefault).await,
+        Err(ModelEditError::Catalog)
+    ));
+    let catalog = h.model_catalog(Some("b".into())).await.unwrap();
+    assert!(catalog.default_id.is_none() && catalog.selected.is_none());
+    assert_eq!(raw(&repo), before);
     runtime.shutdown().await.unwrap();
 }
 

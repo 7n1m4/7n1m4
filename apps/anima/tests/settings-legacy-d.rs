@@ -12,7 +12,7 @@ use anima_core::settings::{
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime as AppRuntime};
 use rune::rune_json::Value;
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, Runtime};
 use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (920.0, 1400.0);
@@ -26,6 +26,40 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find_map(|child| node(child, key))
+}
+
+fn has_state(node: &Value, state: &str) -> bool {
+    node.get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|value| value.as_str() == Some(state)))
+}
+
+fn search_value(tree: &Value) -> &str {
+    node(tree, "settings-search")
+        .and_then(|field| field.get("value"))
+        .and_then(Value::as_str)
+        .expect("mounted search field")
+}
+
+fn key(rt: &mut Runtime<State>, event: KeyEvent) -> bool {
+    rt.core_mut().take_key_consumed();
+    rt.key(event);
+    rt.frame(DT);
+    rt.core_mut().take_key_consumed()
+}
+
+fn repeat_key(rt: &mut Runtime<State>, event: KeyEvent) -> bool {
+    rt.core_mut().take_key_consumed();
+    rt.repeat_key(event);
+    rt.frame(DT);
+    rt.core_mut().take_key_consumed()
+}
+
+fn command_k(mods: Mods) -> KeyEvent {
+    KeyEvent {
+        key: Key::Command('k'),
+        mods,
+    }
 }
 
 fn result_keys(tree: &Value, keys: &mut Vec<String>) {
@@ -186,6 +220,369 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
 }
 
 #[test]
+fn visible_catalog_queries_rank_real_destinations_and_leave_removed_pages_out() {
+    let mut rt = settings();
+    rt.click("settings-search");
+    for query in [
+        "system preferences",
+        "SYSTEM PREFERENCES",
+        "System Preferences",
+    ] {
+        type_text(&mut rt, query);
+        assert_eq!(
+            results(&rt),
+            [
+                "settings-search-result-sys-general",
+                "settings-search-result-area-appearance"
+            ]
+        );
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, "settings-search-result-sys-general")
+                .unwrap()
+                .to_string()
+                .contains("System Preferences")
+        );
+        rt.click("settings-search-clear");
+    }
+    type_text(&mut rt, "LOCALE");
+    assert_eq!(results(&rt), ["settings-search-result-sys-general"]);
+    rt.click("settings-search-clear");
+    type_text(&mut rt, "sys");
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "settings-search-result-area-memory")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Memory Systems")
+    );
+    rt.click("settings-search-clear");
+    type_text(&mut rt, "floating controls");
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-stage-controls",
+            "settings-search-result-area-stage"
+        ]
+    );
+    rt.click("settings-search-clear");
+    type_text(&mut rt, "settings");
+    let hits = results(&rt);
+    assert!(!hits.is_empty());
+    let tree = rt.accessibility_json();
+    for hit in hits {
+        assert_ne!(hit, "settings-search-result-hub");
+        let name = node(&tree, &hit)
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(!matches!(name, "Settings" | "Settings Hub"));
+    }
+    for removed in ["artistry", "connection"] {
+        rt.click("settings-search-clear");
+        type_text(&mut rt, removed);
+        assert!(results(&rt).is_empty());
+        assert!(rt.find("settings-search-empty").is_some());
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Artistry (Deprecated)")
+        );
+    }
+    rt.click("settings-search-clear");
+    type_text(&mut rt, "sticker");
+    assert_eq!(results(&rt), ["settings-search-result-stage-stickers"]);
+    rt.click("settings-search-result-stage-stickers");
+    until(&mut rt, |rt| rt.find("stickers-add").is_some());
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(results(&rt).is_empty());
+    rt.click("settings-back");
+    until(&mut rt, |rt| {
+        rt.find("settings-route-stage-stickers").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert_eq!(search_value(&tree), "");
+    assert!(results(&rt).is_empty());
+    assert!(!tree.to_string().contains("Suggestions"));
+    assert!(!tree.to_string().contains("Search results"));
+}
+
+#[test]
+fn command_k_only_takes_the_visible_hub_and_escape_restores_the_actual_origin() {
+    let mut rt = settings();
+    rt.set_key_platform(KeyPlatform::Linux);
+    rt.click("settings-route-area-appearance");
+    rt.update(|_, tx| tx.focus("appearance-dark", true));
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-dark"));
+    assert!(!key(&mut rt, command_k(Mods::CTRL)));
+    assert_eq!(rt.presented_focus_key(), Some("appearance-dark"));
+    assert!(rt.find("settings-search").is_none());
+    rt.click("settings-back");
+    rt.click("settings-route-stage-controls");
+    until(&mut rt, |rt| rt.find("strip-collapsed").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    assert!(!key(&mut rt, command_k(Mods::CTRL)));
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    assert!(rt.find("settings-search").is_none());
+    rt.click("settings-back");
+    rt.update(|_, tx| {
+        tx.scroll_into_view("general-reduce-motion");
+        tx.focus("general-reduce-motion", true);
+    });
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("general-reduce-motion"));
+    assert!(!repeat_key(&mut rt, command_k(Mods::CTRL)));
+    assert_eq!(rt.presented_focus_key(), Some("general-reduce-motion"));
+    assert!(results(&rt).is_empty());
+    assert!(key(&mut rt, command_k(Mods::CTRL)));
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert_eq!(search_value(&rt.accessibility_json()), "");
+    assert_eq!(results(&rt).len(), 8);
+    type_text(&mut rt, "connection");
+    let tree = rt.accessibility_json();
+    assert_eq!(search_value(&tree), "connection");
+    assert!(tree.to_string().contains("Search results"));
+    assert!(key(&mut rt, Key::Escape.into()));
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("general-reduce-motion")
+    });
+    let tree = rt.accessibility_json();
+    assert_eq!(search_value(&tree), "");
+    assert!(!tree.to_string().contains("Search results"));
+    assert!(rt.find("settings-search-empty").is_none());
+    assert!(results(&rt).is_empty());
+}
+
+#[test]
+fn search_yields_to_the_language_editor_and_uses_the_runtime_primary_modifier() {
+    let mut rt = settings();
+    rt.set_key_platform(KeyPlatform::Linux);
+    rt.update(|_, tx| {
+        tx.scroll_into_view("general-language");
+        tx.focus("general-language", true);
+    });
+    rt.frame(DT);
+    rt.key(Key::Command('a').into());
+    rt.frame(DT);
+    type_text(&mut rt, "en");
+    let assert_language = |rt: &Runtime<State>| {
+        let tree = rt.accessibility_json();
+        let editor = node(node(&tree, "general-language").unwrap(), "input").unwrap();
+        assert!(has_state(editor, "focused"));
+        assert_eq!(editor.get("value").and_then(Value::as_str), Some("en"));
+        assert_eq!(search_value(&tree), "");
+        assert!(results(rt).is_empty());
+    };
+    assert_language(&rt);
+    assert!(!key(&mut rt, command_k(Mods::CTRL)));
+    assert_language(&rt);
+    rt.update(|_, tx| tx.focus("settings-back", true));
+    rt.frame(DT);
+    rt.set_key_platform(KeyPlatform::Mac);
+    assert!(!key(
+        &mut rt,
+        KeyEvent {
+            key: Key::Text("k".into()),
+            mods: Mods::CTRL
+        }
+    ));
+    assert!(!key(&mut rt, command_k(Mods::CTRL)));
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    assert!(results(&rt).is_empty());
+    assert!(key(&mut rt, command_k(Mods::LOGO)));
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert_eq!(search_value(&rt.accessibility_json()), "");
+    assert_eq!(results(&rt).len(), 8);
+}
+
+#[test]
+fn escape_falls_back_to_back_when_the_first_character_prompt_disappears() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let runtime = open(&paths);
+    let handle = runtime.handle();
+    let mut rt = test_app_with_runtime("settings", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus("settings-attention-character", true));
+    rt.frame(DT);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-attention-character")
+    );
+    assert!(key(&mut rt, Key::Command('k').into()));
+    let card = executor()
+        .block_on(handle.create_card("Lain", r#"{"name":"Lain"}"#.into()))
+        .unwrap();
+    let result = format!("settings-search-result-card-{}", card.id);
+    until(&mut rt, |rt| rt.find(&result).is_some());
+    assert!(key(&mut rt, Key::Escape.into()));
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-back")
+    });
+    assert!(rt.find("settings-attention-character").is_none());
+    assert!(rt.find("settings-route-area-card").is_some());
+    assert!(results(&rt).is_empty());
+}
+
+#[test]
+fn escape_avoids_a_save_button_disabled_by_a_matching_external_edit() {
+    let mut rt = settings();
+    rt.update(|_, tx| tx.focus("general-language", true));
+    rt.frame(DT);
+    rt.key(Key::Command('a').into());
+    rt.frame(DT);
+    type_text(&mut rt, "de");
+    rt.update(|_, tx| tx.focus("general-save", true));
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("general-save"));
+    assert!(key(&mut rt, Key::Command('k').into()));
+    let handle = rt.state.runtime_handle().unwrap();
+    let card = executor().block_on(async {
+        handle
+            .update::<GeneralSettings>(|g| g.language = "de".into())
+            .await
+            .unwrap();
+        handle
+            .create_card("Mika", r#"{"name":"Mika"}"#.into())
+            .await
+            .unwrap()
+    });
+    // One full refresh makes the new card a visible marker for the updated snapshot.
+    rt.state.refresh();
+    let result = format!("settings-search-result-card-{}", card.id);
+    until(&mut rt, |rt| rt.find(&result).is_some());
+    assert!(key(&mut rt, Key::Escape.into()));
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-back")
+    });
+    assert!(has_state(
+        node(&rt.accessibility_json(), "general-save").unwrap(),
+        "disabled"
+    ));
+    assert!(results(&rt).is_empty());
+}
+
+#[test]
+fn ranked_hits_keep_typed_card_and_account_identity_across_enter_repeat_and_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let cards = anima_store::CardRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    );
+    for (id, name) in [
+        ("c1", "Kira"),
+        ("kira/", "Decoy"),
+        ("kira/&alt", "Flux Alpha"),
+    ] {
+        cards
+            .insert(id, &serde_json::json!({"name":name}).to_string(), name)
+            .unwrap();
+    }
+    drop(cards);
+    let runtime = open(&paths);
+    let handle = runtime.handle();
+    executor().block_on(async {
+        for (id, instance, label, model) in [
+            ("acme", "work&?", "Other family", "not-the-family"),
+            ("acme&?rival", "", "Other account", "not-the-instance"),
+            ("acme&?rival", "work&?", "Flux Zeta", "target-model"),
+        ] {
+            handle
+                .save_provider(anima_runtime::providers::ProviderEdit {
+                    id: id.into(),
+                    instance_id: instance.into(),
+                    label: label.into(),
+                    model: model.into(),
+                    api_key: Some("Flux Hidden".into()),
+                    enabled: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+    });
+    let mut rt = test_app_with_runtime("settings", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(0.);
+    rt.click("settings-search");
+    type_text(&mut rt, "kira");
+    assert_eq!(
+        results(&rt).first().map(String::as_str),
+        Some("settings-search-result-card-c1")
+    );
+    // Rune consumes autorepeat inside a single-line editor, without submitting or blurring.
+    assert!(repeat_key(&mut rt, Key::Enter.into()));
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert_eq!(search_value(&rt.accessibility_json()), "kira");
+    assert!(rt.find("card-detail").is_none());
+    assert!(key(&mut rt, Key::Enter.into()));
+    until(&mut rt, |rt| rt.find("card-detail").is_some());
+    assert_eq!(rt.state.screen, Screen::Cards);
+    assert_eq!(
+        node(&rt.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Kira")
+    );
+    assert!(
+        !repeat_key(&mut rt, Key::Enter.into()),
+        "held Return cannot activate a new surface"
+    );
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    assert_eq!(search_value(&rt.accessibility_json()), "");
+    assert!(results(&rt).is_empty());
+
+    let card_key = "settings-search-result-card-kira/&alt";
+    let provider_key = "settings-search-result-prov-acme&?rival:work&?";
+    type_text(&mut rt, "flux");
+    until(&mut rt, |rt| rt.find(provider_key).is_some());
+    assert_eq!(results(&rt), [card_key, provider_key]);
+    assert!(!rt.accessibility_json().to_string().contains("Flux Hidden"));
+    rt.click(card_key);
+    until(&mut rt, |rt| rt.find("card-detail").is_some());
+    assert_eq!(
+        node(&rt.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Flux Alpha")
+    );
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    type_text(&mut rt, "flux hidden");
+    assert!(
+        results(&rt).is_empty(),
+        "a credential must never create a search hit"
+    );
+    rt.click("settings-search-clear");
+    type_text(&mut rt, " FLUX ");
+    assert_eq!(results(&rt), [card_key, provider_key]);
+    rt.click(provider_key);
+    until(&mut rt, |rt| rt.find("provider-editor").is_some());
+    let tree = rt.accessibility_json();
+    let editor = node(&tree, "provider-editor").unwrap();
+    assert!(editor.to_string().contains("Provider: acme&?rival"));
+    let model = node(node(editor, "provider-model").unwrap(), "input").unwrap();
+    assert_eq!(
+        model.get("value").and_then(Value::as_str),
+        Some("target-model")
+    );
+    assert!(!tree.to_string().contains("Flux Hidden"));
+}
+
+#[test]
 fn search_groups_card_and_provider_entries_with_flat_destination_categories() {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
@@ -318,6 +715,39 @@ fn general_language_is_persisted_verbatim_and_rejects_malformed_storage() {
 
 #[test]
 fn captions_and_profile_round_trip_and_reject_malformed_shapes() {
+    fn reject_malformed<S: anima_runtime::settings::PublicSection>(
+        paths: &ProfilePaths,
+        raw: &str,
+    ) {
+        seed(paths, S::KEY, raw);
+        let reopened = open(paths);
+        executor().block_on(async {
+            let handle = reopened.handle();
+            assert!(matches!(
+                handle.settings::<S>().await,
+                Err(SettingsError::Invalid)
+            ));
+            assert!(matches!(
+                handle.saved_settings::<S>().await,
+                Err(SettingsError::Invalid)
+            ));
+            assert!(matches!(
+                handle.update::<S>(|value| *value = S::default()).await,
+                Err(SettingsError::Invalid)
+            ));
+            reopened.shutdown().await.unwrap();
+        });
+        let stored: String = rusqlite::Connection::open(paths.data.join("airi.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [S::KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, raw, "{} must survive the rejected edit", S::KEY);
+    }
+
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
     let runtime = open(&paths);
@@ -351,33 +781,14 @@ fn captions_and_profile_round_trip_and_reject_malformed_shapes() {
     });
     executor().block_on(runtime.shutdown()).unwrap();
 
-    for (key, raw) in [
-        (
-            CaptionsSettings::KEY,
-            "{\"docking\":\"sideways\",\"layoutMode\":42,\"fontSize\":\"big\",\"headTetheredCaptionOffset\":{\"x\":\"bad\",\"y\":3.5}}",
-        ),
-        (
-            UserProfileSettings::KEY,
-            "{\"name\":42,\"description\":\"About Kira\",\"prompt\":true,\"voiceProfileId\":\"vp-1\"}",
-        ),
-    ] {
-        let broken_paths = ProfilePaths::preview(directory.path()).unwrap();
-        seed(&broken_paths, key, raw);
-        let reopened = open(&broken_paths);
-        let error = executor()
-            .block_on(reopened.handle().settings::<CaptionsSettings>())
-            .err();
-        let profile_error = executor()
-            .block_on(reopened.handle().settings::<UserProfileSettings>())
-            .err();
-        match key {
-            k if k == CaptionsSettings::KEY => {
-                assert!(matches!(error, Some(SettingsError::Storage)))
-            }
-            _ => assert!(matches!(profile_error, Some(SettingsError::Invalid))),
-        }
-        executor().block_on(reopened.shutdown()).unwrap();
-    }
+    reject_malformed::<CaptionsSettings>(
+        &paths,
+        r#"{"docking":"sideways","layoutMode":42,"fontSize":"big","headTetheredCaptionOffset":{"x":"bad","y":3.5}}"#,
+    );
+    reject_malformed::<UserProfileSettings>(
+        &paths,
+        r#"{"name":42,"description":"About Kira","prompt":true,"voiceProfileId":"vp-1"}"#,
+    );
 }
 
 #[test]
@@ -494,12 +905,44 @@ fn all_twenty_four_swatches_save_their_hue_and_disable_dynamic_mode() {
                 .is_some_and(|states| states.iter().any(|v| v.as_str() == Some("disabled")))
         })
     });
-    for (group, key, hue) in SWATCHES {
+    let tree = rt.accessibility_json();
+    for (group, title) in [
+        ("warm", "Warm & Fire"),
+        ("flora", "Earth & Flora"),
+        ("ocean", "Ocean & Sky"),
+        ("bloom", "Royal & Bloom"),
+    ] {
+        let section = node(&tree, &format!("theme-group-{group}")).unwrap();
+        assert!(section.to_string().contains(title));
+    }
+    for (index, (group, key, hue)) in SWATCHES.into_iter().enumerate() {
+        if index != 0 {
+            rt.update(|_, tx| tx.scroll_into_view("appearance-dynamic"));
+            rt.frame(DT);
+            rt.click("appearance-dynamic");
+        }
+        let tree = rt.accessibility_json();
+        assert!(has_state(
+            node(&tree, "appearance-dynamic").unwrap(),
+            "checked"
+        ));
         let swatch = format!("theme-swatch-{group}-{key}");
+        let section = node(&tree, &format!("theme-group-{group}")).unwrap();
+        let button = node(section, &swatch).unwrap();
+        assert_eq!(button.get("role").and_then(Value::as_str), Some("button"));
+        assert!(!has_state(button, "disabled"));
+        assert!(!has_state(button, "selected"));
         let target = swatch.clone();
         rt.update(move |_, tx| tx.scroll_into_view(target));
         rt.frame(DT);
         rt.click(&swatch);
+        let tree = rt.accessibility_json();
+        assert!(has_state(node(&tree, &swatch).unwrap(), "selected"));
+        assert!(!has_state(
+            node(&tree, "appearance-dynamic").unwrap(),
+            "checked"
+        ));
+        assert!(node(&tree, "appearance-saved").is_none());
         rt.click("appearance-save");
         until(&mut rt, |rt| {
             node(&rt.accessibility_json(), "appearance-saved").is_some()

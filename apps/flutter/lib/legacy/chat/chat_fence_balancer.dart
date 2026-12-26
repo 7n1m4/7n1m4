@@ -65,56 +65,31 @@ String balanceChatCodeFences(String text) {
     lines = normalized.substring(0, charCap).split('\n').take(2000).toList();
   }
 
+  final lastContent = lines.lastIndexWhere((line) => line.trim().isNotEmpty);
   final out = <String>[];
   var closersAdded = 0;
-  var i = 0;
-  while (i < lines.length) {
-    final opener = _parseFence(lines[i]);
-    if (opener == null) {
-      out.add(lines[i]);
-      i++;
-      continue;
-    }
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    out.add(line);
+    if (closersAdded == 256) continue;
+    final opener = _parseFence(line);
+    if (opener == null) continue;
 
-    out.add(lines[i]);
-    final closerSlot = out.length;
-    i++;
-
-    // O(n) segment scan: find this opener's first matching closer. Every line
-    // of a matched segment is copied verbatim, so fences inside it are never
-    // revisited as openers — the same break-on-all-matched behavior as the
-    // original pass loop. An unmatched opener re-scans the remaining lines
-    // from `i`, which is where a later fence can become a fresh opener.
-    //
-    // An unmatched fence line with a non-empty info string and only blank
-    // lines after it is demoted to a plain prose line once its synthetic
-    // closer is inserted: left as an opener, Markdown reads the info string
-    // as a language tag and the trailing prose (e.g. the `after` after a
-    // malformed A2UI fence) vanishes from the bubble.
-    var restBlank = true;
-    for (var k = i; k < lines.length; k++) {
-      if (lines[k].trim().isNotEmpty) {
-        restBlank = false;
-        break;
-      }
-    }
-    var j = i;
-    for (; j < lines.length && !_closes(lines[j], opener); j++) {}
-    if (j < lines.length) {
-      for (; i <= j; i++) {
-        out.add(lines[i]);
+    // A matched block is verbatim, including any fence-like lines inside it.
+    final end = lines.indexWhere((line) => _closes(line, opener), i + 1);
+    if (end != -1) {
+      while (i < end) {
+        out.add(lines[++i]);
       }
       continue;
     }
 
-    // Insert the synthetic closer immediately after its opener. The cap keeps
-    // a hostile input from producing unbounded inserted lines.
-    if (closersAdded < 256) {
-      out.insert(closerSlot, '${opener.prefix}${opener.marker}');
-      if (restBlank && opener.info.isNotEmpty) {
-        out.add(opener.prefix + opener.info);
-      }
-      closersAdded++;
+    out.add('${opener.prefix}${opener.marker}');
+    closersAdded++;
+    // Markdown treats the last line's info as a language tag. Preserve it
+    // as prose too when only blank lines follow a malformed fence.
+    if (i == lastContent && opener.info.isNotEmpty) {
+      out.add(opener.prefix + opener.info);
     }
   }
   final balanced = out.join('\n');

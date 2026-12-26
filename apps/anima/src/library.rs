@@ -403,6 +403,12 @@ pub(crate) fn leave(s: &mut State) {
     s.library.rows.clear();
     s.library.next = None;
     s.library.requested = 0;
+    cancel_picker(s);
+}
+
+/// An explicit primary-window close can leave another chat window running.
+/// Invalidate only the unanswered request, not the list or a confirmed write.
+pub(crate) fn cancel_picker(s: &mut State) {
     if s.library.pending_picker.take() == Some(s.library.request) {
         s.library.request = s.library.request.wrapping_add(1);
         s.library.busy = false;
@@ -427,6 +433,7 @@ fn finish(s: &mut State, request: u64) -> bool {
 fn reset_editor(s: &mut State) {
     s.library.request = s.library.request.wrapping_add(1);
     s.library.busy = false;
+    s.library.pending_picker = None;
     s.library.card = None;
     s.library.session = None;
     s.library.deleting = None;
@@ -1218,70 +1225,118 @@ fn import_json(s: &mut State) {
     );
 }
 
+enum Export {
+    Card(anima_runtime::cards::CardExport),
+    Session(String),
+}
+
+// Imported identifiers need not be portable file stems. Even with a .json
+// extension, device names remain reserved on Windows.
+fn card_export_stem(id: &str) -> &str {
+    if id.len() > 80
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return "character";
+    }
+    let reserved = match id.len() {
+        3 => ["CON", "PRN", "AUX", "NUL"]
+            .iter()
+            .any(|name| id.eq_ignore_ascii_case(name)),
+        4 if matches!(id.as_bytes()[3], b'1'..=b'9') => {
+            id[..3].eq_ignore_ascii_case("COM") || id[..3].eq_ignore_ascii_case("LPT")
+        }
+        _ => false,
+    };
+    if reserved { "character" } else { id }
+}
+
 fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
     let selected = if cards {
         s.library
             .card
             .as_ref()
             .and_then(|editor| editor.saved.as_ref())
-            .map(|card| (card.id.clone(), "character.json"))
+            .map(|card| &card.id)
     } else {
         s.library
             .session
             .as_ref()
             .and_then(|editor| editor.saved.as_ref())
-            .map(|session| (session.id.clone(), "conversation.jsonl"))
+            .map(|session| &session.id)
     };
-    let Some((id, name)) = selected else {
+    let Some(id) = selected.cloned() else {
         return;
     };
     let Some(request) = begin_picker(s) else {
         return;
     };
-    let mut options = FileDialogOptions::new().add_to_recent(false).filter(
-        if cards {
-            "Character JSON"
-        } else {
-            "Conversation JSONL"
-        },
-        &[if cards { "json" } else { "jsonl" }],
-    );
+    let mut options = FileDialogOptions::new().add_to_recent(false);
     options.title = "Export saved document".into();
-    options.file_name = Some(name.into());
+    if !cards {
+        options.file_name = Some("conversation.jsonl".into());
+        pick_destination(
+            tx,
+            request,
+            options.filter("Conversation JSONL", &["jsonl"]),
+            Export::Session(id),
+        );
+        return;
+    }
+
+    options.file_name = Some(format!("{}.json", card_export_stem(&id)));
+    let options = options.filter("Character JSON", &["json", "application/json"]);
+    // The preflight and the unanswered chooser share the same cancellation fence.
+    s.task_with_tx(
+        move |runtime| async move { runtime.prepare_card_export(&id).await },
+        move |s, result, tx| {
+            if !s.interactive() || s.library.request != request {
+                return;
+            }
+            match result {
+                // Rune cannot present a new chooser on a hidden window. Once it
+                // has opened, a temporary picker-induced blur is not cancellation.
+                Ok(_) if s.window_hidden() => cancel_picker(s),
+                Ok(card) => pick_destination(tx, request, options, Export::Card(card)),
+                Err(error) => {
+                    s.library.pending_picker = None;
+                    finish(s, request);
+                    s.library.error =
+                        Some(format!("Could not export the saved character. {error}"));
+                }
+            }
+        },
+    );
+}
+
+fn pick_destination(tx: &mut Tx, request: u64, options: FileDialogOptions, source: Export) {
     tx.pick_save_file(options, move |s: &mut State, result, _| {
-        if s.library.request != request { return; }
+        if !s.interactive() || s.library.request != request {
+            return;
+        }
         s.library.pending_picker = None;
         match result {
-            Ok(None) => { finish(s, request); }
-            Err(_) => { finish(s, request); s.library.error = Some("The save picker could not open. Nothing was exported.".into()); }
+            Ok(None) => {
+                finish(s, request);
+            }
+            Err(_) => {
+                finish(s, request);
+                s.library.error =
+                    Some("The save picker could not open. Nothing was exported.".into());
+            }
             Ok(Some(file)) => {
                 s.library.pending_transfers += 1;
                 s.task(
-                    move |runtime| async move {
-                        if let Some(path) = file.path().map(std::path::Path::to_path_buf) {
-                            let saved = if cards {
-                                runtime.save_card(&id, path).await
-                            } else {
-                                runtime.save_session(&id, path).await
-                            };
-                            return saved.map(|_| ()).map_err(|error| error.to_string());
-                        }
-                        let bytes = if cards {
-                            runtime.export_card(&id).await.map_err(|error| error.to_string())?.into_bytes()
-                        } else {
-                            runtime.export_session(&id).await.map_err(|error| error.to_string())?
-                        };
-                        tokio::task::spawn_blocking(move || file.write_bytes(&bytes))
-                            .await
-                            .map_err(|_| "The export could not be saved.".to_owned())?
-                            .map_err(|_| "The export could not be saved completely. Choose a destination and try again.".to_owned())
-                    },
+                    move |runtime| save_export(runtime, source, file),
                     move |s, result| {
                         // The drain receipt is independent of the editor identity.
                         s.library.pending_transfers -= 1;
-                        if !finish(s, request) { return; }
+                        if !finish(s, request) {
+                            return;
+                        }
                         match result {
-                            Ok(()) => s.library.status = Some("Saved document exported. Unsaved edits were not included.".into()),
+                            Ok(receipt) => s.library.status = Some(receipt),
                             Err(error) => s.library.error = Some(error),
                         }
                     },
@@ -1289,6 +1344,64 @@ fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
             }
         }
     });
+}
+
+async fn save_export(
+    runtime: anima_runtime::RuntimeHandle,
+    source: Export,
+    file: FileHandle,
+) -> Result<String, String> {
+    let card = matches!(source, Export::Card(_));
+    let file = if let Some(path) = file.path() {
+        match source {
+            Export::Card(snapshot) => snapshot.save(path.to_owned()).await,
+            Export::Session(id) => runtime.save_session(&id, path.to_owned()).await,
+        }
+        .map_err(|error| error.to_string())?;
+        file
+    } else {
+        let bytes = match source {
+            Export::Card(snapshot) => snapshot.into_bytes(),
+            Export::Session(id) => runtime
+                .export_session(&id)
+                .await
+                .map_err(|error| error.to_string())?,
+        };
+        tokio::task::spawn_blocking(move || file.write_bytes(&bytes).map(|()| file))
+            .await
+            .map_err(|_| "The export could not be saved.".to_owned())?
+            .map_err(|_| {
+                "The export could not be saved completely. Choose a destination and try again."
+                    .to_owned()
+            })?
+    };
+    let mut receipt = String::from("Saved document exported. Unsaved edits were not included.");
+    if card {
+        // Only a local success receipt may show the chosen path. Provider names
+        // are display labels, never a source of directory or URI information.
+        const MAX_LOCATION: usize = 160;
+        const LABEL: &str = " Saved to: ";
+        let name = file.name();
+        let location = file
+            .path()
+            .and_then(std::path::Path::to_str)
+            .filter(|path| path.len() <= MAX_LOCATION)
+            .or_else(|| {
+                (!name.is_empty()
+                    && name.len() <= MAX_LOCATION
+                    && !name.contains(['/', '\\', ':', '?', '#']))
+                .then_some(name)
+            });
+        if let Some(location) = location {
+            let start = receipt.len();
+            receipt.push_str(LABEL);
+            crate::data::append_document_location(&mut receipt, location);
+            if receipt.len() > start + LABEL.len() + MAX_LOCATION {
+                receipt.truncate(start);
+            }
+        }
+    }
+    Ok(receipt)
 }
 
 fn field(
@@ -1745,7 +1858,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .key("library-status")
                 .role("status")
                 .color(t.text)
-                .wrap(),
+                .wrap_anywhere()
+                .w_full()
+                .min_w(0.0),
         );
     }
     if s.library.loading {

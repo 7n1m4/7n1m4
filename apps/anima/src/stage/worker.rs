@@ -508,7 +508,15 @@ fn run(shared: Arc<Shared>, mut make_textures: impl FnMut() -> Arc<TextureBook>)
                     })
                 }
                 previous => {
-                    drop(previous);
+                    if let Some(previous) = previous {
+                        // Destruction calls into the native renderer without the
+                        // mailbox lock. A clear or newer choice can win meanwhile.
+                        drop(previous);
+                        let control = shared.control.lock().unwrap_or_else(|e| e.into_inner());
+                        if control.quit || control.generation != generation {
+                            continue;
+                        }
+                    }
                     Native::load(&load.model, make_textures()).map(|native| Active {
                         generation,
                         visibility,
@@ -636,6 +644,8 @@ struct TextureBook {
     attempts: Option<Arc<Attempts>>,
     #[cfg(all(test, feature = "ui-test"))]
     before_register: Option<Arc<tests::LoadGate>>,
+    #[cfg(all(test, feature = "ui-test"))]
+    before_release: Option<Arc<tests::LoadGate>>,
 }
 
 impl TextureBook {
@@ -678,6 +688,10 @@ unsafe extern "C" fn register_texture(ctx: *mut c_void, width: u32, height: u32)
 
 unsafe extern "C" fn release_texture(ctx: *mut c_void, id: u32) {
     let book = unsafe { &*ctx.cast::<TextureBook>() };
+    #[cfg(all(test, feature = "ui-test"))]
+    if let Some(gate) = &book.before_release {
+        gate.block();
+    }
     let mut state = book.state.lock().unwrap_or_else(|e| e.into_inner());
     if !state.live.remove(&id) {
         state.valid = false;
@@ -1076,6 +1090,7 @@ mod tests {
             ("happy", "emotion", 0.8)
         );
         native.backend.dispose(handle).unwrap();
+        native.backend.dispose(handle).unwrap();
         assert_eq!(
             native.frame(1.0 / 30.0, &mut rgba).err(),
             Some(RENDER_FAILED)
@@ -1163,6 +1178,13 @@ mod tests {
             Arc::new(TextureBook::default())
         });
         resume.send(()).unwrap();
+        assert_ready_model(&mut player, &events, second.path());
+        finish(player);
+        assert_released(&old_book);
+        assert_released(&new_book);
+    }
+
+    fn assert_ready_model(player: &mut Player, events: &Receiver<Notice>, path: &std::path::Path) {
         assert_eq!(
             events.recv_timeout(Duration::from_secs(3)).unwrap(),
             Notice::Frame
@@ -1172,7 +1194,7 @@ mod tests {
         assert!(player.error().is_none());
         player.pause(true);
         let expected_book = Arc::new(TextureBook::default());
-        let mut expected = Native::load(&model(second.path()), expected_book).unwrap();
+        let mut expected = Native::load(&model(path), expected_book).unwrap();
         let mut expected_rgba = Vec::new();
         let expected_size = expected.frame(1.0 / 30.0, &mut expected_rgba).unwrap();
         player
@@ -1183,9 +1205,91 @@ mod tests {
                 assert_eq!(rgba, expected_rgba);
             })
             .unwrap();
+    }
+
+    // The first release callback stalls teardown of an already displayed VRM.
+    // Use a separate notice channel per request: a stale success *or* error
+    // must be detectable even if the next frame displaces it in the mailbox.
+    fn displayed_with_release_gate(
+        path: &std::path::Path,
+    ) -> (Player, Arc<TextureBook>, Receiver<()>, Sender<()>) {
+        let mut player = Player::default();
+        let (gate, entered, resume) = LoadGate::new();
+        let book = Arc::new(TextureBook {
+            attempts: Some(player.attempts.clone()),
+            before_release: Some(gate),
+            ..TextureBook::default()
+        });
+        let factory = book.clone();
+        let (notify, events) = notices();
+        player.enqueue(model(path), notify, move || factory.clone());
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Notice::Frame
+        );
+        assert!(player.poll() && player.pixels().is_some());
+        (player, book, entered, resume)
+    }
+
+    #[test]
+    fn loading_during_clear_keeps_the_new_frame_after_the_old_texture_is_released() {
+        let a = sample([1., 0., 0., 1.]);
+        let b = sample([0., 0., 1., 1.]);
+        let (mut player, book, entered, resume) = displayed_with_release_gate(a.path());
+        player.clear();
+        entered.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(player.pixels().is_none() && !player.loading());
+        player.clear();
+        let (notify, events) = notices();
+        player.enqueue(model(b.path()), notify, Arc::default);
+        resume.send(()).unwrap();
+        assert_ready_model(&mut player, &events, b.path());
+        assert_eq!(player.native_attempts(), (2, 2, 1));
+        assert!(!player.poll() && player.pixels().is_some());
         finish(player);
-        assert_released(&old_book);
-        assert_released(&new_book);
+        assert_released(&book);
+    }
+
+    #[test]
+    fn clearing_during_disposal_skips_the_pending_native_load_and_publishes_nothing() {
+        let a = sample([1., 0., 0., 1.]);
+        let b = sample([0., 1., 0., 1.]);
+        let (mut player, book, entered, resume) = displayed_with_release_gate(a.path());
+        let (notify, stale) = notices();
+        player.enqueue(model(b.path()), notify, Arc::default);
+        entered.recv_timeout(Duration::from_secs(3)).unwrap();
+        player.clear();
+        assert!(!player.loading() && player.pixels().is_none());
+        resume.send(()).unwrap();
+        // Wait for B's request to retire *before* dropping the player so that
+        // shutdown cannot accidentally be what prevents the superseded load.
+        assert_eq!(
+            stale.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(player.native_attempts(), (2, 1, 1));
+        assert!(!player.poll() && player.pixels().is_none() && player.error().is_none());
+        finish(player);
+        assert_released(&book);
+    }
+
+    #[test]
+    fn replacing_during_disposal_loads_only_the_latest_choice_and_never_notifies_the_loser() {
+        let a = sample([1., 0., 0., 1.]);
+        let b = sample([0., 1., 0., 1.]);
+        let c = sample([0., 0., 1., 1.]);
+        let (mut player, book, entered, resume) = displayed_with_release_gate(a.path());
+        let (notify, stale) = notices();
+        player.enqueue(model(b.path()), notify, Arc::default);
+        entered.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (notify, events) = notices();
+        player.enqueue(model(c.path()), notify, Arc::default);
+        resume.send(()).unwrap();
+        assert_ready_model(&mut player, &events, c.path());
+        assert_eq!(stale.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(player.native_attempts(), (3, 2, 1));
+        finish(player);
+        assert_released(&book);
     }
 
     #[test]

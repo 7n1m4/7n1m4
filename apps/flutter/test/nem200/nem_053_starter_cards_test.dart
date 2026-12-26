@@ -8,7 +8,7 @@ library;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/onboarding/onboarding_rules.dart';
-import 'package:anima_control/features/onboarding/starter_cards.dart';
+import 'package:anima_control/legacy/onboarding/starter_cards.dart';
 
 Map<String, dynamic> dataOf(Map<String, dynamic> doc) =>
     doc['data'] as Map<String, dynamic>;
@@ -135,6 +135,11 @@ void main() {
         expect(generation['provider'], 'prov-9');
         expect(generation['model'], 'model-9');
         expect(generation['known'], <String, dynamic>{'allowedTools': <String>[]});
+        expect(
+          airiOf(doc).containsKey('acting'),
+          isFalse,
+          reason: 'A catalog card has no wizard pacing choice to apply.',
+        );
 
         final modules = (airiOf(doc)['modules'] as Map<String, dynamic>);
         final activeState = (airiOf(doc)['active_state'] as Map<String, dynamic>);

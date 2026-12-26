@@ -3,8 +3,17 @@
 
 use std::time::{Duration, Instant};
 
-use anima_app::{Screen, State, test_app};
-use anima_core::settings::{AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings};
+use anima_app::{Screen, State, preview_app, test_app};
+use anima_core::{
+    CoreEvent,
+    settings::{
+        AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings, ControlStripButton,
+        ControlStripSettings, GeneralSettings, OnboardingSettings, SettingsSection,
+        StageWindowSettings, ThemeSettings,
+    },
+};
+use anima_runtime::{AppEvent, ProfilePaths};
+use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value;
 use rune::{BackGestureEvent, ElementInfo, Env, Key, KeyEvent, Runtime};
 
@@ -58,6 +67,284 @@ fn scroll_click(ui: &mut Runtime<State>, key: &str) {
     ui.update(|_, tx| tx.scroll_into_view(key));
     ui.frame(0.0);
     ui.click(key);
+}
+
+fn preview_stage(
+    seed: impl FnOnce(&SettingsRepo),
+) -> (tempfile::TempDir, ProfilePaths, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    store
+        .set(
+            OnboardingSettings::KEY,
+            &OnboardingSettings {
+                skipped: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    seed(&store);
+    drop(store);
+    let ui = preview_app(root.path().to_owned())
+        .unwrap()
+        .headless_runtime_with_on_ready((450., 600.), Env::new(true, 1.));
+    (root, paths, ui)
+}
+
+#[test]
+fn unreadable_strip_keeps_stage_actions_reachable_and_retry_restores_the_saved_dock() {
+    let damaged = serde_json::json!({
+        "voiceFavorites": 42, "chatOpen": true, "collapsed": true,
+        "extra": "PRIVATE-strip-value"
+    });
+    let (_root, paths, mut ui) = preview_stage(|store| {
+        store.set(ControlStripSettings::KEY, &damaged).unwrap();
+    });
+    let recovered_actions = |ui: &Runtime<State>| {
+        ui.find("stage-feedback").is_some()
+            && ui.find("stage-visibility").is_some()
+            && ui.elements().iter().any(|e| {
+                !e.exiting && !e.disabled && e.key.as_deref() == Some("stage-caption-toggle")
+            })
+    };
+    until(&mut ui, recovered_actions);
+    assert_eq!(ui.state.screen, Screen::Stage);
+    let elements = ui.elements();
+    for (key, label) in [
+        ("stage-visibility", "Hide character"),
+        ("stage-caption-toggle", "Hide captions"),
+    ] {
+        let action = element(&elements, key);
+        assert!(action.visible[2] > 0. && action.visible[3] > 0.);
+        assert_eq!(action.label.as_deref(), Some(label));
+    }
+    assert!(
+        !ui.accessibility_json()
+            .to_string()
+            .contains("PRIVATE-strip-value")
+    );
+    let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(ControlStripSettings::KEY)
+            .unwrap(),
+        Some(damaged.clone())
+    );
+    store
+        .set(
+            ControlStripSettings::KEY,
+            &ControlStripSettings {
+                collapsed: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    ui.click("stage-more");
+    scroll_click(&mut ui, "stage-retry-controls");
+    until(&mut ui, |ui| ui.find("stage-expand").is_some());
+    assert!(ui.find("stage-feedback").is_none());
+    assert!(ui.find("stage-caption-toggle").is_none());
+
+    // A second failure on resume must not trap the user behind Expand,
+    // which cannot safely write to the unreadable section.
+    ui.set_live_visible(false);
+    store.set(ControlStripSettings::KEY, &damaged).unwrap();
+    ui.set_live_visible(true);
+    until(&mut ui, recovered_actions);
+    assert!(ui.find("stage-expand").is_none());
+    ui.click("stage-more");
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    ui.frame(0.);
+    assert!(element(&ui.elements(), "stage-more").focused);
+
+    // A readable sibling can still navigate even when an invalid button
+    // prevents persisting a change to the stored collapse preference.
+    let mixed = serde_json::json!({
+        "collapsed": true, "buttons": [{"id": 3}, {"id": "actor"}]
+    });
+    store.set(ControlStripSettings::KEY, &mixed).unwrap();
+    ui.click("stage-more");
+    scroll_click(&mut ui, "stage-retry-controls");
+    until(&mut ui, |ui| ui.find("stage-actor").is_some());
+    assert!(ui.find("stage-expand").is_none());
+    ui.click("stage-actor");
+    assert_eq!(ui.state.screen, Screen::Cards);
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(ControlStripSettings::KEY)
+            .unwrap(),
+        Some(mixed)
+    );
+}
+
+fn next_setting(
+    ui: &mut Runtime<State>,
+    events: &mut tokio::sync::broadcast::Receiver<AppEvent>,
+) -> String {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui.frame(0.);
+        match events.try_recv() {
+            Ok(AppEvent::Core(CoreEvent::SettingsChanged { key })) => return key,
+            Ok(_) | Err(TryRecvError::Empty) => {}
+            Err(error) => panic!("settings subscription failed: {error}"),
+        }
+        assert!(Instant::now() < deadline, "missing settings notification");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn language_and_stage_actions_notify_committed_sections_and_unknown_buttons_cannot_write() {
+    let strip = ControlStripSettings {
+        buttons: ["stage", "caption", "bogus_button", "settings"]
+            .into_iter()
+            .map(|id| ControlStripButton {
+                id: id.into(),
+                label: id.into(),
+                icon: String::new(),
+                enabled: true,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let (_root, paths, mut ui) = preview_stage(|store| {
+        store.set(ControlStripSettings::KEY, &strip).unwrap();
+        store
+            .set(
+                StageWindowSettings::KEY,
+                &StageWindowSettings { visible: false },
+            )
+            .unwrap();
+        store
+            .set(
+                CaptionsSettings::KEY,
+                &CaptionsSettings {
+                    enabled: false,
+                    docking: "none".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    until(&mut ui, |ui| {
+        ui.find_by_role_in("stage-controls", "button", "Show character")
+            .is_ok()
+    });
+    let handle = ui.state.runtime_handle().unwrap();
+    let mut events = handle.subscribe();
+    let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    ui.click("stage-open-settings");
+    until(&mut ui, |ui| {
+        field(&ui.accessibility_json(), "general-language").is_some()
+    });
+    ui.update(|_, tx| {
+        tx.scroll_into_view("general-language");
+        tx.focus("general-language", true);
+    });
+    ui.frame(0.);
+    ui.key(KeyEvent::from(Key::Text("ja".into())));
+    ui.frame(0.);
+    scroll_click(&mut ui, "general-save");
+    assert_eq!(next_setting(&mut ui, &mut events), GeneralSettings::KEY);
+    // Local notifications carry only the section key. Read the commit stamp
+    // and language together from the row that notification invalidated.
+    let (general, stamp) = store
+        .get_with_updated_at::<GeneralSettings>(GeneralSettings::KEY)
+        .unwrap()
+        .unwrap();
+    assert_eq!(general.language, "ja");
+    assert!(stamp > 0);
+    until(&mut ui, |ui| ui.find("general-saved").is_some());
+    ui.click("settings-back");
+    until(&mut ui, |ui| ui.find("stage-visibility").is_some());
+    assert!(ui.find("stage-choose-model").is_none());
+    ui.click("stage-visibility");
+    assert_eq!(next_setting(&mut ui, &mut events), StageWindowSettings::KEY);
+    let shown = || {
+        store
+            .get::<StageWindowSettings>(StageWindowSettings::KEY)
+            .unwrap()
+            .unwrap()
+            .visible
+    };
+    assert!(shown());
+    until(&mut ui, |ui| ui.find("stage-choose-model").is_some());
+    ui.click("stage-more");
+    scroll_click(&mut ui, "stage-more-visibility");
+    assert_eq!(next_setting(&mut ui, &mut events), StageWindowSettings::KEY);
+    assert!(!shown());
+    assert!(ui.find("stage-choose-model").is_none());
+    until(&mut ui, |ui| {
+        ui.elements().iter().any(|e| {
+            !e.exiting
+                && !e.disabled
+                && e.key.as_deref() == Some("stage-caption-toggle")
+                && e.label.as_deref() == Some("Show captions")
+        })
+    });
+    ui.click("stage-caption-toggle");
+    let notified = [
+        next_setting(&mut ui, &mut events),
+        next_setting(&mut ui, &mut events),
+    ];
+    assert!(notified.iter().any(|key| key == CaptionsSettings::KEY));
+    assert!(notified.iter().any(|key| key == ControlStripSettings::KEY));
+    let caption = store
+        .get::<CaptionsSettings>(CaptionsSettings::KEY)
+        .unwrap()
+        .unwrap();
+    assert!(caption.enabled);
+    assert_eq!(caption.docking, "bottom");
+    let expected = ControlStripSettings {
+        caption_open: true,
+        ..strip
+    };
+    assert_eq!(
+        store
+            .get::<ControlStripSettings>(ControlStripSettings::KEY)
+            .unwrap()
+            .unwrap(),
+        expected
+    );
+    assert!(
+        ui.find_by_role_in("stage-controls", "switch", "Hide captions")
+            .is_ok()
+    );
+
+    // An unrecognized saved row stays in the catalog but never gains a
+    // clickable action. A distinct commit closes the observation window.
+    assert!(
+        !node(&ui.accessibility_json(), "stage-controls")
+            .unwrap()
+            .to_string()
+            .contains("bogus_button")
+    );
+    assert!(ui.try_click("stage-bogus_button").is_err());
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(handle.update::<ThemeSettings>(|t| t.dark = !t.dark))
+        .unwrap();
+    assert_eq!(next_setting(&mut ui, &mut events), ThemeSettings::KEY);
+    assert!(!shown());
+    assert_eq!(
+        store
+            .get::<CaptionsSettings>(CaptionsSettings::KEY)
+            .unwrap()
+            .unwrap(),
+        caption
+    );
+    assert_eq!(
+        store
+            .get::<ControlStripSettings>(ControlStripSettings::KEY)
+            .unwrap()
+            .unwrap(),
+        expected
+    );
 }
 
 #[test]

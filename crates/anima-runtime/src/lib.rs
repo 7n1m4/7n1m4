@@ -367,11 +367,11 @@ impl RuntimeHandle {
             .is_none_or(JoinHandle::is_finished)
         {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                life.core_events = Some(relay_core_events(
-                    &services.core,
-                    services.events.clone(),
-                    runtime,
-                ));
+                // Register before granting the operation. A commit can complete
+                // before the executor polls the relay for the first time.
+                let source = services.core.subscribe();
+                life.core_events =
+                    Some(runtime.spawn(events::relay_core_events(source, services.events.clone())));
             }
         }
         life.active += 1;
@@ -438,27 +438,6 @@ impl Services {
     pub(crate) fn publish(&self, event: AppEvent) {
         let _ = self.events.send(event);
     }
-}
-
-fn relay_core_events(
-    core: &anima_core::AppCore,
-    events: broadcast::Sender<AppEvent>,
-    runtime: tokio::runtime::Handle,
-) -> JoinHandle<()> {
-    let mut source = core.subscribe();
-    runtime.spawn(async move {
-        loop {
-            match source.recv().await {
-                Ok(event) => {
-                    let _ = events.send(AppEvent::Core(event));
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let _ = events.send(AppEvent::CoreResyncRequired);
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    })
 }
 
 /// Atomically replace one local file using a private sibling temporary file.

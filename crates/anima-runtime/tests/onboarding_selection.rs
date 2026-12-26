@@ -1,13 +1,55 @@
 // SPDX-License-Identifier: MIT
-//! Provider choices as persisted by the profile-local starter commit.
+//! First-run choices used by the wizard and the profile-local starter commit.
 
 use anima_core::settings::{
     ChatProviderSettings, ConsciousnessSettings, HearingSettings, OnboardingSettings,
     SettingsSection, SpeechSettings,
 };
+use anima_runtime::onboarding::pacing_preset_for_ttft;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
 use serde_json::{json, Value};
+
+#[test]
+fn known_first_token_delays_preserve_signed_limits_and_exact_cutoffs() {
+    for (ms, expected) in [
+        (i64::MIN, "snappy"),
+        (-1_000_000, "snappy"),
+        (-2500, "snappy"),
+        (-800, "snappy"),
+        (-799, "snappy"),
+        (-1, "snappy"),
+        (0, "snappy"),
+        (1, "snappy"),
+        (799, "snappy"),
+        (800, "balanced"),
+        (801, "balanced"),
+        (1650, "balanced"),
+        (2499, "balanced"),
+        (2500, "balanced"),
+        (2501, "deep"),
+        (100_000, "deep"),
+        (i64::MAX, "deep"),
+    ] {
+        assert_eq!(pacing_preset_for_ttft(ms), expected, "{ms} ms");
+    }
+}
+
+#[test]
+fn known_delay_changes_only_at_800_and_2501_ms() {
+    let mut previous = None;
+    let mut bands = Vec::new();
+    for ms in -1000..=4000 {
+        let preset = pacing_preset_for_ttft(ms);
+        if previous.replace(preset) != Some(preset) {
+            bands.push((ms, preset));
+        }
+    }
+    assert_eq!(
+        bands,
+        [(-1000, "snappy"), (800, "balanced"), (2501, "deep")]
+    );
+}
 
 fn setup(
     draft: Value,

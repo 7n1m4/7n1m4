@@ -147,6 +147,7 @@ pub(crate) struct Stage {
     saving: bool,
     message: Option<&'static str>,
     mouth: f32,
+    spoken_sequence: Option<u64>,
     visibility_revision: u64,
     visibility_saving: bool,
     visibility_reread: bool,
@@ -170,6 +171,10 @@ impl Drop for Stage {
 }
 
 impl Stage {
+    fn dock_collapsed(&self) -> bool {
+        self.strip_error.is_none() && self.strip.collapsed
+    }
+
     fn accept_cue(&mut self, actor: &str, mut value: ActCue) -> bool {
         if self.paused
             || self.hidden
@@ -235,6 +240,32 @@ impl Stage {
         self.picked_model = None;
     }
 
+    /// Consumed samples of the shell's current reply ticket only. A quiet
+    /// frame advances the sequence even when the mouth is already closed.
+    pub(crate) fn spoken_sample(&mut self, actor: &str, seq: u64, level: f32) {
+        if self.paused
+            || self.hidden
+            || actor.is_empty()
+            || self.actor != actor
+            || !level.is_finite()
+            || self.spoken_sequence.is_some_and(|last| seq <= last)
+        {
+            return;
+        }
+        self.spoken_sequence = Some(seq);
+        self.set_mouth(level.clamp(0., 1.));
+    }
+
+    fn set_mouth(&mut self, weight: f32) {
+        if self.mouth == weight {
+            return;
+        }
+        self.mouth = weight;
+        if self.player.pixels().is_some() || self.player.loading() {
+            self.player.lip_sync(weight);
+        }
+    }
+
     fn clear_actor(&mut self) {
         self.actor_epoch = self.actor_epoch.wrapping_add(1);
         self.stickers.cancel_gesture();
@@ -247,6 +278,7 @@ impl Stage {
         self.descriptor = None;
         self.cue = None;
         self.mouth = 0.0;
+        self.spoken_sequence = None;
         self.error = None;
         if let Some(timer) = self.cue_timer.take() {
             timer.abort();
@@ -266,7 +298,7 @@ pub(crate) fn refresh_strip(s: &mut State) {
         return;
     }
     s.task(
-        |runtime| async move { runtime.settings::<ControlStripSettings>().await },
+        |runtime| async move { runtime.strip_for_display().await },
         move |s, result| {
             if s.stage.strip_revision != revision {
                 return;
@@ -277,7 +309,9 @@ pub(crate) fn refresh_strip(s: &mut State) {
                     s.stage.strip = strip;
                     s.stage.strip_error = None;
                 }
-                Err(_) => s.stage.strip_error = Some("Your stage controls could not be opened."),
+                Err(_) => {
+                    s.stage.strip_error = Some("Could not read stage controls. Retry from More.")
+                }
             }
         },
     );
@@ -644,20 +678,15 @@ fn apply_hidden(s: &mut State, hidden: bool) {
     arm_blink(s);
 }
 
-/// The sole PCM playback-level input, called by the app's playback owner.
+/// Stop or unscoped PCM. Neither is a sample from the current reply.
 pub(crate) fn spoken_level(s: &mut State, weight: f32) {
     let weight = if weight.is_finite() && accepts_reply(s) {
         weight.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    if s.stage.mouth == weight {
-        return;
-    }
-    s.stage.mouth = weight;
-    if s.stage.player.pixels().is_some() || s.stage.player.loading() {
-        s.stage.player.lip_sync(weight);
-    }
+    s.stage.spoken_sequence = None;
+    s.stage.set_mouth(weight);
 }
 
 pub(crate) fn poll(s: &mut State) -> bool {
@@ -1142,7 +1171,7 @@ pub(crate) fn choose_model(s: &mut State, tx: &mut Tx) {
 pub(crate) fn menu_key(s: &State) -> &'static str {
     if s.mobile {
         "mobile-menu"
-    } else if s.stage.strip.collapsed {
+    } else if s.stage.dock_collapsed() {
         "stage-expand"
     } else {
         "stage-more"
@@ -1669,19 +1698,28 @@ pub(crate) fn caption_label(s: &State) -> &'static str {
 }
 
 pub(crate) fn toggle_visibility(s: &mut State) {
-    if !s.ready() {
+    let hidden = !s.stage.hidden;
+    set_hidden(s, hidden);
+}
+
+fn set_hidden(s: &mut State, hidden: bool) {
+    if !s.ready() || s.stage.hidden == hidden {
         return;
     }
     let previous_hidden = s.stage.hidden;
     s.stage.visibility_revision = s.stage.visibility_revision.wrapping_add(1);
-    apply_hidden(s, !previous_hidden);
+    apply_hidden(s, hidden);
     if !s.stage.visibility_saving {
         save_visibility(s, previous_hidden);
     }
 }
 
 fn set_collapsed(s: &mut State, collapsed: bool) {
-    if !s.ready() || s.stage.strip_saving || s.stage.strip.collapsed == collapsed {
+    if !s.ready()
+        || s.stage.strip_saving
+        || s.stage.strip_error.is_some()
+        || s.stage.strip.collapsed == collapsed
+    {
         return;
     }
     back(s);
@@ -1690,7 +1728,7 @@ fn set_collapsed(s: &mut State, collapsed: bool) {
     s.task(
         move |runtime| async move {
             runtime
-                .update::<ControlStripSettings>(move |strip| strip.collapsed = collapsed)
+                .update_control_strip(None, move |strip| strip.collapsed = collapsed)
                 .await
         },
         move |s, result| {
@@ -1765,12 +1803,20 @@ fn controls(s: &State) -> El {
     let t = &s.theme;
     let edge = s.stage.strip.docked_edge;
     let horizontal = matches!(edge, Top | Bottom);
-    let collapsed = s.stage.strip.collapsed;
-    let ids = if collapsed {
+    // Expanding a broken saved strip would require a write to that very
+    // section. Keep essential actions reachable without replacing its data.
+    let collapsed = s.stage.dock_collapsed();
+    let ids = if s.stage.strip_error.is_some() {
+        ["stage", "caption"]
+            .into_iter()
+            .chain(strip::DEFAULT)
+            .collect()
+    } else if collapsed {
         Vec::new()
     } else {
         control_ids(&s.stage.strip)
     };
+    let hide_character = !s.stage.hidden;
     // Keep the drag handle and More reachable even when the custom list overflows.
     let length = 58.0 + (ids.len() + 1) as f32 * 52.0;
     let frame = match edge {
@@ -1856,7 +1902,7 @@ fn controls(s: &State) -> El {
                     "stage-visibility",
                     visibility_label(s),
                     glyph(t, "stage"),
-                    |s, _| toggle_visibility(s),
+                    move |s, _| set_hidden(s, hide_character),
                 ),
                 "caption" => circle(
                     t,
@@ -1904,6 +1950,40 @@ fn controls(s: &State) -> El {
     )
 }
 
+fn playback_meter(s: &State) -> El {
+    let t = &s.theme;
+    let mut dot = el().key("stage-playback-dot").size(10., 10.).radius(5.);
+    let label = if let Some(seq) = s.stage.spoken_sequence {
+        if !t.reduced_motion {
+            dot = dot.scale(1. + 0.7 * s.stage.mouth);
+        }
+        dot = dot.fill(t.accent);
+        text(format!(
+            "{} · level {:.2} · frame {seq}",
+            s.card_name, s.stage.mouth
+        ))
+    } else {
+        dot = dot.fill(t.muted);
+        text("No lip-sync frames yet")
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(el().size(22., 22.).center().child(dot))
+        .child(
+            label
+                .key("stage-playback-level")
+                .font(t.kit.ty.small)
+                .color(t.muted)
+                .min_w(0.)
+                .grow(1.)
+                .wrap_anywhere()
+                .max_lines(2)
+                .elide_head(),
+        )
+}
+
 fn more(s: &State, cx: &Cx<State>) -> El {
     let t = &s.theme;
     let [left, top, right, bottom] = overlay_insets(s, cx).map(|v| v.max(8.0));
@@ -1932,6 +2012,7 @@ fn more(s: &State, cx: &Cx<State>) -> El {
             "Voice and microphone",
             |s| s.navigate(Screen::Voice),
         ))
+        .child(playback_meter(s))
         .child(theme::button(
             t,
             "stage-more-visibility",
@@ -1977,7 +2058,15 @@ fn more(s: &State, cx: &Cx<State>) -> El {
             "Your profile",
             |s| settings::open_stage(s, StagePage::Profile),
         ));
-    if !s.stage.strip.collapsed {
+    if s.stage.strip_error.is_some() {
+        items = items.child(
+            theme::button(t, "stage-retry-controls", "Retry stage controls", |s| {
+                back(s);
+                refresh_strip(s);
+            })
+            .disabled(s.stage.strip_pending),
+        );
+    } else if !s.stage.strip.collapsed {
         items = items.child(
             theme::button(t, "stage-more-collapse", "Collapse controls", |s| {
                 set_collapsed(s, true)
@@ -2774,6 +2863,107 @@ mod tests {
             portrait.selected_outfits.unwrap(),
             HashSet::from(["coat".to_owned()])
         );
+    }
+
+    fn meter_stage(dark: bool) -> rune::Runtime<State> {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("caption-stage", size).headless_runtime(size, rune::Env::new(dark, 1.));
+        let handle = ui.state.runtime_handle().unwrap();
+        ui.state.executor.block_on(async {
+            handle
+                .update::<anima_core::settings::GeneralSettings>(|g| g.disable_transitions = false)
+                .await
+                .unwrap();
+            handle
+                .update::<anima_core::settings::ThemeSettings>(move |theme| {
+                    theme.dark = dark;
+                    theme.hue_dynamic = false;
+                })
+                .await
+                .unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            if !ui.state.theme.reduced_motion
+                && ui.state.theme.dark == dark
+                && capture_ready(&ui.state, "caption-stage")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "stage and motion preferences did not load"
+            );
+            std::thread::yield_now();
+        }
+        ui.click("stage-more");
+        ui
+    }
+
+    fn assert_meter(ui: &rune::Runtime<State>, scale: f32, text: &str) {
+        let elements = ui.elements();
+        let visible = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key) && e.visible[3] > 0.)
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        assert!((visible("stage-playback-dot").scale - scale).abs() < 0.001);
+        assert_eq!(visible("stage-playback-level").text.as_deref(), Some(text));
+    }
+
+    #[test]
+    fn reply_meter_scales_with_played_levels_and_retires_silence_on_stop() {
+        let mut ui = meter_stage(false);
+        assert_meter(&ui, 1., "No lip-sync frames yet");
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 0, 1.));
+        ui.frame(0.);
+        assert_meter(&ui, 1.7, "Neko · level 1.00 · frame 0");
+        ui.update(|s, _| {
+            s.stage.spoken_sample(&s.card_id, 1, 0.);
+            s.stage.spoken_sample(&s.card_id, 2, 0.);
+            s.stage.spoken_sample(&s.card_id, 2, 0.9);
+        });
+        ui.frame(0.);
+        assert_meter(&ui, 1., "Neko · level 0.00 · frame 2");
+        ui.update(|s, _| interrupt(s));
+        ui.frame(0.);
+        assert_meter(&ui, 1., "No lip-sync frames yet");
+        ui.set_system_reduced_motion(true);
+        ui.frame(0.);
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, 0.8));
+        ui.frame(0.);
+        assert_meter(&ui, 1., "Neko · level 0.80 · frame 1");
+    }
+
+    #[test]
+    fn reply_meter_rejects_foreign_and_non_monotonic_samples_in_the_dark_menu() {
+        let mut ui = meter_stage(true);
+        ui.update(|s, _| {
+            spoken_level(s, 0.9);
+            s.stage.spoken_sample("other", 0, 0.9);
+        });
+        ui.frame(0.);
+        assert_meter(&ui, 1., "No lip-sync frames yet");
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, 0.5));
+        ui.frame(0.);
+        assert_meter(&ui, 1.35, "Neko · level 0.50 · frame 1");
+        ui.update(|s, _| {
+            s.stage.spoken_sample("other", 2, 0.9);
+            s.stage.spoken_sample(&s.card_id, 1, 0.1);
+            s.stage.spoken_sample(&s.card_id, 0, 0.1);
+            s.stage.spoken_sample(&s.card_id, 2, f32::NAN);
+        });
+        ui.frame(0.);
+        assert_meter(&ui, 1.35, "Neko · level 0.50 · frame 1");
+        ui.update(|s, _| {
+            pause(s, true);
+            s.stage.spoken_sample(&s.card_id, 2, 0.8);
+        });
+        ui.frame(0.);
+        assert_meter(&ui, 1., "No lip-sync frames yet");
     }
 
     #[test]

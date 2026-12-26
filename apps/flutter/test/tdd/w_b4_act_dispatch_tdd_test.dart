@@ -2,7 +2,7 @@
 
 import 'dart:async';
 
-import 'package:anima_control/features/chat/chat_message_display.dart';
+import 'package:anima_control/legacy/chat/chat_message_display.dart';
 import 'package:anima_control/features/stage/act_marker_parser.dart';
 import 'package:anima_control/features/stage/model_expression.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';

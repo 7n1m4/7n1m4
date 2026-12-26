@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MIT
+//! The hub and search share the destinations they can actually open.
+
+use rune::El;
+
+use super::{Screen, SearchItem, StagePage, State, Target, pick, route_row};
+
+pub(super) const STUDIO: &str = "Stage & profile";
+
+impl StagePage {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Captions,
+        Self::Controls,
+        Self::Models,
+        Self::Stickers,
+        Self::Profile,
+    ];
+
+    pub(super) fn destination(self) -> Destination {
+        let entry = |id, title, description, keywords: &'static [&'static str]| Destination {
+            id,
+            title,
+            description,
+            keywords,
+            target: Target::Stage(self),
+        };
+        match self {
+            Self::Captions => entry(
+                "stage-captions",
+                "Captions",
+                "Choose where replies appear and adjust their size and opacity.",
+                &["subtitles", "closed captions", "docking", "font size"],
+            ),
+            Self::Controls => entry(
+                "stage-controls",
+                "Stage controls",
+                "Choose buttons, move the dock or start with it collapsed.",
+                &[
+                    "floating controls",
+                    "control strip",
+                    "shortcut bar",
+                    "toolbar",
+                    "docked edge",
+                ],
+            ),
+            Self::Models => entry(
+                "stage-models",
+                "Model customizer",
+                "Customize expressions, motions, outfit slots and effects for a catalog model.",
+                &[
+                    "model customiser",
+                    "companion avatars",
+                    "cue labels",
+                    "vfx",
+                    "aura",
+                ],
+            ),
+            Self::Stickers => entry(
+                "stage-stickers",
+                "Stickers",
+                "Add images to your collection and place them on stage.",
+                &["sticker library", "decorations"],
+            ),
+            Self::Profile => entry(
+                "user-profile",
+                "Your profile",
+                "Set your name and what you want your companion to know about you.",
+                &["user profile", "prompt", "voice profile"],
+            ),
+        }
+    }
+}
+
+pub(super) struct Destination {
+    pub(super) id: &'static str,
+    pub(super) title: &'static str,
+    description: &'static str,
+    keywords: &'static [&'static str],
+    target: Target,
+}
+
+impl Destination {
+    fn search_item(&self) -> SearchItem {
+        // Groups participate in matching. A search for the user's profile must
+        // not offer every stage editor just because they share a hub column.
+        let category = match self.target {
+            Target::General | Target::Screen(Screen::Appearance) => "System Preferences",
+            Target::ReduceMotion => "Accessibility",
+            Target::StoryPreferences => "Story & Dating Sim",
+            Target::Stage(page) if page != StagePage::Profile => "Stage",
+            Target::Screen(
+                Screen::Providers | Screen::Voice | Screen::Story | Screen::Integrations,
+            ) => "Settings for modules",
+            _ => "Settings",
+        };
+        SearchItem::new(
+            self.id,
+            self.title,
+            category,
+            self.description,
+            self.keywords,
+            self.id,
+            self.target.clone(),
+        )
+    }
+
+    pub(super) fn row(&self, s: &State) -> El {
+        let id = self.id;
+        let target = self.target.clone();
+        route_row(
+            &s.theme,
+            &format!("settings-route-{id}"),
+            self.title,
+            self.description,
+            target.icon_screen(),
+            s.settings.selected == Some(id),
+            move |s, tx| {
+                s.settings.selected = Some(id);
+                pick(s, tx, target.clone(), format!("settings-route-{id}"));
+            },
+        )
+    }
+}
+
+pub(super) const DESTINATIONS: &[Destination] = &[
+    Destination {
+        id: "area-card",
+        title: "Character Cards",
+        description: "Create and edit your companion's persona, identity and outfits.",
+        keywords: &[
+            "persona",
+            "character",
+            "character sheet",
+            "card",
+            "airi card editor",
+        ],
+        target: Target::Screen(Screen::Cards),
+    },
+    Destination {
+        id: "area-stage",
+        title: "Companion Stage",
+        description: "Return to your avatar and use the floating controls on the stage.",
+        keywords: &["avatar", "model", "stage"],
+        target: Target::Screen(Screen::Stage),
+    },
+    Destination {
+        id: "area-memory",
+        title: "Memory Systems",
+        description: "Review character-scoped summaries, journals and echo chips.",
+        keywords: &[
+            "stmm",
+            "ltmm",
+            "echo chips",
+            "dream",
+            "retrieval",
+            "journal",
+        ],
+        target: Target::Screen(Screen::Memory),
+    },
+    Destination {
+        id: "area-providers",
+        title: "Inference Providers",
+        description: "Set up language models and manage your provider accounts.",
+        keywords: &[
+            "api key",
+            "model setup",
+            "llm",
+            "audio & llm",
+            "audiollm",
+            "consciousness",
+        ],
+        target: Target::Screen(Screen::Providers),
+    },
+    Destination {
+        id: "area-sessions",
+        title: "Sessions",
+        description: "Browse and manage your conversations and transcripts.",
+        keywords: &["conversation", "transcript", "history"],
+        target: Target::Screen(Screen::Sessions),
+    },
+    Destination {
+        id: "area-data",
+        title: "Data Management",
+        description: "Inspect, back up and restore your local data.",
+        keywords: &[
+            "storage",
+            "export data",
+            "import",
+            "vault",
+            "backup",
+            "restore",
+        ],
+        target: Target::Screen(Screen::Data),
+    },
+    Destination {
+        id: "area-appearance",
+        title: "Appearance",
+        description: "Adjust your palette settings, hue, vibrancy and dark or light theme.",
+        keywords: &["theme", "color", "colour", "dark", "light", "hue"],
+        target: Target::Screen(Screen::Appearance),
+    },
+    Destination {
+        id: "area-voice",
+        title: "Voice & Hearing",
+        description: "Choose speech, microphone and live conversation settings.",
+        keywords: &[
+            "tts",
+            "stt",
+            "audio",
+            "audio & llm",
+            "audiollm",
+            "speech",
+            "microphone",
+            "voice designs",
+            "live",
+        ],
+        target: Target::Screen(Screen::Voice),
+    },
+    Destination {
+        id: "area-about",
+        title: "About Anima",
+        description: "Build information, documentation and bundled third-party licenses.",
+        keywords: &["version", "license", "notices", "documentation", "github"],
+        target: Target::Screen(Screen::About),
+    },
+    Destination {
+        id: "area-chat",
+        title: "Conversation",
+        description: "Return to your current conversation and its draft.",
+        keywords: &["chat", "composer", "message"],
+        target: Target::Screen(Screen::Chat),
+    },
+    Destination {
+        id: "area-setup",
+        title: "Setup",
+        description: "Review your companion setup and onboarding choices.",
+        keywords: &["onboarding", "starter"],
+        target: Target::Screen(Screen::Onboarding),
+    },
+    Destination {
+        id: "area-story",
+        title: "Story & Dating Sim",
+        description: "Explore character-scoped storylines, choices and relationships.",
+        keywords: &["dating sim", "romance", "intimacy", "narrative", "mood"],
+        target: Target::Screen(Screen::Story),
+    },
+    Destination {
+        id: "area-integrations",
+        title: "Integrations & Permissions",
+        description: "Manage configured tools, agents, connectors and their permissions.",
+        keywords: &[
+            "mcp",
+            "acp",
+            "discord",
+            "tool",
+            "agent",
+            "permissions",
+            "modules",
+            "companion connectors",
+        ],
+        target: Target::Screen(Screen::Integrations),
+    },
+];
+
+// These lead to controls inside existing pages, not duplicate hub buttons.
+const SHORTCUTS: &[Destination] = &[
+    Destination {
+        id: "sys-general",
+        title: "General Preferences",
+        description: "Set your preferred language for the interface.",
+        keywords: &["system preferences", "language", "locale", "i18n"],
+        target: Target::General,
+    },
+    Destination {
+        id: "sys-reduce-motion",
+        title: "Reduce motion",
+        description: "Turn off animated transitions and keep the palette still.",
+        keywords: &["animations", "reduced motion"],
+        target: Target::ReduceMotion,
+    },
+    Destination {
+        id: "story-preferences",
+        title: "Story preferences",
+        description: "Adjust branching choices, intimacy changes and game mode.",
+        keywords: &[
+            "dating sim preferences",
+            "choice weights",
+            "lightning rounds",
+        ],
+        target: Target::StoryPreferences,
+    },
+];
+
+pub(super) const CATALOG_LEN: usize = DESTINATIONS.len() + SHORTCUTS.len() + StagePage::ALL.len();
+
+pub(super) fn catalog() -> impl Iterator<Item = SearchItem> {
+    DESTINATIONS
+        .iter()
+        .chain(SHORTCUTS)
+        .map(Destination::search_item)
+        .chain(
+            StagePage::ALL
+                .into_iter()
+                .map(|page| page.destination().search_item()),
+        )
+}

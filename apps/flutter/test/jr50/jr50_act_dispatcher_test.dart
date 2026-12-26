@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import 'package:anima_control/features/chat/chat_message_display.dart';
+import 'package:anima_control/legacy/chat/chat_message_display.dart';
 import 'package:anima_control/features/stage/act_marker_parser.dart';
 import 'dart:async';
 

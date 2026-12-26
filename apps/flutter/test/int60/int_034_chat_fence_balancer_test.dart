@@ -8,7 +8,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/chat/chat_fence_balancer.dart';
+import 'package:anima_control/legacy/chat/chat_fence_balancer.dart';
 
 /// Returns `balanceChatCodeFences` applied to every accumulated prefix of
 /// [text] as it arrives in [chunkSize]-sized chunks, plus the final full-text

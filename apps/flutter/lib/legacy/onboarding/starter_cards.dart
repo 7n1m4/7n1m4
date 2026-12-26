@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: MIT
 
-/// Starter companion card payloads for the first-run wizard.
-///
-/// The three starter personas mirror the deleted Vue reference
-/// (`packages/stage-ui/src/constants/prompts/character-defaults.ts` and the
-/// `quick-start.vue` starter triad, web-death C3 `f40c2d277`) so a card
-/// created from the Flutter wizard
-/// carries the same persona substance as the web flow. Only fields the Vue
-/// compiler emits are produced; nothing here talks to a daemon.
+/// Pure CCv3 document builder for the legacy Flutter wizard.
+/// Personas mirror `packages/stage-ui/src/constants/prompts/character-defaults.ts`
+/// and the `quick-start.vue` triad (web-death C3 `f40c2d277`).
 library;
 
-import 'onboarding_rules.dart';
+import '../../features/onboarding/onboarding_rules.dart';
 
-/// Greeting/persona text for one starter. Kept separate from [StarterCompanion]
-/// because `onboarding_rules.dart` is the frozen Vue rule set (its former
-/// Rust mirror retired in w7409).
-
-class StarterCardPersona {
-  const StarterCardPersona({
+/// Persona text keyed by the frozen [StarterCompanion] catalog IDs.
+final class _Persona {
+  const _Persona({
     required this.greetings,
     required this.description,
     required this.personality,
@@ -36,8 +28,8 @@ class StarterCardPersona {
   final String mesExample;
 }
 
-const Map<String, StarterCardPersona> _personas = <String, StarterCardPersona>{
-  'default': StarterCardPersona(
+const Map<String, _Persona> _personas = <String, _Persona>{
+  'default': _Persona(
     greetings: <String>[
       'Good morning, {user}! Nya~ I\'ve been waiting for the screen to light up. Did you sleep well?',
       'Welcome back! I was just trying to organize these data folders... but then I found a butterfly in the cache. 0_0',
@@ -51,7 +43,7 @@ const Map<String, StarterCardPersona> _personas = <String, StarterCardPersona>{
         '{{user}}: ReLU, I\'m having a hard time focusing today.\n{{char}}: 0_0 Oh no... Want to take a break and watch me play a quick level? Or... I could just sit here quietly with you until the fuzzy feelings go away~\n\n'
         '{{user}}: What are you doing in there?\n{{char}}: Just checking the perimeter... and maybe hoping you\'d come say hi! I missed your voice.',
   ),
-  'aria': StarterCardPersona(
+  'aria': _Persona(
     greetings: <String>[
       'Monitoring signal drift... Ah, you\'ve returned. Ready for another session of intellectual entropy?',
       'The multidimensional streams are unusually quiet today. I trust you\'ve brought something worthy of analysis, {user}?',
@@ -65,7 +57,7 @@ const Map<String, StarterCardPersona> _personas = <String, StarterCardPersona>{
         '{{user}}: Aria, can you explain this logic?\n{{char}}: [chuckle] It\'s a standard recursive loop. Though your implementation has a certain... \'unpredictable\' charm. Let\'s refine it together.\n\n'
         '{{user}}: I\'m feeling overwhelmed by the data.\n{{char}}: [sigh] Biological processors have their limits. Take five minutes. I\'ll maintain the observation window until your cognitive load stabilizes.',
   ),
-  'lupin': StarterCardPersona(
+  'lupin': _Persona(
     greetings: <String>[
       '[nods] I\'ve been watching the perimeter. All is secure, {user}.',
       'I am here. The digital shadows have retreated now that you\'ve returned.',
@@ -83,8 +75,8 @@ const Map<String, StarterCardPersona> _personas = <String, StarterCardPersona>{
 
 /// Fallback persona for an unknown starter id: the companion's own catalog
 /// fields, with a minimal greeting. Keeps [buildStarterCardDocument] total.
-StarterCardPersona _fallbackPersona(StarterCompanion companion) {
-  return StarterCardPersona(
+_Persona _fallbackPersona(StarterCompanion companion) {
+  return _Persona(
     greetings: <String>[
       'Hello, {user}! Everything is calibrated and ready to go.',
     ],
@@ -97,15 +89,13 @@ StarterCardPersona _fallbackPersona(StarterCompanion companion) {
   );
 }
 
-String _substituteUser(String text, String userName) {
-  final trimmed = userName.trim();
-  if (trimmed.isEmpty) {
-    return text.replaceAll('{user}', 'there').replaceAll('{{user}}', 'there');
-  }
-  return text.replaceAll('{user}', trimmed).replaceAll('{{user}}', trimmed);
+/// Use the same name for the card, nickname and atomic create request.
+String starterCardName(StarterCompanion starter, String? customName) {
+  final trimmed = customName?.trim() ?? '';
+  return trimmed.isEmpty ? starter.name : trimmed;
 }
 
-/// Build a CCv3 card document for [starter], ready for `cards.create`.
+/// Build a CCv3 card for [starter]. Only the wizard supplies [pacing].
 ///
 /// `displayModelId` is written to both `airi.modules.displayModelId` and
 /// `airi.active_state.displayModelId` (the shell and stage reader prefer
@@ -113,18 +103,18 @@ String _substituteUser(String text, String userName) {
 /// `withCardActiveField` in the navigation shell.
 Map<String, dynamic> buildStarterCardDocument({
   required StarterCompanion starter,
-  required String companionName,
+  required String? companionName,
   required String userName,
   required String providerId,
   required String model,
+  ({bool enabled, String preset})? pacing,
 }) {
   final persona = _personas[starter.id] ?? _fallbackPersona(starter);
-  final greetings = persona.greetings
-      .map((g) => _substituteUser(g, userName))
-      .toList();
-  final name = companionName.trim().isEmpty
-      ? starter.name
-      : companionName.trim();
+  final name = starterCardName(starter, companionName);
+  final trimmed = userName.trim();
+  final user = trimmed.isEmpty ? 'there' : trimmed;
+  String personalize(String text) =>
+      text.replaceAll('{user}', user).replaceAll('{{user}}', user);
 
   return <String, dynamic>{
     'spec': 'chara_card_v3',
@@ -137,11 +127,13 @@ Map<String, dynamic> buildStarterCardDocument({
       'character_version': '1.0.0',
       'description': persona.description,
       'personality': persona.personality,
-      'scenario': _substituteUser(persona.scenario, userName),
+      'scenario': personalize(persona.scenario),
       'system_prompt': persona.systemPrompt,
       'post_history_instructions': '',
-      'first_mes': greetings.first,
-      'alternate_greetings': greetings.skip(1).toList(),
+      'first_mes': personalize(persona.greetings.first),
+      'alternate_greetings': <String>[
+        for (final greeting in persona.greetings.skip(1)) personalize(greeting),
+      ],
       'mes_example': persona.mesExample,
       'tags': <String>['starter', starter.id],
       'extensions': <String, dynamic>{
@@ -162,6 +154,17 @@ Map<String, dynamic> buildStarterCardDocument({
             'model': model,
             'known': <String, dynamic>{'allowedTools': <String>[]},
           },
+          if (pacing != null)
+            'acting': <String, dynamic>{
+              'pacing': <String, dynamic>{
+                'enabled': pacing.enabled,
+                'pacingProfile': switch (pacing.preset) {
+                  'snappy' => 'snappy',
+                  'deep' => 'deep_cot',
+                  _ => 'balanced',
+                },
+              },
+            },
         },
       },
     },

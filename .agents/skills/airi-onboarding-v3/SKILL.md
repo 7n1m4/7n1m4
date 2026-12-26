@@ -10,6 +10,8 @@ description: >-
 
 `apps/anima/src/onboarding.rs` owns the step order, navigation and saves.
 `apps/anima/src/onboarding/pages.rs` renders the choices and review page.
+`onboarding/guidance.rs` contains shortcuts for those same fields. Reopening
+setup must refresh inherited profile text without replacing authored blanks.
 `crates/anima-runtime/src/onboarding.rs` owns `onboarding_state`,
 `skip_onboarding` and `commit_starter`. Use these typed local calls and follow
 [AGENTS.md](../../../AGENTS.md). `apps/flutter/lib/features/onboarding/` is
@@ -34,7 +36,9 @@ historical comparison material, not a client to invoke.
 - The `onboarding/starters.rs` catalog is ReLU (`default`), Dr. Aria (`aria`), Lupin
   (`lupin`). Legacy `relu` and unknown IDs resolve to ReLU. Blank names use
   the starter name. An absent vessel follows the starter; an explicit empty
-  selection or Quiet means no body. Preserve both `modules.displayModelId`
+  selection or Quiet means no body. Picking a fixed starter model by name
+  pins its ID even when changing persona; it does not install the model.
+  Preserve both `modules.displayModelId`
   and `active_state.displayModelId` in the [card](../airi-card-schema/SKILL.md).
 - Clearing a provider or model control removes its draft override. Match exact
   account IDs, never engine names embedded in custom IDs. `initial_provider`
@@ -52,11 +56,13 @@ historical comparison material, not a client to invoke.
   `openai-audio-transcription`. Pocket and Moss preferences do not imply playback.
   Disabled speech turns off
   automatic playback; setup must not force it back on.
-- Thinking controls `acting.pacing.enabled`; `AiriPacingProfile` maps `deep`
-  to `deep_cot`, `snappy` to itself and other presets to balanced. The old
-  800–2500 ms inclusive balanced rule describes measured TTFT, not a timer or
-  calibration operation in this wizard. Interest in screen awareness isn't a
-  capture grant. No tool runs, model downloads or microphone starts on launch.
+- The Thinking step accepts a known first-token delay. Applying its suggestion
+  selects Snappy below 800 ms, Balanced at 800–2500 ms inclusive, or Deep
+  above that range. Nothing times a request or contacts a provider. The
+  saved `pacingPreset` maps `deep` to `deep_cot`, `snappy` to itself and
+  other presets to balanced. Thinking gates `acting.pacing.enabled`.
+- Interest in screen awareness isn't a capture grant. No tool runs, model
+  downloads or microphone starts on launch.
 
 ## Check durability, not just navigation
 

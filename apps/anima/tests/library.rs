@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use anima_app::State;
-use anima_core::settings::CardsSettings;
+use anima_core::settings::{CardsSettings, OnboardingSettings, SettingsSection};
 use anima_runtime::{ProfilePaths, Runtime as Profile, RuntimeHandle};
 use rune::rune_json::Value;
 use rune::{Env, FileHandle, FileHandleProvider, Key, KeyEvent, Mods, Runtime};
@@ -482,6 +482,220 @@ fn cancel_and_confirm_deletion_target_only_the_selected_card() {
     assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
 }
 
+fn open_card_export(rt: &mut Runtime<State>) {
+    rt.activate("card-export");
+    wait_for(rt, |rt| rt.file_dialog().is_some());
+}
+
+const EXPORT_JSON: &str = r#"{
+  "spec": "chara_card_v3", "spec_version": "3.0", "opaque": 18446744073709551619,
+  "data": {"name": "ReLU — こんにちは", "extensions": {"vendor": [true, null, "雪"]}}
+}
+"#;
+
+fn selected_export_card(id: &str) -> (tempfile::TempDir, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    {
+        let db = anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        let repo = anima_store::CardRepo::new(db);
+        repo.insert(id, EXPORT_JSON, "Selected listing").unwrap();
+        repo.insert("other-id", r#"{"name":"Other"}"#, "Other")
+            .unwrap();
+    }
+    let profile = Profile::open(paths).unwrap();
+    let mut rt = anima_app::test_app_with_runtime("cards", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    let row = format!("card-{id}");
+    wait_for(&mut rt, |rt| has(rt, &row) && has(rt, "card-other-id"));
+    rt.activate(&row);
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    (root, rt)
+}
+
+#[test]
+fn chosen_card_destination_receives_the_saved_snapshot_and_reports_its_path() {
+    let (_root, mut rt) = selected_export_card("card-1");
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("companion.json");
+    replace(&mut rt, "card-description", "unsaved description");
+    rt.activate("card-liked");
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    open_card_export(&mut rt);
+    assert_eq!(
+        rt.file_dialog().unwrap().1.file_name.as_deref(),
+        Some("card-1.json")
+    );
+    // A saved edit made while choosing a destination belongs to the next export.
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let newer = executor
+        .block_on(handle(&rt).update_card("card-1", None, r#"{"name":"Later"}"#.into()))
+        .unwrap();
+    assert!(!destination.exists());
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_path(destination.clone())))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working")
+    });
+    assert_eq!(std::fs::read(&destination).unwrap(), EXPORT_JSON.as_bytes());
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-status").unwrap(),
+        &format!(
+            "Saved document exported. Unsaved edits were not included. Saved to: {}",
+            destination.display()
+        )
+    ));
+    assert!(
+        node(&tree, "card-description")
+            .unwrap()
+            .to_string()
+            .contains("unsaved description")
+    );
+    assert_eq!(
+        executor.block_on(handle(&rt).card("card-1")).unwrap(),
+        Some(newer)
+    );
+    assert!(
+        executor
+            .block_on(handle(&rt).card_metadata("card-1"))
+            .unwrap()
+            .liked
+    );
+    assert!(rt.file_dialog().is_none());
+    assert!(!has(&rt, "library-error"));
+}
+
+#[test]
+fn native_card_save_offers_the_selected_id_and_json_mime_and_reports_the_written_location() {
+    let (_root, mut rt) = selected_export_card("card-1");
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("card-1.json");
+    open_card_export(&mut rt);
+    let (kind, options) = rt.file_dialog().unwrap();
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    assert!(rt.file_dialog_handles());
+    assert_eq!(options.file_name.as_deref(), Some("card-1.json"));
+    assert_eq!(options.filters.len(), 1);
+    assert_eq!(options.filters[0].1, ["json", "application/json"]);
+    assert!(!options.add_to_recent);
+    rt.resolve_file_dialog(Some(destination.clone())).unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working")
+    });
+    assert_eq!(std::fs::read(&destination).unwrap(), EXPORT_JSON.as_bytes());
+    let tree = rt.accessibility_json();
+    assert!(
+        node(&tree, "library-status")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains(destination.to_str().unwrap()))
+    );
+    assert!(rt.file_dialog().is_none());
+    assert!(!has(&rt, "library-error"));
+}
+
+#[test]
+fn card_export_never_suggests_a_path_or_device_from_an_id_or_displays_a_provider_uri() {
+    for id in ["../private-card", "cOm1"] {
+        let (_root, mut rt) = selected_export_card(id);
+        open_card_export(&mut rt);
+        let (_, options) = rt.file_dialog().unwrap();
+        assert_eq!(options.file_name.as_deref(), Some("character.json"));
+        assert!(options.directory.is_none());
+        let destination = FileHandle::from_bytes(
+            "content://private-provider/secret?grant=private",
+            Vec::new(),
+        );
+        rt.resolve_file_dialog_handle(Some(destination.clone()))
+            .unwrap();
+        wait_for(&mut rt, |rt| {
+            has(rt, "library-status") && !has(rt, "library-working")
+        });
+        assert_eq!(destination.read_bytes().unwrap(), EXPORT_JSON.as_bytes());
+        let tree = rt.accessibility_json();
+        assert!(
+            !node(&tree, "library-status")
+                .unwrap()
+                .to_string()
+                .contains("private")
+        );
+    }
+}
+
+#[test]
+fn deleted_selected_card_fails_before_the_save_picker_and_keeps_the_draft() {
+    let (_root, mut rt) = selected_export_card("card-1");
+    replace(&mut rt, "card-description", "private draft");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).delete_card("card-1"))
+            .unwrap()
+    );
+    // The delete receipt precedes CardsChanged delivery. Let the list remove
+    // the row before moving focus: rebuilding it between focus and Enter can
+    // otherwise send Enter to Create character instead of Export.
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "card-card-1").is_none()
+            && node(&tree, "card-other-id").is_some()
+            && node(&tree, "library-loading").is_none()
+    });
+    rt.update(|_, tx| {
+        let key = "card-export".to_owned();
+        tx.scroll_into_view(key.clone());
+        tx.focus(key, true);
+    });
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Selected listing")
+    );
+    assert!(
+        node(&tree, "card-export")
+            .unwrap()
+            .get("states")
+            .and_then(Value::as_array)
+            .is_some_and(|states| states.iter().any(|state| state.as_str() == Some("focused")))
+    );
+    rt.key(KeyEvent::from(Key::Enter));
+    assert!(rt.file_dialog().is_none());
+    wait_for(&mut rt, |rt| {
+        assert!(
+            rt.file_dialog().is_none(),
+            "an unavailable card must not request a destination"
+        );
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, "card-detail").is_some(),
+            "export replaced the saved editor"
+        );
+        node(&tree, "library-working").is_none() && node(&tree, "library-error").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-error").unwrap(),
+        "Could not export the saved character. The card was not found."
+    ));
+    assert!(node(&tree, "library-status").is_none());
+    assert_eq!(
+        node(&tree, "card-description")
+            .unwrap()
+            .get("value")
+            .and_then(Value::as_str),
+        Some("private draft")
+    );
+}
+
 #[test]
 fn cancelling_saved_card_export_leaves_the_editor_and_saved_document_untouched() {
     let mut rt = start("cards");
@@ -492,9 +706,9 @@ fn cancelling_saved_card_export_leaves_the_editor_and_saved_document_untouched()
         .unwrap();
     let before = executor.block_on(handle(&rt).card(&id)).unwrap().unwrap();
     replace(&mut rt, "card-description", "Unsaved description");
-    rt.activate("card-export");
+    open_card_export(&mut rt);
     let (_, options) = rt.file_dialog().expect("save picker");
-    assert_eq!(options.file_name.as_deref(), Some("character.json"));
+    assert_eq!(options.file_name, Some(format!("{id}.json")));
     rt.resolve_file_dialog_handle(None).unwrap();
     wait_for(&mut rt, |rt| !has(rt, "library-working"));
     let tree = rt.accessibility_json();
@@ -524,7 +738,7 @@ fn picked_json_import_retains_extensions_and_exports_saved_not_draft_json() {
         has(rt, "card-detail") && !has(rt, "library-working")
     });
     replace(&mut rt, "card-description", "not saved");
-    rt.activate("card-export");
+    open_card_export(&mut rt);
     let destination = FileHandle::from_bytes("export.json", Vec::new());
     rt.resolve_file_dialog_handle(Some(destination.clone()))
         .unwrap();
@@ -534,6 +748,10 @@ fn picked_json_import_retains_extensions_and_exports_saved_not_draft_json() {
     let exported: serde_json::Value =
         serde_json::from_slice(&destination.read_bytes().unwrap()).unwrap();
     assert_eq!(exported, original);
+    assert!(has_name(
+        &rt.accessibility_json(),
+        "Saved document exported. Unsaved edits were not included. Saved to: export.json"
+    ));
     rt.activate("card-close");
     rt.activate("library-import-file");
     rt.resolve_file_dialog_handle(None).unwrap();
@@ -609,7 +827,7 @@ fn picked_png_opens_the_saved_character_and_exports_the_complete_embedded_json()
         Some(saved.id.as_str())
     );
     replace(&mut rt, "card-greeting", "unsaved replacement");
-    rt.activate("card-export");
+    open_card_export(&mut rt);
     let destination = FileHandle::from_bytes("saved.json", Vec::new());
     rt.resolve_file_dialog_handle(Some(destination.clone()))
         .unwrap();
@@ -736,7 +954,7 @@ fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
             entered,
             release: gate,
         };
-        rt.activate("card-export");
+        open_card_export(&mut rt);
         rt.resolve_file_dialog_handle(Some(FileHandle::from_provider(
             "saved.json",
             ExportDocument(std::sync::Mutex::new(Some(writer))),
@@ -825,6 +1043,7 @@ fn back_and_reentry_discard_unanswered_import_and_export_without_losing_the_draf
     replace(&mut rt, "card-description", "unsaved draft");
     for action in ["library-import-file", "card-export"] {
         rt.activate(action);
+        wait_for(&mut rt, |rt| rt.file_dialog().is_some());
         let (access, opened) = std::sync::mpsc::channel();
         let answer = FileHandle::from_provider("card.json", PickerAccess(access));
         if action == "library-import-file" {
@@ -1272,7 +1491,10 @@ fn library_refresh_recovers_changed_and_deleted_rows_when_the_shell_snapshot_is_
     anima_store::SettingsRepo::new(
         anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
     )
-    .set("settings/theme", &json!({"dark":"not a boolean"}))
+    .set(
+        OnboardingSettings::KEY,
+        &json!({"onboarding/v3-completed":"not a boolean"}),
+    )
     .unwrap();
     let id = saved.id.clone();
     executor

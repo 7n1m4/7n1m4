@@ -527,6 +527,78 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_caption_preferences_hide_the_reply_until_retry_recovers_its_style() {
+        use anima_core::settings::SettingsSection;
+        use anima_runtime::{ProfilePaths, Runtime as Profile};
+        use anima_store::{Database, SettingsRepo};
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let handle = profile.handle();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                handle.skip_onboarding().await.unwrap();
+                crate::stage_fixtures::seed(&handle, "caption-stage").await;
+            });
+        let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+        let style = store
+            .get::<CaptionsSettings>(CaptionsSettings::KEY)
+            .unwrap()
+            .unwrap();
+        store
+            .set(
+                CaptionsSettings::KEY,
+                &serde_json::json!({"enabled": "PRIVATE-bad-switch"}),
+            )
+            .unwrap();
+        let size = (450., 600.);
+        let mut ui = crate::test_app_with_runtime("caption-stage", size, profile)
+            .headless_runtime(size, Env::new(true, 1.));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            if ui.find("stage-caption-retry").is_some()
+                && ui.find("stage-model-frame").is_some()
+                && ui.find("stage-caption-toggle").is_some()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "caption failure was not presented"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(ui.state.stage.caption_settings.docking, "none");
+        assert!(!ui.state.stage.caption_settings.enabled);
+        assert!(element(&ui, "stage-caption-toggle").disabled);
+        assert!(ui.find("stage-captions").is_none());
+        assert!(ui.find("stage-caption-plank").is_none());
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("PRIVATE-bad-switch")
+        );
+
+        store.set(CaptionsSettings::KEY, &style).unwrap();
+        ui.click("stage-caption-retry");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.find("stage-caption-active").is_none() {
+            ui.frame(0.);
+            assert!(Instant::now() < deadline, "retry did not restore the reply");
+            std::thread::yield_now();
+        }
+        assert_eq!(lines(&ui), ["Hello, café.", "Good night!"]);
+        assert!(element(&ui, "stage-captions").rect[1] < 24.);
+        assert!(!element(&ui, "stage-caption-toggle").disabled);
+        assert!(ui.find("stage-caption-error").is_none());
+    }
+
+    #[test]
     fn partial_prose_stays_unsplit_and_only_the_selected_terminal_revision_is_segmented() {
         let mut ui = studio();
         let partial = snapshot(

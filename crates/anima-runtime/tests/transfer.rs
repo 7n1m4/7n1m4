@@ -2,13 +2,21 @@
 //! Manual transfer exercises against isolated, real profile databases.
 
 use anima_core::sessions::{self, ImportStatus};
+use anima_core::settings::{
+    CardsSettings, ControlStripSettings, OnboardingSettings, SettingsSection, StageModelSettings,
+};
 use anima_core::vault;
+use anima_runtime::cards::{CardImport, CardImportOutcome};
+use anima_runtime::memory::MemoryScope;
+use anima_runtime::stickers::StickerPut;
 use anima_runtime::transfer::{
     ArchiveDomain, ArchiveSelection, ImportDecision, ScrubDecision, TransferError, JSONL_MAX_BYTES,
     VAULT_MAX_BYTES,
 };
-use anima_runtime::{ProfilePaths, Runtime};
-use anima_store::{Database, StoredMessage, StoredSession};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime, RuntimeHandle};
+use anima_store::{
+    CardMetadata, Database, StoredCard, StoredMessage, StoredSession, StoredSummary,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -565,6 +573,423 @@ async fn card_document_save_preserves_verbatim_bytes_and_never_overwrites_profil
     assert_eq!(database_rows(&paths), before);
     assert_eq!(h.export_card("chosen-card").await.unwrap(), document);
     runtime.shutdown().await.unwrap();
+}
+
+async fn companion_after_reimport(h: &RuntimeHandle) -> StoredCard {
+    let mut document = json!({
+        "spec":"chara_card_v2", "spec_version":"2.0",
+        "data":{"name":"Hiyori", "description":"Companion test card",
+            "extensions":{"airi":{"version":"1", "outfits":[]}}}
+    });
+    let created = h.create_card("Hiyori", document.to_string()).await.unwrap();
+    assert_eq!(created.name, "Hiyori");
+    assert_eq!(
+        h.cards().await.unwrap().as_slice(),
+        std::slice::from_ref(&created)
+    );
+    let original = h.card(&created.id).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&original.document).unwrap(),
+        document
+    );
+    document["data"]["name"] = json!("Hiyori Updated");
+    document["data"]["description"] = json!("Updated description");
+    document["data"]["extensions"]["airi"]["outfits"] = json!([{
+        "id":"winter-coat", "name":"Winter Coat", "defaultEnabled":false,
+        "meshes":["coat_mesh"], "expressions":{"warm_smile":0.8}
+    }]);
+    let edited = h
+        .update_card_if_unchanged(original, "Hiyori Updated", document.to_string())
+        .await
+        .unwrap();
+    assert_eq!(edited.id, created.id);
+    assert_eq!(
+        h.card_metadata(&edited.id).await.unwrap(),
+        CardMetadata::default()
+    );
+    let flags = CardMetadata {
+        liked: true,
+        bookmarked: true,
+    };
+    assert_eq!(h.set_card_metadata(&edited.id, flags).await.unwrap(), flags);
+    let saved = h
+        .set_card_outfit_if_unchanged(edited, "winter-coat")
+        .await
+        .unwrap();
+    assert_eq!(saved.id, created.id);
+    document["data"]["extensions"]["airi"]["outfits"][0]["defaultEnabled"] = json!(true);
+    let exported = h.export_card(&saved.id).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), document);
+    let import = CardImport::from_json_input(exported).unwrap();
+    let CardImportOutcome::Renamed(copy) = h.import_card(import).await.unwrap() else {
+        panic!("importing the edited document must resolve the name collision");
+    };
+    assert_ne!(copy.id, saved.id);
+    assert_eq!(copy.name, "Hiyori Updated (2)");
+    document["data"]["name"] = json!("Hiyori Updated (2)");
+    assert_eq!(
+        serde_json::from_str::<Value>(&copy.document).unwrap(),
+        document
+    );
+    assert_eq!(
+        h.card_metadata(&copy.id).await.unwrap(),
+        CardMetadata::default()
+    );
+
+    let first = h.cards_page(1, None).await.unwrap();
+    assert!(first.next.is_some());
+    let second = h.cards_page(1, first.next).await.unwrap();
+    assert!(second.next.is_none());
+    assert_eq!(first.records.len(), 1);
+    assert_eq!(second.records.len(), 1);
+    let pages = [&first.records[0], &second.records[0]];
+    assert!(pages == [&copy, &saved] || pages == [&saved, &copy]);
+    assert!(h.delete_card(&copy.id).await.unwrap());
+    assert!(!h.delete_card(&copy.id).await.unwrap());
+    assert_eq!(h.card_metadata(&saved.id).await.unwrap(), flags);
+    saved
+}
+
+async fn launch_with_existing_library(h: &RuntimeHandle) -> String {
+    let mut events = h.subscribe();
+    let id = h.commit_starter("default", "Starter Anima").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !matches!(
+            events.recv().await.unwrap(),
+            AppEvent::Core(anima_core::CoreEvent::SettingsChanged { key }) if key == OnboardingSettings::KEY
+        ) {}
+    }).await.expect("setup completion must invalidate the saved wizard state");
+    let flags = h.settings::<OnboardingSettings>().await.unwrap();
+    assert!(flags.completed && !flags.skipped);
+    assert_eq!(
+        h.settings::<CardsSettings>().await.unwrap().active_card_id,
+        id
+    );
+    assert_eq!(
+        h.card_document(&id).await.unwrap().unwrap().name(),
+        "Starter Anima"
+    );
+
+    assert!(h.model_catalog(None).await.unwrap().choices.is_empty());
+    let descriptor = serde_json::from_value(json!({
+        "id":"vrm-hiyori", "name":"Hiyori VRM", "format":"vrm",
+        "source":"local", "file":"hiyori.vrm", "url":""
+    }))
+    .unwrap();
+    h.update::<StageModelSettings>(move |s| s.catalog.push(descriptor))
+        .await
+        .unwrap();
+    let missing = h
+        .model_catalog(Some("does-not-exist".into()))
+        .await
+        .unwrap();
+    assert_eq!(missing.selected_id, "does-not-exist");
+    assert!(missing.selected.is_none());
+    let catalog = h.model_catalog(Some("vrm-hiyori".into())).await.unwrap();
+    assert_eq!(
+        catalog.choices,
+        [(String::from("vrm-hiyori"), String::from("Hiyori VRM"))]
+    );
+    let resolved = catalog.selected.unwrap();
+    assert_eq!(resolved.name, "Hiyori VRM");
+    assert!(resolved.target.supports_outfits());
+    id
+}
+
+async fn png_from_character_sticker(h: &RuntimeHandle, character: &str) -> Vec<u8> {
+    let mut file = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 1, image::Rgba([80, 120, 255, 192]))
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    let png = file.into_inner();
+    let sticker = h
+        .put_sticker(StickerPut {
+            id: "stk-wave".into(),
+            name: "Wave".into(),
+            label: Some("Friendly Wave".into()),
+            character_id: Some(character.into()),
+            mime_type: Some("image/png".into()),
+            expected_updated_at: None,
+            data: png.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(sticker.id, "stk-wave");
+    assert_eq!(sticker.size, png.len() as u64);
+    assert_eq!(sticker.label.as_deref(), Some("Friendly Wave"));
+    assert_eq!(
+        h.list_stickers().await.unwrap().as_slice(),
+        std::slice::from_ref(&sticker)
+    );
+    let stored = h.get_sticker(&sticker.id).await.unwrap().unwrap();
+    assert_eq!(stored.character_id.as_deref(), Some(character));
+    assert_eq!(stored.data, png);
+    assert!(h
+        .delete_sticker(&sticker.id, sticker.updated_at)
+        .await
+        .unwrap());
+    assert!(!h
+        .delete_sticker(&sticker.id, sticker.updated_at)
+        .await
+        .unwrap());
+    assert!(h.list_stickers().await.unwrap().is_empty());
+    stored.data
+}
+
+#[tokio::test]
+async fn card_reimport_setup_and_vault_replay_keep_companions_and_inline_media_distinct() {
+    use base64::Engine;
+    const PRIVATE: &str = "private-setup-marker";
+    let sparse_strip = json!({"buttons":[{"id":"caption", "enabled":true}]});
+    let (_root, paths, source) = fixture(|db, _| {
+        let settings = anima_store::SettingsRepo::new(db.clone());
+        settings
+            .set(
+                OnboardingSettings::KEY,
+                &json!({
+                    "onboarding/v3-skipped":true,
+                    "vendor":{"apiKey":PRIVATE, "model":"portable-model"}
+                }),
+            )
+            .unwrap();
+        settings
+            .set(ControlStripSettings::KEY, &sparse_strip)
+            .unwrap();
+    });
+    let stored_setting = |paths: &ProfilePaths, key: &str| -> Value {
+        let raw: String = read_connection(paths)
+            .query_row("select value from settings where key=?1", [key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let h = source.handle();
+    let card = companion_after_reimport(&h).await;
+    assert!(h.settings::<OnboardingSettings>().await.unwrap().skipped);
+    let starter = launch_with_existing_library(&h).await;
+    assert_ne!(card.id, starter);
+
+    // The original character, not the newly active starter, owns this conversation.
+    let png = png_from_character_sticker(&h, &card.id).await;
+    let content = format!(
+        "Look at this pic: data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    let mut chat = session("sess-vault", 101);
+    chat.metadata = json!({"characterId":card.id, "universeId":"winter"});
+    let picture = message(&chat.id, "picture", &content, 0);
+    let snapshot = jsonl(&chat, std::slice::from_ref(&picture));
+    assert_eq!(
+        h.import_session(snapshot.clone()).await.unwrap().status,
+        ImportStatus::Applied
+    );
+    let scope = MemoryScope::new(Some(&card.id), Some("winter")).unwrap();
+    let summary = StoredSummary {
+        id: "snow-day".into(),
+        day: "2026-12-16".into(),
+        content: "First snow".into(),
+        source_session_ids: vec![chat.id.clone()],
+        token_estimate: 12,
+        created_at: 102,
+        character_id: Some(card.id.clone()),
+        universe_id: Some("winter".into()),
+    };
+    h.upsert_summaries(scope.clone(), vec![summary.clone()])
+        .await
+        .unwrap();
+    let journal = h
+        .append_journal(
+            scope.clone(),
+            anima_core::memory::JournalKind::Milestone,
+            "First snow together".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let status = h.vault_status().await.unwrap();
+    let count = |id: &str| {
+        status
+            .stats
+            .domains
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .count
+    };
+    assert_eq!(
+        (
+            count("characters"),
+            count("chats"),
+            status.rows.messages,
+            status.rows.summaries,
+            status.rows.journal_entries
+        ),
+        (2, 1, 1, 1, 1)
+    );
+    assert!(matches!(
+        ArchiveSelection::try_from_domains(&["providers"]),
+        Err(TransferError::UnsupportedDomain)
+    ));
+    let archive = h.collect_vault(ArchiveSelection::default()).await.unwrap();
+    assert!(stored_setting(&paths, OnboardingSettings::KEY)["vendor"]["apiKey"] == PRIVATE);
+    assert!(!archive
+        .windows(PRIVATE.len())
+        .any(|bytes| bytes == PRIVATE.as_bytes()));
+    let review = h.inspect_vault(archive.clone()).await.unwrap();
+    let report = review.report();
+    assert_eq!(report.format, "airi-vault");
+    assert!(!report.includes_secrets);
+    assert_eq!((report.session_count, report.message_count), (1, 1));
+
+    // A stage selection made while reviewing a backup wins over the saved snapshot.
+    let selected_id = card.id.clone();
+    h.update::<CardsSettings>(move |s| s.active_card_id = selected_id)
+        .await
+        .unwrap();
+    let local = h.select_card_model(&card.id, "vrm-hiyori").await.unwrap();
+    let selection: Value = serde_json::from_str(&local.document).unwrap();
+    assert_eq!(
+        selection["data"]["extensions"]["airi"]["active_state"]["displayModelId"],
+        "vrm-hiyori"
+    );
+    let kept = h
+        .apply_vault(review, ImportDecision::Confirm)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            kept.sessions_inserted,
+            kept.sessions_skipped,
+            kept.messages_inserted,
+            kept.messages_skipped
+        ),
+        (0, 1, 0, 1)
+    );
+    assert_eq!(
+        (kept.summaries_inserted, kept.journal_entries_inserted),
+        (0, 0)
+    );
+    assert_eq!(
+        h.settings::<CardsSettings>().await.unwrap().active_card_id,
+        card.id
+    );
+    assert_eq!(h.card(&card.id).await.unwrap(), Some(local));
+
+    let scrub = h.scrub_media(ScrubDecision::Backup).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            scrub.images_found,
+            scrub.bytes_extracted,
+            scrub.sessions_scanned
+        ),
+        (1, png.len() as u64, 1)
+    );
+    let backup = std::path::Path::new(scrub.backup_path.as_deref().unwrap());
+    assert!(backup.is_file());
+    assert_eq!(backup.parent().unwrap(), paths.data.join("scrub-backups"));
+    let bytes = std::fs::read(backup).unwrap();
+    assert!(!bytes
+        .windows(PRIVATE.len())
+        .any(|b| b == PRIVATE.as_bytes()));
+    let messages: Vec<StoredMessage> =
+        serde_json::from_slice(&zip_files(&bytes)["chats/messages.json"]).unwrap();
+    assert_eq!(messages, [picture]);
+    let image = std::fs::read_dir(paths.data.join("scrubbed"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(image.path()).unwrap(), png);
+    let rewritten = h.history(&chat.id).await.unwrap();
+    assert_eq!(
+        rewritten[0].content,
+        format!(
+            "Look at this pic: ![image](airi-asset://{})",
+            image.file_name().to_str().unwrap()
+        )
+    );
+    let repeat = h
+        .scrub_media(ScrubDecision::WithoutBackup)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            repeat.images_found,
+            repeat.bytes_extracted,
+            repeat.backup_path
+        ),
+        (0, 0, None)
+    );
+    assert_eq!(h.history(&chat.id).await.unwrap(), rewritten);
+    source.shutdown().await.unwrap();
+
+    // The same bytes, independently reviewed in an empty profile, restore the
+    // original selection and message rather than the later edit or local link.
+    let (_fresh, paths, destination) = fixture(|_, _| {});
+    let target = destination.handle();
+    let review = target.inspect_vault(archive).await.unwrap();
+    let applied = target
+        .apply_vault(review, ImportDecision::Confirm)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            applied.sessions_inserted,
+            applied.messages_inserted,
+            applied.summaries_inserted,
+            applied.journal_entries_inserted
+        ),
+        (1, 1, 1, 1)
+    );
+    destination.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths.clone()).unwrap();
+    let h = reopened.handle();
+    // A sparse legacy button is editable without rewriting its stored metadata.
+    let strip = h.control_strip_for_edit().await.unwrap();
+    assert_eq!(strip.buttons.len(), 1);
+    assert_eq!(strip.buttons[0].id, "caption");
+    assert!(strip.buttons[0].enabled);
+    assert_eq!(
+        stored_setting(&paths, ControlStripSettings::KEY),
+        sparse_strip
+    );
+    let setup = stored_setting(&paths, OnboardingSettings::KEY);
+    assert_eq!(setup["vendor"]["model"], "portable-model");
+    assert!(setup["vendor"].get("apiKey").is_none());
+    assert_eq!(
+        h.settings::<CardsSettings>().await.unwrap().active_card_id,
+        starter
+    );
+    assert_eq!(
+        h.commit_starter("default", "Do not duplicate")
+            .await
+            .unwrap(),
+        starter
+    );
+    assert_eq!(
+        h.card_document(&starter).await.unwrap().unwrap().name(),
+        "Starter Anima"
+    );
+    assert_eq!(h.card(&card.id).await.unwrap().as_ref(), Some(&card));
+    assert_eq!(
+        h.settings::<StageModelSettings>().await.unwrap().catalog[0].format,
+        anima_types::CatalogFormat::Vrm
+    );
+    assert_eq!(h.export_session(&chat.id).await.unwrap(), snapshot);
+    assert_eq!(h.summaries(scope.clone(), None).await.unwrap(), [summary]);
+    let entries = h
+        .search_journal(scope, "", None, Default::default())
+        .await
+        .unwrap()
+        .entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, journal);
+    assert_eq!(entries[0].content, "First snow together");
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1136,6 +1561,19 @@ async fn invalid_typed_settings_roll_back_confirmed_archive_and_leave_profile_re
     for (key, value) in [
         ("settings/theme", json!({"dark": "off"})),
         ("settings/theme", json!([])),
+        ("settings/captions", json!({"layoutMode":{"single":null}})),
+        (
+            ControlStripSettings::KEY,
+            json!({"buttons":[{"id":"caption","enabled":"true"}]}),
+        ),
+        (
+            ControlStripSettings::KEY,
+            json!({"buttons":[{"id":"caption","label":42}]}),
+        ),
+        (
+            ControlStripSettings::KEY,
+            json!({"buttons":[{"enabled":true}]}),
+        ),
         (
             "settings/user-profile",
             json!(r#"{"voiceProfileId":"private:voice"}"#),

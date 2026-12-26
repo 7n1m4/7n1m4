@@ -8,6 +8,7 @@
 //! permission; neither their configuration nor their output can grant authority.
 
 use crate::{RuntimeError, RuntimeHandle};
+use anima_core::providers::MCP_SECRET_MASK;
 use anima_core::settings::{
     DiscordSettings, DiscordSettingsView, McpServerSettings, SettingsSection,
 };
@@ -38,6 +39,12 @@ pub enum IntegrationError {
     /// A required value or supported choice is invalid.
     #[error("Check the integration settings and required fields.")]
     Invalid,
+    /// An Add request cannot replace an existing peer or inherit its credentials.
+    #[error("An integration with this name already exists.")]
+    AlreadyExists,
+    /// A masked entry must refer to a saved value on this exact peer.
+    #[error("A masked entry has no matching saved value.")]
+    UnmatchedMask,
     /// No running peer or session matches the supplied handle.
     #[error("That integration or session is not running.")]
     NotFound,
@@ -117,7 +124,7 @@ pub enum SecretUpdate {
     /// Preserve the currently stored value.
     #[default]
     Keep,
-    /// Replace with a freshly entered value.
+    /// Replace with a freshly entered value. A blank or masked input keeps the saved value.
     Set(String),
     /// Explicitly remove the stored value.
     Clear,
@@ -137,6 +144,7 @@ impl SecretUpdate {
     fn apply(self, object: &mut Map<String, Value>, field: &str) {
         match self {
             Self::Keep => {}
+            Self::Set(mut value) if matches!(value.trim(), "" | MCP_SECRET_MASK) => value.zeroize(),
             Self::Set(value) => {
                 object.insert(field.into(), Value::String(value));
             }
@@ -152,6 +160,8 @@ impl SecretUpdate {
 pub struct McpEdit {
     /// Local server name.
     pub name: String,
+    /// Require a new name when adding, even if another editor saved it since the list loaded.
+    pub create_only: bool,
     /// Permit explicit starts; never launch on save or startup.
     pub enabled: bool,
     /// Transport for the saved configuration.
@@ -183,6 +193,8 @@ impl std::fmt::Debug for McpEdit {
 pub struct AcpEdit {
     /// Local agent name.
     pub name: String,
+    /// Require a new name when adding, including unlisted registry entries.
+    pub create_only: bool,
     /// Permit explicit starts, without launching on save.
     pub enabled: bool,
     /// Write-only executable.
@@ -487,6 +499,47 @@ fn acp_config(value: Value) -> Result<McpServerSettings, IntegrationError> {
     Ok(config)
 }
 
+// The view's duplicate check is only early feedback. Check the authoritative
+// entry under the write gate before applying any private-field replacements.
+fn editable_peer<'a>(
+    peers: &'a mut Map<String, Value>,
+    name: &str,
+    create_only: bool,
+) -> Result<&'a mut Value, IntegrationError> {
+    match peers.entry(name) {
+        serde_json::map::Entry::Occupied(_) if create_only => Err(IntegrationError::AlreadyExists),
+        entry => Ok(entry.or_insert_with(|| Value::Object(Map::new()))),
+    }
+}
+
+fn patch_private_map(
+    object: &mut Map<String, Value>,
+    field: &str,
+    entries: Option<BTreeMap<String, String>>,
+) -> Result<(), IntegrationError> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    let mut replacement = Map::new();
+    for (key, value) in entries {
+        // A named mask keeps only its exact old entry, never a positional
+        // match, a differently named header or another peer's credential.
+        let value = if value.trim() == MCP_SECRET_MASK {
+            object
+                .get_mut(field)
+                .and_then(Value::as_object_mut)
+                .and_then(|stored| stored.remove(&key))
+                .filter(Value::is_string)
+                .ok_or(IntegrationError::UnmatchedMask)?
+        } else {
+            Value::String(value)
+        };
+        replacement.insert(key, value);
+    }
+    object.insert(field.into(), Value::Object(replacement));
+    Ok(())
+}
+
 fn patch_lists(
     object: &mut Map<String, Value>,
     args: Option<Vec<String>>,
@@ -498,13 +551,7 @@ fn patch_lists(
             serde_json::to_value(args).map_err(|_| IntegrationError::Invalid)?,
         );
     }
-    if let Some(env) = env {
-        object.insert(
-            "env".into(),
-            serde_json::to_value(env).map_err(|_| IntegrationError::Invalid)?,
-        );
-    }
-    Ok(())
+    patch_private_map(object, "env", env)
 }
 
 fn transport(config: &McpServerSettings) -> Result<McpTransport, IntegrationError> {
@@ -573,9 +620,7 @@ impl RuntimeHandle {
         valid_name(&edit.name)?;
         self.write(move |services| {
             let mut document = mcp_document(services)?;
-            let value = document
-                .entry(edit.name.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
+            let value = editable_peer(&mut document, &edit.name, edit.create_only)?;
             let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
             object.insert("enabled".into(), edit.enabled.into());
             object.insert(
@@ -591,12 +636,7 @@ impl RuntimeHandle {
             edit.url.apply(object, "url");
             edit.token.apply(object, "token");
             patch_lists(object, edit.args, edit.env)?;
-            if let Some(headers) = edit.headers {
-                object.insert(
-                    "headers".into(),
-                    serde_json::to_value(headers).map_err(|_| IntegrationError::Invalid)?,
-                );
-            }
+            patch_private_map(object, "headers", edit.headers)?;
             let config: McpServerSettings =
                 serde_json::from_value(value.clone()).map_err(|_| IntegrationError::Invalid)?;
             validate_mcp_target(&config)?;
@@ -671,9 +711,7 @@ impl RuntimeHandle {
                 .get_mut("agents")
                 .and_then(Value::as_object_mut)
                 .ok_or(IntegrationError::Storage)?;
-            let value = agents
-                .entry(edit.name.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
+            let value = editable_peer(agents, &edit.name, edit.create_only)?;
             let object = value.as_object_mut().ok_or(IntegrationError::Storage)?;
             object.insert("enabled".into(), edit.enabled.into());
             object.insert("permissionPolicy".into(), "prompt".into());

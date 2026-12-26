@@ -8,16 +8,22 @@
 //! values round-tripping through the store.
 
 use anima_core::settings::{
-    ChatSendMode, ChatSuggestMode, ChatSettings, DiscordSettings, GeneralSettings, HearingSettings,
+    ChatSendMode, ChatSettings, ChatSuggestMode, DiscordSettings, GeneralSettings, HearingSettings,
     SettingsSection, SettingsStore, SpeechSettings, ThemeSettings, TwitterSettings, VisionSettings,
 };
 use anima_core::CoreEvent;
 use anima_store::Database;
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use tempfile::Builder;
 use tokio::sync::broadcast;
 
-fn new_store(label: &str) -> (tempfile::TempDir, SettingsStore, broadcast::Receiver<CoreEvent>) {
+fn new_store(
+    label: &str,
+) -> (
+    tempfile::TempDir,
+    SettingsStore,
+    broadcast::Receiver<CoreEvent>,
+) {
     let dir = Builder::new()
         .prefix(label)
         .tempdir()
@@ -101,13 +107,15 @@ fn twitter_public_view_strips_credentials() {
     let wire = serde_json::to_value(&view).unwrap();
 
     for field in ["apiKey", "apiSecret", "accessToken", "accessTokenSecret"] {
-        assert!(
-            wire.get(field).is_none(),
-            "{field} must not be projected"
-        );
+        assert!(wire.get(field).is_none(), "{field} must not be projected");
     }
     let raw = wire.to_string();
-    for leak in ["consumer-key", "consumer-secret", "access-token", "access-secret"] {
+    for leak in [
+        "consumer-key",
+        "consumer-secret",
+        "access-token",
+        "access-secret",
+    ] {
         assert!(!raw.contains(leak), "credential leaked: {leak}");
     }
     assert_eq!(wire["hasApiKey"], true);
@@ -132,25 +140,15 @@ fn twitter_public_view_strips_credentials() {
 #[test]
 fn invalid_enum_and_type_values_rejected() {
     // Unknown enum literals are rejected, not silently normalized.
-    assert!(serde_json::from_value::<HearingSettings>(
-        json!({ "detectionMode": "auto" })
-    )
-    .is_err());
-    assert!(serde_json::from_value::<VisionSettings>(
-        json!({ "strategy": "sideways" })
-    )
-    .is_err());
+    assert!(serde_json::from_value::<HearingSettings>(json!({ "detectionMode": "auto" })).is_err());
+    assert!(serde_json::from_value::<VisionSettings>(json!({ "strategy": "sideways" })).is_err());
 
     // Wrong field types are rejected rather than coerced.
-    assert!(
-        serde_json::from_value::<HearingSettings>(json!({ "vadThreshold": "high" })).is_err()
-    );
+    assert!(serde_json::from_value::<HearingSettings>(json!({ "vadThreshold": "high" })).is_err());
     assert!(
         serde_json::from_value::<VisionSettings>(json!({ "contextWindow": "several" })).is_err()
     );
-    assert!(
-        serde_json::from_value::<SpeechSettings>(json!({ "rate": "fast" })).is_err()
-    );
+    assert!(serde_json::from_value::<SpeechSettings>(json!({ "rate": "fast" })).is_err());
 
     // A malformed stored blob is an error, not a silent default fallback.
     let (_dir, store, _rx) = new_store("nem108-malformed");
@@ -177,6 +175,13 @@ fn default_settings_round_trip_through_store() {
     assert!(!general.autostart);
 
     store.save_section(&general).unwrap();
+    assert_eq!(
+        store.load::<Value>("settings/general").unwrap(),
+        json!({
+            "language":"", "disableTransitions":true, "usePageSpecificTransitions":true,
+            "remoteSyncEnabled":false, "websocketSecureEnabled":false, "autostart":false
+        })
+    );
     let reloaded = store.load_section::<GeneralSettings>().unwrap();
     assert_eq!(reloaded, general);
 
@@ -187,8 +192,132 @@ fn default_settings_round_trip_through_store() {
     assert!(theme.dark);
 
     store.save_section(&theme).unwrap();
+    assert_eq!(
+        store.load::<Value>("settings/theme").unwrap(),
+        json!({
+            "hue":220.44, "hueDynamic":false, "chromaMultiplier":1.0, "dark":true
+        })
+    );
     let reloaded = store.load_section::<ThemeSettings>().unwrap();
     assert_eq!(reloaded, theme);
+
+    store
+        .save(
+            "settings/general",
+            &json!({
+                "language":"es-419", "disableTransitions":false, "autostart":true
+            }),
+        )
+        .unwrap();
+    let legacy = store.load_section::<GeneralSettings>().unwrap();
+    assert_eq!(legacy.language, "es-419");
+    assert!(!legacy.disable_transitions);
+    assert!(legacy.autostart);
+    assert!(legacy.use_page_specific_transitions);
+    assert!(!legacy.remote_sync_enabled);
+    assert!(!legacy.websocket_secure_enabled);
+    store
+        .save("settings/theme", &json!({"dark":false}))
+        .unwrap();
+    let light = store.load_section::<ThemeSettings>().unwrap();
+    assert!(!light.dark);
+    assert_eq!(light.hue, 220.44);
+    assert_eq!(light.chroma_multiplier, 1.0);
+    assert!(!light.hue_dynamic);
+    assert_ne!(light, theme);
+}
+
+#[test]
+fn saved_palette_fields_keep_explicit_zero_and_independent_defaults() {
+    let (_dir, store, _rx) = new_store("theme-fields");
+    for (fixture, expected) in [
+        (json!({}), (220.44, false, 1.0, true)),
+        (
+            json!({"dark":false,"chromaMultiplier":0.5}),
+            (220.44, false, 0.5, false),
+        ),
+        (
+            json!({"hue":210.5,"hueDynamic":true,"chromaMultiplier":1.3,"dark":false}),
+            (210.5, true, 1.3, false),
+        ),
+        (
+            json!({"hue":10.0,"hueDynamic":true,"chromaMultiplier":0.0,"dark":false}),
+            (10.0, true, 0.0, false),
+        ),
+    ] {
+        store.save("settings/theme", &fixture).unwrap();
+        let theme = store.load_section::<ThemeSettings>().unwrap();
+        assert_eq!(
+            (
+                theme.hue,
+                theme.hue_dynamic,
+                theme.chroma_multiplier,
+                theme.dark
+            ),
+            expected
+        );
+        assert_eq!(
+            ThemeSettings::for_display(fixture.as_object().unwrap()),
+            theme
+        );
+    }
+    let saved = ThemeSettings {
+        hue: 210.5,
+        hue_dynamic: true,
+        chroma_multiplier: 1.3,
+        dark: false,
+    };
+    store.save_section(&saved).unwrap();
+    assert_eq!(
+        store.load::<Value>("settings/theme").unwrap(),
+        json!({
+            "hue":210.5, "hueDynamic":true, "chromaMultiplier":1.3, "dark":false
+        })
+    );
+}
+
+#[test]
+fn damaged_theme_members_recover_only_for_display_and_leave_storage_intact() {
+    let (_dir, store, _rx) = new_store("theme-recovery");
+    let defaults = (220.44, false, 1.0, true);
+    for (fixture, expected) in [
+        // serde_json persists a non-finite number as null, not a JSON NaN token.
+        (
+            json!({"hue":"not-a-number","hueDynamic":"yes","chromaMultiplier":f64::NAN,"dark":1}),
+            defaults,
+        ),
+        (
+            json!({"hue":"blue","hueDynamic":"yes","chromaMultiplier":null,"dark":42}),
+            defaults,
+        ),
+        (
+            json!({"hue":"not-a-number","chromaMultiplier":0.0,"dark":false}),
+            (220.44, false, 0.0, false),
+        ),
+        (
+            json!({"hue":12.5,"hueDynamic":true,"chromaMultiplier":"not a number","dark":false,"futureKey":"keep-me"}),
+            (12.5, true, 1.0, false),
+        ),
+        (
+            json!({"hue":15,"hueDynamic":1,"chromaMultiplier":0.5,"dark":"false"}),
+            (15.0, false, 0.5, true),
+        ),
+    ] {
+        store.save("settings/theme", &fixture).unwrap();
+        let fields = store.load::<Map<String, Value>>("settings/theme").unwrap();
+        let theme = ThemeSettings::for_display(&fields);
+        assert_eq!(
+            (
+                theme.hue,
+                theme.hue_dynamic,
+                theme.chroma_multiplier,
+                theme.dark
+            ),
+            expected
+        );
+        assert!(store.load_section::<ThemeSettings>().is_err());
+        assert_eq!(store.load::<Value>("settings/theme").unwrap(), fixture);
+    }
 }
 
 #[test]

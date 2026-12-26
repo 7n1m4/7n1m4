@@ -2,7 +2,7 @@
 
 // Deterministic edge-case unit tests for `use_starter_card_commit.dart`.
 // Scope is exactly that library's public API:
-// `StarterCardCommitResult`, `StarterCardCommit.starter`,
+// `StarterCardCommit.starter`,
 // `StarterCardCommit.companionName`, `StarterCardCommit.buildDocument`, and
 // `StarterCardCommit.commit`. Coverage targets: companionName fallback,
 // starter fallbacks for unknown/default/missing persona ids, provider/model
@@ -16,7 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/onboarding/draft_store.dart';
 import 'package:anima_control/features/onboarding/onboarding_rules.dart';
-import 'package:anima_control/features/onboarding/use_starter_card_commit.dart';
+import 'package:anima_control/legacy/onboarding/use_starter_card_commit.dart';
 
 import '../support/fakes.dart';
 
@@ -376,7 +376,7 @@ void main() {
         'personaCardId': 'aria',
       }).commit();
 
-      expect(result.cardId, 'card-aria-1');
+      expect(result.id, 'card-aria-1');
       expect(result.name, 'Dr. Aria');
       expect(calls, hasLength(1));
       expect(calls.single.$1, 'onboarding.commit_starter');
@@ -403,7 +403,7 @@ void main() {
         'companionName': '   ',
       }).commit();
 
-      expect(result.cardId, 'card-lupin-9');
+      expect(result.id, 'card-lupin-9');
       expect(result.name, 'Lupin');
     });
 
@@ -428,7 +428,7 @@ void main() {
         'companionName': 'Aria-chan',
       }).commit();
 
-      expect(result.cardId, 'card-server-2');
+      expect(result.id, 'card-server-2');
       expect(result.name, 'Aria-chan (daemon)');
     });
 
@@ -448,7 +448,7 @@ void main() {
         'personaCardId': 'default',
       }).commit();
 
-      expect(result.cardId, 'card-noname');
+      expect(result.id, 'card-noname');
       expect(result.name, 'ReLU');
     });
 
@@ -478,7 +478,7 @@ void main() {
         'llmModel': 'gpt-4o-mini',
       }).commit();
 
-      expect(result.cardId, 'card-prov');
+      expect(result.id, 'card-prov');
       expect(result.name, 'X');
     });
   });
@@ -502,8 +502,8 @@ void main() {
       final first = await commit.commit();
       final second = await commit.commit();
 
-      expect(first.cardId, 'card-repeat');
-      expect(second.cardId, 'card-repeat');
+      expect(first.id, 'card-repeat');
+      expect(second.id, 'card-repeat');
       expect(first.name, second.name);
       expect(payloads, hasLength(2));
       expect(payloads[0]!['name'], payloads[1]!['name']);

@@ -10,7 +10,7 @@ import 'package:genui/genui.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/chat/chat_fence_balancer.dart';
+import 'package:anima_control/legacy/chat/chat_fence_balancer.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
 
 import 'support/fakes.dart';

@@ -3,11 +3,13 @@
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
-    CaptionsSettings, GeneralSettings, SettingsSection, ThemeSettings, UserProfileSettings,
+    CaptionsSettings, ControlStripSettings, GeneralSettings, SettingsSection, ThemeSettings,
+    UserProfileSettings,
 };
 use anima_runtime::providers::ProviderEdit;
 use rune::rune_json::Value;
 use rune::{BackGestureEvent, Env, Key, KeyEvent, Mods, Runtime};
+use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (920.0, 1200.0);
@@ -1390,6 +1392,803 @@ fn general_refresh_keeps_the_language_draft_but_adopts_untouched_motion_preferen
             == Some("ko")
     });
     assert!(node(&rt.accessibility_json(), "general-saved").is_none());
+}
+
+struct Preferences {
+    ui: Runtime<State>,
+    db: rusqlite::Connection,
+    workers: tokio::runtime::Runtime,
+    _root: tempfile::TempDir,
+}
+
+impl Preferences {
+    fn new(general: Json, dark: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+        let workers = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile =
+            workers.block_on(async { anima_runtime::Runtime::open(paths.clone()).unwrap() });
+        workers
+            .block_on(profile.handle().skip_onboarding())
+            .unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        seed_preference(&db, GeneralSettings::KEY, &general);
+        seed_preference(&db, ThemeSettings::KEY, &json!({"dark":dark}));
+        let mut ui = test_app_with_runtime("settings", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        ui.frame(0.);
+        Self {
+            ui,
+            db,
+            workers,
+            _root: root,
+        }
+    }
+
+    fn stored(&self, key: &str) -> Json {
+        let value: String = self
+            .db
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&value).unwrap()
+    }
+
+    fn general(&self) -> GeneralSettings {
+        self.workers
+            .block_on(
+                self.ui
+                    .state
+                    .runtime_handle()
+                    .unwrap()
+                    .settings::<GeneralSettings>(),
+            )
+            .unwrap()
+    }
+
+    fn watch_writes(&self) {
+        self.db
+            .execute_batch(
+                "CREATE TABLE preference_writes (key TEXT, value TEXT);
+             CREATE TRIGGER record_preference AFTER UPDATE ON settings
+             WHEN NEW.key IN ('settings/general','settings/captions')
+             BEGIN INSERT INTO preference_writes VALUES(NEW.key, NEW.value); END;",
+            )
+            .unwrap();
+    }
+
+    fn writes(&self, key: &str) -> Vec<Json> {
+        let mut statement = self
+            .db
+            .prepare("SELECT value FROM preference_writes WHERE key=?1 ORDER BY rowid")
+            .unwrap();
+        statement
+            .query_map([key], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|value| serde_json::from_str(&value.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn reject_general(&self) {
+        self.db.execute_batch(
+            "CREATE TRIGGER reject_general BEFORE UPDATE ON settings WHEN NEW.key='settings/general'
+             BEGIN SELECT RAISE(ABORT, 'private-write-detail'); END;",
+        ).unwrap();
+    }
+}
+
+fn seed_preference(db: &rusqlite::Connection, key: &str, section: &Json) {
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES(?1, ?2, 0)",
+        [key, &section.to_string()],
+    )
+    .unwrap();
+}
+
+fn press_control(rt: &mut Runtime<State>, key: &str) {
+    reveal(rt, key);
+    rt.click(key);
+    rt.frame(DT);
+}
+
+fn wait_for_key(rt: &mut Runtime<State>, key: &str) {
+    until(rt, |rt| rt.find(key).is_some());
+}
+
+fn assert_general_feedback(rt: &mut Runtime<State>, key: &str, role: &str, message: &str) {
+    wait_for_key(rt, key);
+    rt.frame(0.300);
+    let tree = rt.accessibility_json();
+    let general = node(&tree, "general-preferences").unwrap();
+    let feedback = node(general, key).unwrap();
+    assert_eq!(
+        role_count(general, "alert") + role_count(general, "status"),
+        1
+    );
+    assert_eq!(feedback.get("role").and_then(Value::as_str), Some(role));
+    assert_eq!(feedback.get("name").and_then(Value::as_str), Some(message));
+    let elements = rt.elements();
+    let [_, top, _, height] = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("settings-scroll"))
+        .unwrap()
+        .rect;
+    let mut messages = elements
+        .iter()
+        .filter(|e| e.text.as_deref() == Some(message));
+    let [_, y, _, h] = messages.next().unwrap().rect;
+    assert!(h > 0. && y >= top - 0.5 && y + h <= top + height + 0.5);
+    assert!(messages.next().is_none());
+    assert!(!tree.to_string().contains("private-write-detail"));
+}
+
+#[test]
+fn language_save_and_rejected_retry_replace_one_visible_message_in_both_themes() {
+    for dark in [false, true] {
+        let mut app = Preferences::new(json!({"language":"en"}), dark);
+        let expected = anima_app::theme::Theme::new(
+            &ThemeSettings {
+                dark,
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(
+            app.ui
+                .elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("settings-page"))
+                .unwrap()
+                .fill,
+            expected.bg
+        );
+        replace_language(&mut app.ui, "de");
+        save_general(&mut app.ui);
+        assert_general_feedback(
+            &mut app.ui,
+            "general-saved",
+            "status",
+            "General preferences saved.",
+        );
+        assert_eq!(app.general().language, "de");
+
+        replace_language(&mut app.ui, "fr");
+        assert!(app.ui.find("general-saved").is_none());
+        app.reject_general();
+        save_general(&mut app.ui);
+        assert_general_feedback(
+            &mut app.ui,
+            "general-error",
+            "alert",
+            "Could not save general preferences. Your edits are still here. Try saving again.",
+        );
+        assert!(app.ui.find("general-saved").is_none());
+        assert_eq!(
+            field_value(&app.ui.accessibility_json(), "general-language"),
+            Some("fr")
+        );
+        assert_eq!(app.general().language, "de");
+        app.db.execute_batch("DROP TRIGGER reject_general").unwrap();
+        save_general(&mut app.ui);
+        assert_general_feedback(
+            &mut app.ui,
+            "general-saved",
+            "status",
+            "General preferences saved.",
+        );
+        assert!(app.ui.find("general-error").is_none());
+        assert_eq!(app.general().language, "fr");
+    }
+}
+
+#[test]
+fn opening_profile_blocks_blind_saves_then_language_updates_preserve_the_retired_sync_key() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let path = paths.data.join("airi.sqlite");
+    let rows = anima_store::SettingsRepo::new(anima_store::Database::open(&path).unwrap());
+    rows.set(
+        anima_core::settings::OnboardingSettings::KEY,
+        &json!({"onboarding/v3-skipped":true}),
+    )
+    .unwrap();
+    rows.set(
+        GeneralSettings::KEY,
+        &json!({"language":"en", "disableTransitions":true,
+        "usePageSpecificTransitions":true, "remoteSyncEnabled":true}),
+    )
+    .unwrap();
+    drop(rows);
+    let mut ui = anima_app::preview_app(root.path().to_path_buf())
+        .unwrap()
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    assert!(ui.find("opening-profile").is_some());
+    assert!(ui.find("general-save").is_none());
+    assert!(ui.state.runtime_handle().is_none());
+    wait_for_key(&mut ui, "stage-more");
+    ui.click("stage-more");
+    press_control(&mut ui, "stage-settings");
+    wait_for_key(&mut ui, "general-language");
+    let tree = ui.accessibility_json();
+    assert_eq!(field_value(&tree, "general-language"), Some("en"));
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    replace_language(&mut ui, "ja");
+    assert!(!has_state(
+        node(&ui.accessibility_json(), "general-save").unwrap(),
+        "disabled"
+    ));
+    save_general(&mut ui);
+    wait_for_key(&mut ui, "general-saved");
+    let rows = anima_store::SettingsRepo::new(anima_store::Database::open(&path).unwrap());
+    let saved = rows.get::<Json>(GeneralSettings::KEY).unwrap().unwrap();
+    assert_eq!(saved["language"], "ja");
+    assert_eq!(saved["disableTransitions"], true);
+    assert_eq!(saved["usePageSpecificTransitions"], true);
+    assert_eq!(saved["remoteSyncEnabled"], true);
+}
+
+#[test]
+fn english_settings_route_to_real_controls_and_a_non_deferred_chat_composer() {
+    // A skipped, empty profile offers character selection instead of a composer.
+    let mut ui = test_app("stage", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    wait_for_key(&mut ui, "stage-more");
+    ui.click("stage-more");
+    press_control(&mut ui, "stage-settings");
+    wait_for_key(&mut ui, "general-language");
+    replace_language(&mut ui, "en");
+    save_general(&mut ui);
+    wait_for_key(&mut ui, "general-saved");
+    let tree = ui.accessibility_json();
+    for (key, expected) in [
+        ("settings-title", "Settings"),
+        ("settings-route-stage-controls", "Stage controls"),
+        ("settings-route-area-chat", "Conversation"),
+        ("general-locale", "Requested: en. Interface: English only."),
+    ] {
+        assert_eq!(
+            node(&tree, key)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(expected)
+        );
+    }
+    assert!(!tree.to_string().contains("Host"));
+    press_control(&mut ui, "settings-route-stage-controls");
+    wait_for_key(&mut ui, "strip-collapsed");
+    ui.click("settings-back");
+    press_control(&mut ui, "settings-route-area-chat");
+    assert_eq!(ui.state.screen, Screen::Chat);
+    until(&mut ui, |ui| {
+        node(&ui.accessibility_json(), "composer").is_some_and(|n| !has_state(n, "disabled"))
+    });
+    ui.click("composer");
+    type_text(&mut ui, "Hello");
+    let tree = ui.accessibility_json();
+    assert!(!has_state(node(&tree, "send").unwrap(), "disabled"));
+    for (key, expected) in [("composer", "Message"), ("send", "Send")] {
+        assert_eq!(
+            node(&tree, key)
+                .unwrap()
+                .get("name")
+                .and_then(Value::as_str),
+            Some(expected)
+        );
+    }
+    assert!(!tree.to_string().contains("deferred"));
+}
+
+#[test]
+fn failed_general_read_blocks_save_until_retry_then_ja_commits_once_with_untouched_keys() {
+    let invalid = json!({"language":42, "internal":"private-corruption"});
+    let mut app = Preferences::new(invalid.clone(), false);
+    app.watch_writes();
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    assert!(node(&tree, "general-language").is_none());
+    assert!(
+        node(&tree, "general-locale")
+            .unwrap()
+            .to_string()
+            .contains("Using system default")
+    );
+    assert!(!tree.to_string().contains("private-corruption"));
+    assert_eq!(app.stored(GeneralSettings::KEY), invalid);
+    assert!(app.writes(GeneralSettings::KEY).is_empty());
+    seed_preference(
+        &app.db,
+        GeneralSettings::KEY,
+        &json!({"language":"en", "remoteSyncEnabled":true, "future":{"mode":"custom"}}),
+    );
+    press_control(&mut app.ui, "general-retry");
+    until(&mut app.ui, |ui| {
+        field_value(&ui.accessibility_json(), "general-language") == Some("en")
+    });
+    assert!(app.ui.find("general-load-error").is_none());
+    replace_language(&mut app.ui, "ja");
+    assert!(!has_state(
+        node(&app.ui.accessibility_json(), "general-save").unwrap(),
+        "disabled"
+    ));
+    app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    save_general(&mut app.ui);
+    assert!(has_state(
+        node(&app.ui.accessibility_json(), "general-save").unwrap(),
+        "disabled"
+    ));
+    app.ui.click("general-save");
+    assert!(app.ui.find("general-saved").is_none());
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "general-saved");
+    let writes = app.writes(GeneralSettings::KEY);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["language"], "ja");
+    assert_eq!(writes[0]["remoteSyncEnabled"], true);
+    assert_eq!(writes[0]["future"]["mode"], "custom");
+    assert_eq!(app.general().language, "ja");
+}
+
+#[test]
+fn failed_general_caption_and_controls_reads_never_offer_writable_defaults() {
+    let general = json!({"language":false});
+    let captions = json!({"fontSize":"private-invalid-size"});
+    let controls = json!([]);
+    let mut app = Preferences::new(general.clone(), true);
+    let tree = app.ui.accessibility_json();
+    assert!(node(&tree, "general-retry").is_some());
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    // Corrupt the editor rows only after the shell has read its launch settings.
+    seed_preference(&app.db, CaptionsSettings::KEY, &captions);
+    seed_preference(&app.db, ControlStripSettings::KEY, &controls);
+    press_control(&mut app.ui, "settings-route-stage-captions");
+    wait_for_key(&mut app.ui, "caption-retry");
+    let tree = app.ui.accessibility_json();
+    assert!(!tree.to_string().contains("private-invalid-size"));
+    assert!(has_state(node(&tree, "caption-save").unwrap(), "disabled"));
+    app.ui.click("settings-back");
+    press_control(&mut app.ui, "settings-route-stage-controls");
+    wait_for_key(&mut app.ui, "strip-retry");
+    assert!(app.ui.find("strip-save").is_none());
+    for (key, value) in [
+        (GeneralSettings::KEY, general),
+        (CaptionsSettings::KEY, captions),
+        (ControlStripSettings::KEY, controls),
+    ] {
+        assert_eq!(app.stored(key), value);
+    }
+}
+
+#[test]
+fn stored_locale_requests_resolve_script_and_region_without_claiming_translations() {
+    let mut app = Preferences::new(json!({"language":"ja", "disableTransitions":true}), true);
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(
+        node(&tree, "general-reduce-motion").unwrap(),
+        "checked"
+    ));
+    assert!(app.ui.reduced_motion());
+    let general = node(&tree, "general-preferences").unwrap();
+    assert_eq!(
+        role_count(general, "combobox") + role_count(general, "option"),
+        0
+    );
+    assert!(general.to_string().contains("Language code"));
+    assert!(general.to_string().contains("Save general"));
+    let handle = app.ui.state.runtime_handle().unwrap();
+    for (raw, expected) in [
+        ("ja", "ja"),
+        ("en", "en"),
+        ("en-US", "en-US"),
+        ("zh-Hans", "zh-Hans"),
+        ("zh-CN", "zh-CN"),
+        ("ko", "ko"),
+        (" ZH-hANT-tw ", "zh-Hant-TW"),
+        ("es-419", "es-419"),
+        ("en-1234", "en"),
+        ("de-DE-1996", "de-DE"),
+        ("en-US-u-hc-h12", "en-US"),
+        ("en-x-private", "en"),
+        ("", "system default"),
+        ("  ", "system default"),
+        ("en_US", ""),
+        ("not--a-tag", ""),
+        ("ja-", ""),
+        ("-en", ""),
+        ("1n", ""),
+        ("en-12", ""),
+        ("en-US-u", ""),
+        ("en-x", ""),
+    ] {
+        if raw != "ja" {
+            app.workers
+                .block_on(handle.update::<GeneralSettings>(move |s| s.language = raw.into()))
+                .unwrap();
+        }
+        until(&mut app.ui, |ui| {
+            field_value(&ui.accessibility_json(), "general-language") == Some(raw)
+        });
+        let tree = app.ui.accessibility_json();
+        let summary = node(&tree, "general-locale")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap();
+        if expected.is_empty() {
+            assert_eq!(
+                summary,
+                "Unrecognized language code. Using system default. Interface: English only."
+            );
+        } else {
+            assert_eq!(
+                summary,
+                format!("Requested: {expected}. Interface: English only.")
+            );
+        }
+        assert_eq!(app.general().language, raw);
+        assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    }
+    for wrong_type in [Json::Null, json!(42), json!(true)] {
+        let invalid = json!({"language":wrong_type});
+        seed_preference(&app.db, GeneralSettings::KEY, &invalid);
+        app.ui.update(|s, _| s.refresh());
+        wait_for_key(&mut app.ui, "general-load-error");
+        assert!(has_state(
+            node(&app.ui.accessibility_json(), "general-save").unwrap(),
+            "disabled"
+        ));
+        assert_eq!(app.stored(GeneralSettings::KEY), invalid);
+        seed_preference(&app.db, GeneralSettings::KEY, &json!({"language":"ja"}));
+        press_control(&mut app.ui, "general-retry");
+        until(&mut app.ui, |ui| ui.find("general-load-error").is_none());
+        assert_eq!(
+            field_value(&app.ui.accessibility_json(), "general-language"),
+            Some("ja")
+        );
+    }
+}
+
+#[test]
+fn failed_reload_keeps_the_unsaved_code_but_blocks_it_until_clean_siblings_rebase() {
+    let mut app = Preferences::new(json!({"language":"en", "disableTransitions":true}), false);
+    replace_language(&mut app.ui, "fr");
+    let malformed = json!({"language":false, "disableTransitions":"private-bad-data"});
+    seed_preference(&app.db, GeneralSettings::KEY, &malformed);
+    app.ui.update(|s, _| s.refresh());
+    wait_for_key(&mut app.ui, "general-load-error");
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    assert!(
+        node(&tree, "general-locale")
+            .unwrap()
+            .to_string()
+            .contains("Requested: en.")
+    );
+    assert!(!tree.to_string().contains("private-bad-data"));
+    assert_eq!(app.stored(GeneralSettings::KEY), malformed);
+    seed_preference(
+        &app.db,
+        GeneralSettings::KEY,
+        &json!({"language":"ja", "disableTransitions":false}),
+    );
+    press_control(&mut app.ui, "general-retry");
+    until(&mut app.ui, |ui| ui.find("general-load-error").is_none());
+    let tree = app.ui.accessibility_json();
+    assert!(
+        node(&tree, "general-locale")
+            .unwrap()
+            .to_string()
+            .contains("Requested: ja.")
+    );
+    assert_eq!(field_value(&tree, "general-language"), Some("fr"));
+    assert!(!has_state(
+        node(&tree, "general-reduce-motion").unwrap(),
+        "checked"
+    ));
+    save_general(&mut app.ui);
+    wait_for_key(&mut app.ui, "general-saved");
+    let saved = app.general();
+    assert_eq!(saved.language, "fr");
+    assert!(!saved.disable_transitions);
+}
+
+#[test]
+fn motion_only_save_does_not_validate_or_rewrite_an_untouched_legacy_locale() {
+    let mut original = json!({
+        "language":"en_US", "disableTransitions":true, "usePageSpecificTransitions":true,
+        "autostart":true, "websocketSecureEnabled":false, "remoteSyncEnabled":true,
+        "extra":{"secret":"unrendered-value"}
+    });
+    let mut app = Preferences::new(original.clone(), true);
+    let tree = app.ui.accessibility_json();
+    let general = node(&tree, "general-preferences").unwrap();
+    assert_eq!(role_count(general, "switch"), 1);
+    for hidden in [
+        "websocket",
+        "Launch at login",
+        "remoteSyncEnabled",
+        "unrendered-value",
+    ] {
+        assert!(!general.to_string().contains(hidden));
+    }
+    press_control(&mut app.ui, "general-reduce-motion");
+    save_general(&mut app.ui);
+    wait_for_key(&mut app.ui, "general-saved");
+    original["disableTransitions"] = json!(false);
+    assert_eq!(app.stored(GeneralSettings::KEY), original);
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "general-language"),
+        Some("en_US")
+    );
+}
+
+#[test]
+fn invalid_language_and_pasted_line_breaks_do_not_write_then_blank_restores_system_default() {
+    let mut app = Preferences::new(json!({"language":"en"}), true);
+    app.watch_writes();
+    for raw in ["not a locale!", "en-12", "e\nn", "de\n"] {
+        replace_language(&mut app.ui, "");
+        app.ui.paste(raw);
+        app.ui.frame(DT);
+        assert_eq!(
+            field_value(&app.ui.accessibility_json(), "general-language"),
+            Some(raw)
+        );
+        save_general(&mut app.ui);
+        let tree = app.ui.accessibility_json();
+        let error = node(&tree, "general-error").unwrap();
+        assert!(error.to_string().contains("en or zh-Hant"));
+        assert!(node(&tree, "general-saved").is_none());
+        assert_eq!(app.general().language, "en");
+        assert!(app.writes(GeneralSettings::KEY).is_empty());
+    }
+    replace_language(&mut app.ui, "");
+    assert!(app.ui.find("general-error").is_none());
+    save_general(&mut app.ui);
+    wait_for_key(&mut app.ui, "general-saved");
+    assert_eq!(app.general().language, "");
+    assert!(
+        node(&app.ui.accessibility_json(), "general-locale")
+            .unwrap()
+            .to_string()
+            .contains("system default")
+    );
+}
+
+#[test]
+fn quit_during_rejected_general_write_reopens_the_exact_draft_for_retry_or_discard() {
+    let mut app = Preferences::new(json!({"language":"en"}), true);
+    app.reject_general();
+    replace_language(&mut app.ui, "de");
+    app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    save_general(&mut app.ui);
+    press_control(&mut app.ui, "settings-route-area-about");
+    assert_eq!(app.ui.state.screen, Screen::About);
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    assert!(app.ui.state.runtime_handle().is_some());
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "general-error");
+    assert_eq!(app.ui.state.screen, Screen::Settings);
+    let tree = app.ui.accessibility_json();
+    assert_eq!(field_value(&tree, "general-language"), Some("de"));
+    assert!(!has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    assert!(!tree.to_string().contains("private-write-detail"));
+    press_control(&mut app.ui, "general-discard");
+    let tree = app.ui.accessibility_json();
+    assert!(node(&tree, "general-error").is_none());
+    assert_eq!(field_value(&tree, "general-language"), Some("en"));
+    assert_eq!(app.general().language, "en");
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+}
+
+#[test]
+fn hidden_general_failure_cannot_steal_a_later_interrupted_appearance_save() {
+    let mut app = Preferences::new(json!({"language":"en"}), false);
+    app.reject_general();
+    replace_language(&mut app.ui, "fr");
+    app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    save_general(&mut app.ui);
+    press_control(&mut app.ui, "settings-route-stage-captions");
+    assert!(app.ui.find("general-preferences").is_none());
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "app-notice");
+    let tree = app.ui.accessibility_json();
+    assert!(
+        node(&tree, "app-notice")
+            .unwrap()
+            .to_string()
+            .contains("Open Settings to retry")
+    );
+    assert!(!tree.to_string().contains("private-write-detail"));
+    app.ui.click("settings-back");
+    wait_for_key(&mut app.ui, "general-error");
+    assert!(app.ui.find("app-notice").is_none());
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "general-language"),
+        Some("fr")
+    );
+    press_control(&mut app.ui, "settings-route-area-appearance");
+    app.ui.click("appearance-dark");
+    app.db.execute_batch(
+        "CREATE TRIGGER reject_appearance BEFORE UPDATE ON settings WHEN NEW.key='settings/theme'
+         BEGIN SELECT RAISE(ABORT, 'private-theme-detail'); END; BEGIN IMMEDIATE;",
+    ).unwrap();
+    app.ui.click("appearance-save");
+    app.ui.request_quit(rune::QuitReason::User);
+    app.ui.frame(DT);
+    app.db.execute_batch("COMMIT").unwrap();
+    wait_for_key(&mut app.ui, "appearance-error");
+    assert_eq!(app.ui.state.screen, Screen::Appearance);
+    assert!(has_state(
+        node(&app.ui.accessibility_json(), "appearance-dark").unwrap(),
+        "checked"
+    ));
+    assert_eq!(app.stored(ThemeSettings::KEY)["dark"], false);
+    assert_eq!(app.general().language, "en");
+}
+
+fn edit_caption_size(app: &mut Preferences) {
+    seed_preference(
+        &app.db,
+        CaptionsSettings::KEY,
+        &json!({"fontSize":100, "opacity":20}),
+    );
+    press_control(&mut app.ui, "settings-route-stage-captions");
+    wait_for_key(&mut app.ui, "caption-font");
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "caption-font"),
+        Some("100")
+    );
+    app.ui.update(|_, tx| {
+        tx.scroll_into_view("caption-font");
+        tx.focus("caption-font", true);
+    });
+    app.ui.frame(DT);
+    app.ui.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    app.ui.paste("150");
+    app.ui.frame(DT);
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "caption-font"),
+        Some("150")
+    );
+}
+
+fn refresh_caption_sibling(app: &mut Preferences) {
+    let handle = app.ui.state.runtime_handle().unwrap();
+    let fresh = app
+        .workers
+        .block_on(handle.update::<CaptionsSettings>(|s| s.opacity = 65.))
+        .unwrap();
+    assert_eq!(fresh.font_size, 100.);
+    // The untouched opacity proves the observer actually applied this reload.
+    until(&mut app.ui, |ui| {
+        field_value(&ui.accessibility_json(), "caption-opacity") == Some("65")
+    });
+    assert_eq!(
+        field_value(&app.ui.accessibility_json(), "caption-font"),
+        Some("150")
+    );
+}
+
+#[test]
+fn dirty_caption_size_survives_a_reload_and_double_save_commits_once_during_invalidation() {
+    use std::sync::mpsc;
+    let mut app = Preferences::new(json!({}), false);
+    edit_caption_size(&mut app);
+    refresh_caption_sibling(&mut app);
+    app.watch_writes();
+    // A real peer edit holds the serialized writer. Its commit publishes the
+    // invalidation while the UI's size patch waits behind it.
+    let handle = app.ui.state.runtime_handle().unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let peer = app.workers.spawn(async move {
+        handle
+            .update::<CaptionsSettings>(move |s| {
+                s.opacity = 73.;
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+            .await
+            .unwrap()
+    });
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    press_control(&mut app.ui, "caption-save");
+    app.ui.click("caption-save");
+    app.ui.frame(DT);
+    assert!(has_state(
+        node(&app.ui.accessibility_json(), "caption-save").unwrap(),
+        "disabled"
+    ));
+    assert!(app.ui.find("caption-saved").is_none());
+    release.send(()).unwrap();
+    assert_eq!(app.workers.block_on(peer).unwrap().font_size, 100.);
+    wait_for_key(&mut app.ui, "caption-saved");
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(node(&tree, "caption-save").unwrap(), "disabled"));
+    assert_eq!(field_value(&tree, "caption-font"), Some("150"));
+    assert_eq!(field_value(&tree, "caption-opacity"), Some("73"));
+    let writes = app.writes(CaptionsSettings::KEY);
+    assert_eq!(writes.len(), 2, "one peer update and one save");
+    assert_eq!(writes[0]["fontSize"].as_f64(), Some(100.));
+    assert_eq!(writes[1]["fontSize"].as_f64(), Some(150.));
+    assert_eq!(writes[1]["opacity"].as_f64(), Some(73.));
+}
+
+#[test]
+fn rejected_caption_size_stays_red_and_retries_150_after_a_saved_100_invalidation() {
+    let mut app = Preferences::new(json!({}), true);
+    edit_caption_size(&mut app);
+    app.db
+        .execute_batch(
+            "CREATE TRIGGER reject_size BEFORE UPDATE ON settings
+         WHEN NEW.key='settings/captions' AND json_extract(NEW.value, '$.fontSize')=150
+         BEGIN SELECT RAISE(ABORT, 'private-size-diagnostic'); END;",
+        )
+        .unwrap();
+    let error_color = anima_app::theme::Theme::new(
+        &ThemeSettings {
+            dark: true,
+            ..Default::default()
+        },
+        true,
+    )
+    .danger;
+    for attempt in 0..2 {
+        app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        press_control(&mut app.ui, "caption-save");
+        assert!(app.ui.find("caption-error").is_none());
+        assert!(has_state(
+            node(&app.ui.accessibility_json(), "caption-save").unwrap(),
+            "disabled"
+        ));
+        app.db.execute_batch("COMMIT").unwrap();
+        wait_for_key(&mut app.ui, "caption-error");
+        let tree = app.ui.accessibility_json();
+        let error = node(&tree, "caption-error").unwrap();
+        assert_eq!(error.get("role").and_then(Value::as_str), Some("alert"));
+        assert!(error.to_string().contains("Could not save captions"));
+        assert!(!tree.to_string().contains("private-size-diagnostic"));
+        assert!(node(&tree, "caption-saved").is_none());
+        assert_eq!(
+            app.ui
+                .elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("caption-error"))
+                .unwrap()
+                .text_color,
+            Some(error_color)
+        );
+        assert_eq!(field_value(&tree, "caption-font"), Some("150"));
+        assert_eq!(
+            app.stored(CaptionsSettings::KEY)["fontSize"].as_f64(),
+            Some(100.)
+        );
+        if attempt == 0 {
+            refresh_caption_sibling(&mut app);
+        }
+    }
+    app.db.execute_batch("DROP TRIGGER reject_size").unwrap();
+    press_control(&mut app.ui, "caption-save");
+    wait_for_key(&mut app.ui, "caption-saved");
+    assert!(app.ui.find("caption-error").is_none());
+    let stored = app.stored(CaptionsSettings::KEY);
+    assert_eq!(stored["fontSize"].as_f64(), Some(150.));
+    assert_eq!(stored["opacity"].as_f64(), Some(65.));
 }
 
 #[test]

@@ -310,6 +310,90 @@ fn missing_id_requires_explicit_selection_and_switching_models_never_changes_pla
 }
 
 #[test]
+fn making_default_vrm_the_stage_default_requires_an_explicit_save_and_survives_reload() {
+    let mut vrm = entry("vrm-default", "vrm");
+    vrm["name"] = json!("Default VRM");
+    let mut section = json!({"catalog":[vrm]});
+    let mut p = Panel::new(section.clone());
+    p.press("model-select-0");
+    p.wait("model-stage-default");
+    assert!(!p.state("model-stage-default", "selected"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+    p.save("model-stage-default");
+    assert!(p.visible("Selected Default VRM as the stage default."));
+    assert!(p.state("model-stage-default", "selected"));
+    section["modelId"] = json!("vrm-default");
+    assert_eq!(p.raw().0, section);
+    p.reload();
+    assert!(
+        p.state("model-stage-default", "selected") && p.state("model-stage-default", "disabled")
+    );
+    assert!(!p.has("model-customizer-saved") && p.ui.file_dialog().is_none());
+}
+
+#[test]
+fn choosing_live2d_moves_only_the_saved_default_and_preserves_intervening_settings() {
+    let mut live = entry("preset-live2d-1", "live2d-zip");
+    live["name"] = json!("Live2D preset 1");
+    live["file"] = json!("private.zip");
+    let mut section =
+        json!({"modelId":"preset-vrm-1", "catalog":[entry("preset-vrm-1", "vrm"),live]});
+    let mut p = Panel::new(section.clone());
+    p.press("model-choose");
+    assert!(p.has("model-default-indicator-0") && !p.has("model-default-indicator-1"));
+    p.press("model-select-1");
+    p.wait("model-stage-default");
+    assert!(!p.state("model-stage-default", "selected"));
+    section["extra"] = json!("keep-me");
+    section["scale"] = json!(1.5);
+    section["catalog"][0]["rowExtra"]["newer"] = json!(true);
+    p.replace_section(section.clone());
+    p.save("model-stage-default");
+    section["modelId"] = json!("preset-live2d-1");
+    assert_eq!(p.raw().0, section);
+    assert!(p.visible("Selected Live2D preset 1 as the stage default."));
+    assert!(p.state("model-stage-default", "selected") && !p.has("model-customizer-error"));
+    p.press("model-choose");
+    assert!(p.has("model-default-indicator-1") && !p.has("model-default-indicator-0"));
+    assert!(!p.visible("private.zip"));
+}
+
+#[test]
+fn a_replaced_asset_cannot_take_the_reviewed_models_place_as_stage_default() {
+    let mut section = catalog();
+    let mut p = Panel::new(section.clone());
+    p.press("model-choose");
+    p.press("model-select-1");
+    p.wait("model-stage-default");
+    section["catalog"][1]["file"] = json!("unreviewed.vrm");
+    p.replace_section(section.clone());
+    p.press("model-stage-default");
+    p.wait("model-customizer-error");
+    assert!(p.visible("changed or was removed") && !p.visible("unreviewed.vrm"));
+    assert!(!p.has("model-customizer-saved") && !p.state("model-stage-default", "selected"));
+    assert_eq!(p.raw(), (section, 0));
+    p.press("model-choose");
+    assert!(p.has("model-default-indicator-0") && !p.has("model-default-indicator-1"));
+}
+
+#[test]
+fn unreadable_stage_default_keeps_catalog_names_visible_but_no_selection_or_write_target() {
+    let mut alpha = entry("d1", "vrm");
+    alpha["name"] = json!("Alpha VRM");
+    let mut section = json!({"modelId":{"secret":"hunter2"}, "catalog":[alpha]});
+    let mut p = Panel::new(section.clone());
+    assert!(p.has("model-customizer-error") && p.visible("stage default could not be read"));
+    assert!(p.visible("Alpha VRM") && !p.visible("hunter2") && !p.visible("private.vrm"));
+    assert!(!p.has("model-default-indicator-0") && !p.has("model-stage-default"));
+    assert!(!p.state("model-select-0", "selected") && p.state("model-select-0", "disabled"));
+    assert_eq!(p.raw(), (section.clone(), 0));
+    section["modelId"] = json!("d1");
+    p.replace_section(section);
+    p.reload();
+    assert!(p.state("model-stage-default", "selected") && !p.has("model-customizer-error"));
+}
+
+#[test]
 fn empty_malformed_and_ambiguous_catalogs_never_write_and_reload_recovers_without_exposing_data() {
     let mut p = Panel::new(json!({}));
     for empty in [json!({}), json!({"catalog":null}), json!({"catalog":[]})] {

@@ -28,11 +28,14 @@ Rune coverage or override this destination.
 | Action | Observable result | Scoped witnesses in `apps/anima/tests` |
 |---|---|---|
 | Start setup, or reopen it from Settings | Setup Later saves progress without creating a character. Back from a reopened wizard returns to Settings. Quick Start keeps profile details you did not edit; clearing a field deliberately is different. A failed launch can be retried without creating a second character. | `first_run`, `onboarding_flow`, `onboarding-legacy-c`, `onboarding-legacy-f` |
+| Try setup choices | Preview a starter's greeting, pick an example for the profile or try a swatch. Entering a known first-token delay changes the pacing preset only when you apply the suggestion. Setup doesn't run a speed test, download a model or grant capture access. | `first_run`, `onboarding_flow` |
 | Read a formatted reply | Select the displayed words or copy the source. Balancing an unfinished code block for display does not rewrite the message. A link or image label is not an instruction to open anything. | `chat`, `chat-legacy` |
-| Search Settings after visiting Cards | A character outside the first page remains searchable. Open the matching editor and return to the results. Provider categories describe the account, not its credentials. | `settings`, `settings-legacy-d`, `library` |
+| Search Settings | Use the primary modifier + K in the hub, not while typing in another editor. An off-page character and a specific provider account open by identity. A held Enter must not open a second page. Back returns to the results. | `settings`, `settings-legacy`, `settings-legacy-d`, `library` |
+| Change General Preferences or Appearance | Language is a request; the interface still uses English. Choosing a swatch previews a fixed hue. Reset keeps the brightness choice. If an optional section is unreadable, other sections remain usable; Retry reloads the corrected section without saving defaults over it. | `settings`, `settings-legacy-c`, `theme`, `shell` |
+| Export a saved character | Choose the destination for the selected card. The file contains the saved JSON, not an unsaved draft. An unavailable card fails before the chooser opens. | `library` |
 | Open Story and choose an action | A double tap advances only once. A rejected save does not replace the last scene. A failed read is not an invitation to start over. | `story` |
-| Open Captions from the stage or Settings | Preview without changing the stage, then save. A completed reply keeps sentence punctuation. Playback moves emphasis; cancelling clears partial text. Floating text uses the visible stage, **not** a tracked head pose. | `caption_settings`, `captions`, `stage_studio` |
-| Open Stage controls | Reorder or disable actions, move the dock, collapse it and reopen the profile. Expand remains reachable. Hiding the character and disabling captions are separate choices. | `control_strip`, `stage`, `adaptive` |
+| Open Captions from the stage or Settings | Preview without changing the stage. A failed save keeps the draft for retry. Hiding retains the edge; showing from None uses the bottom. Playback moves emphasis; cancelling clears partial text. Floating text uses the visible stage, **not** a tracked head pose. | `caption_settings`, `caption_values`, `captions`, `stage_studio` |
+| Open Stage controls | Move or disable actions, change the tint, favorite the current character, or collapse and reopen the dock. A malformed saved layout must not strand the user or be overwritten by an edit. Hiding the character and disabling captions are separate choices. | `control_strip`, `stage`, `adaptive` |
 | Edit a model's controls | Select the exact catalog entry, change labels, availability, outfit slots or effects, then reload. This does not switch the active model or the card's wardrobe. | `model_customizer` |
 | Choose Stickers | Place a timed copy and a persistent copy. Renaming the source keeps their positions and deadlines. Replacing the image or confirming library deletion removes its copies. | `stickers`, `sticker_placement`, `stage_studio` |
 | Confirm a background image, then quit | Reopen the same profile. The selected character keeps the new scene without changing the global background. | `stage` |
@@ -45,7 +48,7 @@ Use the [stage capture guide](../.agents/skills/airi-stage-ui-surfaces/SKILL.md)
 for visual review. A fixture with a prepared reply does not demonstrate an
 online provider, audio output, native document chooser or live compositor.
 
-The Flutter About tab, profile editor, caption controls and stickers remain reachable during coexistence. The code in `apps/flutter/lib/legacy/` serves the release bundle and regression tests, not the Rune host. Flutter still has a separate head tether. Removing these routes requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
+The Flutter About tab, profile editor, captions, stickers, starter-card creation and chat display still have release and regression consumers. Their code in `apps/flutter/lib/legacy/` is not a Rune fallback. Flutter still has a separate head tether. Removing those paths requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
 
 ### Reading the matrix
 

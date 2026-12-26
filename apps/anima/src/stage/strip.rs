@@ -4,7 +4,8 @@ use anima_core::settings::{
     CONTROL_STRIP_BUTTON_CATALOG, ControlStripButton, ControlStripDockedEdge as Edge,
     ControlStripSettings,
 };
-use rune::{El, col, row};
+use anima_runtime::settings::CHARACTER_FAVORITES_LIMIT;
+use rune::{Color, El, TextEdit, col, el, row};
 
 use crate::{
     State,
@@ -138,28 +139,38 @@ impl Draft {
         if original.collapsed != current.collapsed {
             settings.collapsed = current.collapsed;
         }
-        if original.order == current.order && original.included == current.included {
+        if original == current {
+            return;
+        }
+        let catalog_edit = original.order != current.order || original.included != current.included;
+        let was_compact = compact(settings);
+        if !catalog_edit && was_compact {
             return;
         }
 
-        // Only a catalog edit should materialize the compact desktop defaults.
-        // Read untouched visibility and order from the write worker's latest copy.
-        let latest = Layout::read(settings);
-        let was_compact = compact(settings);
+        // Read untouched visibility and order from the writer's latest copy,
+        // before materializing any rows or collapsing canonical aliases.
+        let latest = catalog_edit.then(|| Layout::read(settings));
+        let mut present = [false; ACTIONS.len()];
+        settings.buttons.retain(|button| {
+            index(&button.id).is_none_or(|i| {
+                let duplicate = std::mem::replace(&mut present[i], true);
+                !duplicate || !catalog_edit
+            })
+        });
+        for (i, found) in present.into_iter().enumerate() {
+            if !found {
+                settings.buttons.push(new_button(i));
+            }
+        }
+        let Some(latest) = latest else {
+            return;
+        };
         let order = if original.order == current.order {
             latest.order
         } else {
             current.order
         };
-        let mut present = [false; ACTIONS.len()];
-        settings.buttons.retain(|button| {
-            index(&button.id).is_none_or(|i| !std::mem::replace(&mut present[i], true))
-        });
-        for i in order {
-            if !present[i] {
-                settings.buttons.push(new_button(i));
-            }
-        }
 
         // Swap complete rows, leaving unsupported rows in their own slots. The
         // first saved spelling of an alias owns its metadata and extensions.
@@ -193,12 +204,53 @@ impl Draft {
 pub(crate) struct StripEditor {
     generation: u64,
     draft: Option<Draft>,
+    tint: TextEdit,
+    original_tint: String,
+    favorite: Option<(String, bool)>,
     saving: bool,
     saved: bool,
     error: Option<&'static str>,
 }
 
+fn tint_color(value: &str) -> Option<Color> {
+    let digits = value.trim().strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(Color::srgb)
+}
+
 impl StripEditor {
+    fn load(&mut self, settings: &ControlStripSettings) {
+        self.draft = Some(Draft::read(settings));
+        self.favorite = None;
+        // Do not echo an arbitrary stored string into the field, or silently
+        // replace it when a different setting is saved.
+        let tint = settings.background_tint.trim();
+        if tint_color(tint).is_some() {
+            tint.clone_into(&mut self.original_tint);
+        } else {
+            self.original_tint.clear();
+        }
+        self.tint.replace_text(self.original_tint.clone());
+    }
+
+    fn tint_changed(&self) -> bool {
+        self.tint.text.trim() != self.original_tint
+    }
+
+    fn can_save(&self, draft: &Draft) -> bool {
+        let tint_changed = self.tint_changed();
+        !self.saving
+            && (draft.original != draft.current || self.favorite.is_some() || tint_changed)
+            && (!tint_changed || tint_color(&self.tint.text).is_some())
+    }
+
+    fn clear_feedback(&mut self) {
+        self.error = None;
+        self.saved = false;
+    }
+
     fn edit(&mut self, change: impl FnOnce(&mut Layout)) {
         if !self.saving
             && let Some(draft) = &mut self.draft
@@ -206,8 +258,7 @@ impl StripEditor {
             let previous = draft.current;
             change(&mut draft.current);
             if draft.current != previous {
-                self.error = None;
-                self.saved = false;
+                self.clear_feedback();
             }
         }
     }
@@ -231,15 +282,23 @@ pub(crate) fn open(s: &mut State) {
     }
     leave(s);
     let generation = s.stage.strip_editor.generation;
+    let revision = s.stage.strip_revision;
     s.task(
-        |handle| async move { handle.settings::<ControlStripSettings>().await },
+        |handle| async move { handle.control_strip_for_edit().await },
         move |s, result| {
             let editor = &mut s.stage.strip_editor;
             if editor.generation != generation {
                 return;
             }
             match result {
-                Ok(settings) => editor.draft = Some(Draft::read(&settings)),
+                Ok(settings) => {
+                    editor.load(&settings);
+                    // Direct Settings entry can precede the first stage refresh.
+                    // Never publish this read over a newer stage invalidation.
+                    if s.stage.strip_revision == revision && !s.stage.strip_saving {
+                        s.stage.strip = settings;
+                    }
+                }
                 Err(_) => editor.error = Some("Stage controls could not be loaded. Try again."),
             }
         },
@@ -255,27 +314,46 @@ pub(crate) fn ready(s: &State) -> bool {
     s.stage.strip_editor.draft.is_some()
 }
 
+fn stale_favorite(s: &State) -> bool {
+    s.stage
+        .strip_editor
+        .favorite
+        .as_ref()
+        .is_some_and(|(id, _)| id != &s.card_id || s.card_name.is_empty())
+}
+
 fn save(s: &mut State) {
+    if !s.interactive() || stale_favorite(s) {
+        return;
+    }
     let editor = &mut s.stage.strip_editor;
     let Some(draft) = editor.draft else {
         return;
     };
-    if editor.saving || draft.original == draft.current {
+    if !editor.can_save(&draft) {
         return;
     }
+    let favorite = editor.favorite.clone();
+    let tint = editor
+        .tint_changed()
+        .then(|| editor.tint.text.trim().to_owned());
     editor.saving = true;
-    editor.error = None;
-    editor.saved = false;
+    editor.clear_feedback();
     s.task(
         move |handle| async move {
-            handle.update::<ControlStripSettings>(move |strip| draft.apply(strip)).await
+            handle.update_control_strip(favorite, move |strip| {
+                draft.apply(strip);
+                if let Some(tint) = tint {
+                    strip.background_tint = tint;
+                }
+            }).await
         },
         |s, result| {
             let editor = &mut s.stage.strip_editor;
             editor.saving = false;
             match result {
                 Ok(settings) => {
-                    editor.draft = Some(Draft::read(&settings));
+                    editor.load(&settings);
                     editor.saved = true;
                     s.stage.strip = settings;
                     super::refresh_strip(s);
@@ -353,6 +431,129 @@ fn control(s: &State, pos: usize, i: usize, included: bool) -> El {
         )
 }
 
+fn tint_field(s: &State) -> El {
+    let editor = &s.stage.strip_editor;
+    let t = &s.theme;
+    let field = theme::field_changed(
+        t,
+        "strip-tint",
+        "Background tint (#RRGGBB)",
+        &editor.tint,
+        |s| &mut s.stage.strip_editor.tint,
+        |s, _| s.stage.strip_editor.clear_feedback(),
+    );
+    let mut body = col().w_full().min_w(0.0).gap(8.0).child(if editor.saving {
+        field.disabled(true).inert()
+    } else {
+        field
+    });
+    if let Some(color) = tint_color(&editor.tint.text) {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().size(24., 24.)
+                        .radius(6.)
+                        .border(1., t.border)
+                        .fill(color),
+                )
+                .child(
+                    theme::hint(t, "Tint preview. Change the stage scene in Background.")
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    } else {
+        body = body.child(
+            theme::hint(t, "Use a six-digit colour such as #586A73.")
+                .key("strip-tint-error")
+                .role("alert")
+                .color(t.danger),
+        );
+    }
+    body
+}
+
+fn favorites(s: &State, mut body: El) -> El {
+    let editor = &s.stage.strip_editor;
+    let saved = &s.stage.strip.character_favorites_global;
+    let t = &s.theme;
+    if stale_favorite(s) {
+        return body
+            .child(
+                theme::hint(
+                    t,
+                    "The current character changed. Discard the favorite edit before saving.",
+                )
+                .key("strip-favorite-stale")
+                .role("alert")
+                .color(t.danger),
+            )
+            .child(
+                theme::button(t, "strip-discard-favorite", "Discard favorite edit", |s| {
+                    let editor = &mut s.stage.strip_editor;
+                    editor.favorite = None;
+                    editor.clear_feedback();
+                })
+                .disabled(editor.saving),
+            );
+    }
+    if !s.card_id.is_empty() && !s.card_name.is_empty() {
+        let id = s.card_id.clone();
+        let included = saved.contains(&id);
+        let checked = editor.favorite.as_ref().map_or(included, |(_, on)| *on);
+        body = body
+            .child(theme::hint(t, &s.card_name).key("strip-current-character"))
+            .child(
+                theme::button(
+                    t,
+                    "strip-favorite",
+                    if checked {
+                        "Favorite character · On"
+                    } else {
+                        "Favorite character · Off"
+                    },
+                    move |s| {
+                        if s.card_id != id || s.card_name.is_empty() || s.stage.strip_editor.saving
+                        {
+                            return;
+                        }
+                        let editor = &mut s.stage.strip_editor;
+                        editor.favorite = (s.stage.strip.character_favorites_global.contains(&id)
+                            == checked)
+                            .then(|| (id.clone(), !checked));
+                        editor.clear_feedback();
+                    },
+                )
+                .role("switch")
+                .checked(checked)
+                .disabled(editor.saving),
+            );
+        if saved.len() >= CHARACTER_FAVORITES_LIMIT && !included {
+            body = body.child(theme::hint(
+                t,
+                "Adding a favorite will remove the oldest one.",
+            ));
+        }
+    }
+    for (i, card) in saved
+        .iter()
+        .rev()
+        .take(CHARACTER_FAVORITES_LIMIT)
+        .rev()
+        .filter_map(|id| s.cards.iter().find(|c| &c.id == id))
+        .enumerate()
+    {
+        if i == 0 {
+            body = body.child(theme::hint(t, "Saved favorites · oldest first"));
+        }
+        body = body.child(theme::hint(t, &card.name).key(format!("strip-saved-character-{i}")));
+    }
+    body
+}
+
 pub(crate) fn view(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.stage.strip_editor;
@@ -402,14 +603,18 @@ pub(crate) fn view(s: &State) -> El {
     for (pos, &i) in value.order.iter().enumerate() {
         body = body.child(control(s, pos, i, value.included[i]));
     }
-    body = body.child(
-        theme::button(t, "strip-reset", "Reset to defaults", |s| {
-            s.stage
-                .strip_editor
-                .edit(|draft| *draft = Layout::defaults());
+    body = body.child(tint_field(s)).child(
+        theme::button(t, "strip-reset", "Reset controls and tint", |s| {
+            let editor = &mut s.stage.strip_editor;
+            editor.edit(|draft| *draft = Layout::defaults());
+            editor
+                .tint
+                .replace_text(ControlStripSettings::DEFAULT_BACKGROUND_TINT.to_owned());
+            editor.clear_feedback();
         })
         .disabled(editor.saving),
     );
+    body = favorites(s, body);
     if let Some(error) = editor.error {
         body = body.child(
             theme::hint(t, error)
@@ -442,7 +647,7 @@ pub(crate) fn view(s: &State) -> El {
                     },
                     save,
                 )
-                .disabled(editor.saving || draft.original == draft.current)
+                .disabled(!editor.can_save(draft) || stale_favorite(s))
                 .grow(1.0),
             ),
     )

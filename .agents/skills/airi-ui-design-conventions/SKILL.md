@@ -18,7 +18,7 @@ Start with `apps/anima/src/theme.rs` (`Theme`, `action`, `field_changed`, `Selec
 
 `apps/anima/src/shell.rs` applies the profile snapshot and schedules dynamic color updates. `Theme::new` avoids a clock read for fixed or reduced palettes. Dynamic hue rotates once per hour without changing storage. Respect reduced motion from General Preferences and the host; avoid forced animations inside a reduced scope. Test the actual feedback as well as the theme calculation.
 
-`apps/anima/src/settings.rs` previews a draft in `appearance`. The 24 choices in `SWATCHES` retain exact hue values; picking one disables dynamic hue. Dynamic mode disables manual hue but not vibrancy. Reset restores the palette from `ThemeSettings::default()` without changing brightness. Only **Save theme** commits. See [settings](../airi-settings/SKILL.md) for persistence. `apps/flutter/lib/theme/app_theme.dart` is a behavior reference, not the native color algorithm.
+`apps/anima/src/settings/appearance.rs` previews a draft. The 24 choices in `SWATCHES` retain exact hue values; picking one disables dynamic hue. Dynamic mode disables manual hue but not vibrancy. Reset restores the palette from `ThemeSettings::default()` without changing brightness. Only **Save theme** commits. See [settings](../airi-settings/SKILL.md) for persistence. `apps/flutter/lib/theme/app_theme.dart` is a behavior reference, not the native color algorithm.
 
 ## Diagnose clipped controls or lost edits
 

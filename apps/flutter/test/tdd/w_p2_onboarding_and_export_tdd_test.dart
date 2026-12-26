@@ -16,7 +16,7 @@ import 'package:anima_control/features/onboarding/draft_store.dart';
 import 'package:anima_control/features/onboarding/onboarding_flow.dart';
 import 'package:anima_control/features/onboarding/step_defs.dart';
 import 'package:anima_control/features/onboarding/steps/onboarding_step_view.dart';
-import 'package:anima_control/features/onboarding/use_starter_card_commit.dart';
+import 'package:anima_control/legacy/onboarding/use_starter_card_commit.dart';
 
 import '../support/fakes.dart';
 

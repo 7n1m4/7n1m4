@@ -7,7 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 
 import '../../daemon_client/daemon_client.dart';
-import 'chat_terminal_frame.dart';
+import '../../legacy/chat/chat_terminal_frame.dart';
 import 'composer_draft_store.dart';
 
 /// Map-valued JSON object, or null when the field has another shape.
@@ -329,9 +329,6 @@ class ChatComposerController extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _earlyTerminals =
       <String, Map<String, dynamic>>{};
 
-  static bool _isTerminalFrame(Map<String, dynamic> data) =>
-      isTerminalTokenFrame(data);
-
   /// Screen sink for buffered frames, invoked in order once a turn binds.
   void Function(Map<String, dynamic> frame)? onEarlyFrame;
 
@@ -467,7 +464,7 @@ class ChatComposerController extends ChangeNotifier {
     };
     // A terminal is retained even at the delta cap: dropping it would leave
     // Stop latched forever because no later frame can finalize the turn.
-    if (_isTerminalFrame(data)) {
+    if (isTerminalTokenFrame(data)) {
       // Same-mid repeats are last-wins. A newcomer at the cap evicts the
       // oldest distinct mid: dropping the newcomer could strand the turn that
       // actually owns the Stop lock.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import 'package:anima_control/features/chat/chat_fence_balancer.dart';
+import 'package:anima_control/legacy/chat/chat_fence_balancer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

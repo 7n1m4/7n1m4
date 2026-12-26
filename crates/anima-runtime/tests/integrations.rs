@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use anima_core::settings::DiscordSettings;
+use anima_core::settings::{CaptionsSettings, DiscordSettings, McpSettings, SettingsSection};
 use anima_runtime::integrations::{
     AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit, PeerState,
     PermissionDecision, SecretUpdate,
 };
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use std::collections::BTreeMap;
 
 const SECRET: &str = "MT-integration-secret-never-public-7481";
@@ -20,17 +20,35 @@ async fn profile() -> (tempfile::TempDir, Runtime) {
     (directory, runtime)
 }
 
-fn private_mcp(directory: &tempfile::TempDir) -> serde_json::Value {
+fn mcp_row(directory: &tempfile::TempDir) -> (String, i64) {
     let paths = ProfilePaths::preview(directory.path()).unwrap();
     let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
-    let raw: String = connection
+    connection
         .query_row(
-            "select value from settings where key = 'settings/mcp'",
+            "select value, updated_at from settings where key = 'settings/mcp'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .unwrap()
+}
+
+fn private_mcp(directory: &tempfile::TempDir) -> serde_json::Value {
+    serde_json::from_str(&mcp_row(directory).0).unwrap()
+}
+
+async fn expect_invalidation(events: &mut tokio::sync::broadcast::Receiver<AppEvent>, key: &str) {
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
         .unwrap();
-    serde_json::from_str(&raw).unwrap()
+    let AppEvent::Core(event) = event else {
+        panic!("expected a core invalidation")
+    };
+    let payload = serde_json::to_value(event).unwrap();
+    assert!(
+        payload == serde_json::json!({"type": "settings-changed", "key": key}),
+        "expected only the invalidation for {key}"
+    );
 }
 
 fn mcp(name: &str) -> McpEdit {
@@ -49,7 +67,12 @@ fn mcp(name: &str) -> McpEdit {
 async fn saved_credentials_remain_write_only_and_do_not_authorize_a_start() {
     let (directory, runtime) = profile().await;
     let handle = runtime.handle();
-    handle.save_mcp(mcp("local-tools")).await.unwrap();
+    let mut original = mcp("local-tools");
+    original.headers = Some(BTreeMap::from([(
+        "Authorization".into(),
+        format!("Bearer {SECRET}"),
+    )]));
+    handle.save_mcp(original).await.unwrap();
     handle
         .save_mcp(McpEdit {
             name: "local-tools".into(),
@@ -73,12 +96,105 @@ async fn saved_credentials_remain_write_only_and_do_not_authorize_a_start() {
     assert_eq!(saved["local-tools"]["token"], SECRET);
     assert_eq!(saved["local-tools"]["env"]["API_KEY"], SECRET);
     assert_eq!(saved["local-tools"]["args"][1], SECRET);
+    assert!(saved["local-tools"]["headers"]["Authorization"] == format!("Bearer {SECRET}"));
     assert!(matches!(
         handle.mcp_tools("local-tools").await,
         Err(IntegrationError::NotFound)
     ));
     let edit = mcp("another");
     assert!(!format!("{edit:?}").contains(SECRET));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn caption_and_private_settings_emit_only_the_changed_section_in_commit_order() {
+    let (_directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    handle
+        .update::<CaptionsSettings>(|s| s.docking = "top".into())
+        .await
+        .unwrap();
+    handle
+        .save_discord(DiscordEdit {
+            token: SecretUpdate::Set(SECRET.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    handle.save_mcp(mcp("local-tools")).await.unwrap();
+
+    for key in [
+        CaptionsSettings::KEY,
+        DiscordSettings::KEY,
+        McpSettings::KEY,
+    ] {
+        expect_invalidation(&mut events, key).await;
+    }
+    assert_eq!(
+        handle.settings::<CaptionsSettings>().await.unwrap().docking,
+        "top"
+    );
+    assert!(handle.discord_settings().await.unwrap().has_token);
+    assert!(handle.mcp_peers().await.unwrap()[0].has_secrets);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn conflicting_adds_cannot_retarget_peers_or_publish_false_changes() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    handle.save_mcp(mcp("shared")).await.unwrap();
+    handle
+        .save_acp(AcpEdit {
+            name: "shared".into(),
+            enabled: true,
+            command: SecretUpdate::Set("/never-execute/agent".into()),
+            env: Some(BTreeMap::from([("API_KEY".into(), SECRET.into())])),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    expect_invalidation(&mut events, McpSettings::KEY).await;
+    expect_invalidation(&mut events, "acp").await;
+    let registry = ProfilePaths::preview(directory.path())
+        .unwrap()
+        .data
+        .join("acp.json");
+    let original_acp = std::fs::read(&registry).unwrap();
+    let original_mcp = mcp_row(&directory);
+
+    let server = handle
+        .save_mcp(McpEdit {
+            name: "shared".into(),
+            create_only: true,
+            enabled: true,
+            command: SecretUpdate::Set("/replacement/server".into()),
+            token: SecretUpdate::Clear,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(server, Err(IntegrationError::AlreadyExists)));
+    let agent = handle
+        .save_acp(AcpEdit {
+            name: "shared".into(),
+            create_only: true,
+            enabled: true,
+            command: SecretUpdate::Set("/replacement/agent".into()),
+            env: Some(BTreeMap::new()),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(agent, Err(IntegrationError::AlreadyExists)));
+    assert!(mcp_row(&directory) == original_mcp);
+    assert!(std::fs::read(&registry).unwrap() == original_acp);
+    // Use a later committed edit as a barrier rather than racing the relay.
+    handle
+        .update::<CaptionsSettings>(|s| s.enabled = false)
+        .await
+        .unwrap();
+    expect_invalidation(&mut events, CaptionsSettings::KEY).await;
     runtime.shutdown().await.unwrap();
 }
 

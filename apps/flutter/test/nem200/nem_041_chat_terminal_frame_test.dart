@@ -7,7 +7,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/chat/chat_terminal_frame.dart';
+import 'package:anima_control/legacy/chat/chat_terminal_frame.dart';
 
 void main() {
   group('terminal frames', () {

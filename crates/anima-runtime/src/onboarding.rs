@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 mod selection;
 mod starters;
+pub use selection::pacing_preset_for_ttft;
 use starters::{Starter, STARTERS};
 
 /// The persisted V3 routing decision; an unreadable section is an error instead.
@@ -39,6 +40,9 @@ pub enum OnboardingError {
     /// Setup data could not be read, validated or committed; retry retains it.
     #[error("Could not save your setup. Please try again.")]
     Store,
+    /// SQLite could not acquire the lock needed to commit this starter.
+    #[error("The profile is busy. Wait a moment and try again.")]
+    Busy,
     /// Completed setup has no valid active companion; do not create another one.
     #[error("Your selected companion is unavailable. Choose a companion in the library.")]
     MissingActiveCard,
@@ -62,6 +66,44 @@ impl crate::RuntimeHandle {
             } else {
                 OnboardingState::Required
             })
+        })
+        .await
+    }
+
+    /// Read the sanitized wizard with existing profile text in untouched fields.
+    /// The inherited values are for display, not edits to the draft or profile.
+    pub async fn onboarding_for_setup(
+        &self,
+    ) -> Result<OnboardingSettings, crate::settings::SettingsError> {
+        self.read(|services| {
+            let store = services.core.settings();
+            let (mut setup, stored) =
+                load_onboarding(&store).map_err(|_| crate::settings::SettingsError::Storage)?;
+            crate::settings::project_onboarding(&mut setup, &stored);
+            let authored = &stored["onboarding/v3-draft"];
+            let missing = |key: &str| !authored[key].is_string();
+            if ["userName", "userDescription", "userPrompt"]
+                .into_iter()
+                .any(missing)
+            {
+                // A malformed profile can still be repaired in Settings. A
+                // failed read must not offer defaults over potentially valid text.
+                let profile = match crate::settings::profile_for_setup(&store) {
+                    Ok(Some(profile)) => profile,
+                    Ok(None) | Err(crate::settings::SettingsError::Invalid) => return Ok(setup),
+                    Err(error) => return Err(error),
+                };
+                for (key, text) in [
+                    ("userName", profile.name),
+                    ("userDescription", profile.description),
+                    ("userPrompt", profile.prompt),
+                ] {
+                    if missing(key) {
+                        setup.draft[key] = Value::String(text);
+                    }
+                }
+            }
+            Ok(setup)
         })
         .await
     }
@@ -199,7 +241,11 @@ impl crate::RuntimeHandle {
                     transaction.commit()?;
                     Ok(())
                 })
-                .map_err(|_| OnboardingError::Store)?;
+                .map_err(|error| match error.downcast_ref::<rusqlite::Error>() {
+                    Some(rusqlite::Error::SqliteFailure(failure, _))
+                        if failure.code == rusqlite::ErrorCode::DatabaseBusy => OnboardingError::Busy,
+                    _ => OnboardingError::Store,
+                })?;
             for (key, _) in sections {
                 services.voice.invalidate_settings(key);
                 store.notify_changed(key);
@@ -312,8 +358,19 @@ fn stage_preferences(
             stage::<VisionSettings>(store, Value::Object(vision), sections)?;
         }
     }
-    if let Some(theme @ ("dark" | "light")) = draft_text(draft, "themeMode") {
-        stage::<ThemeSettings>(store, json!({"dark": theme == "dark"}), sections)?;
+    let mut theme = serde_json::Map::new();
+    if let Some(mode @ ("dark" | "light")) = draft_text(authored, "themeMode") {
+        theme.insert("dark".into(), json!(mode == "dark"));
+    }
+    if let Some(hue) = authored["themeHue"]
+        .as_f64()
+        .filter(|hue| (0.0..360.0).contains(hue))
+    {
+        theme.insert("hue".into(), json!(hue));
+        theme.insert("hueDynamic".into(), Value::Bool(false));
+    }
+    if !theme.is_empty() {
+        stage::<ThemeSettings>(store, Value::Object(theme), sections)?;
     }
     if let Some(language) = draft_text(draft, "language") {
         stage::<GeneralSettings>(store, json!({"language": language}), sections)?;
@@ -386,6 +443,22 @@ fn stage_preferences(
     Ok(())
 }
 
+/// Catalog model ID for a starter, not a guarantee that its assets are installed.
+pub fn starter_vessel(id: &str) -> &'static str {
+    Starter::selected(id).vessel
+}
+
+/// Preview the trusted starter's first message with the same name as Launch.
+pub fn starter_greeting(id: &str, user_name: &str) -> String {
+    substitute_user(Starter::selected(id).greetings[0], user_name)
+}
+
+fn substitute_user(template: &str, user_name: &str) -> String {
+    let user = user_name.trim();
+    let user = if user.is_empty() { "there" } else { user };
+    template.replace("{{user}}", user).replace("{user}", user)
+}
+
 fn starter_document(
     starter: &Starter,
     name: &str,
@@ -397,10 +470,8 @@ fn starter_document(
     let user = draft
         .get("userName")
         .and_then(Value::as_str)
-        .unwrap_or("Richy")
-        .trim();
-    let user = if user.is_empty() { "there" } else { user };
-    let substitute = |text: &str| text.replace("{{user}}", user).replace("{user}", user);
+        .unwrap_or("Richy");
+    let substitute = |text: &str| substitute_user(text, user);
     let pacing = selection::pacing(draft);
     let mut airi =
         serde_json::to_value(card_preferences(draft)).map_err(|_| OnboardingError::Store)?;
@@ -530,6 +601,151 @@ mod tests {
     use crate::{ProfilePaths, Runtime};
     use anima_store::SettingsRepo;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn setup_profile_preview_distinguishes_bad_fields_from_storage_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let db = handle.acquire().unwrap().core.db.clone();
+        let repo = SettingsRepo::new(db.clone());
+        repo.set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep": "profile", "userDescription": "authored bio", "llmApiKey": "private"
+            }}),
+        )
+        .unwrap();
+        for profile in [
+            json!({"name": 42, "prompt": "private"}),
+            json!(["private", "bio", "prompt"]),
+        ] {
+            repo.set("settings/user-profile", &profile).unwrap();
+            let preview = handle.onboarding_for_setup().await.unwrap();
+            assert_eq!(preview.draft["userDescription"], "authored bio");
+            assert_ne!(preview.draft["userName"], "private");
+            assert!(preview.draft.get("llmApiKey").is_none());
+            assert!(preview.draft.get("userPrompt").is_none());
+            assert!(matches!(
+                handle.commit_starter("default", "").await,
+                Err(OnboardingError::Store)
+            ));
+        }
+        let row = repo
+            .get::<serde_json::Value>(OnboardingSettings::KEY)
+            .unwrap()
+            .unwrap();
+        assert!(row["onboarding/v3-draft"].get("userName").is_none());
+        assert!(handle.cards().await.unwrap().is_empty());
+
+        // Keep onboarding readable, but make the profile lookup itself fail
+        // in SQLite rather than returning data the decoder can reject.
+        db.with_connection(|connection| {
+            connection.execute_batch(
+                "CREATE TEMP VIEW settings AS SELECT key, updated_at,
+                 CASE WHEN key = 'settings/user-profile' THEN abs(-9223372036854775808)
+                      ELSE value END AS value FROM main.settings;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            handle.onboarding_state().await.unwrap(),
+            OnboardingState::Required
+        );
+        assert!(matches!(
+            handle.onboarding_for_setup().await,
+            Err(crate::settings::SettingsError::Storage)
+        ));
+        drop(repo);
+        drop(db);
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn starter_lock_timeout_reaches_the_caller_once_and_rolls_back_until_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        let handle = runtime.handle();
+        let db = handle.acquire().unwrap().core.db.clone();
+        SettingsRepo::new(db.clone())
+            .set(
+                OnboardingSettings::KEY,
+                &json!({"onboarding/v3-draft": {
+                    "personaCardId": "lupin", "companionName": " ", "currentStep": "finale"
+                }}),
+            )
+            .unwrap();
+        let before = handle.settings::<OnboardingSettings>().await.unwrap();
+        // In rollback-journal mode a reader lets the writer stage every row,
+        // but holds off COMMIT until SQLite exhausts its real busy timeout.
+        db.with_connection(|connection| {
+            connection.pragma_update(None, "journal_mode", "DELETE")?;
+            connection.busy_timeout(std::time::Duration::from_millis(1))?;
+            Ok(())
+        })
+        .unwrap();
+        let reader = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM cards;")
+            .unwrap();
+        let changes = || {
+            db.with_connection(|connection| {
+                Ok(connection
+                    .query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))?)
+            })
+            .unwrap()
+        };
+        let baseline = changes();
+        let mut events = handle.subscribe();
+        let error = handle.commit_starter("lupin", " ").await.unwrap_err();
+        assert!(matches!(error, OnboardingError::Busy));
+        assert_eq!(
+            error.to_string(),
+            "The profile is busy. Wait a moment and try again."
+        );
+        let failed = changes();
+        assert!(
+            failed > baseline,
+            "the timeout must occur after staging the starter"
+        );
+        reader.execute_batch("ROLLBACK").unwrap();
+        drop(reader);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(handle.cards().await.unwrap().is_empty());
+        assert!(handle
+            .saved_settings::<CardsSettings>()
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            handle.settings::<OnboardingSettings>().await.unwrap(),
+            before
+        );
+        assert_eq!(
+            handle.onboarding_state().await.unwrap(),
+            OnboardingState::Required
+        );
+
+        let id = handle.commit_starter("lupin", " ").await.unwrap();
+        // total_changes includes rolled-back writes. Compare with exactly one
+        // successful submission rather than hard-coding the preference count.
+        assert_eq!(failed - baseline, changes() - failed);
+        let cards = handle.cards().await.unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, id);
+        assert_eq!(cards[0].name, "Lupin");
+        assert_eq!(
+            handle.onboarding_state().await.unwrap(),
+            OnboardingState::Completed
+        );
+        drop(db);
+        runtime.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn rejected_insert_is_attempted_once_until_the_user_retries() {

@@ -266,7 +266,11 @@ fn save(s: &mut State) {
                     }
                 }
             }
-            if !away && refresh_after_save {
+            if away {
+                // Setup may be waiting to inherit this profile. A rejected
+                // write has no invalidation; a successful one's can arrive first.
+                crate::onboarding::refresh_profile(s);
+            } else if refresh_after_save {
                 refresh(s);
             }
         },

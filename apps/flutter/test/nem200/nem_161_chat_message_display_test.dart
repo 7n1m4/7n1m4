@@ -4,7 +4,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/chat/chat_message_display.dart';
+import 'package:anima_control/legacy/chat/chat_message_display.dart';
 
 void main() {
   group('stripMarkers edge cases', () {

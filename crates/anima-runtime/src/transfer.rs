@@ -338,12 +338,7 @@ impl RuntimeHandle {
     /// Export a saved card's authoritative JSON verbatim to a chosen document path.
     /// Uses the same protected-profile and atomic-save rules as session exports.
     pub async fn save_card(&self, id: &str, destination: PathBuf) -> Result<usize, TransferError> {
-        let document = self.export_card(id).await?;
-        self.read(move |s| {
-            save_document(s, &destination, document.as_bytes())?;
-            Ok(document.len())
-        })
-        .await
+        self.prepare_card_export(id).await?.save(destination).await
     }
 
     /// Apply bounded JSONL through the existing atomic revision/conflict policy.
@@ -507,9 +502,13 @@ fn read_document(source: &Path, limit: usize) -> Result<Vec<u8>, TransferError> 
     Ok(bytes)
 }
 
-fn save_document(s: &Services, destination: &Path, bytes: &[u8]) -> Result<(), TransferError> {
-    // Selected exports must never replace the live DB, lock, recovery images,
-    // drafts, or other app-owned data. Native document destinations are external.
+/// Atomically save an export outside this profile's database, locks, recovery
+/// images, drafts and other app-owned data.
+pub(crate) fn save_document(
+    s: &Services,
+    destination: &Path,
+    bytes: &[u8],
+) -> Result<(), TransferError> {
     let parent = destination.parent().ok_or(TransferError::Save)?;
     let parent = parent.canonicalize().map_err(|_| TransferError::Save)?;
     if [&s.paths.data, &s.paths.support, &s.paths.cache]

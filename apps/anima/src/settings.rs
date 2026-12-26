@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
-use anima_core::settings::{GeneralSettings, ThemeSettings};
-use anima_runtime::RuntimeHandle;
+use anima_core::settings::GeneralSettings;
 use anima_runtime::provider_tools::ProviderCategory;
+use regex::Regex;
 use rune::{
-    BackGestureEvent, Cx, El, Key, KeyEvent, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col,
-    el, row, text, text_input,
+    BackGestureEvent, Cx, El, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el, row, text,
 };
-use rune_kit::Slider;
 
 use crate::theme::Selected;
 use crate::{Screen, State, stage, theme};
 
+pub(crate) mod appearance;
+mod catalog;
 mod profile;
+mod search;
+
+use appearance::{ThemeEditor, appearance};
+use catalog::{DESTINATIONS, catalog};
+pub(crate) use search::key;
+use search::{SearchIndex, SearchItem, pick};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StagePage {
@@ -23,69 +30,6 @@ pub(crate) enum StagePage {
     Models,
     Stickers,
     Profile,
-}
-
-impl StagePage {
-    const ALL: [Self; 5] = [
-        Self::Captions,
-        Self::Controls,
-        Self::Models,
-        Self::Stickers,
-        Self::Profile,
-    ];
-
-    fn destination(self) -> Destination {
-        let entry = |id, title, description, keywords: &'static [&'static str]| Destination {
-            id,
-            title,
-            description,
-            keywords,
-            target: Target::Stage(self),
-        };
-        match self {
-            Self::Captions => entry(
-                "stage-captions",
-                "Captions",
-                "Choose where replies appear and adjust their size and opacity.",
-                &["subtitles", "closed captions", "docking", "font size"],
-            ),
-            Self::Controls => entry(
-                "stage-controls",
-                "Stage controls",
-                "Choose buttons, move the dock or start with it collapsed.",
-                &[
-                    "floating controls",
-                    "control strip",
-                    "toolbar",
-                    "docked edge",
-                ],
-            ),
-            Self::Models => entry(
-                "stage-models",
-                "Model customizer",
-                "Customize expressions, motions, outfit slots and effects for a catalog model.",
-                &[
-                    "model customiser",
-                    "companion avatars",
-                    "cue labels",
-                    "vfx",
-                    "aura",
-                ],
-            ),
-            Self::Stickers => entry(
-                "stage-stickers",
-                "Stickers",
-                "Add images to your collection and place them on stage.",
-                &["sticker library", "decorations"],
-            ),
-            Self::Profile => entry(
-                "user-profile",
-                "Your profile",
-                "Set your name and what you want your companion to know about you.",
-                &["user profile", "prompt", "voice profile"],
-            ),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +43,7 @@ enum Target {
     Screen(Screen),
     Stage(StagePage),
     General,
+    ReduceMotion,
     StoryPreferences,
     Card(String),
     Provider { id: String, instance: String },
@@ -110,345 +55,78 @@ impl Target {
             Self::Screen(screen) => *screen,
             Self::Stage(StagePage::Profile) | Self::Card(_) => Screen::Cards,
             Self::Stage(_) => Screen::Stage,
-            Self::General => Screen::Settings,
+            Self::General | Self::ReduceMotion => Screen::Settings,
             Self::StoryPreferences => Screen::Story,
             Self::Provider { .. } => Screen::Providers,
         }
     }
 }
 
-struct SearchItem {
-    id: String,
-    title: String,
-    category: String,
-    description: String,
-    route: String,
-    target: Target,
-    title_folded: String,
-    category_folded: String,
-    description_folded: String,
-    id_folded: String,
-    route_folded: String,
-    keywords: Vec<String>,
+// Only the language, script and region identify a requested interface locale.
+// Variants, extensions and private-use subtags must be well formed, but remain
+// in the original preference rather than the display name.
+static LOCALE_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\A([A-Za-z]{2,8})(?:-([A-Za-z]{4}))?(?:-([A-Za-z]{2}|[0-9]{3}))?",
+        r"(?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*",
+        r"(?:-[0-9A-WY-Za-wy-z](?:-[A-Za-z0-9]{2,8})+)*",
+        r"(?:-[xX](?:-[A-Za-z0-9]{1,8})+)?\z",
+    ))
+    .expect("valid interface locale pattern")
+});
+
+fn locale_summary(raw: &str) -> String {
+    let value = raw.trim();
+    if value.is_empty() {
+        return "Requested: system default. Interface: English only.".into();
+    }
+    let Some(parts) = LOCALE_TAG.captures(value) else {
+        return "Unrecognized language code. Using system default. Interface: English only.".into();
+    };
+    let script = parts.get(2);
+    let region = parts.get(3);
+    let end = region.or(script).map_or(parts[1].len(), |part| part.end());
+    // The matched prefix is ASCII, including the separators between subtags.
+    let mut locale = value[..end].to_ascii_lowercase();
+    if let Some(script) = script {
+        locale[script.start()..script.start() + 1].make_ascii_uppercase();
+    }
+    if let Some(region) = region {
+        locale[region.range()].make_ascii_uppercase();
+    }
+    format!("Requested: {locale}. Interface: English only.")
 }
 
-impl SearchItem {
-    fn new(
-        id: &str,
-        title: &str,
-        category: &str,
-        description: &str,
-        keywords: &[&str],
-        route: &str,
-        target: Target,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            category: category.into(),
-            description: description.into(),
-            route: route.into(),
-            target,
-            title_folded: title.to_lowercase(),
-            category_folded: category.to_lowercase(),
-            description_folded: description.to_lowercase(),
-            id_folded: id.to_lowercase(),
-            route_folded: route.to_lowercase(),
-            keywords: keywords.iter().map(|value| value.to_lowercase()).collect(),
-        }
-    }
+const GENERAL_SAVE_FAILED_AWAY: &str =
+    "Could not save general preferences. Open Settings to retry.";
 
-    fn tier(&self, query: &str) -> Option<u8> {
-        let title = self.title_folded.contains(query);
-        let keyword = self.keywords.iter().any(|keyword| keyword.contains(query));
-        if !(title
-            || keyword
-            || self.category_folded.contains(query)
-            || self.description_folded.contains(query))
-        {
-            return None;
-        }
-        Some(if title {
-            0
-        } else if self.id_folded.contains(query) || self.route_folded.contains(query) {
-            1
-        } else if keyword {
-            2
-        } else {
-            3
-        })
-    }
-}
-
-struct SearchIndex {
-    items: Vec<SearchItem>,
-}
-
-impl SearchIndex {
-    fn new(items: Vec<SearchItem>) -> Self {
-        let mut seen = HashSet::with_capacity(items.len());
-        Self {
-            items: items
-                .into_iter()
-                .filter(|item| {
-                    seen.insert(if item.route.is_empty() {
-                        item.id.clone()
-                    } else {
-                        item.route.clone()
-                    })
-                })
-                .collect(),
-        }
-    }
-
-    fn search(&self, query: &str) -> Vec<&SearchItem> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return self.items.iter().take(8).collect();
-        }
-        // Keep only the bounded visible slice. Insertion after equal tiers preserves source order.
-        let mut results: Vec<(u8, &SearchItem)> = Vec::with_capacity(12);
-        for item in &self.items {
-            let Some(tier) = item.tier(&query) else {
-                continue;
-            };
-            let at = results.partition_point(|(existing, _)| *existing <= tier);
-            if at < 12 {
-                if results.len() == 12 {
-                    results.pop();
-                }
-                results.insert(at, (tier, item));
-            }
-        }
-        results.into_iter().map(|(_, item)| item).collect()
-    }
-}
-
-struct Destination {
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    keywords: &'static [&'static str],
-    target: Target,
-}
-
-impl Destination {
-    fn search_item(&self) -> SearchItem {
-        SearchItem::new(
-            self.id,
-            self.title,
-            "Settings",
-            self.description,
-            self.keywords,
-            self.id,
-            self.target.clone(),
-        )
-    }
-
-    fn row(&self, s: &State) -> El {
-        let id = self.id;
-        let target = self.target.clone();
-        route_row(
-            &s.theme,
-            &format!("settings-route-{id}"),
-            self.title,
-            self.description,
-            target.icon_screen(),
-            s.settings.selected == Some(id),
-            move |s, tx| {
-                s.settings.selected = Some(id);
-                pick(s, tx, target.clone(), format!("settings-route-{id}"));
-            },
-        )
-    }
-}
-
-const DESTINATIONS: &[Destination] = &[
-    Destination {
-        id: "area-card",
-        title: "Character Cards",
-        description: "Create and edit your companion's persona, identity and outfits.",
-        keywords: &["persona", "character", "card", "airi card editor"],
-        target: Target::Screen(Screen::Cards),
-    },
-    Destination {
-        id: "area-stage",
-        title: "Companion Stage",
-        description: "Return to your avatar and use the floating controls on the stage.",
-        keywords: &["avatar", "model", "stage"],
-        target: Target::Screen(Screen::Stage),
-    },
-    Destination {
-        id: "area-memory",
-        title: "Memory Systems",
-        description: "Review character-scoped summaries, journals and echo chips.",
-        keywords: &[
-            "stmm",
-            "ltmm",
-            "echo chips",
-            "dream",
-            "retrieval",
-            "journal",
-        ],
-        target: Target::Screen(Screen::Memory),
-    },
-    Destination {
-        id: "area-providers",
-        title: "Inference Providers",
-        description: "Set up language models and manage your provider accounts.",
-        keywords: &[
-            "api key",
-            "model setup",
-            "llm",
-            "audio & llm",
-            "consciousness",
-        ],
-        target: Target::Screen(Screen::Providers),
-    },
-    Destination {
-        id: "area-sessions",
-        title: "Sessions",
-        description: "Browse and manage your conversations and transcripts.",
-        keywords: &["conversation", "transcript", "history"],
-        target: Target::Screen(Screen::Sessions),
-    },
-    Destination {
-        id: "area-data",
-        title: "Data Management",
-        description: "Inspect, back up and restore your local data.",
-        keywords: &[
-            "storage",
-            "export data",
-            "import",
-            "vault",
-            "backup",
-            "restore",
-        ],
-        target: Target::Screen(Screen::Data),
-    },
-    Destination {
-        id: "area-appearance",
-        title: "Appearance",
-        description: "System preferences for your palette, hue, vibrancy and dark or light theme.",
-        keywords: &["theme", "color", "colour", "dark", "light", "hue"],
-        target: Target::Screen(Screen::Appearance),
-    },
-    Destination {
-        id: "area-voice",
-        title: "Voice & Hearing",
-        description: "Choose speech, microphone and live conversation settings.",
-        keywords: &[
-            "tts",
-            "stt",
-            "audio",
-            "audio & llm",
-            "speech",
-            "microphone",
-            "voice designs",
-            "live",
-        ],
-        target: Target::Screen(Screen::Voice),
-    },
-    Destination {
-        id: "area-about",
-        title: "About Anima",
-        description: "Build information, documentation and bundled third-party licenses.",
-        keywords: &["version", "license", "notices", "documentation", "github"],
-        target: Target::Screen(Screen::About),
-    },
-    Destination {
-        id: "area-chat",
-        title: "Conversation",
-        description: "Return to your current conversation and its draft.",
-        keywords: &["chat", "composer", "message"],
-        target: Target::Screen(Screen::Chat),
-    },
-    Destination {
-        id: "area-setup",
-        title: "Setup",
-        description: "Review your companion setup and onboarding choices.",
-        keywords: &["onboarding", "starter"],
-        target: Target::Screen(Screen::Onboarding),
-    },
-    Destination {
-        id: "area-story",
-        title: "Story & Dating Sim",
-        description: "Explore character-scoped storylines, choices and relationships.",
-        keywords: &["dating sim", "romance", "intimacy", "narrative", "mood"],
-        target: Target::Screen(Screen::Story),
-    },
-    Destination {
-        id: "area-integrations",
-        title: "Integrations & Permissions",
-        description: "Manage configured tools, agents, connectors and their permissions.",
-        keywords: &[
-            "mcp",
-            "acp",
-            "discord",
-            "tool",
-            "agent",
-            "permissions",
-            "modules",
-            "companion connectors",
-        ],
-        target: Target::Screen(Screen::Integrations),
-    },
-];
-
-fn catalog() -> impl Iterator<Item = SearchItem> {
-    DESTINATIONS
-        .iter()
-        .map(Destination::search_item)
-        .chain([
-            SearchItem::new(
-                "sys-general",
-                "General Preferences",
-                "Settings",
-                "Set your preferred language and reduce motion.",
-                &[
-                    "system preferences",
-                    "language",
-                    "locale",
-                    "i18n",
-                    "accessibility",
-                    "transitions",
-                    "animations",
-                ],
-                "sys-general",
-                Target::General,
-            ),
-            SearchItem::new(
-                "story-preferences",
-                "Story preferences",
-                "Story & Dating Sim",
-                "Adjust branching choices, intimacy changes and game mode.",
-                &[
-                    "dating sim preferences",
-                    "choice weights",
-                    "lightning rounds",
-                ],
-                "story-preferences",
-                Target::StoryPreferences,
-            ),
-        ])
-        .chain(
-            StagePage::ALL
-                .into_iter()
-                .map(|page| page.destination().search_item()),
-        )
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum GeneralError {
+    InvalidLanguage,
+    SaveFailed,
 }
 
 #[derive(Default)]
 struct GeneralEditor {
     baseline: Option<GeneralSettings>,
+    unavailable: bool,
+    locale: String,
     language: TextEdit,
     reduced_motion: bool,
     saving: bool,
     saved: bool,
-    error: Option<&'static str>,
+    error: Option<GeneralError>,
 }
 
 impl GeneralEditor {
+    fn editable(&self) -> bool {
+        self.baseline.is_some() && !self.unavailable && !self.saving
+    }
+
+    fn can_save(&self) -> bool {
+        self.editable() && (self.language_changed() || self.motion_changed())
+    }
+
     fn language_changed(&self) -> bool {
         self.baseline
             .as_ref()
@@ -466,9 +144,25 @@ impl GeneralEditor {
         self.error = None;
     }
 
+    fn discard(&mut self) {
+        if let Some(base) = &self.baseline {
+            self.language.replace_text(&base.language);
+            self.reduced_motion = base.disable_transitions;
+            self.edited();
+        }
+    }
+
     fn loaded(&mut self, general: GeneralSettings) {
-        if self.saving || self.baseline.as_ref() == Some(&general) {
+        self.unavailable = false;
+        if self.baseline.as_ref() == Some(&general) {
             return;
+        }
+        if self
+            .baseline
+            .as_ref()
+            .is_none_or(|base| base.language != general.language)
+        {
+            self.locale = locale_summary(&general.language);
         }
         // A different window may have changed one preference while this one edits the other.
         if !self.language_changed() && self.language.text != general.language {
@@ -480,48 +174,54 @@ impl GeneralEditor {
             self.saved = false;
         }
         self.baseline = Some(general);
+        if !self.language_changed() && !self.motion_changed() {
+            self.error = None;
+        }
     }
 }
 
-fn valid_locale(value: &str) -> bool {
-    if value.is_empty() {
-        return true;
-    }
+fn valid_locale(raw: &str) -> bool {
+    // The editor accepts a short language code and multi-character subtags.
+    // A pasted line break must not silently turn two fragments into one code.
+    let value = raw.trim();
     let mut parts = value.split('-');
-    let language = parts.next().unwrap_or_default();
-    (2..=3).contains(&language.len())
-        && language.bytes().all(|b| b.is_ascii_alphabetic())
-        && parts.all(|part| {
-            (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
+    !raw.contains(['\r', '\n'])
+        && (value.is_empty()
+            || (parts.next().is_some_and(|language| language.len() <= 3)
+                && parts.all(|part| part.len() >= 2)
+                && LOCALE_TAG.is_match(value)))
 }
 
 fn save_general(s: &mut State) {
+    if !s.interactive() || !s.settings.general.can_save() {
+        return;
+    }
     let editor = &mut s.settings.general;
-    if editor.saving || !(editor.language_changed() || editor.motion_changed()) {
-        return;
-    }
-    let language = editor.language.text.trim();
-    if !valid_locale(language) {
-        editor.error = Some(
-            "Use a language code such as en or zh-Hant, or leave it blank for the system default.",
-        );
-        return;
-    }
-    let language = editor.language_changed().then(|| language.to_owned());
+    let language = if editor.language_changed() {
+        if !valid_locale(&editor.language.text) {
+            editor.error = Some(GeneralError::InvalidLanguage);
+            return;
+        }
+        Some(editor.language.text.trim().to_owned())
+    } else {
+        None
+    };
     let reduced_motion = editor.motion_changed().then_some(editor.reduced_motion);
     editor.saving = true;
     editor.edited();
+    s.begin_preference_save();
     s.task(
         move |handle| async move {
-            handle.update::<GeneralSettings>(move |general| {
-                if let Some(language) = language {
-                    general.language = language;
-                }
-                if let Some(reduced_motion) = reduced_motion {
-                    general.disable_transitions = reduced_motion;
-                }
-            }).await
+            handle
+                .update::<GeneralSettings>(move |general| {
+                    if let Some(language) = language {
+                        general.language = language;
+                    }
+                    if let Some(reduced_motion) = reduced_motion {
+                        general.disable_transitions = reduced_motion;
+                    }
+                })
+                .await
         },
         |s, result| {
             let editor = &mut s.settings.general;
@@ -532,151 +232,19 @@ fn save_general(s: &mut State) {
                     editor.loaded(saved);
                     editor.saved = true;
                 }
-                Err(_) => editor.error = Some("Could not save general preferences. Your edits are still here. Try saving again."),
+                Err(_) => {
+                    editor.error = Some(GeneralError::SaveFailed);
+                    if s.interactive()
+                        && (s.screen != Screen::Settings
+                            || s.settings.stage_route.is_some()
+                            || s.settings.search_open)
+                    {
+                        s.notice = Some(GENERAL_SAVE_FAILED_AWAY.into());
+                    }
+                }
             }
         },
     );
-}
-
-#[derive(Default)]
-struct ThemeEditor {
-    baseline: Option<ThemeSettings>,
-    draft: ThemeSettings,
-    saving: bool,
-    saved: bool,
-    error: Option<&'static str>,
-    touched: u8,
-}
-
-const HUE: u8 = 1;
-const DYNAMIC: u8 = 2;
-const CHROMA: u8 = 4;
-const DARK: u8 = 8;
-
-impl ThemeEditor {
-    fn dirty(&self) -> bool {
-        self.touched != 0
-    }
-    fn editable(&self) -> bool {
-        self.baseline.is_some() && !self.saving
-    }
-
-    fn loaded(&mut self, settings: ThemeSettings) {
-        if self.saving || self.baseline.as_ref() == Some(&settings) {
-            return;
-        }
-        let edits = self.patch();
-        self.draft = settings.clone();
-        self.baseline = Some(settings);
-        self.saved = false;
-        if let Some(edits) = edits {
-            edits.apply(&mut self.draft);
-        } else {
-            self.error = None;
-        }
-    }
-
-    fn change(&mut self, change: impl FnOnce(&mut ThemeSettings)) {
-        if !self.editable() {
-            return;
-        }
-        let before = self.draft.clone();
-        change(&mut self.draft);
-        if self.draft != before {
-            if self.draft.hue != before.hue {
-                self.touched |= HUE;
-            }
-            if self.draft.hue_dynamic != before.hue_dynamic {
-                self.touched |= DYNAMIC;
-            }
-            if self.draft.chroma_multiplier != before.chroma_multiplier {
-                self.touched |= CHROMA;
-            }
-            if self.draft.dark != before.dark {
-                self.touched |= DARK;
-            }
-            self.saved = false;
-            self.error = None;
-        }
-    }
-
-    fn swatch(&mut self, hue: f64) {
-        if !self.editable() {
-            return;
-        }
-        self.change(|theme| {
-            theme.hue = hue;
-            theme.hue_dynamic = false;
-        });
-        self.touched |= HUE | DYNAMIC;
-        self.saved = false;
-    }
-
-    fn reset_palette(&mut self) {
-        if !self.editable() {
-            return;
-        }
-        let defaults = ThemeSettings::default();
-        self.change(|theme| {
-            theme.hue = defaults.hue;
-            theme.hue_dynamic = defaults.hue_dynamic;
-            theme.chroma_multiplier = defaults.chroma_multiplier;
-        });
-        self.touched |= HUE | DYNAMIC | CHROMA;
-        self.saved = false;
-    }
-
-    fn patch(&self) -> Option<ThemePatch> {
-        self.baseline.as_ref()?;
-        self.dirty().then(|| ThemePatch {
-            hue: (self.touched & HUE != 0).then_some(self.draft.hue),
-            dynamic: (self.touched & DYNAMIC != 0).then_some(self.draft.hue_dynamic),
-            chroma: (self.touched & CHROMA != 0).then_some(self.draft.chroma_multiplier),
-            dark: (self.touched & DARK != 0).then_some(self.draft.dark),
-        })
-    }
-
-    fn committed(&mut self, value: ThemeSettings) {
-        self.draft = value.clone();
-        self.baseline = Some(value);
-        self.saving = false;
-        self.saved = true;
-        self.touched = 0;
-        self.error = None;
-    }
-}
-
-struct ThemePatch {
-    hue: Option<f64>,
-    dynamic: Option<bool>,
-    chroma: Option<f64>,
-    dark: Option<bool>,
-}
-
-impl ThemePatch {
-    fn apply(self, theme: &mut ThemeSettings) {
-        if let Some(value) = self.hue {
-            theme.hue = value;
-        }
-        if let Some(value) = self.dynamic {
-            theme.hue_dynamic = value;
-        }
-        if let Some(value) = self.chroma {
-            theme.chroma_multiplier = value;
-        }
-        if let Some(value) = self.dark {
-            theme.dark = value;
-        }
-    }
-}
-
-async fn persist_theme(
-    handle: RuntimeHandle,
-    patch: ThemePatch,
-) -> Result<ThemeSettings, anima_runtime::settings::SettingsError> {
-    handle
-        .update::<ThemeSettings>(move |theme| patch.apply(theme))
-        .await
 }
 
 #[derive(Clone, Copy)]
@@ -689,7 +257,7 @@ enum AboutPage {
 pub(crate) struct Settings {
     search: TextEdit,
     search_open: bool,
-    reveal_language: bool,
+    reveal_general: Option<&'static str>,
     suppress_focus: bool,
     last_focus: String,
     focus_return: String,
@@ -711,14 +279,14 @@ impl Default for Settings {
         Self {
             search: TextEdit::default(),
             search_open: false,
-            reveal_language: false,
+            reveal_general: None,
             suppress_focus: false,
             last_focus: "settings-back".into(),
             focus_return: "settings-back".into(),
             return_key: None,
             selected: None,
             scroll: 0.0,
-            index: SearchIndex { items: Vec::new() },
+            index: SearchIndex::default(),
             provider_categories: None,
             stage_route: None,
             profile_editor: profile::ProfileEditor::default(),
@@ -751,7 +319,7 @@ impl Settings {
 
     fn dismiss_search(&mut self) {
         self.search_open = false;
-        self.reveal_language = false;
+        self.reveal_general = None;
         self.search.focused = false;
         self.suppress_focus = false;
         self.search.replace_text("");
@@ -806,12 +374,53 @@ pub(crate) fn leave(s: &mut State) {
     s.settings.dismiss_search();
 }
 
+/// Remember which editors had an accepted write when Quit started draining.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PreferenceSaves {
+    general: bool,
+    appearance: bool,
+}
+
+pub(crate) fn preference_saves(s: &State) -> PreferenceSaves {
+    PreferenceSaves {
+        general: s.settings.general.saving,
+        appearance: s.settings.theme.saving,
+    }
+}
+
+pub(crate) fn saving_preferences(s: &State) -> bool {
+    let pending = preference_saves(s);
+    pending.general || pending.appearance
+}
+
+/// A validation warning, failed read or older rejection must not redirect Quit.
+pub(crate) fn failed_preference(s: &State, interrupted: PreferenceSaves) -> Option<Screen> {
+    if interrupted.general && s.settings.general.error == Some(GeneralError::SaveFailed) {
+        Some(Screen::Settings)
+    } else if interrupted.appearance && s.settings.theme.save_failed() {
+        Some(Screen::Appearance)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn recover_preference(s: &mut State, target: Screen) {
+    if target == Screen::Settings {
+        leave(s);
+        s.settings.return_key = None;
+        s.settings.reveal_general = Some("general-save");
+    }
+}
+
+pub(crate) fn saving_profile(s: &State) -> bool {
+    s.settings.profile_editor.saving()
+}
+
 /// An accepted Save can still be waiting for the profile writer after Back.
 /// Drain every editor, not just the currently visible one.
 pub(crate) fn committing(s: &State) -> bool {
-    s.settings.general.saving
-        || s.settings.theme.saving
-        || s.settings.profile_editor.saving()
+    saving_preferences(s)
+        || saving_profile(s)
         || stage::caption_settings::committing(s)
         || stage::strip::committing(s)
         || stage::customizer::committing(s)
@@ -854,9 +463,7 @@ pub(crate) fn refresh(s: &mut State) {
     }
     let providers = crate::providers::accounts(s);
     let need_categories = !providers.is_empty() && s.settings.provider_categories.is_none();
-    let mut entries = Vec::with_capacity(
-        s.cards.len() + DESTINATIONS.len() + 2 + StagePage::ALL.len() + providers.len(),
-    );
+    let mut entries = Vec::with_capacity(s.cards.len() + catalog::CATALOG_LEN + providers.len());
     for card in &s.cards {
         // Identifiers are carried as typed values, never interpolated into a URL and reparsed.
         let (title, help) = if card.name.trim().is_empty() {
@@ -939,15 +546,34 @@ pub(crate) fn refresh(s: &mut State) {
     }
 }
 
-/// Reuse the shell's authoritative read rather than racing it with a second theme load.
-pub(crate) fn apply_snapshot(s: &mut State, general: GeneralSettings) {
-    s.settings.general.loaded(general);
-    s.settings.theme.loaded(s.theme_settings.clone());
+/// The shell fences overlapping saves and supplies each section independently.
+/// Preserve both the last good baseline and any draft when a read fails.
+pub(crate) fn apply_general(s: &mut State, general: Option<GeneralSettings>) {
+    let editor = &mut s.settings.general;
+    if let Some(general) = general {
+        editor.loaded(general);
+    } else {
+        editor.unavailable = true;
+        editor.saved = false;
+    }
+}
+
+pub(crate) fn apply_theme(s: &mut State, loaded: bool) {
+    if loaded {
+        s.settings.theme.loaded(s.theme_settings.clone());
+    } else {
+        s.settings.theme.unavailable();
+    }
+}
+
+/// A partial refresh may repair the last unavailable section by itself.
+pub(crate) fn preferences_unavailable(s: &State) -> bool {
+    s.settings.general.unavailable || s.settings.theme.read_unavailable()
+}
+
+pub(crate) fn apply_snapshot(s: &mut State) {
     if s.settings.editing_profile() {
         profile::refresh(s);
-    }
-    if s.screen == Screen::Appearance && s.settings.theme.dirty() {
-        apply_preview(s);
     }
     refresh(s);
 }
@@ -957,155 +583,32 @@ pub(crate) fn activate(s: &mut State, target: Screen) {
         s.settings.search.focused = false;
         s.settings.search_open = false;
     }
-    if target != Screen::Appearance {
-        s.theme = theme::Theme::new(&s.theme_settings, s.theme.reduced_motion);
-    }
     if target == Screen::Settings {
         refresh(s);
-    } else if target == Screen::Appearance {
-        apply_preview(s);
     } else if target == Screen::About {
         s.settings.about = AboutPage::Overview;
     }
 }
 
-fn apply_preview(s: &mut State) {
-    let value = if s.screen == Screen::Appearance && s.settings.theme.baseline.is_some() {
-        &s.settings.theme.draft
-    } else {
-        &s.theme_settings
-    };
-    s.theme = theme::Theme::new(value, s.theme.reduced_motion);
-}
-
-fn edit_theme(s: &mut State, change: impl FnOnce(&mut ThemeSettings)) {
-    s.settings.theme.change(change);
-    apply_preview(s);
-}
-
-fn save_theme(s: &mut State) {
-    if !s.ready() || !s.settings.theme.editable() {
-        return;
-    }
-    let Some(patch) = s.settings.theme.patch() else {
-        return;
-    };
-    s.settings.theme.saving = true;
-    s.settings.theme.saved = false;
-    s.settings.theme.error = None;
-    s.task(
-        move |handle| persist_theme(handle, patch),
-        |s, result| {
-            s.settings.theme.saving = false;
-            match result {
-                Ok(saved) => {
-                    s.theme_settings = saved.clone();
-                    s.settings.theme.committed(saved);
-                    apply_preview(s);
-                }
-                Err(_) => {
-                    s.settings.theme.error = Some(
-                        "Appearance could not be saved. Your changes are still here; please retry.",
-                    )
-                }
-            }
-        },
-    );
-}
-
-fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
-    // Returning to a text input on a phone also summons the software keyboard.
-    let key = if key == "settings-search" && s.mobile {
-        "settings-back".into()
-    } else {
-        key
-    };
-    s.settings.return_key = match target {
-        // Stage and Chat clear the shell stack; reopening Settings there is
-        // a new visit, not a return from the selected search result.
-        Target::Screen(Screen::Stage | Screen::Chat) | Target::General => None,
-        _ => Some((key, tx.by_keys())),
-    };
-    s.settings.dismiss_search();
-    match target {
-        Target::Screen(Screen::Story) => {
-            s.navigate(Screen::Story);
-            crate::story::open_scene(s);
-        }
-        Target::StoryPreferences => {
-            s.navigate(Screen::Story);
-            crate::story::open_preferences(s);
-        }
-        Target::Screen(screen) => s.navigate(screen),
-        Target::Stage(page) => open_stage(s, page),
-        Target::General => s.settings.reveal_language = true,
-        Target::Card(id) => {
-            s.navigate(Screen::Cards);
-            crate::library::edit_card(s, id);
-        }
-        Target::Provider { id, instance } => {
-            s.navigate(Screen::Providers);
-            crate::providers::edit_provider(s, id, instance);
-        }
-    }
-}
-
-fn first_result(s: &mut State, tx: &mut Tx) {
-    if !s.settings.search_open {
-        return;
-    }
-    let target = s
-        .settings
-        .index
-        .search(&s.settings.search.text)
-        .first()
-        .map(|item| item.target.clone());
-    if let Some(target) = target {
-        pick(s, tx, target, "settings-search".into());
-    }
-}
-
 fn handles_back(s: &State) -> bool {
     match s.screen {
-        Screen::Settings => {
-            s.settings.stage_route.is_none()
-                && (s.settings.search_open || s.settings.search.focused)
-        }
+        // Returning from a result can restore the closed field's focus. Back
+        // must not dismiss a second, invisible layer before leaving the hub.
+        Screen::Settings => s.settings.stage_route.is_none() && s.settings.search_open,
         Screen::About => !matches!(s.settings.about, AboutPage::Overview),
         Screen::Appearance => true,
         _ => false,
     }
 }
 
-pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(event.key, Key::Escape | Key::BrowserBack) && handles_back(s) {
-        go_back(s, tx);
-        return true;
-    }
-    if s.screen == Screen::Settings
-        && s.settings.stage_route.is_none()
-        && (event.is_command('k') || event.is_command('f'))
-        && !tx.key_repeat()
-        && !s.settings.search.is_composing()
-        && (!tx.text_focused() || tx.focused() == Some("settings-search"))
-    {
-        if !s.settings.search_open {
-            s.settings.focus_return.clone_from(&s.settings.last_focus);
-            s.settings.search_open = true;
-        }
-        let query = &mut s.settings.search;
-        query.set_selection(0, query.text.len());
-        tx.focus("settings-search", true);
-        return true;
-    }
-    false
-}
-
 fn go_back(s: &mut State, tx: &mut Tx) {
     if s.screen == Screen::Settings && handles_back(s) {
         s.settings.dismiss_search();
         tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
-        tx.focus(s.settings.focus_return.clone(), tx.by_keys());
+        tx.focus(
+            search::focus_target(s, &s.settings.focus_return).to_owned(),
+            tx.by_keys(),
+        );
         return;
     }
     if s.screen == Screen::About {
@@ -1126,7 +629,6 @@ fn go_back(s: &mut State, tx: &mut Tx) {
             AboutPage::Overview => {}
         }
     }
-    s.theme = theme::Theme::new(&s.theme_settings, s.theme.reduced_motion);
     s.back();
 }
 
@@ -1137,7 +639,7 @@ fn header(s: &State, title: &str) -> El {
         .center_y()
         .gap(16.0)
         .child(
-            theme::tx_button(&s.theme, "settings-back", "Back", go_back)
+            theme::tx_button(s.page_theme(), "settings-back", "Back", go_back)
                 .tab_index(i32::from(s.settings.search_open))
                 .on_focus_change(|s: &mut State, focused, _| {
                     if focused && s.screen == Screen::Settings && s.settings.stage_route.is_none() {
@@ -1146,7 +648,7 @@ fn header(s: &State, title: &str) -> El {
                 }),
         )
         .child(
-            theme::title(&s.theme, title)
+            theme::title(s.page_theme(), title)
                 .wrap_anywhere()
                 .grow(1.0)
                 .min_w(0.0)
@@ -1247,15 +749,24 @@ fn route_row(
 fn general_preferences(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.settings.general;
-    let enabled = s.ready() && editor.baseline.is_some() && !editor.saving;
+    let enabled = s.interactive() && editor.editable();
     let mut body = col()
         .key("general-preferences")
-        // Search results replace the scroll view containing the language field.
-        // Resolve both targets on the returning view, not the results tree.
+        // Search results replace the scroll view. Resolve the requested control
+        // on the returning view, without opening a keyboard for Reduce motion.
         .on_mount(|s: &mut State, tx| {
-            if std::mem::take(&mut s.settings.reveal_language) {
-                tx.scroll_center_in_instant("settings-scroll", "general-language");
-                tx.focus("general-language", true);
+            if s.notice.as_deref() == Some(GENERAL_SAVE_FAILED_AWAY) {
+                s.notice = None;
+                s.settings.reveal_general.get_or_insert("general-save");
+            }
+            if let Some(target) = s.settings.reveal_general.take() {
+                let key = if s.settings.general.unavailable {
+                    "general-retry"
+                } else {
+                    target
+                };
+                tx.scroll_center_in_instant("settings-scroll", key);
+                tx.focus_when_shown_in("general-preferences", key, true);
             }
         })
         .w_full()
@@ -1263,30 +774,89 @@ fn general_preferences(s: &State) -> El {
         .gap(12.0)
         .radius(12.0)
         .fill(t.surface)
-        .child(theme::title(t, "General Preferences"))
-        .child(theme::hint(t, "Leave the language code blank to follow your system. This build displays English even when you request another language."))
-        .child(theme::field_changed(
+        .child(theme::title(t, "General Preferences"));
+    if editor.baseline.is_some() {
+        let language = theme::id_field_changed(
             t,
             "general-language",
             "Language code",
             &editor.language,
             |s| &mut s.settings.general.language,
             |s, _| s.settings.general.edited(),
-        ).disabled(!enabled))
-        .child(theme::button(
-            t,
-            "general-reduce-motion",
-            if editor.reduced_motion { "Reduce motion · On" } else { "Reduce motion · Off" },
-            |s| {
-                let editor = &mut s.settings.general;
-                editor.reduced_motion = !editor.reduced_motion;
-                editor.edited();
-            },
-        ).role("switch").checked(editor.reduced_motion).disabled(!enabled))
-        .child(theme::hint(t, "Turn off animated transitions and keep dynamic hue still."));
-    if let Some(error) = editor.error {
+        );
+        body = body
+            .child(theme::hint(t, &editor.locale).key("general-locale"))
+            .child(theme::hint(
+                t,
+                "Leave the language code blank to follow your system.",
+            ))
+            .child(if enabled {
+                language
+            } else {
+                language.disabled(true).inert()
+            })
+            .child(
+                theme::button(
+                    t,
+                    "general-reduce-motion",
+                    if editor.reduced_motion {
+                        "Reduce motion · On"
+                    } else {
+                        "Reduce motion · Off"
+                    },
+                    |s| {
+                        let editor = &mut s.settings.general;
+                        editor.reduced_motion = !editor.reduced_motion;
+                        editor.edited();
+                    },
+                )
+                .role("switch")
+                .checked(editor.reduced_motion)
+                .disabled(!enabled),
+            )
+            .child(theme::hint(
+                t,
+                "Turn off animated transitions and keep dynamic hue still.",
+            ));
+    } else if editor.unavailable {
         body = body.child(
-            theme::hint(t, error)
+            theme::hint(
+                t,
+                "Language preference unavailable. Using system default. Interface: English only.",
+            )
+            .key("general-locale"),
+        );
+    }
+    if editor.unavailable {
+        body = body
+            .child(
+                theme::hint(
+                    t,
+                    "Could not read general preferences. Retry before saving changes.",
+                )
+                .key("general-load-error")
+                .role("alert")
+                .color(t.danger),
+            )
+            .child(theme::button(
+                t,
+                "general-retry",
+                "Retry general preferences",
+                State::refresh,
+            ));
+    } else if editor.baseline.is_none() {
+        body = body.child(theme::hint(t, "Loading general preferences…").role("status"));
+    } else if let Some(error) = editor.error {
+        let message = match error {
+            GeneralError::InvalidLanguage => {
+                "Use a language code such as en or zh-Hant, or leave it blank for the system default."
+            }
+            GeneralError::SaveFailed => {
+                "Could not save general preferences. Your edits are still here. Try saving again."
+            }
+        };
+        body = body.child(
+            theme::hint(t, message)
                 .key("general-error")
                 .role("alert")
                 .color(t.danger),
@@ -1298,7 +868,7 @@ fn general_preferences(s: &State) -> El {
                 .role("status"),
         );
     }
-    body.child(
+    body = body.child(
         theme::primary(
             t,
             "general-save",
@@ -1309,109 +879,36 @@ fn general_preferences(s: &State) -> El {
             },
             save_general,
         )
-        .disabled(!enabled || !(editor.language_changed() || editor.motion_changed())),
-    )
+        .disabled(!s.interactive() || !editor.can_save()),
+    );
+    if editor.error == Some(GeneralError::SaveFailed) {
+        body = body.child(theme::button(
+            t,
+            "general-discard",
+            "Discard changes",
+            |s| {
+                s.settings.general.discard();
+            },
+        ));
+    }
+    body
+}
+
+fn attention_needed(s: &State, screen: Screen) -> bool {
+    s.ready()
+        && match screen {
+            Screen::Cards => s.cards.is_empty(),
+            Screen::Providers => crate::providers::accounts(s).is_empty(),
+            _ => false,
+        }
 }
 
 fn hub(s: &State, wide: bool) -> El {
     let t = &s.theme;
-    let search = text_input(&s.settings.search, t.kit.ty.ui)
-        .key("settings-search")
-        // Back, the field and results share document order ahead of Clear.
-        // A single Tab reaches the first hit without trapping Shift+Tab.
-        .tab_index(i32::from(s.settings.search_open))
-        .label("Search settings")
-        .placeholder("Search settings…", t.muted)
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(48.0)
-        .px(12.0)
-        .radius(8.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
-        .focus_border(t.accent)
-        .color(t.text)
-        .on_edit(|s: &mut State| &mut s.settings.search)
-        .on_input_change(|s: &mut State, tx| {
-            // Returning from a keyboard selection restores a closed search box.
-            // Start a new search on the next real edit, including paste or IME.
-            s.settings.search_open = true;
-            tx.scroll_to_instant("settings-results-scroll", 0.0, 0.0);
-        })
-        .on_press(|s: &mut State| s.settings.search_open = true)
-        .on_focus_change(|s: &mut State, focused, _| {
-            if focused {
-                if s.settings.suppress_focus {
-                    s.settings.suppress_focus = false;
-                } else if !s.settings.search_open {
-                    s.settings.focus_return.clone_from(&s.settings.last_focus);
-                    s.settings.search_open = true;
-                }
-            }
-        })
-        .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
-            if matches!(event.key, Key::Enter)
-                && !event.mods.shift
-                && !tx.key_repeat()
-                && tx.focused() == Some("settings-search")
-                && s.settings.search_open
-            {
-                first_result(s, tx);
-                true
-            } else {
-                key(s, event, tx)
-            }
-        });
-    let mut search_row = row().w_full().center_y().gap(8.0).child(search);
-    if !s.settings.search.text.is_empty() {
-        search_row = search_row.child(
-            theme::tx_button(t, "settings-search-clear", "Clear search", |s, tx| {
-                s.settings.search.replace_text("");
-                s.settings.search_open = true;
-                tx.scroll_to_instant("settings-results-scroll", 0.0, 0.0);
-                tx.focus("settings-search", false);
-            })
-            .tab_always(true),
-        );
-    }
-    let mut content = col().w_full().gap(16.0);
-    if s.settings.search_open {
-        content = content.child(theme::title(
-            t,
-            if s.settings.search.text.trim().is_empty() {
-                "Suggestions"
-            } else {
-                "Search results"
-            },
-        ));
-        let results = s.settings.index.search(&s.settings.search.text);
-        if results.is_empty() {
-            content = content.child(
-                theme::hint(t, "No results")
-                    .key("settings-search-empty")
-                    .role("status"),
-            );
-        }
-        for item in results {
-            let target = item.target.clone();
-            let screen = target.icon_screen();
-            let help = format!("{} · {}", item.category, item.description);
-            content = content.child(
-                route_row(
-                    t,
-                    &format!("settings-search-result-{}", item.id),
-                    &item.title,
-                    &help,
-                    screen,
-                    false,
-                    move |s, tx| pick(s, tx, target.clone(), "settings-search".into()),
-                )
-                .tab_index(1)
-                .tab_always(true),
-            );
-        }
+    let content = if s.settings.search_open {
+        search::results(s)
     } else {
+        let mut content = col().w_full().gap(16.0);
         let columns = || {
             if wide { row().items_start() } else { col() }
                 .w_full()
@@ -1424,12 +921,13 @@ fn hub(s: &State, wide: bool) -> El {
                 view.w_full()
             }
         };
-        let needs_provider = crate::providers::accounts(s).is_empty();
-        if s.ready() && (s.cards.is_empty() || needs_provider) {
+        let needs_character = attention_needed(s, Screen::Cards);
+        let needs_provider = attention_needed(s, Screen::Providers);
+        if needs_character || needs_provider {
             let mut attention = columns();
             for (needed, key, title, help, screen) in [
                 (
-                    s.cards.is_empty(),
+                    needs_character,
                     "settings-attention-character",
                     "Create your first character",
                     "Choose who you would like to spend time with.",
@@ -1462,7 +960,7 @@ fn hub(s: &State, wide: bool) -> El {
         let mut studio = col()
             .key("settings-studio")
             .gap(12.0)
-            .child(theme::title(t, "Stage & profile"));
+            .child(theme::title(t, catalog::STUDIO));
         for page in StagePage::ALL {
             studio = studio.child(page.destination().row(s));
         }
@@ -1480,7 +978,8 @@ fn hub(s: &State, wide: bool) -> El {
         if !wide {
             content = content.child(general_preferences(s));
         }
-    }
+        content
+    };
     col()
         .key("settings-page")
         // Restore once on the actual hub mount, never via a queued update that
@@ -1489,7 +988,7 @@ fn hub(s: &State, wide: bool) -> El {
             if let Some((key, by_keys)) = s.settings.return_key.take() {
                 s.settings.suppress_focus = key == "settings-search";
                 tx.scroll_to_instant("settings-scroll", 0.0, s.settings.scroll);
-                tx.return_focus(key, by_keys);
+                tx.return_focus(search::focus_target(s, &key).to_owned(), by_keys);
             }
         })
         .w_full()
@@ -1500,7 +999,7 @@ fn hub(s: &State, wide: bool) -> El {
         .fill(t.bg)
         .child(header(s, "Settings"))
         // The search stays outside the scroll viewport on both phone and desktop.
-        .child(search_row)
+        .child(search::search_row(s))
         .child(
             col()
                 .key(if s.settings.search_open {
@@ -1521,283 +1020,6 @@ fn hub(s: &State, wide: bool) -> El {
                     tx.live_only();
                 })
                 .child(content),
-        )
-}
-
-struct Swatch {
-    group: &'static str,
-    key: &'static str,
-    label: &'static str,
-    hue: f64,
-}
-
-const SWATCHES: &[Swatch] = &[
-    Swatch {
-        group: "warm",
-        key: "crimson",
-        label: "Warm",
-        hue: 17.58,
-    },
-    Swatch {
-        group: "warm",
-        key: "coral",
-        label: "Coral",
-        hue: 16.44,
-    },
-    Swatch {
-        group: "warm",
-        key: "tangerine",
-        label: "Tangerine",
-        hue: 41.12,
-    },
-    Swatch {
-        group: "warm",
-        key: "marigold",
-        label: "Marigold",
-        hue: 70.08,
-    },
-    Swatch {
-        group: "warm",
-        key: "amber",
-        label: "Amber",
-        hue: 86.05,
-    },
-    Swatch {
-        group: "warm",
-        key: "lemon",
-        label: "Lemon",
-        hue: 130.85,
-    },
-    Swatch {
-        group: "flora",
-        key: "lime",
-        label: "Lime",
-        hue: 131.68,
-    },
-    Swatch {
-        group: "flora",
-        key: "emerald",
-        label: "Flora",
-        hue: 149.21,
-    },
-    Swatch {
-        group: "flora",
-        key: "mint",
-        label: "Mint",
-        hue: 162.48,
-    },
-    Swatch {
-        group: "flora",
-        key: "jade",
-        label: "Jade",
-        hue: 163.23,
-    },
-    Swatch {
-        group: "flora",
-        key: "viridian",
-        label: "Viridian",
-        hue: 184.70,
-    },
-    Swatch {
-        group: "flora",
-        key: "teal",
-        label: "Teal",
-        hue: 221.72,
-    },
-    Swatch {
-        group: "ocean",
-        key: "turquoise",
-        label: "Turquoise",
-        hue: 215.22,
-    },
-    Swatch {
-        group: "ocean",
-        key: "cyan",
-        label: "Signature Cyan",
-        hue: 220.44,
-    },
-    Swatch {
-        group: "ocean",
-        key: "cerulean",
-        label: "Ocean",
-        hue: 262.88,
-    },
-    Swatch {
-        group: "ocean",
-        key: "cobalt",
-        label: "Cobalt",
-        hue: 259.81,
-    },
-    Swatch {
-        group: "ocean",
-        key: "sapphire",
-        label: "Sapphire",
-        hue: 276.97,
-    },
-    Swatch {
-        group: "ocean",
-        key: "denim",
-        label: "Denim",
-        hue: 277.12,
-    },
-    Swatch {
-        group: "bloom",
-        key: "indigo",
-        label: "Bloom",
-        hue: 293.01,
-    },
-    Swatch {
-        group: "bloom",
-        key: "amethyst",
-        label: "Amethyst",
-        hue: 302.32,
-    },
-    Swatch {
-        group: "bloom",
-        key: "violet",
-        label: "Violet",
-        hue: 303.90,
-    },
-    Swatch {
-        group: "bloom",
-        key: "fuchsia",
-        label: "Fuchsia",
-        hue: 322.90,
-    },
-    Swatch {
-        group: "bloom",
-        key: "magenta",
-        label: "Magenta",
-        hue: 0.58,
-    },
-    Swatch {
-        group: "bloom",
-        key: "rose",
-        label: "Rose",
-        hue: 2.17,
-    },
-];
-
-fn appearance(s: &State) -> El {
-    let t = &s.theme;
-    let editor = &s.settings.theme;
-    let enabled = s.ready() && editor.editable();
-    let value = &editor.draft;
-    let mut body = col().w_full().gap(16.0)
-        .child(theme::hint(t, "Make this space feel like yours. Changes are previewed here and saved only when you choose Save theme."))
-        .child(theme::button(t, "appearance-dark", if value.dark { "Dark mode · On" } else { "Dark mode · Off" }, |s| edit_theme(s, |theme| theme.dark = !theme.dark)).role("switch").checked(value.dark).disabled(!enabled))
-        .child(theme::button(t, "appearance-dynamic", if value.hue_dynamic { "Dynamic hue · On" } else { "Dynamic hue · Off" }, |s| edit_theme(s, |theme| theme.hue_dynamic = !theme.hue_dynamic)).role("switch").checked(value.hue_dynamic).disabled(!enabled))
-        .child(Slider::new("appearance-hue", value.hue as f32).label(format!("Hue: {:.2}°", value.hue)).range(0.0..=360.0).step(0.1).fill().disabled(!enabled || value.hue_dynamic)
-            .on_change(|s: &mut State, value, _| edit_theme(s, |theme| theme.hue = f64::from(value))).build(&t.kit))
-        .child(Slider::new("appearance-chroma", value.chroma_multiplier as f32).label(format!("Vibrancy: {:.2}", value.chroma_multiplier)).range(0.0..=2.0).step(0.05).fill().disabled(!enabled)
-            .on_change(|s: &mut State, value, _| edit_theme(s, |theme| theme.chroma_multiplier = f64::from(value))).build(&t.kit));
-    for (group, title, start) in [
-        ("warm", "Warm & Fire", 0),
-        ("flora", "Earth & Flora", 6),
-        ("ocean", "Ocean & Sky", 12),
-        ("bloom", "Royal & Bloom", 18),
-    ] {
-        let mut section = col()
-            .key(format!("theme-group-{group}"))
-            .w_full()
-            .gap(8.0)
-            .child(theme::title(t, title));
-        for chunk in SWATCHES[start..start + 6].chunks(3) {
-            let mut line = row().w_full().gap(8.0);
-            for swatch in chunk {
-                let hue = swatch.hue;
-                let selected = !value.hue_dynamic && (value.hue - hue).abs() < 0.001;
-                line = line.child(
-                    theme::button(
-                        t,
-                        &format!("theme-swatch-{}-{}", swatch.group, swatch.key),
-                        swatch.label,
-                        move |s| {
-                            s.settings.theme.swatch(hue);
-                            apply_preview(s);
-                        },
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .selected(selected)
-                    .disabled(!enabled)
-                    .border(
-                        if selected { 2.0 } else { 1.0 },
-                        if selected { t.accent } else { t.border },
-                    )
-                    .child(
-                        el().size(12.0, 12.0)
-                            .radius(6.0)
-                            .fill(rune::oklch(0.7, 0.14, hue as f32))
-                            .a11y_hidden(),
-                    )
-                    .child(if selected {
-                        canvas(Shape::new().view_box(16.0, 16.0).stroke_svg(
-                            "M3 8l3 3 7-7",
-                            1.8,
-                            LineCap::Round,
-                            t.text,
-                        ))
-                        .size(16.0, 16.0)
-                        .a11y_hidden()
-                    } else {
-                        el().size(16.0, 16.0).a11y_hidden()
-                    }),
-                );
-            }
-            section = section.child(line);
-        }
-        body = body.child(section);
-    }
-    body = body.child(
-        theme::button(t, "appearance-reset", "Reset to defaults", |s| {
-            s.settings.theme.reset_palette();
-            apply_preview(s);
-        })
-        .disabled(!enabled),
-    );
-    if let Some(error) = editor.error {
-        body = body.child(theme::hint(t, error).role("alert").color(t.danger));
-    }
-    if editor.saved {
-        body = body.child(
-            theme::hint(t, "Theme saved.")
-                .key("appearance-saved")
-                .role("status"),
-        );
-    }
-    col()
-        .key("appearance-page")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(16.0)
-        .fill(t.bg)
-        .child(header(s, "Appearance"))
-        .child(
-            col()
-                .key("appearance-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
-        .child(
-            theme::primary(
-                t,
-                "appearance-save",
-                if editor.saving {
-                    "Saving…"
-                } else {
-                    "Save theme"
-                },
-                save_theme,
-            )
-            .disabled(!enabled || !editor.dirty()),
         )
 }
 
@@ -2117,13 +1339,16 @@ fn stage_pane(s: &State, route: StageRoute) -> El {
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let mut page = match s.screen {
-        Screen::Appearance => appearance(s),
+        Screen::Appearance => appearance(s, cx.window_size().0 - left - right),
         Screen::About => about(s),
         _ => match s.settings.stage_route {
             Some(route) => stage_pane(s, route),
             None => hub(s, cx.window_size().0 - left - right >= 768.0),
         },
-    };
+    }
+    // Replace the entire route immediately without suppressing later in-page motion.
+    .transition(rune::Transition::none())
+    .mount_whole();
     if handles_back(s) {
         page = page.on_back_gesture(|s: &mut State, event, tx| {
             if matches!(event, BackGestureEvent::Committed) {
@@ -2135,7 +1360,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.mobile {
         return page;
     }
-    el().w_full().h_full().fill(s.theme.bg).child(
+    el().w_full().h_full().fill(s.page_theme().bg).child(
         el().pin(
             Some(left),
             Some(top),
@@ -2279,118 +1504,8 @@ mod tests {
     }
 
     #[test]
-    fn theme_draft_survives_refresh_and_only_new_edits_clear_saved_feedback() {
-        let mut editor = ThemeEditor::default();
-        assert!(!editor.editable());
-        let original = ThemeSettings {
-            hue: 12.5,
-            hue_dynamic: true,
-            chroma_multiplier: 1.5,
-            dark: false,
-        };
-        editor.loaded(original.clone());
-        assert!(editor.editable());
-        editor.swatch(17.58);
-        assert_eq!(editor.draft.hue, 17.58);
-        assert!(!editor.draft.hue_dynamic);
-        assert!(!editor.draft.dark);
-        let external = ThemeSettings {
-            hue: 302.32,
-            ..original.clone()
-        };
-        editor.loaded(external);
-        assert_eq!(
-            editor.draft.hue, 17.58,
-            "refresh cannot discard an unsaved choice"
-        );
-        editor.reset_palette();
-        assert_eq!(editor.draft.hue, 220.44);
-        assert_eq!(editor.draft.chroma_multiplier, 1.0);
-        assert!(!editor.draft.hue_dynamic);
-        assert!(!editor.draft.dark, "reset must retain brightness");
-        let saved = editor.draft.clone();
-        editor.committed(saved.clone());
-        assert!(editor.saved);
-        editor.loaded(saved);
-        assert!(editor.saved, "an invalidation is not an edit");
-        editor.change(|theme| theme.dark = true);
-        assert!(!editor.saved);
-        assert!(editor.draft.dark);
-    }
-
-    #[tokio::test]
-    async fn theme_edits_persist_exact_swatches_without_overwriting_concurrent_siblings() {
-        let directory = tempfile::tempdir().unwrap();
-        let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
-        let runtime = anima_runtime::Runtime::open(paths.clone()).unwrap();
-        let handle = runtime.handle();
-        handle
-            .update::<ThemeSettings>(|theme| {
-                theme.hue = 12.5;
-                theme.hue_dynamic = true;
-                theme.chroma_multiplier = 1.5;
-                theme.dark = false;
-            })
-            .await
-            .unwrap();
-        let expected = [
-            17.58, 16.44, 41.12, 70.08, 86.05, 130.85, 131.68, 149.21, 162.48, 163.23, 184.70,
-            221.72, 215.22, 220.44, 262.88, 259.81, 276.97, 277.12, 293.01, 302.32, 303.90, 322.90,
-            0.58, 2.17,
-        ];
-        for (index, hue) in expected.into_iter().enumerate() {
-            let swatch = &SWATCHES[index];
-            let mut editor = ThemeEditor::default();
-            editor.loaded(handle.settings::<ThemeSettings>().await.unwrap());
-            editor.swatch(swatch.hue);
-            let patch = editor.patch().unwrap();
-            let saved = persist_theme(handle.clone(), patch).await.unwrap();
-            assert_eq!(saved.hue, hue);
-            assert!(!saved.hue_dynamic);
-            assert!(!saved.dark);
-            assert_eq!(saved.chroma_multiplier, 1.5);
-        }
-        let mut editor = ThemeEditor::default();
-        editor.loaded(handle.settings::<ThemeSettings>().await.unwrap());
-        editor.swatch(293.01);
-        handle
-            .update::<ThemeSettings>(|theme| {
-                theme.chroma_multiplier = 0.75;
-                theme.hue_dynamic = true;
-            })
-            .await
-            .unwrap();
-        let saved = persist_theme(handle.clone(), editor.patch().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(saved.hue, 293.01);
-        assert!(
-            !saved.hue_dynamic,
-            "an explicit swatch must stay manual even if dynamic mode changed after loading"
-        );
-        assert_eq!(
-            saved.chroma_multiplier, 0.75,
-            "save patches touched fields against the latest stored section"
-        );
-        editor.committed(saved);
-        editor.reset_palette();
-        let saved = persist_theme(handle.clone(), editor.patch().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(saved.hue, 220.44);
-        assert_eq!(saved.chroma_multiplier, 1.0);
-        assert!(!saved.dark);
-        runtime.shutdown().await.unwrap();
-        let reopened = anima_runtime::Runtime::open(paths).unwrap();
-        assert_eq!(
-            reopened.handle().settings::<ThemeSettings>().await.unwrap(),
-            saved
-        );
-        reopened.shutdown().await.unwrap();
-    }
-
-    #[test]
     fn about_build_card_renders_trimmed_stamps_and_independent_fallbacks() {
+        use anima_core::settings::ThemeSettings;
         use rune::{Env, Runtime};
         fn card(info: &BuildInfo, _: &mut rune::Cx<BuildInfo>) -> El {
             build_card(

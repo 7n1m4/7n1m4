@@ -55,6 +55,16 @@ pub(super) fn hearing_engine(provider: &str) -> &str {
     crate::engines::split_selection(provider).0
 }
 
+/// Suggest a setup preset for a known time to first token, in milliseconds.
+/// This is a local choice, not a provider probe or a playback deadline.
+pub fn pacing_preset_for_ttft(ttft_ms: i64) -> &'static str {
+    match ttft_ms {
+        ..800 => "snappy",
+        800..=2500 => "balanced",
+        _ => "deep",
+    }
+}
+
 pub(super) fn pacing(draft: &Value) -> AiriPacingProfile {
     match draft.get("pacingPreset").and_then(Value::as_str) {
         Some("snappy") => AiriPacingProfile::Snappy,

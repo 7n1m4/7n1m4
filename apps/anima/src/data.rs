@@ -651,10 +651,14 @@ fn confirm(s: &mut State) {
     );
 }
 
-// Only the local receipt may show a saved path. A profile directory can contain
-// line breaks or directional controls; keep them from disguising the filename.
 fn append_backup_location(message: &mut String, path: &str) {
     message.push_str(" Backup: ");
+    append_document_location(message, path);
+}
+
+/// Append a path to a local receipt without letting line breaks or directional
+/// controls in the directory or document name disguise the filename.
+pub(crate) fn append_document_location(message: &mut String, path: &str) {
     for c in path.chars() {
         if c.is_control()
             || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

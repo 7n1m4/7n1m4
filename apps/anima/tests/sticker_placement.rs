@@ -275,6 +275,25 @@ fn replacing_then_cancelling_a_timer_keeps_the_original_placement_until_removed(
 }
 
 #[test]
+fn backing_out_of_duration_choices_places_nothing_and_the_next_place_still_works() {
+    let mut ui = stage();
+    shelf(&mut ui);
+    assert!(ui.find("sticker-duration-prompt").is_some());
+    press(&mut ui, "sticker-duration-stay");
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    wait(&mut ui, |ui| {
+        ui.state.screen == Screen::Stage && ui.find(FIRST).is_some()
+    });
+    assert_eq!(ui.find_all_by_role("button", "Edit Cat sticker").len(), 1);
+    assert!(ui.find("sticker-image-2").is_none());
+    at(&ui, 120., 60.);
+    shelf(&mut ui);
+    assert!(!element(&ui, "sticker-place-cat").disabled);
+    place(&mut ui, "sticker-duration-60", "sticker-image-2");
+    assert_eq!(ui.find_all_by_role("button", "Edit Cat sticker").len(), 2);
+}
+
+#[test]
 fn two_timed_spawns_expire_separately_while_the_permanent_instance_survives() {
     let mut ui = stage();
     shelf(&mut ui);
@@ -300,6 +319,17 @@ fn two_timed_spawns_expire_separately_while_the_permanent_instance_survives() {
     place(&mut ui, "sticker-duration-300", "sticker-image-3");
     let second_spawn = ui.wall_time();
     assert_eq!(ui.find_all_by_role("button", "Edit Cat sticker").len(), 3);
+    shelf(&mut ui);
+    place(&mut ui, "sticker-duration-stay", "sticker-image-4");
+    assert!(
+        element(&ui, "sticker-placement-4")
+            .description
+            .unwrap()
+            .starts_with("Until removed.")
+    );
+    assert_eq!(ui.find_all_by_role("button", "Edit Cat sticker").len(), 4);
+    set_time(&mut ui, first_spawn + Duration::from_millis(59_999));
+    assert!(ui.find("sticker-image-2").is_some());
     set_time(&mut ui, first_spawn + Duration::from_secs(60));
     assert!(ui.find("sticker-image-2").is_none());
     assert!(ui.find("sticker-image-3").is_some());
@@ -309,6 +339,9 @@ fn two_timed_spawns_expire_separately_while_the_permanent_instance_survives() {
     set_time(&mut ui, second_spawn + Duration::from_secs(300));
     assert!(ui.find("sticker-image-3").is_none());
     at(&ui, 120.0, 60.0);
+    set_time(&mut ui, second_spawn + Duration::from_secs(3600));
+    assert!(ui.find("sticker-image-4").is_some());
+    assert_eq!(ui.find_all_by_role("button", "Edit Cat sticker").len(), 2);
 }
 
 #[test]

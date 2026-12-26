@@ -11,7 +11,9 @@ use anima_core::CoreEvent;
 use anima_runtime::settings::{
     ChatWindowSettings, ModelFavoritesSettings, PublicSection, SettingsError, VoiceDesignsSettings,
 };
+use anima_runtime::transfer::{ImportDecision, TransferError};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime, RuntimeHandle};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -48,7 +50,8 @@ fn raw(paths: &ProfilePaths, key: &str) -> Option<String> {
         .query_row("select value from settings where key = ?1", [key], |row| {
             row.get(0)
         })
-        .ok()
+        .optional()
+        .unwrap()
 }
 
 fn stored(paths: &ProfilePaths, key: &str) -> Value {
@@ -97,7 +100,7 @@ async fn typed_general_update_drops_unknown_incoming_fields() {
         .unwrap()
         .contains("futureField"));
     handle
-        .update::<GeneralSettings>(|general| general.language = "ja".into())
+        .update::<GeneralSettings>(move |general| general.language = typed.language)
         .await
         .unwrap();
     let persisted = stored(&paths, GeneralSettings::KEY);
@@ -211,14 +214,50 @@ async fn registered_public_sections_are_unique_and_each_round_trips() {
         ModelFavoritesSettings::KEY,
     ];
     let unique: BTreeSet<&&str> = keys.iter().collect();
-    assert!(!keys.is_empty());
     assert_eq!(unique.len(), keys.len());
     assert!(!keys.contains(&"local-llm"));
     assert!(!keys.contains(&""));
 
     let (_directory, paths) = profile();
+    let stale = [
+        "settings/active-provider",
+        "settings/active-chat",
+        "settings/activeProvider",
+        "settings/faculties",
+        "settings/backup",
+    ];
+    let retired = json!({"activeProvider":"wrong-account", "activeModel":"wrong-model"});
+    let repo = anima_store::SettingsRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    );
+    for key in stale {
+        repo.set(key, &retired).unwrap();
+    }
+    repo.set(
+        "settings/chat-provider",
+        &json!({"activeProvider":"chosen", "activeModel":"original"}),
+    )
+    .unwrap();
+    const PRIVATE: &str = "private-unprojected-preference";
+    repo.set(
+        "settings/discord",
+        &json!({"enabled":true, "token":PRIVATE}),
+    )
+    .unwrap();
+    repo.set(
+        "settings/mcp",
+        &json!({"demo":{
+            "command":"echo", "enabled":true, "args":["--token", PRIVATE],
+            "env":{"API_KEY":PRIVATE}, "headers":{"Authorization":PRIVATE}
+        }}),
+    )
+    .unwrap();
+    drop(repo);
     let runtime = open(&paths).await;
     let handle = runtime.handle();
+    let selected = handle.settings::<ChatProviderSettings>().await.unwrap();
+    assert_eq!(selected.active_provider, "chosen");
+    assert_eq!(selected.active_model, "original");
     assert_public_round_trip::<GeneralSettings>(&handle).await;
     assert_public_round_trip::<ChatSettings>(&handle).await;
     assert_public_round_trip::<ThemeSettings>(&handle).await;
@@ -244,7 +283,31 @@ async fn registered_public_sections_are_unique_and_each_round_trips() {
     assert_public_round_trip::<OnboardingSettings>(&handle).await;
     assert_public_round_trip::<VoiceDesignsSettings>(&handle).await;
     assert_public_round_trip::<ModelFavoritesSettings>(&handle).await;
+    handle
+        .update::<ChatProviderSettings>(|chat| {
+            chat.active_provider = "work".into();
+            chat.active_model = "current".into();
+        })
+        .await
+        .unwrap();
+    let discord = handle.discord_settings().await.unwrap();
+    let peers = handle.mcp_peers().await.unwrap();
+    assert!(discord.enabled && discord.has_token);
+    assert!(
+        matches!(peers.as_slice(), [peer] if peer.name == "demo" && peer.enabled && peer.has_secrets)
+    );
+    assert!(!format!("{discord:?} {peers:?}").contains(PRIVATE));
     runtime.shutdown().await.unwrap();
+    for key in ["settings/chat-provider", "settings/consciousness"] {
+        let row = stored(&paths, key);
+        assert_eq!(row["activeProvider"], "work");
+        assert_eq!(row["activeModel"], "current");
+    }
+    for key in stale {
+        assert_eq!(stored(&paths, key), retired);
+    }
+    assert!(stored(&paths, "settings/discord")["token"] == PRIVATE);
+    assert!(stored(&paths, "settings/mcp")["demo"]["env"]["API_KEY"] == PRIVATE);
 }
 
 #[tokio::test]
@@ -356,6 +419,95 @@ async fn typed_module_settings_reject_invalid_values_and_leave_storage_unchanged
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
     let handle = runtime.handle();
+    // The typed editors cannot submit string-valued numbers. A user-confirmed
+    // restore is the real boundary where such values can enter the profile.
+    let archive = |rows: &Value| {
+        let manifest = br#"{"format":"airi-vault","version":1,"includes_secrets":false,"domains":["settings"]}"#;
+        let body = serde_json::to_vec(rows).unwrap();
+        anima_core::vault::zip_stored(&[
+            ("manifest.json", manifest),
+            ("settings/settings.json", &body),
+        ])
+        .unwrap()
+    };
+    let modules = json!([
+        {"key":"settings/consciousness", "value":{"activeModel":"reviewed"}},
+        {"key":"settings/speech", "value":{"rate":1.25}},
+        {"key":"settings/hearing", "value":{"autoSendDelay":1250}},
+        {"key":"settings/vision", "value":{"contextWindow":4}},
+    ]);
+    let assert_absent = || {
+        for key in [
+            ConsciousnessSettings::KEY,
+            SpeechSettings::KEY,
+            HearingSettings::KEY,
+            VisionSettings::KEY,
+        ] {
+            assert!(
+                raw(&paths, key).is_none(),
+                "unapproved or invalid restore wrote {key}"
+            );
+        }
+    };
+    let route = handle.voice_route().unwrap();
+    let inspection = handle.inspect_vault(archive(&modules)).await.unwrap();
+    assert_absent();
+    assert!(handle
+        .apply_vault(inspection, ImportDecision::Cancel)
+        .await
+        .unwrap()
+        .is_none());
+    assert_absent();
+    for (index, field, invalid) in [
+        (1_usize, "rate", "fast"),
+        (2, "autoSendDelay", "soon"),
+        (3, "contextWindow", "many"),
+    ] {
+        let mut rows = modules.clone();
+        rows[index]["value"][field] = json!(invalid);
+        let review = handle.inspect_vault(archive(&rows)).await.unwrap();
+        assert!(matches!(
+            handle.apply_vault(review, ImportDecision::Confirm).await,
+            Err(TransferError::InvalidArchive)
+        ));
+        assert_absent();
+        assert!(!route.output_changed());
+    }
+    let inspection = handle.inspect_vault(archive(&modules)).await.unwrap();
+    handle
+        .apply_vault(inspection, ImportDecision::Confirm)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(route.output_changed());
+    assert_eq!(
+        handle
+            .settings::<ConsciousnessSettings>()
+            .await
+            .unwrap()
+            .active_model,
+        "reviewed"
+    );
+    assert_eq!(
+        handle.settings::<SpeechSettings>().await.unwrap().rate,
+        1.25
+    );
+    assert_eq!(
+        handle
+            .settings::<HearingSettings>()
+            .await
+            .unwrap()
+            .auto_send_delay,
+        1250
+    );
+    assert_eq!(
+        handle
+            .settings::<VisionSettings>()
+            .await
+            .unwrap()
+            .context_window,
+        4
+    );
     handle
         .update::<SpeechSettings>(|speech| speech.rate = 0.8)
         .await
@@ -388,23 +540,35 @@ async fn settings_writes_before_observation_are_visible_when_observation_starts(
     assert_eq!(initial.language, "ja");
     assert!(!initial.disable_transitions);
     handle
+        .update::<GeneralSettings>(|general| general.autostart = true)
+        .await
+        .unwrap();
+    let independent = handle.settings::<GeneralSettings>().await.unwrap();
+    assert_eq!(independent.language, "ja");
+    assert!(!independent.disable_transitions);
+    assert!(independent.autostart);
+    handle
         .update::<GeneralSettings>(|general| general.disable_transitions = true)
         .await
         .unwrap();
-    let key = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            match events.recv().await.unwrap() {
-                AppEvent::Core(CoreEvent::SettingsChanged { key }) => return key,
-                _ => {}
+    for _ in 0..2 {
+        let key = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let AppEvent::Core(CoreEvent::SettingsChanged { key }) =
+                    events.recv().await.unwrap()
+                {
+                    return key;
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(key, GeneralSettings::KEY);
+        })
+        .await
+        .unwrap();
+        assert_eq!(key, GeneralSettings::KEY);
+    }
     let after = handle.settings::<GeneralSettings>().await.unwrap();
     assert_eq!(after.language, "ja");
     assert!(after.disable_transitions);
+    assert!(after.autostart);
     runtime.shutdown().await.unwrap();
 }
 
@@ -437,7 +601,7 @@ async fn lagged_settings_subscribers_signal_resync_and_reread_authority() {
         "overflowing settings notifications must signal resync"
     );
     let theme = handle.settings::<ThemeSettings>().await.unwrap();
-    assert_eq!(theme.dark, true);
+    assert!(theme.dark);
     runtime.shutdown().await.unwrap();
 }
 

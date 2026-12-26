@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::{CaptionLayoutMode, CaptionsSettings};
+use anima_runtime::RuntimeHandle;
 use anima_runtime::settings::{SettingsError, valid_captions};
 use rune::{Cx, El, ScrollSpec, TextEdit, col, row, text};
 
@@ -8,6 +9,8 @@ use crate::theme::{self, Selected, Theme};
 use crate::{State, settings};
 
 const INVALID: &str = "Captions settings contain invalid values. Check each field and try again.";
+const INVALID_SAVED: &str =
+    "Captions settings contain invalid values. Retry after correcting the saved settings.";
 const READ_FAILED: &str = "Could not read captions. Retry before saving any changes.";
 const SAVE_FAILED: &str = "Could not save captions. Your edits are still here. Try again.";
 const DOCKS: [(&str, &str); 4] = [
@@ -78,6 +81,15 @@ impl Patch {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Feedback {
+    #[default]
+    None,
+    Submitting,
+    Saved,
+    Rejected,
+}
+
 #[derive(Default)]
 struct Draft {
     patch: Patch,
@@ -87,8 +99,7 @@ struct Draft {
     x: TextEdit,
     y: TextEdit,
     incomplete: u16,
-    saved: bool,
-    error: Option<&'static str>,
+    feedback: Feedback,
 }
 
 impl Draft {
@@ -125,15 +136,14 @@ impl Draft {
                 input.replace_text(after.to_string());
             }
         }
-        if *old != fresh {
-            self.saved = false;
+        if *old != fresh && self.feedback == Feedback::Saved {
+            self.feedback = Feedback::None;
         }
         self.patch.values = fresh;
     }
 
     fn changed(&mut self, field: u16) {
-        self.saved = false;
-        self.error = None;
+        self.feedback = Feedback::None;
         self.patch.touched |= field;
         let values = &mut self.patch.values;
         let (input, value) = match field {
@@ -164,7 +174,7 @@ enum Load {
     Pending,
     Loaded,
     Invalid,
-    Failed,
+    Failed(&'static str),
 }
 
 #[derive(Default)]
@@ -197,7 +207,6 @@ impl CaptionEditor {
 pub(crate) fn open(s: &mut State) {
     let editor = &mut s.stage.caption_editor;
     editor.open = true;
-    editor.draft = None;
     editor.stage_error = None;
     refresh(s);
 }
@@ -205,7 +214,15 @@ pub(crate) fn open(s: &mut State) {
 pub(crate) fn leave(s: &mut State) {
     let editor = &mut s.stage.caption_editor;
     editor.open = false;
-    editor.draft = None;
+    // Back discards unsubmitted edits, not an accepted Save. If it fails,
+    // reopen the same draft for retry; a late success belongs to the old page.
+    if !editor.saving {
+        editor.draft = None;
+    } else if let Some(draft) = &mut editor.draft
+        && draft.feedback == Feedback::Submitting
+    {
+        draft.feedback = Feedback::None;
+    }
 }
 
 pub(crate) fn committing(s: &State) -> bool {
@@ -238,10 +255,15 @@ fn apply_read(s: &mut State, generation: u64, result: Result<CaptionsSettings, S
     editor.reading = false;
     match result {
         Ok(fresh) => install(s, fresh),
-        Err(_) => {
-            editor.load = Load::Failed;
-            if let Some(draft) = &mut editor.draft {
-                draft.saved = false;
+        Err(error) => {
+            editor.load = Load::Failed(match error {
+                SettingsError::Invalid => INVALID_SAVED,
+                _ => READ_FAILED,
+            });
+            if let Some(draft) = &mut editor.draft
+                && draft.feedback == Feedback::Saved
+            {
+                draft.feedback = Feedback::None;
             }
             s.stage.caption_settings.enabled = false;
             "none".clone_into(&mut s.stage.caption_settings.docking);
@@ -252,14 +274,14 @@ fn apply_read(s: &mut State, generation: u64, result: Result<CaptionsSettings, S
 fn install(s: &mut State, mut fresh: CaptionsSettings) {
     let editor = &mut s.stage.caption_editor;
     let valid = valid_captions(&fresh);
-    if !valid && !DOCKS.iter().any(|(dock, _)| *dock == fresh.docking) {
-        fresh.docking = String::new();
-    }
-    if editor.open
-        && (editor.draft.is_none()
-            || fresh != s.stage.caption_settings
-            || editor.load != Load::Loaded)
-    {
+    // A stage toggle has already changed the presentation optimistically.
+    // Compare against the retained draft instead, including after Back. Resets
+    // are increments on the latest count, even if both counts happen to match.
+    let rebase = match &editor.draft {
+        None => editor.open,
+        Some(d) => d.patch.values != fresh || d.patch.resets != 0,
+    };
+    if rebase {
         let draft = editor.draft.get_or_insert_with(Draft::default);
         draft.rebase(fresh.clone());
     }
@@ -303,88 +325,100 @@ pub(crate) fn toggle(s: &mut State) {
     let previous = s.stage.caption_settings.clone();
     let show = !visible(s);
     set_visible(&mut s.stage.caption_settings, show);
-    persist(s, Some(previous), move |latest| set_visible(latest, show));
+    persist(s, Some(previous), move |h| async move {
+        h.set_caption_visibility(show).await
+    });
+}
+
+fn can_save(s: &State, draft: &Draft) -> bool {
+    let editor = &s.stage.caption_editor;
+    s.interactive()
+        && editor.open
+        && !editor.saving
+        && !editor.reading
+        && matches!(editor.load, Load::Loaded | Load::Invalid)
+        && (draft.patch.touched != 0 || draft.patch.resets != 0)
+        && draft.valid()
 }
 
 fn save(s: &mut State) {
-    let editor = &s.stage.caption_editor;
-    let Some(draft) = editor.draft.as_ref() else {
+    let Some(draft) = s.stage.caption_editor.draft.as_ref() else {
         return;
     };
-    if !s.interactive()
-        || editor.saving
-        || editor.load == Load::Failed
-        || !draft.valid()
-        || (draft.patch.touched == 0 && draft.patch.resets == 0)
-    {
+    if !can_save(s, draft) {
         return;
     }
     let patch = draft.patch.clone();
-    persist(s, None, move |latest| patch.apply(latest));
+    persist(s, None, move |h| async move {
+        h.update::<CaptionsSettings>(move |latest| patch.apply(latest))
+            .await
+    });
 }
 
-fn persist(
+fn persist<F>(
     s: &mut State,
     rollback: Option<CaptionsSettings>,
-    change: impl FnOnce(&mut CaptionsSettings) + Send + 'static,
-) {
+    write: impl FnOnce(RuntimeHandle) -> F + Send + 'static,
+) where
+    F: Future<Output = Result<CaptionsSettings, SettingsError>> + Send + 'static,
+{
     let editor = &mut s.stage.caption_editor;
     editor.saving = true;
     editor.stage_error = None;
-    editor.refresh_after_write = std::mem::take(&mut editor.reading);
     editor.generation = editor.generation.wrapping_add(1);
-    if let Some(draft) = &mut editor.draft {
-        draft.error = None;
-        draft.saved = false;
+    if rollback.is_none()
+        && let Some(draft) = &mut editor.draft
+    {
+        draft.feedback = Feedback::Submitting;
     }
-    s.task(
-        move |h| async move { h.update::<CaptionsSettings>(change).await },
-        move |s, result| {
-            let editor = &mut s.stage.caption_editor;
-            editor.saving = false;
-            let mut reread = std::mem::take(&mut editor.refresh_after_write);
-            match result {
-                Ok(saved) => {
-                    // Leaving drops the old draft. Opening again during this
-                    // write waits for its receipt but must not inherit success.
-                    let submitted_here = rollback.is_none() && editor.draft.take().is_some();
-                    install(s, saved);
-                    if submitted_here && let Some(draft) = &mut s.stage.caption_editor.draft {
-                        draft.saved = true;
-                    }
+    s.task(write, move |s, result| {
+        let editor = &mut s.stage.caption_editor;
+        editor.saving = false;
+        let mut reread = std::mem::take(&mut editor.refresh_after_write);
+        match result {
+            Ok(saved) => {
+                let submitted_here = rollback.is_none()
+                    && editor
+                        .draft
+                        .take()
+                        .is_some_and(|d| d.feedback == Feedback::Submitting);
+                install(s, saved);
+                if submitted_here && let Some(draft) = &mut s.stage.caption_editor.draft {
+                    draft.feedback = Feedback::Saved;
                 }
-                Err(error) => {
-                    let invalid = matches!(error, SettingsError::Invalid);
-                    reread |= invalid;
-                    if let Some(previous) = rollback {
-                        s.stage.caption_settings = previous;
-                        editor.stage_error = Some(
-                            "Could not change captions. Your previous settings are still in use.",
-                        );
-                    } else if let Some(draft) = &mut editor.draft {
-                        draft.error = Some(if invalid { INVALID } else { SAVE_FAILED });
-                    } else {
+            }
+            Err(error) => {
+                reread |= matches!(error, SettingsError::Invalid);
+                if let Some(previous) = rollback {
+                    s.stage.caption_settings = previous;
+                    editor.stage_error =
+                        Some("Could not change captions. Your previous settings are still in use.");
+                } else {
+                    if let Some(draft) = &mut editor.draft {
+                        draft.feedback = Feedback::Rejected;
+                    }
+                    if !editor.open {
                         editor.stage_error =
                             Some("Could not save captions. Open Captions to try again.");
                     }
                 }
             }
-            if reread {
-                refresh(s);
-            }
-        },
-    );
+        }
+        if reread {
+            refresh(s);
+        }
+    });
 }
 
 pub(crate) fn notice(s: &State, cx: &Cx<State>) -> Option<El> {
     let editor = &s.stage.caption_editor;
     let message = match editor.load {
-        Load::Failed => READ_FAILED,
+        Load::Failed(message) => message,
         Load::Invalid => "Some caption preferences need correction. Open Captions to review them.",
         _ => editor.stage_error?,
     };
     let t = &s.theme;
-    let recovery = if editor.load == Load::Failed {
+    let recovery = if matches!(editor.load, Load::Failed(_)) {
         theme::button(t, "stage-caption-retry", "Retry captions", refresh).disabled(editor.reading)
     } else {
         theme::button(t, "stage-caption-review", "Open Captions", |s| {
@@ -495,18 +529,20 @@ fn preview(t: &Theme, d: &Draft) -> El {
 pub(crate) fn view(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.stage.caption_editor;
-    let failed = editor.load == Load::Failed && !editor.reading;
+    let failed = matches!(editor.load, Load::Failed(_));
     let mut body = col().key("caption-settings").w_full().gap(16.);
-    if failed {
+    if let Load::Failed(message) = editor.load
+        && !editor.reading
+    {
         body = body
             .child(
-                theme::hint(t, READ_FAILED)
+                theme::hint(t, message)
                     .key("caption-load-error")
                     .role("alert")
                     .color(t.danger),
             )
             .child(theme::button(t, "caption-retry", "Retry captions", refresh));
-    } else if editor.draft.is_none() {
+    } else if failed || editor.draft.is_none() {
         body = body.child(
             theme::hint(t, "Loading captions…")
                 .key("caption-loading")
@@ -550,7 +586,7 @@ pub(crate) fn view(s: &State) -> El {
             d.changed(LAYOUT);
         }));
     }
-    let locked = editor.saving || editor.load == Load::Failed || !s.interactive();
+    let locked = editor.saving || failed || !s.interactive();
     let display = col()
         .w_full()
         .gap(12.)
@@ -565,7 +601,11 @@ pub(crate) fn view(s: &State) -> El {
             ENABLED,
             |c| &mut c.enabled,
         ))
-        .child(theme::hint(t, "Docking"))
+        .child(if style.docking.is_empty() {
+            theme::hint(t, "Docking: choose a position.").color(t.danger)
+        } else {
+            theme::hint(t, "Docking")
+        })
         .child(docking)
         .child(theme::hint(t, "Layout"))
         .child(layout)
@@ -624,14 +664,16 @@ pub(crate) fn view(s: &State) -> El {
     if d.patch.resets > 0 {
         body = body.child(theme::hint(t, "Panel reset requested. Save to keep it.").role("status"));
     }
-    if let Some(error) = d.error.or_else(|| (!d.valid()).then_some(INVALID)) {
+    let valid = d.valid();
+    if !failed && (!valid || d.feedback == Feedback::Rejected) {
+        let message = if valid { SAVE_FAILED } else { INVALID };
         body = body.child(
-            theme::hint(t, error)
+            theme::hint(t, message)
                 .key("caption-error")
                 .role("alert")
                 .color(t.danger),
         );
-    } else if d.saved {
+    } else if d.feedback == Feedback::Saved {
         body = body.child(
             theme::hint(t, "Captions settings saved.")
                 .key("caption-saved")
@@ -654,7 +696,7 @@ pub(crate) fn view(s: &State) -> El {
                     },
                     save,
                 )
-                .disabled(locked || !d.valid() || (d.patch.touched == 0 && d.patch.resets == 0)),
+                .disabled(!can_save(s, d)),
             )
             .child(
                 theme::button(t, "caption-cancel", "Cancel", State::back).disabled(editor.saving),
@@ -665,7 +707,200 @@ pub(crate) fn view(s: &State) -> El {
 #[cfg(all(test, feature = "ui-test"))]
 mod tests {
     use super::*;
+    use anima_core::settings::ThemeSettings;
     use anima_runtime::{ProfilePaths, Runtime};
+    use rune::{Key, KeyEvent, Mods, a11y::Action};
+    use std::time::{Duration, Instant};
+
+    fn until(ui: &mut rune::Runtime<State>, ready: impl Fn(&State) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            if ready(&ui.state) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "caption action did not settle");
+            std::thread::yield_now();
+        }
+    }
+
+    fn caption_page() -> (rune::Runtime<State>, tokio::runtime::Runtime) {
+        let size = (420., 700.);
+        let mut ui = crate::test_app("settings", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        ui.frame(0.);
+        ui.update(|s, _| settings::open_stage(s, settings::StagePage::Captions));
+        until(&mut ui, |s| s.stage.caption_editor.ready());
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        (ui, executor)
+    }
+
+    // Observing a later, unrelated preference on the UI thread also fences all
+    // earlier notifications from the ordered, application-owned subscription.
+    fn change_theme(ui: &mut rune::Runtime<State>, executor: &tokio::runtime::Runtime) {
+        let handle = ui.state.runtime_handle().unwrap();
+        let theme = executor
+            .block_on(handle.update::<ThemeSettings>(|t| t.dark = !t.dark))
+            .unwrap();
+        until(ui, |s| {
+            s.theme.dark == theme.dark && s.stage.caption_editor.ready()
+        });
+    }
+
+    #[test]
+    fn only_caption_notifications_reread_the_style_before_a_sibling_save() {
+        let (mut ui, executor) = caption_page();
+        let handle = ui.state.runtime_handle().unwrap();
+        let mut style = executor
+            .block_on(handle.update::<CaptionsSettings>(|c| {
+                c.enabled = false;
+                c.docking = "head".into();
+                c.font_size = 150.;
+                c.opacity = 70.;
+                c.follow_stage_visibility = true;
+            }))
+            .unwrap();
+        until(&mut ui, |s| {
+            s.stage.caption_editor.ready() && s.stage.caption_settings == style
+        });
+        let generation = ui.state.stage.caption_editor.generation;
+        change_theme(&mut ui, &executor);
+        assert_eq!(ui.state.stage.caption_editor.generation, generation);
+        let draft = ui.state.stage.caption_editor.draft.as_ref().unwrap();
+        assert_eq!(draft.opacity.text, "70");
+        assert_eq!(draft.patch.values, style);
+
+        executor
+            .block_on(handle.update::<CaptionsSettings>(|c| c.opacity = 55.))
+            .unwrap();
+        style.opacity = 55.;
+        until(&mut ui, |s| {
+            s.stage.caption_editor.ready() && s.stage.caption_settings == style
+        });
+        let editor = &ui.state.stage.caption_editor;
+        assert_eq!(editor.generation, generation.wrapping_add(1));
+        assert_eq!(editor.draft.as_ref().unwrap().opacity.text, "55");
+        assert!(ui.accessibility_action("caption-follow-visibility", Action::Click, None));
+        ui.frame(0.);
+        assert!(ui.accessibility_action("caption-save", Action::Click, None));
+        style.follow_stage_visibility = false;
+        until(&mut ui, |s| {
+            s.stage.caption_settings == style && s.stage.caption_editor.ready()
+        });
+        assert!(ui.find("caption-saved").is_some());
+        assert_eq!(
+            executor
+                .block_on(handle.settings::<CaptionsSettings>())
+                .unwrap(),
+            style
+        );
+    }
+
+    #[test]
+    fn pending_caption_refresh_blocks_save_but_keeps_the_edit() {
+        let (mut ui, executor) = caption_page();
+        let handle = ui.state.runtime_handle().unwrap();
+        assert!(ui.accessibility_action("caption-dock-top", Action::Click, None));
+        ui.frame(0.);
+        ui.update(|s, _| {
+            save(s);
+            assert!(committing(s));
+            refresh(s);
+            assert!(s.stage.caption_editor.refresh_after_write);
+        });
+        until(&mut ui, |s| {
+            s.stage.caption_editor.ready() && s.stage.caption_settings.docking == "top"
+        });
+        change_theme(&mut ui, &executor);
+        let before = executor
+            .block_on(handle.settings::<CaptionsSettings>())
+            .unwrap();
+        assert_eq!(before.docking, "top");
+
+        // Hold the next read receipt. The field is editable while the saved
+        // siblings are being fetched, but no submission can race the read.
+        ui.update(|s, tx| {
+            s.stage.caption_editor.begin_read();
+            tx.scroll_into_view("caption-font");
+            tx.focus("caption-font", true);
+        });
+        ui.frame(0.);
+        let pending = ui.state.stage.caption_editor.generation;
+        ui.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods {
+                ctrl: true,
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        ui.key(KeyEvent::from(Key::Backspace));
+        ui.key(KeyEvent::from(Key::Text("150".into())));
+        ui.frame(0.);
+        assert_eq!(
+            ui.state
+                .stage
+                .caption_editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .font
+                .text,
+            "150"
+        );
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("caption-save") && e.disabled && !e.exiting)
+        );
+        assert!(!ui.accessibility_action("caption-save", Action::Click, None));
+        ui.update(move |s, _| {
+            save(s);
+            assert!(!committing(s));
+            apply_read(s, pending, Err(SettingsError::Storage));
+        });
+        ui.frame(0.);
+        assert!(ui.accessibility_json().to_string().contains(READ_FAILED));
+        assert!(!ui.accessibility_action("caption-save", Action::Click, None));
+        ui.key(KeyEvent::from(Key::Text("9".into())));
+        ui.frame(0.);
+        assert_eq!(
+            executor
+                .block_on(handle.settings::<CaptionsSettings>())
+                .unwrap(),
+            before
+        );
+        assert!(ui.accessibility_action("caption-retry", Action::Click, None));
+        until(&mut ui, |s| s.stage.caption_editor.ready());
+        assert_eq!(
+            ui.state
+                .stage
+                .caption_editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .font
+                .text,
+            "150"
+        );
+        assert!(ui.accessibility_action("caption-save", Action::Click, None));
+        until(&mut ui, |s| {
+            s.stage.caption_editor.ready() && s.stage.caption_settings.font_size == 150.
+        });
+        let saved = executor
+            .block_on(handle.settings::<CaptionsSettings>())
+            .unwrap();
+        assert_eq!(
+            saved,
+            CaptionsSettings {
+                font_size: 150.,
+                ..before
+            }
+        );
+    }
 
     #[test]
     fn pending_and_late_caption_reads_cannot_publish_defaults_or_replace_newer_docking() {
@@ -705,13 +940,17 @@ mod tests {
         );
         assert!(!can_toggle(&ui.state));
         ui.update(move |s, _| {
+            let failed = s.stage.caption_editor.begin_read();
             let last = s.stage.caption_editor.begin_read();
             apply_read(s, last, Ok(newer));
+            apply_read(s, failed, Err(SettingsError::Storage));
         });
         ui.frame(0.);
         ui.update(move |s, _| apply_read(s, first, Ok(older)));
         ui.frame(0.);
         assert_eq!(ui.state.stage.caption_settings.docking, "top");
+        assert!(can_toggle(&ui.state));
+        assert!(ui.find("caption-retry").is_none());
         let editor = ui.state.stage.caption_editor.draft.as_ref().unwrap();
         assert_eq!(editor.opacity.text, "70");
         assert_eq!(editor.patch.values.docking, "top");

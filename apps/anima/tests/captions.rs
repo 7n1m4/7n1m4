@@ -38,6 +38,131 @@ fn stage() -> Runtime<State> {
     ui
 }
 
+fn toggle_ready(ui: &Runtime<State>, label: &str) -> bool {
+    ui.elements().iter().any(|e| {
+        !e.exiting
+            && !e.disabled
+            && e.key.as_deref() == Some("stage-caption-toggle")
+            && e.label.as_deref() == Some(label)
+    })
+}
+
+#[test]
+fn showing_captions_from_none_paints_the_current_reply_at_the_bottom_before_acknowledgement() {
+    let mut ui = stage();
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    executor
+        .block_on(h.update::<CaptionsSettings>(|style| {
+            style.enabled = false;
+            style.docking = "none".into();
+        }))
+        .unwrap();
+    settle(&mut ui, |ui| toggle_ready(ui, "Show captions"));
+    assert!(ui.find("stage-captions").is_none());
+
+    // The press frame must already show the reply while the switch is locked;
+    // the next frame may process the worker's successful write receipt.
+    ui.click("stage-caption-toggle");
+    let switch = visible(&ui, "stage-caption-toggle");
+    assert!(switch.disabled);
+    assert_eq!(switch.label.as_deref(), Some("Hide captions"));
+    assert!(visible(&ui, "stage-captions").rect[1] > SIZE.1 / 2.);
+    assert_eq!(
+        visible(&ui, "stage-caption-active").text.as_deref(),
+        Some("Hello, café.")
+    );
+    settle(&mut ui, |ui| toggle_ready(ui, "Hide captions"));
+    let saved = executor.block_on(h.settings::<CaptionsSettings>()).unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.docking, "bottom");
+    assert!(visible(&ui, "stage-captions").rect[1] > SIZE.1 / 2.);
+}
+
+#[test]
+fn disabled_top_captions_keep_their_typography_and_opacity_when_shown_again() {
+    let mut ui = stage();
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    executor
+        .block_on(h.update::<CaptionsSettings>(|style| {
+            style.docking = "bottom".into();
+            style.font_size = 100.;
+        }))
+        .unwrap();
+    settle(&mut ui, |ui| {
+        ui.find("stage-captions")
+            .is_some_and(|(_, y)| y > SIZE.1 / 2.)
+    });
+    assert_eq!(
+        visible(&ui, "stage-caption-active")
+            .text_style
+            .unwrap()
+            .size,
+        16.
+    );
+    executor
+        .block_on(h.update::<CaptionsSettings>(|style| {
+            style.enabled = false;
+            style.docking = "top".into();
+            style.font_size = 150.;
+            style.opacity = 20.;
+        }))
+        .unwrap();
+    settle(&mut ui, |ui| toggle_ready(ui, "Show captions"));
+    assert!(ui.find("stage-captions").is_none());
+    assert!(ui.find("stage-caption-active").is_none());
+    ui.click("stage-caption-toggle");
+    settle(&mut ui, |ui| toggle_ready(ui, "Hide captions"));
+    let bar = visible(&ui, "stage-captions");
+    assert!(bar.rect[1] < 24.);
+    assert!((bar.fill.a - 0.85 * 0.2).abs() < 0.001);
+    assert_eq!(
+        visible(&ui, "stage-caption-active")
+            .text_style
+            .unwrap()
+            .size,
+        24.
+    );
+}
+
+#[test]
+fn returning_to_stage_redocks_the_reply_after_a_caption_change_while_away() {
+    let mut ui = stage();
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    executor
+        .block_on(h.update::<CaptionsSettings>(|style| style.docking = "bottom".into()))
+        .unwrap();
+    settle(&mut ui, |ui| {
+        ui.find("stage-captions")
+            .is_some_and(|(_, y)| y > SIZE.1 / 2.)
+    });
+    ui.click("stage-open-settings");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.find("stage-captions").is_none());
+    executor
+        .block_on(h.update::<CaptionsSettings>(|style| style.docking = "top".into()))
+        .unwrap();
+    ui.click("settings-back");
+    settle(&mut ui, |ui| {
+        ui.find("stage-captions")
+            .is_some_and(|(_, y)| y < SIZE.1 / 2.)
+    });
+    assert_eq!(ui.state.screen, Screen::Stage);
+    assert!(visible(&ui, "stage-captions").rect[1] < 24.);
+    assert_eq!(
+        visible(&ui, "stage-caption-active").text.as_deref(),
+        Some("Hello, café.")
+    );
+}
+
 #[test]
 fn saved_style_moves_the_current_reply_and_switches_to_just_the_active_sentence() {
     let mut ui = stage();
@@ -149,14 +274,6 @@ fn head_only_and_independent_plank_use_the_visible_stage_without_covering_the_do
         Some("Good night!")
     );
 
-    let switch_ready = |ui: &Runtime<State>, label: &str| {
-        ui.elements().iter().any(|e| {
-            !e.exiting
-                && !e.disabled
-                && e.key.as_deref() == Some("stage-caption-toggle")
-                && e.label.as_deref() == Some(label)
-        })
-    };
     let assert_clear = |ui: &Runtime<State>| {
         assert!(ui.find("stage-model-frame").is_some());
         for key in [
@@ -174,12 +291,12 @@ fn head_only_and_independent_plank_use_the_visible_stage_without_covering_the_do
         }));
     };
     ui.click("stage-caption-toggle");
-    settle(&mut ui, |ui| switch_ready(ui, "Show captions"));
+    settle(&mut ui, |ui| toggle_ready(ui, "Show captions"));
     let disabled = executor.block_on(h.settings::<CaptionsSettings>()).unwrap();
     assert!(!disabled.enabled && disabled.head_tethered_caption_enabled);
     assert_clear(&ui);
     ui.click("stage-caption-toggle");
-    settle(&mut ui, |ui| switch_ready(ui, "Hide captions"));
+    settle(&mut ui, |ui| toggle_ready(ui, "Hide captions"));
     assert_eq!(
         visible(&ui, "stage-caption-phrase").text.as_deref(),
         Some("Hello, café.")
@@ -216,7 +333,7 @@ fn head_only_and_independent_plank_use_the_visible_stage_without_covering_the_do
     ui.click("stage-chat");
     settle(&mut ui, |ui| ui.find("stop").is_some());
     ui.click("chat-fold");
-    settle(&mut ui, |ui| switch_ready(ui, "Hide captions"));
+    settle(&mut ui, |ui| toggle_ready(ui, "Hide captions"));
     assert_clear(&ui);
 
     // Release the accepted turn without contacting a provider.

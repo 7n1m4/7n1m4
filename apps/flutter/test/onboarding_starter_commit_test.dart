@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/connection/connection_settings.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/onboarding/draft_store.dart';
-import 'package:anima_control/features/onboarding/use_starter_card_commit.dart';
+import 'package:anima_control/legacy/onboarding/use_starter_card_commit.dart';
 
 class _FakeTransport implements DaemonTransport {
   final StreamController<String> _messages =
@@ -142,7 +142,7 @@ void main() {
         'name': 'Aria',
       });
       final result = await pending;
-      expect(result.cardId, 'card-9');
+      expect(result.id, 'card-9');
       expect(result.name, 'Aria');
       expect(
         _requests(fake).map((request) => request['action']),

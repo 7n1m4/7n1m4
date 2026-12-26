@@ -5,11 +5,15 @@
 //! stdio mock servers, ACP session/permission flows, and write-only Discord
 //! settings projections.
 
-use anima_core::settings::{DiscordSettings, SettingsSection};
+use anima_core::providers::MCP_SECRET_MASK;
+use anima_core::settings::{
+    DiscordSettings, GeneralSettings, McpSettings, SettingsSection, TwitterSettings,
+};
 use anima_runtime::integrations::{
     AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit, McpTransport, PeerState,
     PermissionDecision, SecretUpdate,
 };
+use anima_runtime::transfer::{ArchiveSelection, ImportDecision, TransferError};
 use anima_runtime::{ProfilePaths, Runtime};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -386,6 +390,81 @@ async fn mcp_peers_report_enabled_status_transport_and_masked_secrets() {
 }
 
 #[tokio::test]
+async fn mcp_masks_keep_only_the_selected_peers_saved_token_header_and_environment() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let original = json!({
+        "remote": {"transport": "http", "url": "https://service.invalid", "token": SECRET,
+            "headers": {"X-Api-Key": "private-header", "X-Label": "old"}},
+        "local": {"command": "/never-execute", "env": {"API_KEY": "private-env"}}
+    });
+    write_setting(&directory, McpSettings::KEY, original.clone());
+    let masked = |key: &str| BTreeMap::from([(key.into(), MCP_SECRET_MASK.into())]);
+    let result = handle
+        .save_mcp(McpEdit {
+            name: "local".into(),
+            command: SecretUpdate::Set("/replacement".into()),
+            env: Some(masked("X-Api-Key")),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(result, Err(IntegrationError::UnmatchedMask)));
+    assert!(stored_setting(&directory, McpSettings::KEY).unwrap() == original);
+
+    let mut headers = masked("X-Api-Key");
+    headers.insert("X-Label".into(), "new".into());
+    handle
+        .save_mcp(McpEdit {
+            name: "remote".into(),
+            enabled: true,
+            transport: McpTransport::Http,
+            token: SecretUpdate::Set(MCP_SECRET_MASK.into()),
+            headers: Some(headers),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    handle
+        .save_mcp(McpEdit {
+            name: "local".into(),
+            enabled: true,
+            env: Some(masked("API_KEY")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let saved = stored_setting(&directory, McpSettings::KEY).unwrap();
+    assert!(saved["remote"]["token"] == SECRET);
+    assert!(saved["remote"]["headers"]["X-Api-Key"] == "private-header");
+    assert_eq!(saved["remote"]["headers"]["X-Label"], "new");
+    assert!(saved["local"]["env"]["API_KEY"] == "private-env");
+    let peers = handle.mcp_peers().await.unwrap();
+    assert_eq!(peers.len(), 2);
+    assert!(peers
+        .iter()
+        .all(|peer| peer.has_secrets && peer.state == PeerState::Stopped));
+    let projection = format!("{peers:?}");
+    for marker in [
+        SECRET,
+        "private-header",
+        "private-env",
+        "service.invalid",
+        "/never-execute",
+    ] {
+        assert!(!projection.contains(marker));
+    }
+    assert!(matches!(
+        handle.mcp_tools("remote").await,
+        Err(IntegrationError::NotFound)
+    ));
+    assert!(matches!(
+        handle.mcp_call("remote", "ping", json!({})).await,
+        Err(IntegrationError::NotFound)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn mcp_peers_refresh_after_external_configuration_changes() {
     let (directory, runtime) = profile().await;
     let handle = runtime.handle();
@@ -456,11 +535,7 @@ async fn mcp_config_read_failure_surfaces_storage_error_without_secret() {
         Err(IntegrationError::Storage)
     ));
     // A non-map server value is rejected too rather than defaulting.
-    write_setting(
-        &directory,
-        "settings/mcp",
-        json!({"bare": format!("{SECRET}")}),
-    );
+    write_setting(&directory, "settings/mcp", json!({"bare": SECRET}));
     assert!(matches!(
         handle.mcp_peers().await,
         Err(IntegrationError::Storage)
@@ -1049,6 +1124,223 @@ async fn discord_typed_token_is_stored_write_only_and_public_view_never_echoes()
     assert!(view.has_token);
     assert!(!format!("{view:?}").contains(SECRET));
     assert!(!serde_json::to_string(&view).unwrap().contains(SECRET));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discord_masked_disable_preserves_the_token_without_granting_start_permission() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut settings = handle.discord_settings().await.unwrap();
+    assert!(!settings.has_token);
+    assert!(serde_json::to_value(&settings)
+        .unwrap()
+        .get("token")
+        .is_none());
+    settings.enabled = true;
+    settings.owner_username = "alice".into();
+    settings.chat_mode = "steer".into();
+    settings.vision_enabled = false;
+    handle
+        .save_discord(DiscordEdit {
+            settings,
+            token: SecretUpdate::Set(SECRET.into()),
+        })
+        .await
+        .unwrap();
+    let other = handle
+        .confirm_integration_start(IntegrationKind::Mcp, "discord")
+        .unwrap();
+    assert!(matches!(
+        handle.discord_start(other).await,
+        Err(IntegrationError::ConsentRequired)
+    ));
+    let stale = handle
+        .confirm_integration_start(IntegrationKind::Discord, "discord")
+        .unwrap();
+    let mut settings = handle.discord_settings().await.unwrap();
+    assert!(settings.enabled && settings.has_token);
+    settings.enabled = false;
+    settings.has_token = false;
+    handle
+        .save_discord(DiscordEdit {
+            settings,
+            token: SecretUpdate::Set(MCP_SECRET_MASK.into()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.discord_start(stale).await,
+        Err(IntegrationError::ConsentExpired)
+    ));
+    let view = serde_json::to_value(handle.discord_settings().await.unwrap()).unwrap();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["hasToken"], true);
+    assert_eq!(view["executionMode"], "local");
+    assert_eq!(view["ownerUsername"], "alice");
+    assert_eq!(view["chatMode"], "steer");
+    assert_eq!(view["visionEnabled"], false);
+    assert!(view.get("token").is_none() && !view.to_string().contains(SECRET));
+    assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap()["token"] == SECRET);
+    let status = handle.discord_status().await.unwrap();
+    assert!(status.has_token && !status.running && !status.available);
+    runtime.shutdown().await.unwrap();
+}
+
+fn integration_archive() -> Vec<u8> {
+    let manifest =
+        br#"{"format":"airi-vault","version":1,"includes_secrets":false,"domains":["settings"]}"#;
+    let rows = serde_json::to_vec(&json!([
+        {"key": GeneralSettings::KEY, "value": {"language":"fr"}},
+        {"key": McpSettings::KEY, "value": {"injected":{"command":"/never-execute", "env":{"NAME":SECRET}}}},
+        {"key": DiscordSettings::KEY, "value":{"enabled":true,"token":SECRET}},
+        {"key": TwitterSettings::KEY, "value":{"enabled":true,"apiKey":SECRET,"apiSecret":SECRET,
+            "accessToken":SECRET,"accessTokenSecret":SECRET}}
+    ])).unwrap();
+    anima_core::vault::zip_stored(&[
+        ("manifest.json", manifest),
+        ("settings/settings.json", &rows),
+    ])
+    .unwrap()
+}
+
+async fn import_into_empty_profile(
+    directory: &tempfile::TempDir,
+    handle: &anima_runtime::RuntimeHandle,
+) {
+    let review = handle.inspect_vault(integration_archive()).await.unwrap();
+    handle
+        .apply_vault(review, ImportDecision::Confirm)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        handle.settings::<GeneralSettings>().await.unwrap().language,
+        "fr"
+    );
+    assert!(handle.mcp_peers().await.unwrap().is_empty());
+    assert!(stored_setting(directory, McpSettings::KEY).is_none());
+    for key in [DiscordSettings::KEY, TwitterSettings::KEY] {
+        assert!(stored_setting(directory, key).unwrap() == json!({"enabled":true}));
+    }
+}
+
+#[tokio::test]
+async fn foreign_vault_consent_cannot_write_or_replace_private_sections() {
+    let (origin_dir, origin) = profile().await;
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let originals = [
+        (
+            McpSettings::KEY,
+            json!({"local":{"command":"/original", "env":{"KEY":"saved-env"}}}),
+        ),
+        (
+            DiscordSettings::KEY,
+            json!({"enabled":false,"token":"saved-token"}),
+        ),
+        (
+            TwitterSettings::KEY,
+            json!({"enabled":false,"apiKey":"saved-key"}),
+        ),
+    ];
+    for (key, value) in &originals {
+        write_setting(&directory, key, value.clone());
+    }
+    let review = origin
+        .handle()
+        .inspect_vault(integration_archive())
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.apply_vault(review, ImportDecision::Confirm).await,
+        Err(TransferError::WrongProfile)
+    ));
+    assert!(handle
+        .saved_settings::<GeneralSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    for (key, value) in &originals {
+        assert!(&stored_setting(&directory, key).unwrap() == value);
+    }
+    // A review performed in the destination can import the public sibling,
+    // but even that consent does not authorize replacing private records.
+    let review = handle.inspect_vault(integration_archive()).await.unwrap();
+    handle
+        .apply_vault(review, ImportDecision::Confirm)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        handle.settings::<GeneralSettings>().await.unwrap().language,
+        "fr"
+    );
+    for (key, value) in originals {
+        assert!(stored_setting(&directory, key).unwrap() == value);
+    }
+    // The origin still has no settings. With no existing rows to skip, a
+    // valid local review must still exclude the injected credentials.
+    import_into_empty_profile(&origin_dir, &origin.handle()).await;
+    origin.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn public_preferences_can_transfer_but_imports_cannot_install_integration_secrets() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    import_into_empty_profile(&directory, &handle).await;
+    let discord = handle.discord_settings().await.unwrap();
+    assert!(discord.enabled && !discord.has_token);
+
+    // An explicit local edit can store credentials. Neither the public
+    // projections nor an exported settings companion can carry them back out.
+    handle
+        .save_discord(DiscordEdit {
+            settings: discord,
+            token: SecretUpdate::Set(SECRET.into()),
+        })
+        .await
+        .unwrap();
+    handle
+        .save_mcp(McpEdit {
+            name: "local".into(),
+            command: SecretUpdate::Set("/never-execute".into()),
+            env: Some(BTreeMap::from([("NAME".into(), SECRET.into())])),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    write_setting(
+        &directory,
+        TwitterSettings::KEY,
+        json!({"enabled":true, "apiKey":SECRET}),
+    );
+    let discord = serde_json::to_value(handle.discord_settings().await.unwrap()).unwrap();
+    assert_eq!(discord["hasToken"], true);
+    assert!(discord.get("token").is_none() && !discord.to_string().contains(SECRET));
+    let peers = handle.mcp_peers().await.unwrap();
+    assert!(peers[0].has_secrets && !format!("{peers:?}").contains(SECRET));
+    let export = handle
+        .collect_vault(ArchiveSelection::try_from_domains(&["chats"]).unwrap())
+        .await
+        .unwrap();
+    assert!(!export
+        .windows(SECRET.len())
+        .any(|part| part == SECRET.as_bytes()));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(export)).unwrap();
+    let rows: Vec<Value> =
+        serde_json::from_reader(archive.by_name("settings/settings.json").unwrap()).unwrap();
+    assert!(!rows.iter().any(|row| row["key"] == McpSettings::KEY));
+    let twitter = rows
+        .iter()
+        .find(|row| row["key"] == TwitterSettings::KEY)
+        .unwrap();
+    assert!(
+        serde_json::from_str::<Value>(twitter["value"].as_str().unwrap()).unwrap()
+            == json!({"enabled":true})
+    );
     runtime.shutdown().await.unwrap();
 }
 

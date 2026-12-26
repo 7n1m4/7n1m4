@@ -2,9 +2,9 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/onboarding/draft_store.dart';
-import 'package:anima_control/features/onboarding/use_starter_card_commit.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/onboarding/draft_store.dart';
+import 'package:anima_control/legacy/onboarding/use_starter_card_commit.dart';
 import '../support/mock_daemon_server.dart';
 
 void main() {
@@ -44,8 +44,8 @@ void main() {
 
       final result = await commit.commit();
 
-      expect(result.cardId, isA<String>());
-      expect(result.cardId, isNotEmpty);
+      expect(result.id, isA<String>());
+      expect(result.id, isNotEmpty);
       expect(result.name, equals('ReLU'));
 
       final call = c.server.recordedCalls.last;
@@ -79,8 +79,8 @@ void main() {
 
       final result = await commit.commit();
 
-      expect(result.cardId, isA<String>());
-      expect(result.cardId, isNotEmpty);
+      expect(result.id, isA<String>());
+      expect(result.id, isNotEmpty);
       expect(result.name, equals('Dr. Aria'));
 
       final call = c.server.recordedCalls.last;

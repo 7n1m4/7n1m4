@@ -116,6 +116,30 @@ async fn full_documents_remain_available_after_restart_without_metadata() {
 }
 
 #[tokio::test]
+async fn an_unanswered_card_export_cannot_replace_a_file_after_profile_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let card = handle.create_card("Lain", lain()).await.unwrap();
+    let pending = handle.prepare_card_export(&card.id).await.unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let destination = dir.path().join("existing.json");
+    std::fs::write(&destination, b"keep this file").unwrap();
+    assert!(matches!(
+        pending.save(destination.clone()).await,
+        Err(anima_runtime::transfer::TransferError::Runtime(
+            RuntimeError::Closed
+        ))
+    ));
+    assert_eq!(std::fs::read(destination).unwrap(), b"keep this file");
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths(&dir);

@@ -27,11 +27,13 @@ missing or stale caption, follow the reply from admission to the visible pane.
    the floating text. A queued clip, a general meter event or elapsed time is
    not evidence that a word played. Stop must revoke late callbacks.
 4. [`caption_settings.rs`](../../../apps/anima/src/stage/caption_settings.rs)
-   previews draft changes. Save updates `CaptionsSettings` through the typed
-   profile writer. Rebase untouched fields, preserve dirty inputs on rejection,
-   and offer retry rather than publishing defaults on a read failure. The
-   stage switch preserves the chosen edge when disabling. Enabling from `none`
-   selects the bottom edge.
+   previews draft changes. Save waits for outstanding reads and rebases
+   untouched fields. A rejected save keeps the submission even after Back.
+   [`settings/caption_preferences.rs`](../../../crates/anima-runtime/src/settings/caption_preferences.rs)
+   distinguishes invalid values from unavailable storage. Neither permits a
+   blind rewrite. The stage switch saves visibility with the corresponding
+   control preference. Hiding keeps the edge; enabling from `none` selects
+   the bottom edge.
 
 ## Layout and availability
 

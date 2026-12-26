@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Catalog metadata only. Edits do not change the active card or open an asset.
+//! Browse mappings independently of the stage default. Neither action edits a card.
 
 use anima_runtime::models::{
     Aura, CapabilityKind, ModelCatalog, ModelChange, ModelEditError, ModelMappings,
@@ -27,7 +27,7 @@ pub(crate) struct ModelEditor {
     requested: Option<String>,
     catalog: Option<ModelCatalog>,
     error: Option<ModelEditError>,
-    saved: bool,
+    saved: Option<String>,
     choosing: bool,
     tab: Tab,
     show_all: bool,
@@ -48,7 +48,7 @@ impl ModelEditor {
 
     fn edited(&mut self) {
         self.error = None;
-        self.saved = false;
+        self.saved = None;
     }
 
     fn close_edit(&mut self) {
@@ -167,6 +167,7 @@ fn save(s: &mut State, change: ModelChange) {
     let Some(model) = editor.model() else { return };
     let target = model.target.clone();
     let generation = editor.generation;
+    let set_default = matches!(change, ModelChange::SetStageDefault);
     let added = matches!(change, ModelChange::AddOutfit { .. });
     let bound = match &change {
         ModelChange::Bind(aura, _) => Some(*aura),
@@ -202,7 +203,13 @@ fn save(s: &mut State, change: ModelChange) {
                     if let Some(aura) = bound {
                         editor.words[aura as usize] = TextEdit::default();
                     }
-                    editor.saved = true;
+                    editor.saved = if set_default {
+                        editor
+                            .model()
+                            .map(|model| format!("Selected {} as the stage default.", model.name))
+                    } else {
+                        Some("Model mappings saved.".into())
+                    };
                 }
                 Err(error) => editor.error = Some(error),
             }
@@ -717,6 +724,34 @@ pub(crate) fn view(s: &State) -> El {
                 .color(t.text)
                 .wrap(),
         );
+        if !editor.choosing {
+            let is_default = catalog.default_id.as_ref() == Some(&catalog.selected_id);
+            let generation = editor.generation;
+            body = body.child(theme::hint(
+                t,
+                "The stage default applies only to characters without their own model.",
+            ));
+            tools = tools.child(
+                theme::button(
+                    t,
+                    "model-stage-default",
+                    if is_default {
+                        "Stage default"
+                    } else {
+                        "Use as stage default"
+                    },
+                    move |s| {
+                        if s.stage.model_editor.generation == generation {
+                            save(s, ModelChange::SetStageDefault);
+                        }
+                    },
+                )
+                .selected(is_default)
+                .disabled(
+                    is_default || editor.busy || editor.rename.is_some() || editor.remove.is_some(),
+                ),
+            );
+        }
         if catalog.choices.len() > 1 {
             tools = tools.child(
                 theme::button(
@@ -725,7 +760,7 @@ pub(crate) fn view(s: &State) -> El {
                     if editor.choosing {
                         "Cancel"
                     } else {
-                        "Change model"
+                        "Browse models"
                     },
                     |s| {
                         let editor = &mut s.stage.model_editor;
@@ -745,7 +780,7 @@ pub(crate) fn view(s: &State) -> El {
             theme::hint(
                 t,
                 if editor.saving {
-                    "Saving mappings…"
+                    "Saving model settings…"
                 } else {
                     "Loading model catalog…"
                 },
@@ -755,7 +790,7 @@ pub(crate) fn view(s: &State) -> El {
         );
     } else if let Some(error) = editor.error {
         let message = if error == ModelEditError::Storage && editor.catalog.is_some() {
-            "Model mappings were not saved. Please retry.".to_owned()
+            "Model settings were not saved. Please retry.".to_owned()
         } else {
             error.to_string()
         };
@@ -779,9 +814,9 @@ pub(crate) fn view(s: &State) -> El {
                 load(s, Some(String::new()))
             }));
         }
-    } else if editor.saved {
+    } else if let Some(message) = &editor.saved {
         body = body.child(
-            theme::hint(t, "Model mappings saved.")
+            theme::hint(t, message)
                 .key("model-customizer-saved")
                 .role("status"),
         );
@@ -800,13 +835,23 @@ pub(crate) fn view(s: &State) -> El {
                 .child(tabs(s, model).key("model-customizer-tabs"))
                 .child(content.key("model-customizer-content"));
         }
+    } else if catalog.default_id.is_none() {
+        body = body.child(
+            theme::hint(
+                t,
+                "The stage default could not be read. Check your model settings and reload.",
+            )
+            .key("model-customizer-error")
+            .color(t.danger)
+            .role("alert"),
+        );
     } else {
         let message = if !catalog.selected_id.is_empty() {
             "The selected model is no longer in the catalog. No controls are available for it."
         } else if catalog.choices.is_empty() {
             "No models in this catalog. A model file alone does not supply editable mappings."
         } else {
-            "Choose a catalog model to edit its mappings."
+            "Choose a model to edit its mappings or set the stage default."
         };
         body = body.child(
             theme::hint(t, message)
@@ -814,11 +859,11 @@ pub(crate) fn view(s: &State) -> El {
                 .role("status"),
         );
     }
-    if !catalog.choices.is_empty() {
+    if !catalog.choices.is_empty() && catalog.default_id.is_some() {
         body = body.child(
             theme::hint(
                 t,
-                "Choosing a model here does not switch the character or open a file.",
+                "Opening a model does not switch the character or change the stage default.",
             )
             .key("model-customizer-choice-hint"),
         );
@@ -826,26 +871,29 @@ pub(crate) fn view(s: &State) -> El {
     for (index, (id, name)) in catalog.choices.iter().enumerate() {
         let selected = id == &catalog.selected_id;
         let target = id.clone();
+        let mut choice = panel(t).key(format!("model-choice-{id}")).child(
+            text(format!("{name} · {id}"))
+                .color(t.text)
+                .font(t.kit.ty.ui_medium)
+                .wrap(),
+        );
+        if catalog.default_id.as_ref() == Some(id) {
+            choice = choice.child(
+                theme::hint(t, "Stage default").key(format!("model-default-indicator-{index}")),
+            );
+        }
         body = body.child(
-            panel(t)
-                .key(format!("model-choice-{id}"))
-                .child(
-                    text(format!("{name} · {id}"))
-                        .color(t.text)
-                        .font(t.kit.ty.ui_medium)
-                        .wrap(),
+            choice.child(
+                theme::button(
+                    t,
+                    &format!("model-select-{index}"),
+                    "Model settings",
+                    move |s| load(s, Some(target.clone())),
                 )
-                .child(
-                    theme::button(
-                        t,
-                        &format!("model-select-{index}"),
-                        "Edit mappings",
-                        move |s| load(s, Some(target.clone())),
-                    )
-                    .label(format!("Edit {name}, model ID {id}"))
-                    .selected(selected)
-                    .disabled(editor.busy),
-                ),
+                .label(format!("Open {name}, model ID {id}"))
+                .selected(selected)
+                .disabled(editor.busy || catalog.default_id.is_none()),
+            ),
         );
     }
     body
@@ -949,10 +997,10 @@ mod tests {
         ui.click("model-all");
         ui.frame(0.);
         ui.click("model-use-0");
-        until(&mut ui, |s| s.stage.model_editor.saved);
+        until(&mut ui, |s| s.stage.model_editor.saved.is_some());
         ui.click("model-use-1");
         until(&mut ui, |s| {
-            s.stage.model_editor.saved
+            s.stage.model_editor.saved.is_some()
                 && !s.stage.resolving
                 && s.stage
                     .catalogue
@@ -983,6 +1031,68 @@ mod tests {
                 .document,
             before
         );
+    }
+
+    #[test]
+    fn a_saved_default_renders_only_after_the_characters_own_model_is_unbound() {
+        let size = (880., 1400.);
+        let mut ui = crate::test_app("stage", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        until(&mut ui, |s| stage::capture_ready(s, "stage"));
+        let h = ui.state.runtime_handle().unwrap();
+        let id = ui.state.card_id.clone();
+        let (original, bound) = ui.state.executor.block_on(async {
+            let original = h.card(&id).await.unwrap().unwrap();
+            let missing = h.cache_directory().unwrap().join("unavailable.vrm");
+            h.update::<StageModelSettings>(move |settings| {
+                settings.catalog = serde_json::from_value(json!([
+                    {"id":"custom","name":"Custom","format":"vrm","source":"file","file":missing,"url":""},
+                    {"id":"fallback","name":"Fallback","format":"vrm","source":"file","file":crate::stage_fixtures::SAMPLE_VRM,"url":""}
+                ])).unwrap();
+            }).await.unwrap();
+            let bound = h.update_card(&id, None, json!({"name":"Aria","extensions":{"airi":{
+                "active_state":{"displayModelId":"custom"}
+            }}}).to_string()).await.unwrap();
+            (original.document, bound.document)
+        });
+        until(&mut ui, |s| stage::capture_ready(s, "model-error"));
+        ui.click("stage-more");
+        ui.frame(0.);
+        ui.click("stage-model-customizer");
+        until(&mut ui, |s| s.stage.model_editor.model().is_some());
+        ui.click("model-choose");
+        ui.frame(0.);
+        ui.click("model-select-1");
+        until(&mut ui, |s| {
+            s.stage
+                .model_editor
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.selected_id == "fallback")
+        });
+        ui.click("model-stage-default");
+        until(&mut ui, |s| s.stage.model_editor.saved.is_some());
+        ui.click("settings-back");
+        until(&mut ui, |s| {
+            s.screen == Screen::Stage && stage::capture_ready(s, "model-error")
+        });
+        assert!(ui.find("stage-model-error").is_some() && !stage::character_visible(&ui.state));
+        assert_eq!(
+            ui.state
+                .executor
+                .block_on(h.card(&id))
+                .unwrap()
+                .unwrap()
+                .document,
+            bound
+        );
+        ui.state
+            .executor
+            .block_on(h.update_card(&id, None, original))
+            .unwrap();
+        until(&mut ui, |s| stage::capture_ready(s, "model-ready"));
+        assert_eq!(ui.state.stage.descriptor.as_ref().unwrap().id, "fallback");
+        assert!(ui.find("stage-model-frame").is_some() && ui.find("stage-model-error").is_none());
     }
 
     #[test]

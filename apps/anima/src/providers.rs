@@ -11,19 +11,30 @@ use anima_runtime::provider_tools::{
     ProviderCategory, ProviderDefinition, ProviderModel, ValidationResult,
 };
 use anima_runtime::providers::{ProviderEdit, ProviderError, ProviderValidation};
-use anima_runtime::settings::ModelFavoritesSettings;
+use anima_runtime::settings::{ModelFavoritesSettings, SettingsError};
 use anima_types::ProviderInfo;
 use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
 use zeroize::Zeroize;
 
 use crate::{State, theme};
 
+const CHAT_SAVED: &str = "Chat provider saved.";
+
+// A full account read includes both the chat selection and favorites.
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum Reload {
+    #[default]
+    Idle,
+    Selection,
+    Accounts,
+}
+
 /// Account drafts, public provider metadata and the explicitly chosen chat model.
 #[derive(Default)]
 pub struct Providers {
     rows: Vec<ProviderInfo>,
     chat_accounts: HashSet<String>,
-    loading: bool,
+    reload: Reload,
     load_generation: u64,
     editor_generation: u64,
     operation: u64,
@@ -91,6 +102,7 @@ struct Editor {
 struct LoadTicket {
     generation: u64,
     selection: u64,
+    accounts: bool,
 }
 
 struct PendingEdit {
@@ -107,15 +119,11 @@ struct ModelTicket {
     instance: String,
 }
 
-type Loaded = Result<
-    (
-        Vec<ProviderInfo>,
-        HashSet<String>,
-        ChatProviderSettings,
-        Option<ModelFavoritesSettings>,
-    ),
-    &'static str,
->;
+struct Loaded {
+    accounts: Option<(Vec<ProviderInfo>, HashSet<String>)>,
+    saved: ChatProviderSettings,
+    favorites: Option<ModelFavoritesSettings>,
+}
 
 fn identity(row: &ProviderInfo) -> String {
     format!(
@@ -235,43 +243,76 @@ impl Providers {
         self.status = None;
     }
 
-    fn begin_load(&mut self) -> LoadTicket {
+    fn begin_load(&mut self, request: Reload) -> Option<LoadTicket> {
+        // Keep the strongest outstanding invalidation until a current read lands.
+        // An operation fences the old ticket, not the need to replace its data.
+        self.reload = self.reload.max(request);
+        if self.reload == Reload::Idle || self.busy.is_some() {
+            return None;
+        }
+        if self.pending_edit.is_some() || self.load_error.is_some() {
+            self.reload = Reload::Accounts;
+        }
         self.load_generation += 1;
-        self.loading = true;
         self.load_error = None;
-        self.reset_models();
-        LoadTicket {
+        let accounts = self.reload == Reload::Accounts;
+        if accounts {
+            self.reset_models();
+        }
+        Some(LoadTicket {
             generation: self.load_generation,
             selection: self.selection_generation,
-        }
+            accounts,
+        })
     }
 
-    fn finish_load(&mut self, ticket: LoadTicket, result: Loaded) {
+    fn finish_load(&mut self, ticket: LoadTicket, result: Result<Loaded, &'static str>) {
         if ticket.generation != self.load_generation {
             return;
         }
-        self.loading = false;
+        self.reload = Reload::Idle;
         match result {
-            Ok((rows, chat_accounts, saved, favorites)) => {
-                self.chat_accounts = chat_accounts;
+            Ok(Loaded {
+                accounts,
+                saved,
+                favorites,
+            }) => {
+                if let Some((rows, chat_accounts)) = accounts {
+                    self.rows = rows;
+                    self.chat_accounts = chat_accounts;
+                    self.confirm_remove = None;
+                }
+                if self.confirm_remove.is_some() && self.favorites != favorites {
+                    self.confirm_remove = None;
+                }
                 self.favorites = favorites;
-                self.confirm_remove = None;
-                if ticket.selection == self.selection_generation
-                    && !self.selection_dirty
-                    && self.busy.is_none()
-                {
-                    self.chosen = saved.active_provider.clone();
+                if ticket.selection == self.selection_generation && !self.selection_dirty {
+                    if self.saved != saved && self.status == Some(CHAT_SAVED) {
+                        self.status = None;
+                    }
+                    if self.chosen != saved.active_provider {
+                        self.chosen.clone_from(&saved.active_provider);
+                    }
                     let model = if saved.active_model.is_empty() {
-                        find_selection(&rows, &self.chosen)
+                        find_selection(&self.rows, &self.chosen)
                             .map(|row| row.model.as_str())
                             .unwrap_or("")
                     } else {
                         &saved.active_model
                     };
-                    self.model.replace_text(model);
+                    if self.model.text != model {
+                        self.model.replace_text(model);
+                    }
                 }
                 self.saved = saved;
-                self.rows = rows;
+                if !self.models_account.is_empty()
+                    && (ticket.accounts || self.models_account != self.chosen)
+                    && self
+                        .chat_account(&self.chosen)
+                        .is_none_or(|row| identity(row) != self.models_account)
+                {
+                    self.reset_models();
+                }
                 if let Some((id, instance)) = self.pending_edit.take() {
                     if let Some(row) = self
                         .rows
@@ -306,6 +347,10 @@ impl Providers {
         self.chosen = key;
         self.model.replace_text(&account.model);
         self.reset_models();
+        self.selection_changed();
+    }
+
+    fn selection_changed(&mut self) {
         self.selection_generation += 1;
         self.selection_dirty = true;
         self.error = None;
@@ -364,10 +409,24 @@ impl Providers {
         self.operation += 1;
         self.busy = Some(self.operation);
         self.load_generation += 1;
-        self.loading = false;
         self.error = None;
         self.status = None;
         Some(self.operation)
+    }
+
+    fn finish_operation(
+        &mut self,
+        operation: u64,
+        apply: impl FnOnce(&mut Self) -> Reload,
+    ) -> Option<LoadTicket> {
+        if self.busy != Some(operation) {
+            return None;
+        }
+        self.busy = None;
+        // Settle drafts and feedback first, even on error. A failed write may
+        // emit no event, so it must also resume any read it interrupted.
+        let request = apply(self);
+        self.begin_load(request)
     }
 
     fn prepare_save(&mut self) -> Option<PendingEdit> {
@@ -410,25 +469,43 @@ impl Providers {
         operation: u64,
         editor: u64,
         result: Result<(), ProviderError>,
-    ) -> bool {
-        if self.busy != Some(operation) {
-            return false;
-        }
-        self.busy = None;
-        let success = result.is_ok();
-        if editor == self.editor_generation {
-            if success {
-                self.editor = None;
-                self.editor_generation += 1;
-                self.status =
-                    Some("Provider account saved. Use Find models to check availability.");
-            } else {
-                self.error = Some(
-                    "Could not save this provider account. Your draft is still here; try again.",
-                );
+    ) -> Option<LoadTicket> {
+        self.finish_operation(operation, |p| {
+            if editor == p.editor_generation {
+                if result.is_ok() {
+                    p.editor = None;
+                    p.editor_generation += 1;
+                    p.status = Some("Provider account saved. Use Find models to check availability.");
+                } else {
+                    p.error = Some(
+                        "Could not save this provider account. Your draft is still here; try again.",
+                    );
+                }
             }
-        }
-        success
+            if result.is_ok() { Reload::Accounts } else { Reload::Idle }
+        })
+    }
+
+    fn finish_favorite(
+        &mut self,
+        operation: u64,
+        remove: bool,
+        result: Result<ModelFavoritesSettings, SettingsError>,
+    ) -> Option<LoadTicket> {
+        self.finish_operation(operation, |p| {
+            match result {
+                Ok(settings) => {
+                    p.favorites = Some(settings);
+                    p.status = Some(if remove {
+                        "Favorite removed."
+                    } else {
+                        "Favorite saved."
+                    });
+                }
+                Err(_) => p.error = Some("Could not update favorites. Refresh and try again."),
+            }
+            Reload::Idle
+        })
     }
 }
 
@@ -438,36 +515,62 @@ pub(crate) fn accounts(s: &State) -> &[ProviderInfo] {
 
 /// Reload public metadata without replacing an open account draft.
 pub(crate) fn refresh(s: &mut State) {
-    if !s.ready() {
-        return;
+    reload(s, Reload::Accounts);
+}
+
+/// Selection and favorite changes do not invalidate discovery for the same account.
+pub(crate) fn refresh_selection(s: &mut State) {
+    reload(s, Reload::Selection);
+}
+
+fn reload(s: &mut State, request: Reload) {
+    if s.ready() {
+        let ticket = s.providers.begin_load(request);
+        dispatch_load(s, ticket);
     }
-    let ticket = s.providers.begin_load();
+}
+
+fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
+    let Some(ticket) = ticket else {
+        return;
+    };
     s.task(
-        |runtime| async move {
-            let rows = runtime
-                .providers()
-                .await
-                .map_err(|_| "Could not load provider accounts.")?;
+        move |runtime| async move {
+            let accounts = if ticket.accounts {
+                let rows = runtime
+                    .providers()
+                    .await
+                    .map_err(|_| "Could not load provider accounts.")?;
+                let mut chat_accounts = HashSet::new();
+                for row in rows.iter().filter(|row| row.enabled) {
+                    let key = identity(row);
+                    if runtime
+                        .provider_capabilities(&key)
+                        .await
+                        .is_ok_and(|caps| caps.chat)
+                    {
+                        chat_accounts.insert(key);
+                    }
+                }
+                Some((rows, chat_accounts))
+            } else {
+                None
+            };
             let saved = runtime
                 .settings::<ChatProviderSettings>()
                 .await
                 .map_err(|_| "Could not load the saved chat provider.")?;
-            let mut chat_accounts = HashSet::new();
-            for row in rows.iter().filter(|row| row.enabled) {
-                let key = identity(row);
-                if runtime
-                    .provider_capabilities(&key)
-                    .await
-                    .is_ok_and(|caps| caps.chat)
-                {
-                    chat_accounts.insert(key);
-                }
-            }
             let favorites = runtime.settings::<ModelFavoritesSettings>().await.ok();
-            Ok((rows, chat_accounts, saved, favorites))
+            Ok(Loaded {
+                accounts,
+                saved,
+                favorites,
+            })
         },
         move |s, result| {
-            let accepted = ticket.generation == s.providers.load_generation && result.is_ok();
+            let accepted = ticket.accounts
+                && ticket.generation == s.providers.load_generation
+                && result.is_ok();
             s.providers.finish_load(ticket, result);
             if accepted {
                 crate::settings::refresh(s);
@@ -487,7 +590,7 @@ pub(crate) fn edit_provider(s: &mut State, id: String, instance_id: String) {
         s.providers.open(row);
     } else {
         s.providers.pending_edit = Some((id, instance_id));
-        if !s.providers.loading {
+        if s.providers.reload != Reload::Accounts {
             refresh(s);
         }
     }
@@ -509,9 +612,8 @@ fn save(s: &mut State) {
     s.task(
         move |runtime| async move { runtime.save_provider(edit).await },
         move |s, result| {
-            if s.providers.finish_save(operation, editor, result) {
-                refresh(s);
-            }
+            let ticket = s.providers.finish_save(operation, editor, result);
+            dispatch_load(s, ticket);
         },
     );
 }
@@ -636,20 +738,21 @@ fn delete(s: &mut State) {
     s.task(
         move |runtime| async move { runtime.delete_provider(&id, &instance).await },
         move |s, result| {
-            if s.providers.busy != Some(operation) { return; }
-            s.providers.busy = None;
-            if generation == s.providers.editor_generation {
-                match &result {
-                    Ok(true) => {
-                        s.providers.editor = None;
-                        s.providers.editor_generation += 1;
-                        s.providers.status = Some("Provider account deleted.");
+            let ticket = s.providers.finish_operation(operation, |p| {
+                if generation == p.editor_generation {
+                    match &result {
+                        Ok(true) => {
+                            p.editor = None;
+                            p.editor_generation += 1;
+                            p.status = Some("Provider account deleted.");
+                        }
+                        Ok(false) => p.error = Some("That account no longer exists. Refresh the account list."),
+                        Err(_) => p.error = Some("Could not delete this provider account. Refresh the account list before trying again."),
                     }
-                    Ok(false) => s.providers.error = Some("That account no longer exists. Refresh the account list."),
-                    Err(_) => s.providers.error = Some("Could not delete this provider account. Refresh the account list before trying again."),
                 }
-            }
-            if matches!(result, Ok(true)) { refresh(s); }
+                if matches!(result, Ok(true)) { Reload::Accounts } else { Reload::Idle }
+            });
+            dispatch_load(s, ticket);
         },
     );
 }
@@ -678,19 +781,22 @@ fn select(s: &mut State) {
             (result, id, model)
         },
         move |s, (result, id, model)| {
-            if s.providers.busy != Some(operation) { return; }
-            s.providers.busy = None;
-            if generation != s.providers.selection_generation { return; }
-            match result {
-                Ok(()) => {
-                    s.providers.saved = ChatProviderSettings { active_provider: id.clone(), active_model: model.clone() };
-                    s.providers.chosen = id;
-                    s.providers.model.replace_text(model);
-                    s.providers.selection_dirty = false;
-                    s.providers.status = Some("Chat provider saved.");
+            let ticket = s.providers.finish_operation(operation, |p| {
+                if generation == p.selection_generation {
+                    match result {
+                        Ok(()) => {
+                            p.saved = ChatProviderSettings { active_provider: id.clone(), active_model: model.clone() };
+                            p.chosen = id;
+                            p.model.replace_text(model);
+                            p.selection_dirty = false;
+                            p.status = Some(CHAT_SAVED);
+                        }
+                        Err(_) => p.error = Some("Could not save the chat provider. Your selection is still here; try again."),
+                    }
                 }
-                Err(_) => s.providers.error = Some("Could not save the chat provider. Your selection is still here; try again."),
-            }
+                Reload::Idle
+            });
+            dispatch_load(s, ticket);
         },
     );
 }
@@ -831,23 +937,8 @@ fn change_favorite(
                 .await
         },
         move |s, result| {
-            if s.providers.busy != Some(operation) {
-                return;
-            }
-            s.providers.busy = None;
-            match result {
-                Ok(settings) => {
-                    s.providers.favorites = Some(settings);
-                    s.providers.status = Some(if remove {
-                        "Favorite removed."
-                    } else {
-                        "Favorite saved."
-                    });
-                }
-                Err(_) => {
-                    s.providers.error = Some("Could not update favorites. Refresh and try again.")
-                }
-            }
+            let ticket = s.providers.finish_favorite(operation, remove, result);
+            dispatch_load(s, ticket);
         },
     );
 }
@@ -1309,14 +1400,14 @@ fn account_list(s: &State) -> El {
                 open_catalog,
             ));
     }
-    if s.providers.loading {
+    if s.providers.reload == Reload::Accounts {
         body = body.child(
             theme::hint(t, "Loading provider accounts…")
                 .key("providers-loading")
                 .role("status"),
         );
     }
-    if s.providers.rows.is_empty() && !s.providers.loading {
+    if s.providers.rows.is_empty() && s.providers.reload != Reload::Accounts {
         body = body.child(theme::hint(
             t,
             "Add a provider account to start chatting. Your API key stays private on this device.",
@@ -1418,10 +1509,14 @@ fn account_list(s: &State) -> El {
             );
         } else {
             picker = picker
-                .child(theme::field_changed(t, "provider-chat-model", "Model for chat", &s.providers.model, |s| &mut s.providers.model, |s, _| {
-                    s.providers.selection_generation += 1;
-                    s.providers.selection_dirty = true;
-                }))
+                .child(theme::field_changed(
+                    t,
+                    "provider-chat-model",
+                    "Model for chat",
+                    &s.providers.model,
+                    |s| &mut s.providers.model,
+                    |s, _| s.providers.selection_changed(),
+                ))
                 .child(theme::hint(t, "Enter the model ID from your provider, or find its available models. Your saved model is kept even when it is not listed."));
             if s.providers.models_loading {
                 picker = picker.child(
@@ -1457,8 +1552,7 @@ fn account_list(s: &State) -> El {
                         &model.id,
                         move |s| {
                             s.providers.model.replace_text(&id);
-                            s.providers.selection_generation += 1;
-                            s.providers.selection_dirty = true;
+                            s.providers.selection_changed();
                         },
                     ));
                 if let Some(owner) = &model.owned_by {
@@ -1543,7 +1637,7 @@ fn account_list(s: &State) -> El {
                 body = body.child(favorite);
             }
         }
-    } else if !s.providers.loading && s.providers.load_error.is_none() {
+    } else if s.providers.reload != Reload::Accounts && s.providers.load_error.is_none() {
         body = body
             .child(theme::hint(t, "Could not load favorites. Refresh to try again.").role("alert"));
     }
@@ -1944,10 +2038,14 @@ mod tests {
             providers.prepare_save().is_none(),
             "a second submission must not dispatch"
         );
-        providers.finish_save(
-            request.operation,
-            request.editor,
-            Err(ProviderError::Storage),
+        assert!(
+            providers
+                .finish_save(
+                    request.operation,
+                    request.editor,
+                    Err(ProviderError::Storage),
+                )
+                .is_none()
         );
         let editor = providers.editor.as_ref().unwrap();
         assert_eq!(editor.label.text, "Research");
@@ -1967,10 +2065,14 @@ mod tests {
         providers.open(row("work", "work-model"));
         let request = providers.prepare_save().unwrap();
         providers.open(row("personal", "personal-model"));
-        providers.finish_save(
-            request.operation,
-            request.editor,
-            Err(ProviderError::Storage),
+        assert!(
+            providers
+                .finish_save(
+                    request.operation,
+                    request.editor,
+                    Err(ProviderError::Storage),
+                )
+                .is_none()
         );
         assert_eq!(providers.editor.as_ref().unwrap().instance_id, "personal");
         assert_eq!(
@@ -2048,17 +2150,113 @@ mod tests {
     }
 
     #[test]
+    fn failed_favorite_resumes_interrupted_account_read_without_losing_the_model_draft() {
+        let mut p = Providers::default();
+        p.rows = vec![row("work", "original"), row("retired", "retired-model")];
+        p.chat_accounts = p.rows.iter().map(identity).collect();
+        p.choose("openai:work".into());
+        p.model.replace_text("draft-model");
+        let stale = p.begin_load(Reload::Selection).unwrap();
+        let interrupted = p.begin_load(Reload::Accounts).unwrap();
+        let operation = p.begin_operation().unwrap();
+        // No second invalidation: a failed favorite write publishes no change.
+        let resumed = p
+            .finish_favorite(operation, false, Err(SettingsError::Storage))
+            .unwrap();
+        p.finish_load(interrupted, Err("obsolete read failure"));
+        let rows = vec![row("work", "changed"), row("home", "home-model")];
+        p.finish_load(
+            resumed,
+            Ok(Loaded {
+                accounts: resumed.accounts.then(|| {
+                    let chat = rows.iter().map(identity).collect();
+                    (rows, chat)
+                }),
+                saved: ChatProviderSettings {
+                    active_provider: "openai:home".into(),
+                    active_model: "outside-choice".into(),
+                },
+                favorites: Some(ModelFavoritesSettings::default()),
+            }),
+        );
+        p.finish_load(
+            stale,
+            Ok(Loaded {
+                accounts: None,
+                saved: ChatProviderSettings {
+                    active_provider: "openai:retired".into(),
+                    active_model: "superseded".into(),
+                },
+                favorites: None,
+            }),
+        );
+        assert_eq!(p.chat_account("openai:home").unwrap().model, "home-model");
+        assert!(p.chat_account("openai:retired").is_none());
+        assert_eq!(p.chosen, "openai:work");
+        assert_eq!(p.model.text, "draft-model");
+        assert_eq!(p.saved.active_provider, "openai:home");
+        assert!(
+            p.error
+                .is_some_and(|error| error.contains("Could not update favorites"))
+        );
+        assert!(p.load_error.is_none());
+    }
+
+    #[test]
+    fn selection_arriving_during_favorite_save_rebases_the_picker_and_rejects_late_models() {
+        let mut p = Providers::default();
+        p.rows = vec![row("work", "work-model"), row("home", "home-model")];
+        p.chat_accounts = p.rows.iter().map(identity).collect();
+        p.chosen = "openai:work".into();
+        p.model.replace_text("work-model");
+        let old_models = p.begin_models().unwrap();
+        let operation = p.begin_operation().unwrap();
+        assert!(p.begin_load(Reload::Selection).is_none());
+        let favorites = ModelFavoritesSettings {
+            favorites: vec![json!({"provider":"openai:work", "model":"work-model"})],
+            ..Default::default()
+        };
+        let resumed = p
+            .finish_favorite(operation, false, Ok(favorites.clone()))
+            .unwrap();
+        p.finish_load(
+            resumed,
+            Ok(Loaded {
+                accounts: None,
+                saved: ChatProviderSettings {
+                    active_provider: "openai:home".into(),
+                    active_model: "outside-choice".into(),
+                },
+                favorites: Some(favorites.clone()),
+            }),
+        );
+        p.finish_models(
+            old_models,
+            Ok(vec![ProviderModel {
+                id: "work-only".into(),
+                owned_by: None,
+            }]),
+        );
+        assert_eq!(p.chosen, "openai:home");
+        assert_eq!(p.model.text, "outside-choice");
+        assert!(p.models.is_empty());
+        assert!(!p.models_loading);
+        assert_eq!(p.favorites, Some(favorites));
+        assert_eq!(p.status, Some("Favorite saved."));
+    }
+
+    #[test]
     fn late_reload_cannot_replace_a_newer_picker_choice_or_its_model() {
         let mut providers = Providers::default();
         providers.rows = vec![row("work", "work-model"), row("personal", "personal-model")];
         providers.chat_accounts = providers.rows.iter().map(identity).collect();
-        let older = providers.begin_load();
-        let newer = providers.begin_load();
+        let older = providers.begin_load(Reload::Accounts).unwrap();
+        let newer = providers.begin_load(Reload::Accounts).unwrap();
         providers.choose("openai:personal".into());
         providers.model.replace_text("unsaved-personal-model");
         providers.finish_load(older, Err("Could not load provider accounts."));
         assert!(
-            providers.loading,
+            providers.reload == Reload::Accounts,
             "an old response must not complete the newer load"
         );
         assert!(providers.error.is_none());
@@ -2069,14 +2267,13 @@ mod tests {
         };
         providers.finish_load(
             newer,
-            Ok((
-                providers.rows.clone(),
-                providers.chat_accounts.clone(),
+            Ok(Loaded {
+                accounts: Some((providers.rows.clone(), providers.chat_accounts.clone())),
                 saved,
-                None,
-            )),
+                favorites: None,
+            }),
         );
-        assert!(!providers.loading);
+        assert!(providers.reload == Reload::Idle);
         assert_eq!(providers.chosen, "openai:personal");
         assert_eq!(providers.model.text, "unsaved-personal-model");
     }

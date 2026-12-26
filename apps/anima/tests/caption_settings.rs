@@ -4,11 +4,13 @@
 use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app, test_app_with_runtime};
+use anima_core::CoreEvent;
 use anima_core::settings::{
     CaptionLayoutMode, CaptionsSettings, CardsSettings, ControlStripButton, ControlStripSettings,
     SettingsSection,
 };
-use anima_runtime::{ProfilePaths, Runtime as Profile};
+use anima_runtime::integrations::{McpEdit, PeerState, SecretUpdate};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime as Profile};
 use anima_store::{Database, SettingsRepo};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, rune_json::Value};
 use serde_json::json;
@@ -88,6 +90,7 @@ fn edit(ui: &mut Runtime<State>) {
 }
 
 fn save(ui: &mut Runtime<State>) {
+    until(ui, |tree| !state(tree, "caption-save", "disabled"));
     press(ui, "caption-save");
     until(ui, |tree| node(tree, "caption-saved").is_some());
 }
@@ -109,6 +112,33 @@ fn stored(ui: &Runtime<State>) -> CaptionsSettings {
     .unwrap()
 }
 
+fn raw(paths: &ProfilePaths, key: &str) -> serde_json::Value {
+    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let value: String = connection
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    serde_json::from_str(&value).unwrap()
+}
+
+fn expect_change(events: &mut tokio::sync::broadcast::Receiver<AppEvent>, section: &str) {
+    run(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let AppEvent::Core(CoreEvent::SettingsChanged { key }) =
+                    events.recv().await.unwrap()
+                    && key == section
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("missing settings invalidation");
+    });
+}
+
 fn seed(
     source: serde_json::Value,
     reject_writes: bool,
@@ -124,9 +154,9 @@ fn seed(
         db.with_connection(|connection| {
             connection.execute_batch(
                 "CREATE TRIGGER deny_caption BEFORE INSERT ON settings WHEN NEW.key = 'settings/captions'
-                 BEGIN SELECT RAISE(ABORT, 'private write diagnostic'); END;
+                 BEGIN SELECT RAISE(ABORT, 'private write diagnostic: write denied'); END;
                  CREATE TRIGGER deny_caption_update BEFORE UPDATE ON settings WHEN NEW.key = 'settings/captions'
-                 BEGIN SELECT RAISE(ABORT, 'private write diagnostic'); END;",
+                 BEGIN SELECT RAISE(ABORT, 'private write diagnostic: write denied'); END;",
             )?;
             Ok(())
         }).unwrap();
@@ -238,19 +268,169 @@ fn caption_edits_preview_without_writing_then_survive_quit_and_reopen() {
     assert!(state(&tree, "caption-layout-multi", "selected"));
     assert_eq!(input(&tree, "caption-y"), Some("-32"));
     assert!(tree.to_string().contains("No head tracking"));
-    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
-    let raw: String = connection
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [CaptionsSettings::KEY],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let row: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let row = raw(&paths, CaptionsSettings::KEY);
     assert_eq!(row["futureKey"], "keep-me");
     assert_eq!(row["headTetheredCaptionOffset"]["anchor"], "left");
     assert_eq!(row["fontSize"], 150.0);
     assert!(row.get("font_size").is_none());
+}
+
+#[test]
+fn visibility_save_migrates_legacy_size_without_overwriting_invalid_or_unknown_values() {
+    for (key, size) in [("font_size", 150), ("font_size", 250), ("fontSize", 100)] {
+        let source = json!({
+            (key): size, "docking": "bottom", "layoutMode": "single", "opacity": 20,
+            "followStageVisibility": true, "headTetheredCaptionFollowStrength": 100.,
+            "headTetheredCaptionOffset": {"x": 0., "y": -15.}, "futureKey": "keep-me"
+        });
+        let (_dir, paths, runtime) = seed(source.clone(), false);
+        let mut ui = app("settings", runtime);
+        edit(&mut ui);
+        let tree = ui.accessibility_json();
+        assert_eq!(
+            input(&tree, "caption-font"),
+            Some(size.to_string().as_str())
+        );
+        assert!(state(&tree, "caption-follow-visibility", "checked"));
+        press(&mut ui, "caption-follow-visibility");
+        if size == 250 {
+            let tree = ui.accessibility_json();
+            assert!(state(&tree, "caption-save", "disabled"));
+            assert!(node(&tree, "caption-error").is_some());
+            assert_eq!(raw(&paths, CaptionsSettings::KEY), source);
+            replace(&mut ui, "caption-font", "120");
+        }
+        save(&mut ui);
+        assert!(ui.find("caption-error").is_none());
+        let row = raw(&paths, CaptionsSettings::KEY);
+        assert_eq!(row["followStageVisibility"], false);
+        assert_eq!(
+            row["fontSize"],
+            if size == 250 { 120. } else { f64::from(size) }
+        );
+        assert!(row.get("font_size").is_none());
+        assert_eq!(row["futureKey"], "keep-me");
+        assert_eq!(row["layoutMode"], "single");
+        assert_eq!(
+            row["headTetheredCaptionOffset"],
+            source["headTetheredCaptionOffset"]
+        );
+        assert_eq!(row["headTetheredCaptionFollowStrength"], 100.);
+    }
+}
+
+#[test]
+fn font_then_opacity_saves_notify_observers_without_projecting_private_peer_values() {
+    let (_dir, paths, runtime) = seed(
+        json!({"enabled": true, "docking": "none", "fontSize": 100, "opacity": 70, "futureKey": "keep-me"}),
+        false,
+    );
+    let mut ui = app("settings", runtime);
+    edit(&mut ui);
+    let handle = ui.state.runtime_handle().unwrap();
+    let mut events = handle.subscribe();
+    let discord = run(handle.discord_status()).unwrap();
+    assert!(!discord.running && !discord.has_token);
+    // The legacy fixture's 18 is outside the editor's 50–200% range.
+    replace(&mut ui, "caption-font", "18");
+    assert!(state(&ui.accessibility_json(), "caption-save", "disabled"));
+    assert_eq!(stored(&ui).font_size, 100.);
+    replace(&mut ui, "caption-font", "150");
+    save(&mut ui);
+    expect_change(&mut events, CaptionsSettings::KEY);
+    let first = stored(&ui);
+    assert!(first.enabled);
+    assert_eq!((first.font_size, first.opacity), (150., 70.));
+    assert_eq!(first.docking, "none");
+    assert_eq!(raw(&paths, CaptionsSettings::KEY)["futureKey"], "keep-me");
+    assert!(
+        node(&ui.accessibility_json(), "caption-saved")
+            .unwrap()
+            .to_string()
+            .contains("Captions settings saved.")
+    );
+    replace(&mut ui, "caption-opacity", "50");
+    save(&mut ui);
+    expect_change(&mut events, CaptionsSettings::KEY);
+    assert_eq!(
+        stored(&ui),
+        CaptionsSettings {
+            opacity: 50.,
+            ..first
+        }
+    );
+
+    let private = [
+        "caption-arg-marker",
+        "caption-env-marker",
+        "caption-auth-marker",
+    ];
+    run(handle.save_mcp(McpEdit {
+        name: "demo".into(),
+        enabled: true,
+        command: SecretUpdate::Set("/never-execute/demo".into()),
+        args: Some(vec!["--token".into(), private[0].into()]),
+        env: Some([("API_KEY".into(), private[1].into())].into()),
+        headers: Some([("Authorization".into(), private[2].into())].into()),
+        ..Default::default()
+    }))
+    .unwrap();
+    expect_change(&mut events, "settings/mcp");
+    let peers = run(handle.mcp_peers()).unwrap();
+    assert_eq!(peers[0].name, "demo");
+    assert!(peers[0].has_secrets);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    let projection = format!("{peers:?}");
+    let saved = raw(&paths, "settings/mcp");
+    for (value, marker) in [
+        (&saved["demo"]["args"][1], private[0]),
+        (&saved["demo"]["env"]["API_KEY"], private[1]),
+        (&saved["demo"]["headers"]["Authorization"], private[2]),
+    ] {
+        assert!(value.as_str() == Some(marker));
+        assert!(!projection.contains(marker));
+    }
+}
+
+#[test]
+fn opacity_patch_and_peer_refresh_keep_the_head_style_and_unsaved_horizontal_offset() {
+    let (_dir, _, runtime) = seed(
+        json!({"enabled": false, "docking": "head", "fontSize": 150, "opacity": 70,
+            "headTetheredCaptionOffset": {"x": 0., "y": -15.}}),
+        false,
+    );
+    let mut ui = app("settings", runtime);
+    edit(&mut ui);
+    let head_style = |tree: &Value, opacity: &str| {
+        assert!(!state(tree, "caption-enabled", "checked"));
+        assert!(state(tree, "caption-dock-head", "selected"));
+        assert_eq!(input(tree, "caption-font"), Some("150"));
+        assert_eq!(input(tree, "caption-opacity"), Some(opacity));
+        assert_eq!(input(tree, "caption-y"), Some("-15"));
+    };
+    head_style(&ui.accessibility_json(), "70");
+    let handle = ui.state.runtime_handle().unwrap();
+    let mut events = handle.subscribe();
+    let mut expected = stored(&ui);
+    replace(&mut ui, "caption-opacity", "55");
+    save(&mut ui);
+    expect_change(&mut events, CaptionsSettings::KEY);
+    expected.opacity = 55.;
+    assert_eq!(stored(&ui), expected);
+
+    run(handle.update::<CaptionsSettings>(|s| s.opacity = 70.)).unwrap();
+    until(&mut ui, |tree| input(tree, "caption-opacity") == Some("70"));
+    assert!(ui.find("caption-saved").is_none());
+    replace(&mut ui, "caption-x", "123");
+    run(handle.update::<CaptionsSettings>(|s| s.opacity = 55.)).unwrap();
+    until(&mut ui, |tree| input(tree, "caption-opacity") == Some("55"));
+    let tree = ui.accessibility_json();
+    head_style(&tree, "55");
+    assert_eq!(input(&tree, "caption-x"), Some("123"));
+    assert_eq!(stored(&ui), expected, "refresh did not commit the draft");
+    save(&mut ui);
+    expected.head_tethered_caption_offset.x = 123.;
+    assert_eq!(stored(&ui), expected);
 }
 
 #[test]
@@ -294,6 +474,83 @@ fn dirty_offset_survives_invalidation_while_clean_siblings_and_resets_rebase() {
     assert_eq!(input(&tree, "caption-x"), Some("123"));
     assert!(state(&tree, "caption-dock-none", "selected"));
     assert_eq!(stored(&ui), saved);
+}
+
+#[test]
+fn each_invalid_persisted_field_blocks_an_unrelated_save_until_explicitly_corrected() {
+    for (field, invalid, control, correction) in [
+        ("docking", json!("side"), "caption-dock-bottom", "bottom"),
+        (
+            "headTetheredCaptionFollowStrength",
+            json!(101),
+            "caption-strength",
+            "100",
+        ),
+        ("fontSize", json!(201), "caption-font", "120"),
+        ("opacity", json!(-1), "caption-opacity", "30"),
+    ] {
+        let mut source = json!({
+            "enabled": true, "fontSize": 100, "opacity": 20, "docking": "none",
+            "layoutMode": "single", "resetTrigger": 0, "followStageVisibility": true,
+            "headTetheredCaptionFollowStrength": 100., "futureKey": "keep-me"
+        });
+        source[field] = invalid;
+        let (_dir, paths, runtime) = seed(source.clone(), false);
+        let mut ui = app("settings", runtime);
+        edit(&mut ui);
+        press(&mut ui, "caption-follow-visibility");
+        let assert_rejected = |ui: &mut Runtime<State>| {
+            let tree = ui.accessibility_json();
+            assert!(state(&tree, "caption-save", "disabled"), "{field}");
+            assert!(!ui.accessibility_action("caption-save", rune::a11y::Action::Click, None));
+            let error = node(&tree, "caption-error").unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Captions settings contain invalid values.")
+            );
+            assert!(node(&tree, "caption-saved").is_none());
+            assert_eq!(raw(&paths, CaptionsSettings::KEY), source);
+        };
+        assert_rejected(&mut ui);
+        if field == "docking" {
+            for dock in ["top", "bottom", "head", "none"] {
+                assert!(!state(
+                    &ui.accessibility_json(),
+                    &format!("caption-dock-{dock}"),
+                    "selected"
+                ));
+            }
+            press(&mut ui, control);
+        } else {
+            assert_eq!(
+                input(&ui.accessibility_json(), control),
+                Some(source[field].to_string().as_str())
+            );
+            if field == "fontSize" {
+                replace(&mut ui, control, ".");
+                assert_rejected(&mut ui);
+            }
+            replace(&mut ui, control, correction);
+        }
+        assert!(ui.find("caption-error").is_none());
+        save(&mut ui);
+        let row = raw(&paths, CaptionsSettings::KEY);
+        assert_eq!(row["followStageVisibility"], false);
+        assert_eq!(row["futureKey"], "keep-me");
+        if field == "docking" {
+            assert_eq!(row[field], correction);
+        } else {
+            assert_eq!(row[field].as_f64(), Some(correction.parse().unwrap()));
+        }
+        if field == "fontSize" {
+            assert_eq!(
+                (row["fontSize"].as_f64(), row["opacity"].as_f64()),
+                (Some(120.), Some(20.))
+            );
+        }
+        assert!(ui.find("caption-error").is_none());
+    }
 }
 
 #[test]
@@ -346,32 +603,96 @@ fn invalid_legacy_values_and_partial_numeric_edits_must_be_corrected_before_save
 
 #[test]
 fn unreadable_captions_offer_retry_not_a_writable_default() {
-    let (_dir, _, runtime) = seed(
+    for source in [
         json!({"layoutMode":"PRIVATE-bad-layout", "resetTrigger":-1}),
-        false,
-    );
+        json!({"layoutMode":"triple", "futureKey":"keep-me"}),
+        json!({"resetTrigger":-1, "futureKey":"keep-me"}),
+    ] {
+        let (_dir, paths, runtime) = seed(source.clone(), false);
+        let mut ui = app("settings", runtime);
+        press(&mut ui, ROUTE);
+        until(&mut ui, |tree| node(tree, "caption-retry").is_some());
+        let tree = ui.accessibility_json();
+        assert!(state(&tree, "caption-save", "disabled"));
+        assert!(!ui.accessibility_action("caption-save", rune::a11y::Action::Click, None));
+        assert!(node(&tree, "caption-enabled").is_none());
+        assert!(!tree.to_string().contains("PRIVATE-bad-layout"));
+        assert!(!tree.to_string().contains("triple"));
+        assert!(
+            node(&tree, "caption-load-error")
+                .unwrap()
+                .to_string()
+                .contains("Captions settings contain invalid values.")
+        );
+        press(&mut ui, "caption-retry");
+        until(&mut ui, |tree| node(tree, "caption-retry").is_some());
+        assert!(state(&ui.accessibility_json(), "caption-save", "disabled"));
+        assert!(
+            run(ui
+                .state
+                .runtime_handle()
+                .unwrap()
+                .settings::<CaptionsSettings>())
+            .is_err()
+        );
+        assert_eq!(raw(&paths, CaptionsSettings::KEY), source);
+
+        // Only a repaired source, not a failed read or retry, can unlock editing.
+        let repaired = json!({"fontSize": 135, "opacity": 62, "docking": "top"});
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute(
+            "UPDATE settings SET value=?1 WHERE key=?2",
+            [repaired.to_string(), CaptionsSettings::KEY.into()],
+        )
+        .unwrap();
+        press(&mut ui, "caption-retry");
+        until(&mut ui, |tree| input(tree, "caption-font") == Some("135"));
+        let tree = ui.accessibility_json();
+        assert!(node(&tree, "caption-load-error").is_none());
+        assert_eq!(input(&tree, "caption-opacity"), Some("62"));
+        assert!(state(&tree, "caption-dock-top", "selected"));
+        assert_eq!(raw(&paths, CaptionsSettings::KEY), repaired);
+    }
+}
+
+#[test]
+fn a_denied_save_after_back_reopens_the_submitted_draft_for_retry() {
+    let (_dir, paths, runtime) = seed(json!({"fontSize": 100, "opacity": 70}), true);
     let mut ui = app("settings", runtime);
+    edit(&mut ui);
+    replace(&mut ui, "caption-font", "145");
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    press(&mut ui, "caption-save");
+    assert!(state(&ui.accessibility_json(), "caption-save", "disabled"));
+    press(&mut ui, "settings-back");
+    assert!(ui.find(ROUTE).is_some());
     press(&mut ui, ROUTE);
-    until(&mut ui, |tree| node(tree, "caption-retry").is_some());
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut ui, |tree| {
+        node(tree, "caption-error").is_some() && !state(tree, "caption-save", "disabled")
+    });
     let tree = ui.accessibility_json();
-    assert!(state(&tree, "caption-save", "disabled"));
-    assert!(node(&tree, "caption-enabled").is_none());
-    assert!(!tree.to_string().contains("PRIVATE-bad-layout"));
-    press(&mut ui, "caption-retry");
-    until(&mut ui, |tree| node(tree, "caption-retry").is_some());
-    assert!(
-        run(ui
-            .state
-            .runtime_handle()
-            .unwrap()
-            .settings::<CaptionsSettings>())
-        .is_err()
-    );
+    assert_eq!(input(&tree, "caption-font"), Some("145"));
+    assert!(tree.to_string().contains("Your edits are still here"));
+    assert!(!tree.to_string().contains("write denied"));
+    assert!(node(&tree, "caption-saved").is_none());
+    assert_eq!(stored(&ui).font_size, 100.);
+    db.execute_batch("DROP TRIGGER deny_caption; DROP TRIGGER deny_caption_update;")
+        .unwrap();
+    let handle = ui.state.runtime_handle().unwrap();
+    run(handle.update::<CaptionsSettings>(|s| s.opacity = 55.)).unwrap();
+    until(&mut ui, |tree| input(tree, "caption-opacity") == Some("55"));
+    assert_eq!(input(&ui.accessibility_json(), "caption-font"), Some("145"));
+    save(&mut ui);
+    assert!(ui.find("caption-error").is_none());
+    let saved = stored(&ui);
+    assert_eq!((saved.font_size, saved.opacity), (145., 55.));
 }
 
 #[test]
 fn failed_visibility_and_editor_writes_restore_the_prior_style_and_keep_the_draft() {
-    let (_dir, _, runtime) = seed(
+    let (_dir, paths, runtime) = seed(
         json!({"docking":"bottom", "enabled":true, "opacity":70}),
         true,
     );
@@ -412,12 +733,14 @@ fn failed_visibility_and_editor_writes_restore_the_prior_style_and_keep_the_draf
             && !state(tree, "stage-caption-toggle", "disabled")
     });
     assert!(ui.find("stage-caption-active").is_some());
+    assert!(ui.find("stage-captions").unwrap().1 > SIZE.1 / 2.);
     let before = stored(&ui);
     press(&mut ui, "stage-caption-toggle");
     until(&mut ui, |tree| node(tree, "stage-caption-error").is_some());
     let tree = ui.accessibility_json();
     assert!(state(&tree, "stage-caption-toggle", "checked"));
     assert!(ui.find("stage-caption-active").is_some());
+    assert!(ui.find("stage-captions").unwrap().1 > SIZE.1 / 2.);
     assert!(!tree.to_string().contains("private write diagnostic"));
     assert_eq!(stored(&ui), before);
     press(&mut ui, "stage-more");
@@ -429,10 +752,50 @@ fn failed_visibility_and_editor_writes_restore_the_prior_style_and_keep_the_draf
     let tree = ui.accessibility_json();
     assert!(tree.to_string().contains("Could not save captions"));
     assert!(!tree.to_string().contains("private write diagnostic"));
+    assert!(!tree.to_string().contains("write denied"));
     assert_eq!(input(&tree, "caption-opacity"), Some("80"));
     assert!(!state(&tree, "caption-save", "disabled"));
     assert!(node(&tree, "caption-saved").is_none());
     assert_eq!(stored(&ui), before);
+
+    // Leave during a second attempt. A successful stage toggle must update
+    // the retained draft's clean switch, even though the stage was optimistic.
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    press(&mut ui, "caption-save");
+    press(&mut ui, "settings-back");
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut ui, |tree| {
+        node(tree, "stage-caption-error").is_some()
+            && !state(tree, "stage-caption-toggle", "disabled")
+    });
+    db.execute_batch("DROP TRIGGER deny_caption; DROP TRIGGER deny_caption_update;")
+        .unwrap();
+    press(&mut ui, "stage-caption-toggle");
+    until(&mut ui, |tree| {
+        !state(tree, "stage-caption-toggle", "checked")
+            && !state(tree, "stage-caption-toggle", "disabled")
+    });
+    let hidden = stored(&ui);
+    assert!(!hidden.enabled);
+    assert_eq!(hidden.opacity, 70.);
+    press(&mut ui, "stage-more");
+    press(&mut ui, "stage-edit-captions");
+    until(&mut ui, |tree| {
+        input(tree, "caption-opacity") == Some("80") && !state(tree, "caption-save", "disabled")
+    });
+    let tree = ui.accessibility_json();
+    assert!(!state(&tree, "caption-enabled", "checked"));
+    assert!(tree.to_string().contains("Captions are off."));
+    assert!(node(&tree, "caption-saved").is_none());
+    save(&mut ui);
+    assert_eq!(
+        stored(&ui),
+        CaptionsSettings {
+            opacity: 80.,
+            ..hidden
+        }
+    );
 }
 
 #[test]

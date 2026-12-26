@@ -312,6 +312,109 @@ fn fresh_casual_setup_shows_six_active_modules_and_keeps_starter_choices_unset()
 }
 
 #[test]
+fn quick_start_applies_known_delays_to_the_saved_preset_and_starter_card() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let (_directory, mut rt) = seeded(json!({
+        "quickStart": true, "currentStep": "thinking", "pacingPreset": "deep"
+    }));
+    let handle = rt.state.runtime_handle().unwrap();
+    let mut expected = executor
+        .block_on(handle.settings::<OnboardingSettings>())
+        .unwrap()
+        .draft;
+    expected["currentStep"] = json!("finale");
+    let mut previous = "deep";
+    let mut delays = [
+        (0, "snappy"),
+        (800, "balanced"),
+        (799, "snappy"),
+        (2500, "balanced"),
+        (i64::MAX, "deep"),
+        (i64::MIN, "snappy"),
+        (2501, "deep"),
+    ]
+    .into_iter()
+    .peekable();
+    while let Some((ms, preset)) = delays.next() {
+        wait_for(&mut rt, "setup-ttft");
+        assert!(node(&rt.accessibility_json(), "setup-ttft-apply").is_none());
+        let sample = ms.to_string();
+        type_text(&mut rt, "setup-ttft", &sample);
+        let tree = rt.accessibility_json();
+        let input = node(node(&tree, "setup-ttft").unwrap(), "input").unwrap();
+        assert_eq!(
+            input.get("value").and_then(Value::as_str),
+            Some(sample.as_str())
+        );
+        checked(&tree, &format!("setup-pacing-{previous}"), true);
+        press(&mut rt, "setup-ttft-apply");
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        checked(&tree, &format!("setup-pacing-{previous}"), false);
+        checked(&tree, &format!("setup-pacing-{preset}"), true);
+        press(&mut rt, "setup-next");
+        wait_for(&mut rt, "setup-launch");
+        // Nothing about the sample itself belongs in the saved wizard.
+        expected["pacingPreset"] = json!(preset);
+        let saved = executor
+            .block_on(handle.settings::<OnboardingSettings>())
+            .unwrap();
+        assert_eq!(saved.draft, expected, "{ms} ms");
+        if delays.peek().is_some() {
+            press(&mut rt, "setup-back");
+        }
+        previous = preset;
+    }
+    press(&mut rt, "setup-launch");
+    wait_for(&mut rt, "stage-chat");
+    let cards = executor.block_on(handle.cards()).unwrap();
+    assert_eq!(cards.len(), 1);
+    let document: serde_json::Value = serde_json::from_str(&cards[0].document).unwrap();
+    let pacing = &document["data"]["extensions"]["airi"]["acting"]["pacing"];
+    assert_eq!(pacing["enabled"], true);
+    assert_eq!(pacing["pacingProfile"], "deep_cot");
+}
+
+#[test]
+fn invalid_delay_and_returning_to_thinking_preserve_the_manual_override() {
+    let (_directory, mut rt) = seeded(json!({
+        "quickStart": true, "currentStep": "thinking", "pacingPreset": "balanced"
+    }));
+    type_text(&mut rt, "setup-ttft", "2501");
+    press(&mut rt, "setup-ttft-apply");
+    rt.frame(DT);
+    checked(&rt.accessibility_json(), "setup-pacing-deep", true);
+    press(&mut rt, "setup-pacing-snappy");
+    for invalid in ["9223372036854775808", "not a delay"] {
+        press(&mut rt, "setup-next");
+        wait_for(&mut rt, "setup-launch");
+        press(&mut rt, "setup-back");
+        wait_for(&mut rt, "setup-ttft");
+        let tree = rt.accessibility_json();
+        checked(&tree, "setup-pacing-snappy", true);
+        assert!(node(&tree, "setup-ttft-apply").is_none());
+        type_text(&mut rt, "setup-ttft", invalid);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "setup-ttft-apply").is_none());
+        checked(&tree, "setup-pacing-snappy", true);
+    }
+    press(&mut rt, "setup-next");
+    wait_for(&mut rt, "setup-launch");
+    press(&mut rt, "setup-launch");
+    wait_for(&mut rt, "stage-chat");
+    let handle = rt.state.runtime_handle().unwrap();
+    let cards = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(handle.cards())
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_str(&cards[0].document).unwrap();
+    assert_eq!(
+        document["data"]["extensions"]["airi"]["acting"]["pacing"]["pacingProfile"],
+        "snappy"
+    );
+}
+
+#[test]
 fn restored_archetypes_and_preset_changes_reset_only_their_bound_fields() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     for (restored, selected, canonical, vessel, expected, observing) in [

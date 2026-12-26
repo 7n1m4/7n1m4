@@ -4,7 +4,9 @@
 use std::time::{Duration, Instant};
 
 use anima_app::{Screen, State, preview_app, test_app};
+use anima_core::settings::{GeneralSettings, OnboardingSettings, SettingsSection, ThemeSettings};
 use anima_runtime::{ProfilePaths, Runtime};
+use anima_store::{Database, SettingsRepo};
 use rune::{BackGestureEvent, Env, Key, KeyEvent};
 
 const SIZE: (f32, f32) = (450., 600.);
@@ -29,6 +31,220 @@ fn visible(ui: &rune::Runtime<State>, key: &str) -> bool {
     ui.elements()
         .iter()
         .any(|element| !element.exiting && element.key.as_deref() == Some(key))
+}
+
+fn painted(ui: &rune::Runtime<State>, key: &str) -> rune::Color {
+    ui.elements()
+        .into_iter()
+        .find(|node| !node.exiting && node.key.as_deref() == Some(key))
+        .and_then(|node| node.effective_fill)
+        .unwrap_or_else(|| panic!("missing painted {key}"))
+}
+
+fn seed_stage(root: &tempfile::TempDir) -> SettingsRepo {
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let settings = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    settings
+        .set(
+            OnboardingSettings::KEY,
+            &serde_json::json!({"onboarding/v3-skipped": true}),
+        )
+        .unwrap();
+    settings
+}
+
+#[test]
+fn startup_paints_dark_while_loading_then_uses_the_stored_light_stage() {
+    let root = tempfile::tempdir().unwrap();
+    seed_stage(&root)
+        .set(
+            ThemeSettings::KEY,
+            &serde_json::json!({"dark":false, "hue":220.44}),
+        )
+        .unwrap();
+    let mut ui = preview_app(root.path().to_owned())
+        .unwrap()
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    assert!(visible(&ui, "opening-profile"));
+    assert!(ui.elements().iter().any(|el| {
+        el.visible[2] >= SIZE.0
+            && el.visible[3] >= SIZE.1
+            && el
+                .effective_fill
+                .is_some_and(|fill| fill.luminance() < 0.02)
+    }));
+    settle(&mut ui, |ui| visible(ui, "stage-backdrop"));
+    assert!(painted(&ui, "stage-backdrop").luminance() > 0.9);
+    assert_eq!(ui.state.screen, Screen::Stage);
+}
+
+#[test]
+fn malformed_preferences_keep_the_stage_safe_until_an_explicit_clean_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let theme = serde_json::json!({"dark":"private-invalid-theme"});
+    let general = serde_json::json!({"language":false, "disableTransitions":"false"});
+    let rows = seed_stage(&root);
+    rows.set(ThemeSettings::KEY, &theme).unwrap();
+    rows.set(GeneralSettings::KEY, &general).unwrap();
+    drop(rows);
+    let mut ui = preview_app(root.path().to_owned())
+        .unwrap()
+        .headless_runtime_with_on_ready(SIZE, Env::new(false, 1.));
+    settle(&mut ui, |ui| visible(ui, "stage-chat"));
+    assert!(visible(&ui, "app-notice"));
+    assert!(painted(&ui, "stage-backdrop").luminance() < 0.02);
+    assert!(ui.reduced_motion());
+    ui.update(|s, _| s.navigate(Screen::Settings));
+    ui.frame(0.);
+    let tree = ui.accessibility_json().to_string();
+    assert!(visible(&ui, "general-load-error") && visible(&ui, "general-retry"));
+    assert!(tree.contains("Using system default. Interface: English only."));
+    assert!(!tree.contains("private-invalid-theme"));
+    ui.update(|s, _| s.navigate(Screen::Appearance));
+    ui.frame(0.);
+    assert!(visible(&ui, "appearance-load-error"));
+    let save_disabled = |ui: &rune::Runtime<State>| {
+        ui.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("appearance-save") && !e.exiting)
+            .unwrap()
+            .disabled
+    };
+    assert!(save_disabled(&ui));
+    assert!(painted(&ui, "appearance-page").luminance() < 0.02);
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let rows = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    assert_eq!(
+        rows.get::<serde_json::Value>(ThemeSettings::KEY).unwrap(),
+        Some(theme)
+    );
+    assert_eq!(
+        rows.get::<serde_json::Value>(GeneralSettings::KEY).unwrap(),
+        Some(general.clone())
+    );
+    rows.set(ThemeSettings::KEY, &serde_json::json!({"dark":false}))
+        .unwrap();
+    ui.click("appearance-retry");
+    settle(&mut ui, |ui| visible(ui, "appearance-dark"));
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("Dark mode · Off")
+    );
+    assert!(painted(&ui, "appearance-page").luminance() > 0.9);
+    // A clean load alone is not an instruction to write. Save a different
+    // preference and verify that the late brightness, not the default, survives.
+    assert!(save_disabled(&ui));
+    ui.click("appearance-dynamic");
+    ui.frame(0.);
+    assert!(!save_disabled(&ui));
+    ui.click("appearance-save");
+    settle(&mut ui, |ui| visible(ui, "appearance-saved"));
+    let saved = rows
+        .get::<ThemeSettings>(ThemeSettings::KEY)
+        .unwrap()
+        .unwrap();
+    assert!(!saved.dark && saved.hue_dynamic);
+    assert_eq!(
+        rows.get::<serde_json::Value>(GeneralSettings::KEY).unwrap(),
+        Some(general)
+    );
+}
+
+#[test]
+fn live_theme_and_language_changes_repaint_and_save_only_the_touched_preference() {
+    let size = (960., 1400.);
+    let mut ui = test_app("settings", size).headless_runtime(size, Env::default());
+    let handle = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    ui.frame(0.);
+    assert!(painted(&ui, "settings-page").luminance() < 0.02);
+    let language = |code: &'static str| {
+        executor
+            .block_on(handle.update::<GeneralSettings>(move |general| {
+                general.language = code.into();
+                general.remote_sync_enabled = true;
+            }))
+            .unwrap();
+    };
+    let locale = |ui: &rune::Runtime<State>, label: &str| {
+        ui.elements().iter().any(|node| {
+            !node.exiting
+                && node.key.as_deref() == Some("general-locale")
+                && node.text.as_deref() == Some(label)
+        })
+    };
+    language("en");
+    settle(&mut ui, |ui| {
+        locale(ui, "Requested: en. Interface: English only.")
+    });
+    assert!(painted(&ui, "settings-page").luminance() < 0.02);
+    executor
+        .block_on(handle.update::<ThemeSettings>(|theme| {
+            theme.dark = false;
+            theme.hue = 130.;
+        }))
+        .unwrap();
+    let saved = executor
+        .block_on(handle.settings::<ThemeSettings>())
+        .unwrap();
+    assert!(!saved.dark && saved.hue == 130. && saved.chroma_multiplier == 1.);
+    let accent = anima_app::theme::Theme::at_millis(&saved, ui.reduced_motion(), 0).accent;
+    settle(&mut ui, |ui| {
+        painted(ui, "settings-page").luminance() > 0.9 && painted(ui, "general-save") == accent
+    });
+    // Gamut mapping at full vibrancy can shift the displayed hue. Measure
+    // the angle independently on the same control with an in-gamut seed.
+    let muted = executor
+        .block_on(handle.update::<ThemeSettings>(|theme| theme.chroma_multiplier = 0.2))
+        .unwrap();
+    let expected = anima_app::theme::Theme::at_millis(&muted, ui.reduced_motion(), 0).accent;
+    assert_ne!(expected, accent);
+    settle(&mut ui, |ui| painted(ui, "general-save") == expected);
+    let accent = painted(&ui, "general-save").to_oklab();
+    let angle = accent[2].atan2(accent[1]).to_degrees().rem_euclid(360.);
+    assert!((angle - 130.).abs() < 1., "rendered OKLCH hue: {angle}");
+    language("fr-FR");
+    settle(&mut ui, |ui| {
+        locale(ui, "Requested: fr-FR. Interface: English only.")
+    });
+    language("not a locale");
+    settle(&mut ui, |ui| {
+        locale(
+            ui,
+            "Unrecognized language code. Using system default. Interface: English only.",
+        )
+    });
+    assert_eq!(
+        executor
+            .block_on(handle.settings::<GeneralSettings>())
+            .unwrap()
+            .language,
+        "not a locale"
+    );
+    language("ja");
+    settle(&mut ui, |ui| {
+        locale(ui, "Requested: ja. Interface: English only.")
+    });
+    for key in ["general-reduce-motion", "general-save"] {
+        ui.update(|_, tx| tx.scroll_into_view(key));
+        ui.frame(0.);
+        ui.click(key);
+        ui.frame(0.);
+    }
+    settle(&mut ui, |ui| {
+        visible(ui, "general-saved") && !ui.reduced_motion()
+    });
+    let saved = executor
+        .block_on(handle.settings::<GeneralSettings>())
+        .unwrap();
+    assert_eq!(saved.language, "ja");
+    assert!(saved.remote_sync_enabled && !saved.disable_transitions);
 }
 
 #[test]
@@ -300,6 +516,97 @@ fn detached_conversation(directory: &tempfile::TempDir) -> rune::Runtime<State> 
         ui.shared_window_keys().contains(&"conversation")
     });
     ui
+}
+
+#[test]
+fn appearance_preview_never_recolors_a_detached_conversation_or_leaks_after_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    let chat_color = |ui: &mut rune::Runtime<State>| {
+        ui.with_window("conversation", |chat| {
+            chat.frame(1. / 60.);
+            painted(chat, "composer")
+        })
+        .unwrap()
+    };
+    let original = chat_color(&mut ui);
+    assert!(original.luminance() < 0.02);
+    ui.update(|s, _| s.navigate(Screen::Appearance));
+    ui.frame(0.);
+    ui.click("appearance-dark");
+    ui.frame(0.);
+    assert!(ui.elements().iter().any(|el| {
+        !el.exiting
+            && el.key.as_deref() == Some("appearance-dark")
+            && el.accessible_name.as_deref() == Some("Dark mode · Off")
+    }));
+    assert_eq!(chat_color(&mut ui), original);
+    // The background color can ease even when spatial motion is reduced.
+    settle(&mut ui, |ui| {
+        assert_eq!(chat_color(ui), original);
+        painted(ui, "appearance-page").luminance() > 0.9
+    });
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    ui.frame(0.);
+    assert_eq!(ui.state.screen, Screen::Chat);
+    assert_eq!(painted(&ui, "stage-backdrop"), original);
+    assert_eq!(chat_color(&mut ui), original);
+}
+
+#[test]
+fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
+    struct Destination(std::sync::mpsc::Sender<()>);
+    impl rune::FileHandleProvider for Destination {
+        fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+            self.0.send(()).map_err(std::io::Error::other)?;
+            Ok(Box::new(std::io::Cursor::new(b"unchanged")))
+        }
+        fn writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+            self.0.send(()).map_err(std::io::Error::other)?;
+            Ok(Box::new(Vec::new()))
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let handle = ui.state.runtime_handle().unwrap();
+    let card = executor.block_on(handle.cards()).unwrap().pop().unwrap();
+    ui.update(|s, _| s.navigate(Screen::Cards));
+    let key = format!("card-{}", card.id);
+    settle(&mut ui, |ui| visible(ui, &key));
+    let activate = |ui: &mut rune::Runtime<State>, key: String| {
+        ui.update(|_, tx| {
+            tx.scroll_into_view(key.clone());
+            tx.focus(key, true);
+        });
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(0.);
+    };
+    activate(&mut ui, key);
+    settle(&mut ui, |ui| {
+        visible(ui, "card-detail") && !visible(ui, "library-working")
+    });
+    activate(&mut ui, "card-export".into());
+    settle(&mut ui, |ui| ui.file_dialog().is_some());
+    let (opened, access) = std::sync::mpsc::channel();
+    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_provider(
+        "answer.json",
+        Destination(opened),
+    )))
+    .unwrap();
+    ui.request_close();
+    ui.frame(0.);
+    assert!(ui.shared_window_keys().contains(&"conversation"));
+    assert!(!visible(&ui, "library-working"));
+    assert_eq!(
+        access.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(executor.block_on(handle.cards()).unwrap(), [card]);
 }
 
 #[test]

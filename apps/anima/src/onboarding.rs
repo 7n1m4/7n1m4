@@ -211,10 +211,21 @@ enum Edit {
     Module(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileRead {
+    Current,
+    Loading,
+    AfterWrite,
+    Failed,
+}
+
 pub struct Setup {
     draft: Value,
     fields: [TextEdit; 14],
     edits: Vec<Edit>,
+    profile: ProfileRead,
+    ttft: TextEdit,
+    appearance_expanded: bool,
     step: Step,
     all_steps: bool,
     pending: Option<Action>,
@@ -275,6 +286,9 @@ impl Setup {
             draft: normalized,
             fields,
             edits: Vec::new(),
+            profile: ProfileRead::Current,
+            ttft: TextEdit::default(),
+            appearance_expanded: false,
             step,
             all_steps: false,
             pending: None,
@@ -295,9 +309,23 @@ impl Setup {
         self.pending.is_some()
     }
 
+    fn go(&mut self, step: Step) {
+        if self.step != step {
+            self.appearance_expanded = false;
+            if self.step == Step::Thinking {
+                self.ttft = TextEdit::default();
+            }
+            self.step = step;
+        }
+        self.all_steps = false;
+    }
+
     #[cfg(feature = "ui-test")]
     pub(crate) fn capture_ready(&self, step: &str) -> bool {
-        !self.busy() && !self.all_steps && self.step.info().1 == step
+        !self.busy()
+            && self.profile == ProfileRead::Current
+            && !self.all_steps
+            && self.step.info().1 == step
     }
 
     fn visible(&self) -> impl DoubleEndedIterator<Item = Step> + '_ {
@@ -351,7 +379,6 @@ impl Setup {
     fn snapshot(&self, step: Step) -> serde_json::Map<String, Value> {
         let mut changes = serde_json::Map::new();
         changes.insert("currentStep".into(), step.info().1.into());
-        changes.insert("architecture".into(), "local".into());
         for edit in &self.edits {
             match *edit {
                 Edit::Field(index) => {
@@ -405,6 +432,53 @@ pub(crate) fn restore(s: &mut State, draft: Value) {
     s.setup.generation = generation;
 }
 
+/// Reopening setup must inherit the latest profile, not the one at startup.
+/// A refreshed default never becomes an edit; in-progress edits win, even clears.
+pub(crate) fn refresh_profile(s: &mut State) {
+    if !s.interactive() || s.screen != Screen::Onboarding {
+        return;
+    }
+    if s.setup.busy() {
+        s.setup.profile = ProfileRead::AfterWrite;
+        return;
+    }
+    // A profile Save survives Back. Retire any earlier read before waiting
+    // for its receipt: a settings invalidation can arrive before the receipt.
+    s.setup.generation = s.setup.generation.wrapping_add(1);
+    if crate::settings::saving_profile(s) {
+        s.setup.profile = ProfileRead::AfterWrite;
+        return;
+    }
+    s.setup.profile = ProfileRead::Loading;
+    let generation = s.setup.generation;
+    s.task(
+        |runtime| async move { runtime.onboarding_for_setup().await },
+        move |s, result| {
+            if generation != s.setup.generation
+                || !s.interactive()
+                || s.screen != Screen::Onboarding
+            {
+                return;
+            }
+            let Ok(mut setup) = result else {
+                s.setup.profile = ProfileRead::Failed;
+                return;
+            };
+            for (index, &key) in FIELDS[..3].iter().enumerate() {
+                if s.setup.edits.contains(&Edit::Field(index)) {
+                    continue;
+                }
+                let text = setup.draft[key].as_str().unwrap_or_default();
+                if s.setup.fields[index].text != text {
+                    s.setup.fields[index].replace_text(text);
+                }
+                s.setup.draft[key] = setup.draft[key].take();
+            }
+            s.setup.profile = ProfileRead::Current;
+        },
+    );
+}
+
 fn step_id(step: Step) -> &'static str {
     step.info().1
 }
@@ -426,7 +500,13 @@ enum Action {
 }
 
 fn perform(s: &mut State, action: Action) {
-    if s.setup.busy() || !s.interactive() {
+    if s.setup.busy() || s.setup.profile != ProfileRead::Current || !s.interactive() {
+        return;
+    }
+    if s.setup_completed {
+        if let Action::Go(step) = action {
+            s.setup.go(step);
+        }
         return;
     }
     let target = if let Action::Go(step) = action {
@@ -466,6 +546,7 @@ fn perform(s: &mut State, action: Action) {
                 "Enter a known catalog ID or continue without a body. To use a local file, open More → Choose a model file on the stage."
             } else {
                 match action {
+                    Action::Launch if matches!(error, OnboardingError::Busy) => "The profile is busy. Wait a moment and try again.",
                     Action::Launch => "Could not create your companion. Please try again.",
                     Action::Skip => "Could not save your setup choice. Please try again.",
                     _ => "Could not save your setup. Your choices are still here. Please try again.",
@@ -473,19 +554,31 @@ fn perform(s: &mut State, action: Action) {
             });
             if !s.interactive() {
                 s.recover_setup_write();
+            } else if s.setup.profile == ProfileRead::AfterWrite {
+                refresh_profile(s);
             }
             return;
         }
+        // The settings layer can normalize an authored legacy name or biography.
+        let refresh = s.setup.profile == ProfileRead::AfterWrite
+            || s.setup.edits.iter().any(|edit| matches!(edit, Edit::Field(0..=2)));
         s.setup.edits.clear();
         if s.interactive() && matches!(action, Action::Launch | Action::Skip) {
             // Keep actions disabled until the shell has the committed identity.
+            s.setup.ttft = TextEdit::default();
+            s.setup.appearance_expanded = false;
             s.finish_setup();
             return;
         }
         s.setup.pending = None;
         if s.interactive() && s.screen == Screen::Onboarding {
             match action {
-                Action::Go(step) => s.setup.step = step,
+                Action::Go(step) => {
+                    s.setup.go(step);
+                    if refresh {
+                        refresh_profile(s);
+                    }
+                }
                 Action::Leave(screen) => s.navigate(screen),
                 Action::Skip | Action::Launch => unreachable!(),
             }
@@ -508,7 +601,14 @@ fn start(s: &mut State, quick: bool) {
     );
 }
 
+fn needs_local_choice(s: &State) -> bool {
+    !s.setup_completed && s.setup.draft["architecture"] == "cloud"
+}
+
 fn next(s: &mut State) {
+    if s.setup.step == Step::Triage && needs_local_choice(s) {
+        return;
+    }
     let target = s
         .setup
         .path()
@@ -522,6 +622,9 @@ fn next(s: &mut State) {
 pub(crate) fn back(s: &mut State) -> bool {
     if s.setup.busy() {
         return true;
+    }
+    if s.setup.profile != ProfileRead::Current {
+        return !s.can_leave_setup();
     }
     if s.setup.all_steps {
         s.setup.all_steps = false;
@@ -583,16 +686,30 @@ fn editor(index: usize) -> fn(&mut State) -> &mut TextEdit {
 }
 
 fn field(s: &State, index: usize, key: &str, label: &str) -> El {
-    theme::field_changed(
-        &s.theme,
-        key,
-        label,
-        &s.setup.fields[index],
-        editor(index),
-        move |s, _| {
-            s.setup.mark(Edit::Field(index));
-        },
-    )
+    let changed = move |s: &mut State, _: &mut rune::Tx| s.setup.mark(Edit::Field(index));
+    let value = &s.setup.fields[index];
+    if s.setup_completed {
+        // An inert document editor cannot scroll. Let the review itself scroll
+        // through the whole value, including long biographies and prompts.
+        let text = if value.text.is_empty() {
+            "Not set"
+        } else {
+            value.text.as_str()
+        };
+        col()
+            .key(key)
+            .role("group")
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(theme::title(&s.theme, label))
+            .child(theme::hint(&s.theme, text).wrap_anywhere())
+    } else if matches!(index, 1 | 2) {
+        let lines = if index == 1 { 3 } else { 2 };
+        theme::area_changed(&s.theme, key, label, value, editor(index), lines, changed)
+    } else {
+        theme::field_changed(&s.theme, key, label, value, editor(index), changed)
+    }
 }
 
 fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'static str) -> El {
@@ -658,6 +775,61 @@ fn companion_name(id: &str) -> &'static str {
         "lupin" => "Lupin",
         _ => "ReLU",
     }
+}
+
+fn greeting(s: &State) -> El {
+    let setup = &s.setup;
+    let starter = setup.draft["personaCardId"].as_str().unwrap_or_default();
+    // A malformed legacy name has no editable value, unlike an explicit blank.
+    let name = if setup.draft["userName"].is_string() || setup.edits.contains(&Edit::Field(0)) {
+        setup.fields[0].text.as_str()
+    } else {
+        "Richy"
+    };
+    let text = anima_runtime::onboarding::starter_greeting(starter, name);
+    let card = col()
+        .key("setup-greeting")
+        .role("group")
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(s.theme.subtle)
+        .child(theme::title(&s.theme, "Opening dialogue preview").key("setup-greeting-title"))
+        .child(
+            theme::hint(&s.theme, &text)
+                .wrap_anywhere()
+                .key("setup-greeting-text"),
+        );
+    let frame = col().key("setup-greeting-frame").w_full().min_w(0.0);
+    if setup.step == Step::Finale && !s.mobile {
+        frame.padding(24.0).child(card)
+    } else {
+        frame.py(8.0).child(card)
+    }
+}
+
+fn storage_choice(s: &State) -> El {
+    let choose = needs_local_choice(s);
+    let label = if choose {
+        "Use local storage"
+    } else {
+        "Local storage selected"
+    };
+    let help = if choose {
+        "Cloud sync is unavailable. Choose local storage to continue, or inspect a backup before deciding."
+    } else {
+        "Your setup stays on this device. Cloud providers can still receive what you send."
+    };
+    col()
+        .key("setup-storage")
+        .role("group")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(choice(s, "setup-local", label, "architecture", "local").description(help))
+        .child(theme::hint(&s.theme, help))
 }
 
 fn shortcut(s: &State, step: Step, position: Option<usize>) -> El {
@@ -735,8 +907,11 @@ fn progress(s: &State) -> El {
             .expanded(s.setup.all_steps),
         );
         if index + 1 < total && !s.setup.all_steps {
-            actions =
-                actions.child(theme::button(t, "setup-next-step", "›", next).label("Next step"));
+            actions = actions.child(
+                theme::button(t, "setup-next-step", "›", next)
+                    .label("Next step")
+                    .disabled(s.setup.step == Step::Triage && needs_local_choice(s)),
+            );
         }
         progress = progress.child(actions);
     }
@@ -775,10 +950,18 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_w(0.0)
             .shrink(),
         );
-    } else if s.ready() {
-        header = header.child(theme::button(t, "setup-skip", "Setup Later", |s| {
-            perform(s, Action::Skip)
-        }));
+    } else if s.setup_completed && s.can_leave_setup() {
+        header = header.child(
+            theme::button(t, "setup-close-review", "Close", State::back)
+                .description("Close setup review and return to Settings."),
+        );
+    } else if s.ready() && !s.setup_completed && s.setup.profile == ProfileRead::Current {
+        header = header.child(
+            theme::button(t, "setup-skip", "Setup Later", |s| perform(s, Action::Skip))
+                .description(
+                    "Close setup and save your draft for later. Reopen it in Settings → Setup.",
+                ),
+        );
     }
     let mut main = col()
         .key("setup-panel")
@@ -788,7 +971,37 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .padding(if compact { 16.0 } else { 24.0 })
         .radius(24.0)
         .fill(t.surface);
-    if s.setup.all_steps {
+    let refreshing = !s.setup.busy() && s.setup.profile != ProfileRead::Current;
+    if refreshing {
+        if s.setup.profile == ProfileRead::Failed {
+            main = main
+                .child(
+                    theme::hint(
+                        t,
+                        "Could not refresh your profile. Retry before continuing.",
+                    )
+                    .key("setup-profile-error")
+                    .role("alert"),
+                )
+                .child(theme::button(
+                    t,
+                    "setup-retry-profile",
+                    "Retry",
+                    refresh_profile,
+                ));
+        } else if s.setup.profile == ProfileRead::AfterWrite {
+            main = main.child(
+                theme::hint(t, "Saving your profile…")
+                    .key("setup-await-profile-save")
+                    .role("status"),
+            );
+        } else {
+            main = main.child(theme::hint(t, "Refreshing your profile…").role("status"));
+        }
+        if s.can_leave_setup() && !s.setup_completed {
+            main = main.child(theme::button(t, "setup-back", "Back", State::back));
+        }
+    } else if s.setup.all_steps {
         main = main.child(
             theme::title(
                 t,
@@ -807,16 +1020,30 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
     } else {
-        let content =
-            pages::content(s).on_mount(|_: &mut State, tx| tx.scroll_to_y("setup-scroll", 0.0));
-        main = main.child(if s.setup.busy() {
-            content.inert()
+        let mut content = pages::content(s);
+        if !s.setup_completed {
+            content = match s.setup.step {
+                Step::Triage => content.child(storage_choice(s)),
+                Step::Emotions => content.child(theme::hint(t, "Your choices are saved in the setup draft as you change steps. These examples do not change it.").key("setup-expression-draft")),
+                Step::Artistry => content.child(theme::hint(t, "You can continue without setting up image generation.").key("setup-module-unavailable")),
+                _ => content,
+            };
+        }
+        let content = content.on_mount(|_: &mut State, tx| tx.scroll_to_y("setup-scroll", 0.0));
+        main = main.child(if s.setup.busy() || s.setup_completed {
+            content.disabled(true).inert()
         } else {
             content
         });
     }
-    let mut body = col().w_full().min_w(0.0).gap(16.0).child(progress(s));
-    if let Some(error) = s.setup.error {
+    let mut body = col().w_full().min_w(0.0).gap(16.0);
+    if !refreshing {
+        body = body.child(progress(s));
+        if s.setup_completed {
+            body = body.child(theme::hint(t, "Read-only · Setup is complete. Make changes in Settings or the character library.").role("status"));
+        }
+    }
+    if !refreshing && let Some(error) = s.setup.error {
         body = body.child(
             theme::hint(t, error)
                 .key("setup-error")
@@ -825,7 +1052,19 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     body = body.child(main);
-    if !s.setup.busy() && s.ready() && !s.setup.all_steps {
+    if let Some(action) = s.setup.pending {
+        let label = match action {
+            Action::Launch => "Launching…",
+            Action::Skip => "Saving for later…",
+            _ => "Continue",
+        };
+        body = body.child(
+            theme::primary(t, "setup-pending-action", label, move |s| {
+                perform(s, action)
+            })
+            .disabled(true),
+        );
+    } else if !refreshing && s.ready() && !s.setup.all_steps {
         let mut footer = row().w_full().flex_wrap().gap(8.0);
         if s.setup.step != Step::Welcome || s.can_leave_setup() {
             footer = footer.child(theme::button(t, "setup-back", "Back", |s| {
@@ -834,13 +1073,35 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             }));
         }
-        body = body.child(footer.child(if s.setup.step == Step::Finale {
-            theme::primary(t, "setup-launch", "Launch Anima Stage", |s| {
+        let forward = match s.setup.step {
+            Step::Finale if s.setup_completed => {
+                theme::primary(t, "setup-finish-review", "Close review", State::back)
+            }
+            Step::Finale if needs_local_choice(s) => {
+                theme::primary(t, "setup-launch", "Choose storage", |s| {
+                    perform(s, Action::Go(Step::Triage))
+                })
+            }
+            Step::Finale => theme::primary(t, "setup-launch", "Launch Anima Stage", |s| {
                 perform(s, Action::Launch)
-            })
-        } else {
-            theme::primary(t, "setup-next", "Continue", next)
-        }));
+            }),
+            Step::Triage if !s.setup_completed => {
+                let choose = needs_local_choice(s);
+                theme::primary(
+                    t,
+                    "setup-next",
+                    if choose {
+                        "Continue"
+                    } else {
+                        "Continue locally"
+                    },
+                    next,
+                )
+                .disabled(choose)
+            }
+            _ => theme::primary(t, "setup-next", "Continue", next),
+        };
+        body = body.child(footer.child(forward));
     }
     let frame = col()
         .w_full()

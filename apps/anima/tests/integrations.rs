@@ -160,7 +160,11 @@ fn cancelled_mcp_editor_leaves_configuration_unchanged_and_never_echoes_typed_ta
     );
     rt.click("integration-editor-cancel");
     assert!(run(handle.mcp_peers()).unwrap().is_empty());
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "mcp-empty").is_some()
+    });
     rt.click("mcp-add");
+    assert!(node(&rt.accessibility_json(), "integration-editor").is_some());
     assert_eq!(value(&rt, "integration-command"), "");
     assert_eq!(value(&rt, "integration-token"), "");
 }
@@ -203,6 +207,70 @@ fn adding_a_duplicate_name_cannot_retarget_a_saved_peer_or_reuse_its_credentials
     let peers = run(handle.mcp_peers()).unwrap();
     assert_eq!(peers[1].transport, Some(McpTransport::Http));
     assert_eq!(peers[1].state, PeerState::Stopped);
+}
+
+#[test]
+fn stale_add_cannot_replace_a_peer_saved_while_the_editor_was_open() {
+    for kind in ["mcp", "acp"] {
+        let mut rt = app();
+        let handle = rt.state.runtime_handle().unwrap();
+        if kind == "acp" {
+            rt.click("integrations-acp");
+            until(&mut rt, |rt| {
+                node(&rt.accessibility_json(), "acp-empty").is_some()
+            });
+        }
+        rt.click(&format!("{kind}-add"));
+        type_into(&mut rt, "integration-name", "shared");
+        type_into(
+            &mut rt,
+            "integration-command",
+            "private-replacement-command",
+        );
+        let command = SecretUpdate::Set("private-original-command".into());
+        let env = Some([("KEY".into(), "private-original-key".into())].into());
+        if kind == "mcp" {
+            run(handle.save_mcp(McpEdit {
+                name: "shared".into(),
+                enabled: true,
+                command,
+                env,
+                ..Default::default()
+            }))
+            .unwrap();
+        } else {
+            run(handle.save_acp(AcpEdit {
+                name: "shared".into(),
+                enabled: true,
+                command,
+                env,
+                ..Default::default()
+            }))
+            .unwrap();
+        }
+        rt.click("integration-save");
+        until(&mut rt, |rt| {
+            let tree = rt.accessibility_json();
+            node(&tree, "integration-error").is_some()
+                || node(&tree, "integration-editor").is_none()
+        });
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains("already exists"));
+        assert!(!tree.contains("private-original") && !tree.contains("private-replacement"));
+        rt.click("integration-editor-cancel");
+        until(&mut rt, |rt| {
+            node(&rt.accessibility_json(), &format!("{kind}-peer-shared")).is_some()
+        });
+        let peers = if kind == "mcp" {
+            run(handle.mcp_peers())
+        } else {
+            run(handle.acp_peers())
+        }
+        .unwrap();
+        assert_eq!(peers.len(), 1);
+        assert!(peers[0].enabled && peers[0].has_secrets);
+        assert_eq!(peers[0].state, PeerState::Stopped);
+    }
 }
 
 #[test]
@@ -518,6 +586,16 @@ fn discord_credentials_are_write_only_blank_keeps_them_and_unavailable_is_not_co
     let mut rt = app();
     let handle = rt.state.runtime_handle().unwrap();
     rt.click("integrations-discord");
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "discord-token").is_some()
+    });
+    type_into(&mut rt, "discord-token", "********");
+    rt.click("discord-save");
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "discord-saved").is_some()
+    });
+    assert!(!run(handle.discord_settings()).unwrap().has_token);
+    rt.click("discord-enabled");
     type_into(&mut rt, "discord-owner-name", "alice");
     type_into(&mut rt, "discord-owner-id", "123456");
     type_into(&mut rt, "discord-token", "MT-private-discord-canary");
@@ -549,7 +627,30 @@ fn discord_credentials_are_write_only_blank_keeps_them_and_unavailable_is_not_co
     assert_eq!(unchanged.owner_username, "alice");
     assert_eq!(unchanged.owner_user_id, "123456");
     assert_eq!(unchanged.execution_mode, saved.execution_mode);
+    assert!(unchanged.enabled);
+    type_into(&mut rt, "discord-token", "********");
+    rt.click("discord-enabled");
+    rt.click("discord-save");
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "discord-saved").is_some()
+    });
+    let masked = run(handle.discord_settings()).unwrap();
+    assert!(!masked.enabled && masked.has_token);
+    assert_eq!(masked.owner_username, "alice");
+    assert_eq!(masked.execution_mode, "local");
+    rt.click("discord-clear-token");
+    assert!(run(handle.discord_status()).unwrap().has_token);
+    rt.click("discord-save");
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "discord-saved").is_some()
+    });
     let status = run(handle.discord_status()).unwrap();
+    assert!(!status.has_token);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("No bot token configured.")
+    );
     assert!(!status.available);
     assert!(!status.running);
     assert!(node(&rt.accessibility_json(), "discord-unavailable").is_some());

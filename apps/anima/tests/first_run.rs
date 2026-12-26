@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 
 use anima_app::{Screen, State, preview_app};
 use anima_core::settings::{
-    CardsSettings, ControlStripSettings, OnboardingSettings, SettingsSection,
+    CardsSettings, ChatProviderSettings, ChatSettings, ControlStripSettings, GeneralSettings,
+    OnboardingSettings, SettingsSection, ThemeSettings, UserProfileSettings,
 };
 use anima_runtime::settings::{ChatWindowPlacement, ChatWindowSettings};
 use anima_runtime::{ProfilePaths, Runtime as Profile};
 use anima_store::{Database, SettingsRepo};
-use rune::{BackGestureEvent, Env, Key, KeyEvent, Runtime};
+use rune::rune_json::Value as Node;
+use rune::{BackGestureEvent, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -109,6 +111,81 @@ fn press(ui: &mut Runtime<State>, key: &str) {
     });
     ui.frame(DT);
     ui.click(key);
+}
+
+fn step(ui: &mut Runtime<State>, step: &str) {
+    press(ui, "setup-all-steps");
+    press(ui, &format!("setup-jump-{step}"));
+    setup(ui, &format!("setup-step-{step}"));
+}
+
+fn choose(ui: &mut Runtime<State>, key: &str) {
+    press(ui, key);
+    ui.frame(DT);
+}
+
+fn replace(ui: &mut Runtime<State>, key: &str, value: &str) {
+    press(ui, key);
+    ui.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    ui.key(KeyEvent::from(Key::Backspace));
+    if !value.is_empty() {
+        ui.key(KeyEvent::from(Key::Text(value.into())));
+    }
+    ui.frame(DT);
+}
+
+fn node<'a>(tree: &'a Node, key: &str) -> &'a Node {
+    fn find<'a>(tree: &'a Node, key: &str) -> Option<&'a Node> {
+        if tree.get("key").and_then(Node::as_str) == Some(key) {
+            return Some(tree);
+        }
+        tree.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|child| find(child, key))
+    }
+    find(tree, key).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn has_text(tree: &Node, needle: &str) -> bool {
+    ["name", "value"].iter().any(|field| {
+        tree.get(field)
+            .and_then(Node::as_str)
+            .is_some_and(|value| value.contains(needle))
+    }) || tree
+        .get("children")
+        .and_then(Node::as_array)
+        .is_some_and(|children| children.iter().any(|child| has_text(child, needle)))
+}
+
+#[track_caller]
+fn shows(tree: &Node, key: &str, text: &str) {
+    assert!(has_text(node(tree, key), text), "{key} should show {text}");
+}
+
+#[track_caller]
+fn state(tree: &Node, key: &str, value: &str) {
+    assert!(
+        node(tree, key)
+            .get("states")
+            .and_then(Node::as_array)
+            .is_some_and(|states| states.iter().any(|v| v.as_str() == Some(value))),
+        "{key} should be {value}"
+    );
+}
+
+fn starter(ui: &Runtime<State>) -> Value {
+    let h = ui.state.runtime_handle().unwrap();
+    let cards = run(h.cards()).unwrap();
+    assert_eq!(cards.len(), 1);
+    serde_json::from_str(&cards[0].document).unwrap()
 }
 
 fn review(ui: &mut Runtime<State>) {
@@ -416,6 +493,999 @@ fn import_library_cannot_open_a_conversation_before_the_first_run_decision() {
 }
 
 #[test]
+fn language_requests_preserve_english_fallback_and_retain_exact_codes() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep": "appearance", "language": "pt-BR"
+            }}),
+        )
+        .unwrap();
+    settings(&paths)
+        .set(
+            ThemeSettings::KEY,
+            &json!({"hue": 101.5, "hueDynamic": true}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-theme-dark");
+    state(&ui.accessibility_json(), "setup-language-en", "unchecked");
+    choose(&mut ui, "setup-appearance-options");
+    let tree = ui.accessibility_json();
+    shows(
+        &tree,
+        "setup-appearance-choices",
+        "11 language preferences, including English",
+    );
+    shows(
+        &tree,
+        "setup-appearance-choices",
+        "Menus stay in English in this version",
+    );
+    for (code, name) in [
+        ("en", "English"),
+        ("ja", "Japanese"),
+        ("zh-Hans", "Simplified Chinese"),
+        ("ko", "Korean"),
+        ("es", "Spanish"),
+        ("fr", "French"),
+        ("ru", "Russian"),
+        ("vi", "Vietnamese"),
+        ("id", "Indonesian"),
+        ("th", "Thai"),
+        ("zh-Hant", "Traditional Chinese"),
+    ] {
+        let key = format!("setup-language-{code}");
+        assert_eq!(
+            node(&tree, &key).get("name").and_then(Node::as_str),
+            Some(name)
+        );
+        choose(&mut ui, &key);
+        let current = ui.accessibility_json();
+        state(&current, &key, "checked");
+        shows(
+            &current,
+            "setup-language-request",
+            &format!("Requested language: {name} ({code})"),
+        );
+    }
+    choose(&mut ui, "setup-appearance-options");
+    assert!(!present(&ui, "setup-language-th"));
+    shows(
+        &ui.accessibility_json(),
+        "setup-language-request",
+        "Traditional Chinese (zh-Hant)",
+    );
+    step(&mut ui, "finale");
+    let h = ui.state.runtime_handle().unwrap();
+    assert_eq!(
+        run(h.settings::<OnboardingSettings>()).unwrap().draft["language"],
+        "zh-Hant"
+    );
+    assert!(
+        run(h.settings::<GeneralSettings>())
+            .unwrap()
+            .language
+            .is_empty()
+    );
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    assert_eq!(
+        run(h.settings::<GeneralSettings>()).unwrap().language,
+        "zh-Hant"
+    );
+    let theme = run(h.settings::<ThemeSettings>()).unwrap();
+    assert!(theme.hue_dynamic);
+    assert_eq!(theme.hue, 101.5);
+}
+
+#[test]
+fn swatches_preview_exact_hues_reset_and_apply_only_on_launch() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            ThemeSettings::KEY,
+            &json!({
+                "dark":true, "hue":32.25, "hueDynamic":true, "chromaMultiplier":1.25
+            }),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-guided");
+    ui.set_viewport((360., 700.), 1.);
+    ui.frame(DT);
+    step(&mut ui, "appearance");
+    let initial = ui.accessibility_json();
+    shows(&initial, "setup-accent-active", "Active accent: Dynamic");
+    shows(
+        &initial,
+        "setup-theme-dark-guide",
+        "Light text on dark surfaces",
+    );
+    shows(
+        &initial,
+        "setup-theme-light-guide",
+        "Dark text on light surfaces",
+    );
+    shows(&initial, "setup-theme-current", "Keep current theme");
+    shows(
+        &initial,
+        "setup-language-en-guide",
+        "only interface language available here",
+    );
+    shows(&initial, "setup-step-appearance", "Continue to Experience");
+    choose(&mut ui, "setup-theme-light");
+    choose(&mut ui, "setup-appearance-options");
+    choose(&mut ui, "setup-language-ja");
+    for (key, label, hue) in [
+        ("crimson", "Crimson", 17.58),
+        ("coral", "Coral", 16.44),
+        ("tangerine", "Tangerine", 41.12),
+        ("marigold", "Marigold", 70.08),
+        ("amber", "Amber", 86.05),
+        ("lemon", "Lemon", 130.85),
+        ("lime", "Lime", 131.68),
+        ("emerald", "Emerald", 149.21),
+        ("mint", "Mint", 162.48),
+        ("jade", "Jade", 163.23),
+        ("viridian", "Viridian", 184.70),
+        ("teal", "Teal", 221.72),
+        ("turquoise", "Turquoise", 215.22),
+        ("cyan", "Cyan", 220.44),
+        ("cerulean", "Cerulean", 262.88),
+        ("cobalt", "Cobalt", 259.81),
+        ("sapphire", "Sapphire", 276.97),
+        ("denim", "Denim", 277.12),
+        ("indigo", "Indigo", 293.01),
+        ("amethyst", "Amethyst", 302.32),
+        ("violet", "Violet", 303.90),
+        ("fuchsia", "Fuchsia", 322.90),
+        ("magenta", "Magenta", 0.58),
+        ("rose", "Rose", 2.17),
+    ] {
+        let key = format!("setup-accent-{key}");
+        choose(&mut ui, &key);
+        let swatch = ui
+            .elements()
+            .into_iter()
+            .find(|item| !item.exiting && item.key.as_deref() == Some(key.as_str()))
+            .unwrap();
+        assert!(
+            swatch.visible[3] >= 47.5 && (swatch.rect[2] - swatch.visible[2]).abs() < 0.5,
+            "{key} clipped on a phone"
+        );
+        let selected = ui.accessibility_json();
+        assert_eq!(
+            node(&selected, &key).get("name").and_then(Node::as_str),
+            Some(label)
+        );
+        state(&selected, &key, "selected");
+        shows(
+            &selected,
+            "setup-accent-active",
+            &format!("Active accent: {label} ({hue:.2}°)"),
+        );
+    }
+    let tree = ui.accessibility_json();
+    shows(&tree, "setup-accent-reset-guide", "Reset to Anima cyan");
+    shows(
+        &tree,
+        "setup-accent-reset-guide",
+        "Language and theme stay on this device",
+    );
+    choose(&mut ui, "setup-accent-keep");
+    shows(
+        &ui.accessibility_json(),
+        "setup-accent-active",
+        "Active accent: Dynamic",
+    );
+    choose(&mut ui, "setup-accent-reset");
+    let reset = ui.accessibility_json();
+    state(&reset, "setup-accent-cyan", "selected");
+    state(&reset, "setup-theme-light", "checked");
+    shows(
+        &reset,
+        "setup-accent-active",
+        "Active accent: Cyan (220.44°)",
+    );
+    press(&mut ui, "setup-next");
+    setup(&mut ui, "setup-step-experience");
+    let h = ui.state.runtime_handle().unwrap();
+    let draft = run(h.settings::<OnboardingSettings>()).unwrap().draft;
+    assert_eq!(draft["themeHue"], 220.44);
+    assert_eq!(draft["themeMode"], "light");
+    let prior = run(h.settings::<ThemeSettings>()).unwrap();
+    assert!(prior.dark && prior.hue_dynamic);
+    assert_eq!(prior.hue, 32.25);
+    drop(h);
+    quit(&mut ui, &paths);
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-step-experience");
+    press(&mut ui, "setup-back");
+    setup(&mut ui, "setup-step-appearance");
+    shows(
+        &ui.accessibility_json(),
+        "setup-accent-active",
+        "Cyan (220.44°)",
+    );
+    choose(&mut ui, "setup-appearance-options");
+    choose(&mut ui, "setup-accent-emerald");
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let h = ui.state.runtime_handle().unwrap();
+    let theme = run(h.settings::<ThemeSettings>()).unwrap();
+    assert_eq!(theme.hue, 149.21);
+    assert!(!theme.hue_dynamic && !theme.dark);
+    assert_eq!(theme.chroma_multiplier, 1.25);
+    assert_eq!(run(h.settings::<GeneralSettings>()).unwrap().language, "ja");
+}
+
+#[test]
+fn identity_examples_edit_only_the_intended_profile_lines() {
+    let (root, paths) = profile();
+    settings(&paths).set(UserProfileSettings::KEY, &json!({
+        "name":"Jo", "description":"I teach.\nPronouns: ask me first.", "voiceProfileId":"local-id"
+    })).unwrap();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"profile"
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-user-name");
+    let original = ui.accessibility_json();
+    shows(&original, "setup-user-name-guide", "Your name");
+    shows(&original, "setup-user-name-guide", "For example, Alex");
+    shows(
+        &original,
+        "setup-user-bio-guide",
+        "Optional. Share a few interests",
+    );
+    shows(&original, "setup-user-bio-guide", "I teach.");
+    shows(
+        &original,
+        "setup-pronouns",
+        "write your own pronouns in About you",
+    );
+    for (group, labels) in [
+        ("setup-pronouns", &["he/him", "she/her", "they/them"][..]),
+        (
+            "setup-gender",
+            &["Male", "Female", "Non-binary", "Prefer not to say"][..],
+        ),
+        (
+            "setup-relationship",
+            &[
+                "Close friend",
+                "Professional assistant",
+                "Affectionate partner",
+                "Mentor and advisor",
+                "Curious apprentice",
+            ][..],
+        ),
+    ] {
+        for label in labels {
+            shows(&original, group, label);
+        }
+    }
+    shows(&original, "setup-step-profile", "edit or remove it there");
+    shows(
+        &original,
+        "setup-user-prompt-guide",
+        "Optional visual description",
+    );
+    shows(&original, "setup-user-prompt-guide", "not an image request");
+    choose(&mut ui, "setup-visual-example");
+    shows(
+        &ui.accessibility_json(),
+        "setup-user-prompt-guide",
+        "Short hair, casual clothes and a warm smile.",
+    );
+    replace(&mut ui, "setup-user-prompt", "Short hair and a blue cap.");
+    choose(&mut ui, "setup-pronouns-he");
+    choose(&mut ui, "setup-gender-female");
+    choose(&mut ui, "setup-relationship-mentor");
+    choose(&mut ui, "setup-pronouns-they");
+    let edited = ui.accessibility_json();
+    state(&edited, "setup-pronouns-they", "checked");
+    state(&edited, "setup-pronouns-he", "unchecked");
+    state(&edited, "setup-gender-female", "checked");
+    state(&edited, "setup-relationship-mentor", "checked");
+    let bio = "I teach.\nPronouns: ask me first.\nPronouns: they/them\nGender: Female\nRelationship: Mentor and advisor";
+    press(&mut ui, "setup-skip");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let h = ui.state.runtime_handle().unwrap();
+    assert!(run(h.cards()).unwrap().is_empty());
+    assert_eq!(
+        run(h.settings::<OnboardingSettings>()).unwrap().draft["userDescription"],
+        bio
+    );
+    assert_eq!(
+        run(h.settings::<UserProfileSettings>())
+            .unwrap()
+            .description,
+        "I teach.\nPronouns: ask me first."
+    );
+    press(&mut ui, "stage-more");
+    press(&mut ui, "stage-settings");
+    press(&mut ui, "settings-route-area-setup");
+    setup(&mut ui, "setup-step-profile");
+    state(&ui.accessibility_json(), "setup-pronouns-they", "checked");
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let user = run(h.settings::<UserProfileSettings>()).unwrap();
+    assert_eq!(user.name, "Jo");
+    assert_eq!(user.description, bio);
+    assert_eq!(user.prompt, "Short hair and a blue cap.");
+    assert_eq!(user.voice_profile_id, "local-id");
+}
+
+#[test]
+fn fixed_body_is_independent_of_personality_until_follow_starter_is_requested() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"vessel", "personaCardId":"lupin"
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-vessel");
+    shows(
+        &ui.accessibility_json(),
+        "setup-step-vessel",
+        "Using the starter model",
+    );
+    choose(&mut ui, "setup-model-default");
+    let fixed = ui.accessibility_json();
+    shows(&fixed, "setup-selected-model", "ReLU · Live2D");
+    shows(&fixed, "setup-vessel", "preset-live2d-2");
+    shows(
+        &fixed,
+        "setup-step-vessel",
+        "does not mean the model is installed",
+    );
+    choose(&mut ui, "setup-starter-vessel");
+    assert!(!present(&ui, "setup-selected-model"));
+    state(&ui.accessibility_json(), "setup-model-default", "unchecked");
+    choose(&mut ui, "setup-model-aria");
+    step(&mut ui, "persona");
+    choose(&mut ui, "setup-companion-default");
+    step(&mut ui, "vessel");
+    let restored = ui.accessibility_json();
+    shows(&restored, "setup-selected-model", "Dr. Aria · VRM");
+    state(&restored, "setup-model-aria", "checked");
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let card = starter(&ui);
+    assert_eq!(card["data"]["name"], "ReLU");
+    let airi = &card["data"]["extensions"]["airi"];
+    assert_eq!(airi["active_state"]["displayModelId"], "preset-vrm-1");
+    assert_eq!(airi["modules"]["displayModelId"], "preset-vrm-1");
+}
+
+#[test]
+fn skipped_hearing_still_discloses_saved_cloud_audio_without_echoing_custom_speech() {
+    let (root, paths) = profile();
+    settings(&paths).set(OnboardingSettings::KEY, &json!({"onboarding/v3-draft": {
+        "currentStep":"hearing", "ttsProvider":"private-custom-account", "sttModel":"private-model",
+        "sttProvider":"openai-audio-transcription:private-instance"
+    }})).unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-stt-openai");
+    step(&mut ui, "finale");
+    let inherited = ui.accessibility_json();
+    shows(
+        &inherited,
+        "setup-step-finale",
+        "OpenAI receives audio you submit",
+    );
+    assert!(!has_text(&inherited, "private-instance"));
+    step(&mut ui, "hearing");
+    choose(&mut ui, "setup-stt-openai");
+    assert!(!has_text(&ui.accessibility_json(), "private-model"));
+    step(&mut ui, "experience");
+    choose(&mut ui, "setup-module-hearing");
+    step(&mut ui, "finale");
+    let review = ui.accessibility_json();
+    shows(
+        &review,
+        "setup-step-finale",
+        "setup skipped, but OpenAI transcription is still selected",
+    );
+    shows(
+        &review,
+        "setup-step-finale",
+        "OpenAI receives audio you submit",
+    );
+    shows(&review, "setup-step-finale", "Speech: playback not tested");
+    assert!(!has_text(&review, "Pocket TTS"));
+    assert!(!has_text(&review, "private-custom-account"));
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let h = ui.state.runtime_handle().unwrap();
+    let hearing = run(h.settings::<anima_core::settings::HearingSettings>()).unwrap();
+    assert_eq!(hearing.active_provider, "openai-audio-transcription");
+    assert!(hearing.active_model.is_empty());
+}
+
+#[test]
+fn reasoning_shortcuts_select_exact_ids_without_reusing_another_accounts_model() {
+    let (root, paths) = profile();
+    settings(&paths).set(OnboardingSettings::KEY, &json!({"onboarding/v3-draft": {
+        "currentStep":"consciousness", "llmProvider":"openai:custom", "llmModel":"custom-model"
+    }})).unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-llm-provider");
+    let before = ui.accessibility_json();
+    state(&before, "setup-provider-openai", "unchecked");
+    shows(&before, "setup-llm-model", "custom-model");
+    for (group, id, label) in [
+        ("cloud", "google-generative-ai", "Google Gemini"),
+        ("cloud", "openai", "OpenAI"),
+        ("cloud", "anthropic", "Anthropic"),
+        ("cloud", "openrouter-ai", "OpenRouter"),
+        ("local", "lm-studio", "LM Studio"),
+        ("local", "ollama", "Ollama"),
+    ] {
+        let key = format!("setup-provider-{id}");
+        let container = node(&before, &format!("setup-providers-{group}"));
+        assert_eq!(
+            node(container, &key).get("name").and_then(Node::as_str),
+            Some(label)
+        );
+        choose(&mut ui, &key);
+        let tree = ui.accessibility_json();
+        state(&tree, &key, "checked");
+        shows(&tree, "setup-llm-provider", id);
+        assert!(!has_text(&tree, "custom-model"));
+    }
+    replace(&mut ui, "setup-llm-model", "chosen-model");
+    choose(&mut ui, "setup-provider-ollama");
+    step(&mut ui, "finale");
+    shows(
+        &ui.accessibility_json(),
+        "setup-step-finale",
+        "connection not tested",
+    );
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let h = ui.state.runtime_handle().unwrap();
+    let route = run(h.settings::<ChatProviderSettings>()).unwrap();
+    assert_eq!(route.active_provider, "ollama");
+    assert_eq!(route.active_model, "chosen-model");
+}
+
+#[test]
+fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
+    let (root, paths) = profile();
+    settings(&paths).set(OnboardingSettings::KEY, &json!({"onboarding/v3-draft": {
+        "currentStep":"proactivity", "modules":{"screen":true, "proactivity":true},
+        "screenWatcherEnabled":false, "heartbeatsEnabled":false, "heartbeatsInterval":5.0, "screenWatcherMode":"muted"
+    }})).unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-heartbeats");
+    shows(
+        &ui.accessibility_json(),
+        "setup-expectations",
+        "On demand only. You start conversations.",
+    );
+    choose(&mut ui, "setup-heartbeats");
+    state(
+        &ui.accessibility_json(),
+        "setup-check-in-minutes-5",
+        "checked",
+    );
+    choose(&mut ui, "setup-check-in-minutes-15");
+    let periodic = ui.accessibility_json();
+    shows(&periodic, "setup-expectations", "Periodic check-ins only");
+    shows(
+        &periodic,
+        "setup-expectations",
+        "Preferred interval: 15 minutes",
+    );
+    choose(&mut ui, "setup-heartbeats");
+    press(&mut ui, "setup-edit-screen");
+    setup(&mut ui, "setup-screen-enabled");
+    choose(&mut ui, "setup-screen-enabled");
+    let screen = ui.accessibility_json();
+    shows(&screen, "setup-expectations", "Screen preferences only");
+    shows(
+        &screen,
+        "setup-expectations",
+        "Quiet awareness: no spoken or visible comments",
+    );
+    shows(&screen, "setup-screen-ocr-guide", "Read text only");
+    shows(
+        &screen,
+        "setup-screen-moondream-guide",
+        "Roughly 2 GB of video memory",
+    );
+    shows(
+        &screen,
+        "setup-screen-external-guide",
+        "does not share any screen content",
+    );
+    shows(
+        &screen,
+        "setup-step-screen",
+        "does not install a model, collect background images or turn on analysis",
+    );
+    shows(
+        &screen,
+        "setup-screen-both-guide",
+        "spoken reaction with a text bubble",
+    );
+    choose(&mut ui, "setup-screen-both");
+    choose(&mut ui, "setup-screen-muted");
+    shows(
+        &ui.accessibility_json(),
+        "setup-expectations",
+        "Quiet awareness: no spoken or visible comments",
+    );
+    for (mode, summary) in [
+        ("both", "voice and text bubbles"),
+        ("bubble", "text bubbles only"),
+        ("voice", "voice only"),
+    ] {
+        choose(&mut ui, &format!("setup-screen-{mode}"));
+        shows(
+            &ui.accessibility_json(),
+            "setup-expectations",
+            &format!("Commentary: {summary}."),
+        );
+    }
+    for (option, tier) in [
+        ("external", "external"),
+        ("ocr", "lightweight"),
+        ("moondream", "moondream"),
+    ] {
+        let key = format!("setup-screen-{option}");
+        choose(&mut ui, &key);
+        state(&ui.accessibility_json(), &key, "checked");
+        press(&mut ui, "setup-next");
+        setup(&mut ui, "setup-heartbeats");
+        let h = ui.state.runtime_handle().unwrap();
+        assert_eq!(
+            run(h.settings::<OnboardingSettings>()).unwrap().draft["screenWatcherTier"],
+            tier
+        );
+        press(&mut ui, "setup-edit-screen");
+        setup(&mut ui, &key);
+    }
+    state(&ui.accessibility_json(), "setup-screen-ocr", "unchecked");
+    press(&mut ui, "setup-next");
+    setup(&mut ui, "setup-heartbeats");
+    choose(&mut ui, "setup-heartbeats");
+    let both = ui.accessibility_json();
+    shows(
+        &both,
+        "setup-expectations",
+        "Periodic check-ins and screen preferences",
+    );
+    shows(&both, "setup-expectations", "Commentary: voice only");
+    shows(
+        &both,
+        "setup-expectations",
+        "No background check-ins or screen capture",
+    );
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let card = starter(&ui);
+    let data = &card["data"]["extensions"]["airi"];
+    assert_eq!(data["heartbeats"]["enabled"], true);
+    assert_eq!(data["heartbeats"]["intervalMinutes"], 15.0);
+    let watching = &data["screenWatching"];
+    assert_eq!(watching["deliveryMode"], "tts_only");
+    assert_eq!(watching["vlmTier"], "moondream");
+    assert_eq!(watching["enabled"], false);
+    assert_eq!(watching["enableVlm"], false);
+    assert!(watching.get("sourceId").is_none());
+}
+
+#[test]
+fn reopening_setup_keeps_later_profile_changes_when_adding_an_example() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"profile", "userPrompt":""
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-user-name");
+    press(&mut ui, "setup-skip");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let handle = ui.state.runtime_handle().unwrap();
+    run(handle.update::<UserProfileSettings>(|user| {
+        user.name = "Tess".into();
+        user.description = "Preserve my new bio.".into();
+        user.prompt = "The wizard already has a deliberate clear.".into();
+    }))
+    .unwrap();
+    press(&mut ui, "stage-more");
+    press(&mut ui, "stage-settings");
+    press(&mut ui, "settings-route-area-setup");
+    setup(&mut ui, "setup-step-profile");
+    let profile = ui.accessibility_json();
+    shows(&profile, "setup-user-name", "Tess");
+    shows(&profile, "setup-user-bio", "Preserve my new bio.");
+    assert!(!has_text(&profile, "already has a deliberate clear"));
+    choose(&mut ui, "setup-pronouns-she");
+    step(&mut ui, "finale");
+    shows(
+        &ui.accessibility_json(),
+        "setup-greeting-text",
+        "Good morning, Tess!",
+    );
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let user = run(handle.settings::<UserProfileSettings>()).unwrap();
+    assert_eq!(user.description, "Preserve my new bio.\nPronouns: she/her");
+    assert!(user.prompt.is_empty());
+}
+
+fn edit_profile_after_setup_later(root: &TempDir, paths: &ProfilePaths) -> Runtime<State> {
+    let repo = settings(paths);
+    repo.set(
+        UserProfileSettings::KEY,
+        &json!({"description":"Original bio.", "prompt":"Original visual description."}),
+    )
+    .unwrap();
+    repo.set(
+        OnboardingSettings::KEY,
+        &json!({"onboarding/v3-draft":{"currentStep":"profile"}}),
+    )
+    .unwrap();
+    drop(repo);
+    let mut ui = open(root);
+    setup(&mut ui, "setup-step-profile");
+    shows(
+        &ui.accessibility_json(),
+        "setup-user-prompt",
+        "Original visual description.",
+    );
+    replace(&mut ui, "setup-user-prompt", "");
+    press(&mut ui, "setup-skip");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    press(&mut ui, "stage-more");
+    press(&mut ui, "stage-settings");
+    press(&mut ui, "settings-route-user-profile");
+    until(&mut ui, |ui| present(ui, "user-profile-description"));
+    replace(&mut ui, "user-profile-description", "My latest bio.");
+    ui
+}
+
+fn save_profile_and_reenter_setup(ui: &mut Runtime<State>) {
+    let handle = ui.state.runtime_handle().unwrap();
+    std::thread::scope(|scope| {
+        // Hold the writer, not SQLite: an unfenced Setup read can still return
+        // the old biography. Unwinding drops the release sender before joining.
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            run(handle.update::<GeneralSettings>(move |_| {
+                entered.send(()).unwrap();
+                let _ = resume.recv();
+            }))
+            .unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        choose(ui, "user-profile-save");
+        let saving = ui.accessibility_json();
+        shows(&saving, "user-profile-save", "Saving…");
+        state(&saving, "user-profile-save", "disabled");
+        press(ui, "settings-back");
+        until(ui, |ui| present(ui, "settings-route-area-setup"));
+        press(ui, "settings-route-area-setup");
+        setup(ui, "setup-root");
+        assert!(present(ui, "setup-await-profile-save"));
+        for key in [
+            "setup-user-bio",
+            "setup-pronouns-they",
+            "setup-skip",
+            "setup-all-steps",
+            "setup-next",
+        ] {
+            assert!(
+                !present(ui, key),
+                "{key} was available before the save receipt"
+            );
+        }
+        release.send(()).unwrap();
+    });
+    setup(ui, "setup-step-profile");
+    assert!(!present(ui, "setup-await-profile-save"));
+    assert!(
+        present(ui, "setup-visual-example"),
+        "replaced an authored blank"
+    );
+}
+
+#[test]
+fn setup_waits_for_the_profile_save_before_an_example_can_become_authored() {
+    let (root, paths) = profile();
+    let mut ui = edit_profile_after_setup_later(&root, &paths);
+    save_profile_and_reenter_setup(&mut ui);
+    shows(&ui.accessibility_json(), "setup-user-bio", "My latest bio.");
+    let handle = ui.state.runtime_handle().unwrap();
+    let accepted = run(handle.settings::<UserProfileSettings>()).unwrap();
+    assert_eq!(accepted.description, "My latest bio.");
+    assert_eq!(accepted.prompt, "Original visual description.");
+    choose(&mut ui, "setup-pronouns-they");
+    step(&mut ui, "finale");
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let user = run(handle.settings::<UserProfileSettings>()).unwrap();
+    assert_eq!(user.description, "My latest bio.\nPronouns: they/them");
+    assert!(user.prompt.is_empty());
+}
+
+#[test]
+fn rejected_profile_save_unblocks_setup_and_rereads_without_an_invalidation() {
+    let (root, paths) = profile();
+    let mut ui = edit_profile_after_setup_later(&root, &paths);
+    // Simulate a missed invalidation. Neither the cached setup value nor the
+    // rejected editor text is the biography now present in storage.
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let key = UserProfileSettings::KEY;
+    db.execute_batch(&format!(
+        "UPDATE settings SET value = json_set(value, '$.description', 'Other saved bio.') WHERE key = '{key}';
+         CREATE TRIGGER reject_profile BEFORE UPDATE ON settings WHEN NEW.key = '{key}'
+         BEGIN SELECT RAISE(ABORT, 'private-rejection'); END;"
+    ))
+    .unwrap();
+    save_profile_and_reenter_setup(&mut ui);
+    let tree = ui.accessibility_json();
+    shows(&tree, "app-notice", "Open Your profile to retry");
+    assert!(!has_text(&tree, "private-rejection"));
+    shows(&tree, "setup-user-bio", "Other saved bio.");
+    choose(&mut ui, "setup-pronouns-they");
+    step(&mut ui, "finale");
+    let handle = ui.state.runtime_handle().unwrap();
+    let draft = run(handle.settings::<OnboardingSettings>()).unwrap().draft;
+    assert_eq!(
+        draft["userDescription"],
+        "Other saved bio.\nPronouns: they/them"
+    );
+    assert_eq!(draft["userPrompt"], "");
+    let user = run(handle.settings::<UserProfileSettings>()).unwrap();
+    assert_eq!(user.description, "Other saved bio.");
+    assert_eq!(user.prompt, "Original visual description.");
+}
+#[test]
+fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
+    fn clean_text(tree: &Node) {
+        if let Some(name) = tree.get("name").and_then(Node::as_str) {
+            assert_eq!(name, name.trim());
+            assert!(!name.contains(['{', '}']), "unresolved template: {name}");
+        }
+        if let Some(children) = tree.get("children").and_then(Node::as_array) {
+            for child in children {
+                clean_text(child);
+            }
+        }
+    }
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "experienceArchetype":"swiss-army", "modules":{"screen":true}
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-guided");
+    let welcome = ui.accessibility_json();
+    shows(
+        &welcome,
+        "setup-quick-start-guide",
+        "voice and pacing if included",
+    );
+    assert!(has_text(&welcome, "Anima Companion Setup"));
+    choose(&mut ui, "setup-all-steps");
+    shows(&ui.accessibility_json(), "setup-picker", "19");
+    choose(&mut ui, "setup-all-steps");
+    for (index, (id, detail)) in [
+        ("welcome", "Voice needs a configured engine"),
+        (
+            "triage",
+            "Local storage does not make a cloud provider offline",
+        ),
+        ("appearance", "only interface language available here"),
+        (
+            "experience",
+            "These switches choose setup pages, not permissions",
+        ),
+        (
+            "profile",
+            "profile can be sent to the conversation provider",
+        ),
+        ("vessel", "Models are not downloaded during setup"),
+        ("consciousness", "Saving an ID does not test the connection"),
+        ("persona", "personality and opening greetings"),
+        ("hearing", "microphone stays off"),
+        ("speech", "does not download a model or start playback"),
+        ("thinking", "does not run a speed test or save this number"),
+        ("emotions", "ACTOR marker identifies the character"),
+        ("vision", "Chat currently uses the conversation model"),
+        ("screen", "This version has no screen observer"),
+        ("proactivity", "does not run automatic check-ins"),
+        ("artistry", "image generation is disabled"),
+        ("memory", "Review or delete entries in Memory"),
+        ("tools", "does not launch a process"),
+        ("finale", "Nothing is created until you launch"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            press(&mut ui, "setup-next");
+            setup(&mut ui, &format!("setup-step-{id}"));
+        }
+        if id == "appearance" {
+            choose(&mut ui, "setup-appearance-options");
+        }
+        let current = ui.accessibility_json();
+        shows(
+            &current,
+            "setup-progress",
+            &format!("Step {} of 19", index + 1),
+        );
+        let page = node(&current, &format!("setup-step-{id}"));
+        assert!(has_text(page, detail), "missing {id} guidance");
+        clean_text(page);
+        match id {
+            "appearance" => {
+                shows(page, "setup-accent-active", "Active accent: Cyan (220.44°)");
+                shows(page, "setup-appearance-choices", "11 language preferences");
+            }
+            "hearing" => {
+                shows(page, "setup-stt-local-guide", "local GGML file");
+                shows(page, "setup-stt-openai-guide", "audio you submit to OpenAI");
+            }
+            "speech" => {
+                shows(page, "setup-tts-kokoro-guide", "installed model");
+                shows(
+                    page,
+                    "setup-tts-pocket-guide",
+                    "Pocket playback is unavailable",
+                );
+                shows(page, "setup-tts-moss-guide", "Moss playback is unavailable");
+                assert!(has_text(page, "adjust pitch and rate in Voice settings"));
+                assert!(has_text(
+                    page,
+                    "Try a voice to play a sample with your saved settings"
+                ));
+            }
+            "emotions" => {
+                assert!(has_text(page, "reads the emotion name in lowercase"));
+                shows(page, "setup-expression-examples", "not a live preview");
+                for example in ["Happy", "Flustered", "Contemplating"] {
+                    shows(page, "setup-expression-examples", example);
+                }
+            }
+            "memory" => {
+                shows(
+                    page,
+                    "setup-memory-journal-guide",
+                    "add or delete entries, not rewrite them",
+                );
+                shows(
+                    page,
+                    "setup-memory-lifetime-guide",
+                    "relationship milestones",
+                );
+                shows(
+                    page,
+                    "setup-memory-dream-guide",
+                    "does not schedule background work",
+                );
+                choose(&mut ui, "setup-memory-days-1");
+                shows(
+                    &ui.accessibility_json(),
+                    "setup-step-memory",
+                    "Preferred context: 1 day of daily summaries",
+                );
+                choose(&mut ui, "setup-memory-days-7");
+                shows(
+                    &ui.accessibility_json(),
+                    "setup-step-memory",
+                    "Preferred context: 7 days of daily summaries. This is not a deletion schedule.",
+                );
+                choose(&mut ui, "setup-memory-journal");
+            }
+            "tools" => {
+                shows(page, "setup-tool-count", "Tool interests: 0 of 3 selected");
+                shows(
+                    page,
+                    "setup-tools-files-guide",
+                    "does not let an MCP server read files or run scripts",
+                );
+                shows(
+                    page,
+                    "setup-tools-motion-guide",
+                    "does not provide a motion generator",
+                );
+                choose(&mut ui, "setup-tools-files");
+                choose(&mut ui, "setup-tools-motion");
+                shows(
+                    &ui.accessibility_json(),
+                    "setup-tool-count",
+                    "Tool interests: 2 of 3 selected. No permissions granted.",
+                );
+            }
+            _ => {}
+        }
+    }
+    press(&mut ui, "setup-launch");
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    let card = starter(&ui);
+    let airi = &card["data"]["extensions"]["airi"];
+    assert_eq!(airi["shortTermMemory"]["windowSize"], 7.0);
+    assert_eq!(airi["textJournal"]["injectJournalContext"], false);
+    assert_eq!(airi["generation"]["known"]["allowedTools"], json!([]));
+}
+
+#[test]
+fn preview_changes_with_the_starter_then_matches_the_saved_opening() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(UserProfileSettings::KEY, &json!({"name":"Jules"}))
+        .unwrap();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"persona"
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "setup-companion-lupin");
+    shows(
+        &ui.accessibility_json(),
+        "setup-greeting-text",
+        "Good morning, Jules!",
+    );
+    choose(&mut ui, "setup-companion-lupin");
+    let text = "[nods] I've been watching the perimeter. All is secure, Jules.";
+    shows(&ui.accessibility_json(), "setup-greeting-text", text);
+    step(&mut ui, "finale");
+    let review = ui.accessibility_json();
+    shows(&review, "setup-greeting-title", "Opening dialogue preview");
+    shows(&review, "setup-greeting-text", text);
+    shows(&review, "setup-launch", "Launch Anima Stage");
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    press(&mut ui, "setup-launch");
+    setup(&mut ui, "setup-saving");
+    assert!(!present(&ui, "setup-launch"));
+    shows(
+        &ui.accessibility_json(),
+        "setup-saving",
+        "Launching your companion",
+    );
+    db.execute_batch("COMMIT").unwrap();
+    until(&mut ui, |ui| present(ui, "stage-chat"));
+    assert_eq!(starter(&ui)["data"]["first_mes"], text);
+}
+
+#[test]
 fn quitting_during_launch_waits_for_the_write_and_keeps_a_failed_review_editable() {
     let (root, paths) = profile();
     let mut ui = open(&root);
@@ -455,13 +1525,14 @@ fn retry_after_a_committed_launch_rereads_the_profile_instead_of_relaunching() {
     let mut ui = open(&root);
     review(&mut ui);
     let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
-    // Fail the next shell snapshot, not the atomic starter transaction. A
-    // second Launch would trip the second trigger even before commit_starter.
+    // Break the active-session read on the next profile refresh. Window and
+    // strip preferences are now read only on initial open. A second Launch
+    // would trip the second trigger even before commit_starter.
     db.execute_batch(&format!(
         "CREATE TRIGGER break_snapshot AFTER INSERT ON cards BEGIN
         INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('{}', 'false', 0);
         END;",
-        ControlStripSettings::KEY
+        ChatSettings::KEY
     ))
     .unwrap();
     press(&mut ui, "setup-launch");
@@ -475,7 +1546,7 @@ fn retry_after_a_committed_launch_rereads_the_profile_instead_of_relaunching() {
         "DELETE FROM settings WHERE key = '{}';
         CREATE TRIGGER reject_draft BEFORE UPDATE ON settings WHEN NEW.key = '{}'
         BEGIN SELECT RAISE(ABORT, 'another wizard write'); END;",
-        ControlStripSettings::KEY,
+        ChatSettings::KEY,
         OnboardingSettings::KEY
     ))
     .unwrap();

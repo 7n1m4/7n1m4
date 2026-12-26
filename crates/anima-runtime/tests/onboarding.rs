@@ -112,6 +112,7 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
                     "llmModel": "chosen-model",
                     "llmApiKey": "fixture-only-write-only-secret",
                     "themeMode": " light ",
+                    "themeHue": 178.25,
                     "language": " fr ",
                     "ttsProvider": "explicit-speech",
                     "ttsModel": "speech-model",
@@ -130,7 +131,7 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
         );
         {
             let repo = SettingsRepo::new(database(&paths));
-            repo.set("settings/theme", &json!({"dark": true, "futureTheme": 19}))
+            repo.set("settings/theme", &json!({"dark": true, "hue": 45, "hueDynamic": true, "chromaMultiplier": 0.7, "futureTheme": 19}))
                 .unwrap();
             repo.set(
                 "settings/general",
@@ -216,6 +217,9 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
             assert_eq!(consciousness["activeCustomModel"], "");
             let theme = section(&connection, "settings/theme").unwrap();
             assert_eq!(theme["dark"], false);
+            assert_eq!(theme["hue"], 178.25);
+            assert_eq!(theme["hueDynamic"], false);
+            assert_eq!(theme["chromaMultiplier"], 0.7);
             assert_eq!(theme["futureTheme"], 19);
             let general = section(&connection, "settings/general").unwrap();
             assert_eq!(general["language"], "fr");
@@ -250,6 +254,73 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
         close(reopened).await;
         assert_eq!(card_count(&connection(&paths)), 1);
     }
+}
+
+#[tokio::test]
+async fn absent_or_invalid_setup_hue_keeps_the_saved_dynamic_palette() {
+    for draft in [
+        json!({}),
+        json!({"themeHue": -0.01}),
+        json!({"themeHue": 360}),
+        json!({"themeHue": "125"}),
+    ] {
+        let (_directory, paths) = profile();
+        seed(&paths, json!({"onboarding/v3-draft": draft}));
+        let saved = json!({"hue": 42.125, "hueDynamic": true, "future": 9});
+        SettingsRepo::new(database(&paths))
+            .set("settings/theme", &saved)
+            .unwrap();
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        runtime
+            .handle()
+            .commit_starter("default", "")
+            .await
+            .unwrap();
+        close(runtime).await;
+        assert_eq!(
+            section(&connection(&paths), "settings/theme").unwrap(),
+            saved
+        );
+    }
+}
+
+#[tokio::test]
+async fn restored_accent_cannot_repair_a_malformed_theme_by_overwriting_it() {
+    let (_directory, paths) = profile();
+    let invalid = json!({"hue": "invalid", "hueDynamic": true, "dark": false, "future": 9});
+    SettingsRepo::new(database(&paths))
+        .set("settings/theme", &invalid)
+        .unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    runtime
+        .handle()
+        .save_onboarding_draft(serde_json::Map::from_iter([
+            ("currentStep".into(), json!("finale")),
+            ("themeHue".into(), json!(192.625)),
+        ]))
+        .await
+        .unwrap();
+    close(runtime).await;
+    let before = settings_snapshot(&connection(&paths));
+    let reopened = Runtime::open(paths.clone()).unwrap();
+    let handle = reopened.handle();
+    assert_eq!(
+        handle.onboarding_for_setup().await.unwrap().draft["themeHue"],
+        192.625
+    );
+    assert!(matches!(
+        handle.commit_starter("lupin", "").await,
+        Err(OnboardingError::Store)
+    ));
+    assert_eq!(
+        handle.onboarding_state().await.unwrap(),
+        OnboardingState::Required
+    );
+    close(reopened).await;
+    let db = connection(&paths);
+    assert_eq!(section(&db, "settings/theme").unwrap(), invalid);
+    assert_eq!(settings_snapshot(&db), before);
+    assert_eq!(card_count(&db), 0);
 }
 
 #[tokio::test]
@@ -532,6 +603,15 @@ async fn disabled_modules_cannot_activate_stale_preferences_or_overwrite_unchose
         repo.set("settings/vision", &json!({"activeProvider": "saved-vlm", "activeModel": "saved-model", "strategy": "direct", "witnessEnabled": false})).unwrap();
     }
     let runtime = Runtime::open(paths.clone()).unwrap();
+    let setup = runtime.handle().onboarding_for_setup().await.unwrap();
+    assert_eq!(setup.draft["userName"], "Saved person");
+    assert_eq!(setup.draft["userDescription"], "Saved bio");
+    assert_eq!(setup.draft["userPrompt"], "Saved prompt");
+    assert!(setup.draft.get("voiceProfileId").is_none());
+    let preview = anima_runtime::onboarding::starter_greeting(
+        "default",
+        setup.draft["userName"].as_str().unwrap(),
+    );
     let id = runtime
         .handle()
         .commit_starter("default", "")
@@ -557,6 +637,11 @@ async fn disabled_modules_cannot_activate_stale_preferences_or_overwrite_unchose
         .data
         .first_mes
         .starts_with("Good morning, Saved person!"));
+    assert_eq!(card.data.first_mes, preview);
+    let saved = section(&connection, "settings/onboarding").unwrap();
+    for key in ["userName", "userDescription", "userPrompt"] {
+        assert!(saved["onboarding/v3-draft"].get(key).is_none());
+    }
     let airi = card.airi_extension().unwrap();
     let pacing = airi.acting.as_ref().unwrap().pacing.as_ref().unwrap();
     assert!(!pacing.enabled);
@@ -617,6 +702,10 @@ async fn explicit_empty_profile_bio_and_prompt_clear_only_those_choices() {
     );
     SettingsRepo::new(database(&paths)).set("settings/user-profile", &json!({"name": "Old", "description": "Old bio", "prompt": "Old prompt", "voiceProfileId": "keep-voice"})).unwrap();
     let runtime = Runtime::open(paths.clone()).unwrap();
+    let setup = runtime.handle().onboarding_for_setup().await.unwrap();
+    assert_eq!(setup.draft["userName"], "Ada");
+    assert_eq!(setup.draft["userDescription"], "");
+    assert_eq!(setup.draft["userPrompt"], "");
     runtime
         .handle()
         .commit_starter("default", "")

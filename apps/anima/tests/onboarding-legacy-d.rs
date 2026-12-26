@@ -355,7 +355,8 @@ fn guided_navigation_pairs_every_saved_step_with_its_title_help_and_selected_sho
 fn quiet_switches_reindex_only_their_own_steps_without_writing_on_picker_dismissal() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let (mut rt, _directory) = setup_with_draft(json!({
-        "experienceArchetype":"quiet", "currentStep":"experience", "modules":modules(&[])
+        "experienceArchetype":"quiet", "currentStep":"experience", "modules":modules(&[]),
+        "steps":{"hearing":{"label":"BOGUS LABEL", "subtitle":"BOGUS SUBTITLE", "moduleKey":null}}
     }));
     let handle = rt.state.runtime_handle().unwrap();
     let original = executor
@@ -393,6 +394,11 @@ fn quiet_switches_reindex_only_their_own_steps_without_writing_on_picker_dismiss
         let mut expected = fixed.to_vec();
         expected.insert(7, *module);
         assert_eq!(visible_jump_keys(&mut rt), expected);
+        let picker = rt.accessibility_json();
+        let jump = format!("setup-jump-{module}");
+        assert_eq!(property(&picker, &jump, "name"), *label);
+        assert_eq!(property(&picker, &jump, "description"), *help);
+        assert!(!text_present(&picker, "BOGUS"));
         press(&mut rt, "setup-all-steps");
         press(&mut rt, &key);
         assert!(has_state(&rt.accessibility_json(), &key, "unchecked"));
@@ -893,6 +899,33 @@ fn footer_exposes_back_continue_and_launch_for_step_position() {
     assert!(node(&first, "setup-next").is_some());
     assert!(node(&first, "setup-back").is_none());
     assert!(text_present(&first, "Continue"));
+    assert!(text_present(&first, "Anima Companion Setup"));
+    assert_eq!(property(&first, "setup-next", "name"), "Continue");
+    assert_eq!(property(&first, "setup-skip", "name"), "Setup Later");
+    assert!(
+        property(&first, "setup-skip", "description")
+            .contains("Close setup and save your draft for later")
+    );
+    assert!(text_present(
+        node(&first, "setup-step-welcome").unwrap(),
+        "Setup Later saves your draft without creating a companion"
+    ));
+
+    jump(&mut rt, "experience");
+    press(&mut rt, "setup-module-artistry");
+    jump(&mut rt, "artistry");
+    let unavailable = rt.accessibility_json();
+    let step = node(&unavailable, "setup-step-artistry").unwrap();
+    assert!(text_present(step, "image generation is disabled"));
+    assert!(text_present(
+        node(step, "setup-module-unavailable").unwrap(),
+        "continue without setting up image generation"
+    ));
+    assert_eq!(property(&unavailable, "setup-back", "name"), "Back");
+    assert_eq!(property(&unavailable, "setup-next", "name"), "Continue");
+    press(&mut rt, "setup-next");
+    wait_for(&mut rt, "setup-step-memory");
+    assert!(node(&rt.accessibility_json(), "setup-module-unavailable").is_none());
 
     jump(&mut rt, "appearance");
     let middle = rt.accessibility_json();
@@ -904,4 +937,12 @@ fn footer_exposes_back_continue_and_launch_for_step_position() {
     assert!(node(&finale, "setup-launch").is_some());
     assert!(node(&finale, "setup-next").is_none());
     assert!(text_present(&finale, "Launch Anima Stage"));
+    assert_eq!(
+        property(&finale, "setup-launch", "name"),
+        "Launch Anima Stage"
+    );
+    assert!(text_present(
+        node(&finale, "setup-progress").unwrap(),
+        "Ready for the stage"
+    ));
 }

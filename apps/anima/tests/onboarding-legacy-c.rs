@@ -425,6 +425,39 @@ fn screen_step_labels_delivery_modes_and_requires_separate_activation() {
     assert!(text_present(&tree, "Text bubbles only"));
     assert!(text_present(&tree, "Voice and bubbles"));
     assert!(text_present(&tree, "Quiet"));
+    // This switch is introduced by the page, not a separate help row.
+    let interest = node(&tree, "setup-screen-enabled").unwrap();
+    assert!(
+        interest
+            .get("description")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    );
+    let was_on = interest.get("name").and_then(Value::as_str) == Some("Screen interest: On");
+    named(
+        &tree,
+        "setup-screen-enabled",
+        if was_on {
+            "Screen interest: On"
+        } else {
+            "Screen interest: Off"
+        },
+    );
+    checked(&tree, "setup-screen-enabled", was_on);
+    press(&mut rt, "setup-screen-enabled");
+    rt.frame(DT);
+    let toggled = rt.accessibility_json();
+    named(
+        &toggled,
+        "setup-screen-enabled",
+        if was_on {
+            "Screen interest: Off"
+        } else {
+            "Screen interest: On"
+        },
+    );
+    checked(&toggled, "setup-screen-enabled", !was_on);
+    assert!(text_present(&toggled, "screen capture stays off"));
     let executor = tokio::runtime::Runtime::new().unwrap();
     for (suffix, label, help, mode) in [
         (
@@ -687,6 +720,51 @@ fn module_toggle_prunes_and_restores_its_real_step() {
     let before = rt.accessibility_json();
     checked(&before, "setup-archetype-quiet", false);
     checked(&before, "setup-archetype-casual", true);
+    for (id, name, tag, description) in [
+        (
+            "quiet",
+            "Quiet Observer",
+            "Minimalist",
+            "Text and memory, without a body or voice",
+        ),
+        (
+            "casual",
+            "Casual Companion",
+            "Voice & vision",
+            "Dictation, spoken replies and shared photos",
+        ),
+        (
+            "muse",
+            "Creative Muse",
+            "Visual focus",
+            "Photos, expressive reactions and spoken replies",
+        ),
+        (
+            "copilot",
+            "Executive Copilot",
+            "Productivity",
+            "Dictation, speech and tool preferences",
+        ),
+        (
+            "roommate",
+            "Ambient Roommate",
+            "Proactive presence",
+            "Spoken replies, check-in preferences and quiet hours",
+        ),
+        (
+            "swiss-army",
+            "Swiss Army",
+            "Most steps",
+            "All setup modules except screen awareness",
+        ),
+    ] {
+        let key = format!("setup-archetype-{id}");
+        guided(&before, &key, name, description);
+        assert!(
+            text_present(node(&before, &format!("{key}-guide")).unwrap(), tag),
+            "wrong badge for {name}"
+        );
+    }
     checked(&before, "setup-module-hearing", true);
     assert!(text_present(
         &before,
@@ -839,6 +917,91 @@ fn appearance_keeps_the_requested_language_until_an_explicit_english_choice() {
 }
 
 #[test]
+fn appearance_groups_each_swatch_and_resets_only_the_local_accent() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let (_dir, mut rt) = seeded(
+        &executor,
+        json!({
+            "currentStep":"appearance", "language":"ja", "themeMode":"light", "themeHue":2.17
+        }),
+    );
+    press(&mut rt, "setup-appearance-options");
+    wait_for(&mut rt, "setup-appearance-choices");
+    let tree = rt.accessibility_json();
+    for (index, (heading, names)) in [
+        (
+            "Warm & Fire",
+            [
+                "Crimson",
+                "Coral",
+                "Tangerine",
+                "Marigold",
+                "Amber",
+                "Lemon",
+            ],
+        ),
+        (
+            "Earth & Flora",
+            ["Lime", "Emerald", "Mint", "Jade", "Viridian", "Teal"],
+        ),
+        (
+            "Ocean & Sky",
+            [
+                "Turquoise",
+                "Cyan",
+                "Cerulean",
+                "Cobalt",
+                "Sapphire",
+                "Denim",
+            ],
+        ),
+        (
+            "Royal & Bloom",
+            ["Indigo", "Amethyst", "Violet", "Fuchsia", "Magenta", "Rose"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let group = node(&tree, &format!("setup-accent-group-{index}")).unwrap();
+        assert!(text_present(group, heading));
+        for name in names {
+            named(
+                group,
+                &format!("setup-accent-{}", name.to_ascii_lowercase()),
+                name,
+            );
+        }
+    }
+    guided(
+        &tree,
+        "setup-accent-reset",
+        "Reset to Anima cyan",
+        "Language and theme stay on this device. There is no automatic sync.",
+    );
+    assert!(text_present(&tree, "Continue to Experience"));
+    assert!(text_present(
+        node(&tree, "setup-accent-active").unwrap(),
+        "Rose (2.17°)"
+    ));
+    press(&mut rt, "setup-accent-reset");
+    rt.frame(DT);
+    let reset = rt.accessibility_json();
+    assert!(text_present(
+        node(&reset, "setup-accent-active").unwrap(),
+        "Cyan (220.44°)"
+    ));
+    checked(&reset, "setup-theme-light", true);
+    go(&mut rt, "setup-next", "experience");
+    let draft = saved(&executor, &rt);
+    assert_eq!(draft["themeHue"], 220.44);
+    assert_eq!(draft["language"], "ja");
+    assert_eq!(draft["themeMode"], "light");
+    go(&mut rt, "setup-back", "appearance");
+    assert!(node(&rt.accessibility_json(), "setup-appearance-choices").is_none());
+}
+
+#[test]
 fn quick_start_review_distinguishes_skipping_a_body_from_restoring_the_starter() {
     let mut rt = setup();
     let executor = tokio::runtime::Runtime::new().unwrap();
@@ -926,7 +1089,7 @@ fn quiet_review_ignores_a_stale_body_and_flags_an_all_space_provider() {
         &executor,
         json!({
             "currentStep": "persona", "experienceArchetype": "quiet", "vesselDisplayModelId": "preset-vrm-2",
-            "personaCardId": "lupin", "companionName": "  ", "llmProvider": "   "
+            "personaCardId": "lupin", "companionName": "  ", "llmProvider": "   ", "userName": ""
         }),
     );
     jump(&mut rt, "finale");
@@ -937,6 +1100,10 @@ fn quiet_review_ignores_a_stale_body_and_flags_an_all_space_provider() {
     ));
     assert!(text_present(&tree, "Experience: Quiet Observer"));
     assert!(!text_present(&tree, "Richy"));
+    assert!(text_present(
+        node(&tree, "setup-greeting").unwrap(),
+        "All is secure, there."
+    ));
     assert!(node(&tree, "setup-edit-vessel").is_none());
     assert!(text_present(
         &tree,

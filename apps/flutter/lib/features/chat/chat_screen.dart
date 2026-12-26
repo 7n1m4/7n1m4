@@ -26,10 +26,10 @@ import '../speech/stt_session_controller.dart';
 import '../speech/vad_gate.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
-import 'chat_fence_balancer.dart';
-import 'chat_message_display.dart';
+import '../../legacy/chat/chat_fence_balancer.dart';
+import '../../legacy/chat/chat_message_display.dart';
 import 'chat_provider_nudge.dart';
-import 'chat_terminal_frame.dart';
+import '../../legacy/chat/chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
 import 'producer_suggestions.dart';
 
@@ -710,11 +710,8 @@ class ChatScreenState extends State<ChatScreen> {
     if (_composer.sessionId == null && sid.isNotEmpty) {
       _composer.sessionId = sid;
     }
-    final mid = data['message_id'] as String? ?? '';
-    // The publisher treats cancelled/error as terminal even on a non-final
-    // frame (events.rs:376-378), so the composer must unlock there too.
-    final terminal = isTerminalTokenFrame(data);
     if (!mounted) return;
+    final mid = data['message_id'] as String? ?? '';
 
     // Only the owning send's ack binds a turn id. Deltas and terminal frames
     // never bind, so a stale delta cannot pin its dead id onto a newer turn.
@@ -728,28 +725,7 @@ class ChatScreenState extends State<ChatScreen> {
       _composer.bufferEarlyFrame(mid, data);
       return;
     }
-    // An empty-mid terminal is the daemon's session-level cancel echo
-    // (gateway chat.cancel handler publishes message_id ""). It carries no
-    // turn identity, so it can never be attributed to the streaming turn:
-    // applying it here would discard that turn's live bubble. Drop it while
-    // composing; stopGeneration already released the lock on its ack, and a
-    // real final for the owning turn arrives with its bound id.
-    if (_composer.isComposing && mid.isEmpty && terminal) return;
-    if (!_acceptTokenFrame(mid, data, terminal)) return;
-
-    final delta = data['delta'] as String? ?? '';
-    final reason = data['reason'];
-    // A missing reason means `complete` on older daemons. Cancelled/error
-    // turns must not be displayed, parsed or spoken (mirrors main.dart).
-    final failedTurn = terminal && reason != null && reason != 'complete';
-    final errorTurn = terminal && reason == 'error';
-    _applyTokenFrame(
-      mid: mid,
-      delta: delta,
-      terminal: terminal,
-      failedTurn: failedTurn,
-      errorTurn: errorTurn,
-    );
+    _applyTokenFrame(mid, data);
   }
 
   /// Monotonic per-turn gate shared by the live and the buffered token sink.
@@ -760,7 +736,7 @@ class ChatScreenState extends State<ChatScreen> {
     String mid,
     Map<String, dynamic> data,
     bool terminal, {
-    bool replayed = false,
+    required bool replayed,
   }) {
     // A reconnect can replay a whole turn. Drop stale/duplicate frames so a
     // delta never doubles visible text and a replayed final cannot close a
@@ -796,15 +772,23 @@ class ChatScreenState extends State<ChatScreen> {
     return true;
   }
 
-  /// Apply an attributed token frame to the transcript and Stop lock.
-  void _applyTokenFrame({
-    required String mid,
-    required String delta,
-    required bool terminal,
-    required bool failedTurn,
-    bool errorTurn = false,
+  /// Live and pre-ack frames share one terminal decision and one transcript sink.
+  void _applyTokenFrame(
+    String mid,
+    Map<String, dynamic> data, {
+    bool replayed = false,
   }) {
-    if (!mounted) return;
+    final terminal = isTerminalTokenFrame(data);
+    // A session-level cancel echo has no turn identity. It must not discard
+    // the active bubble; the owning turn's terminal carries its bound id.
+    if (_composer.isComposing && mid.isEmpty && terminal) return;
+    if (!_acceptTokenFrame(mid, data, terminal, replayed: replayed)) return;
+
+    final delta = data['delta'] as String? ?? '';
+    final reason = data['reason'];
+    // Missing means complete on older daemons. Never display, parse or speak
+    // a failed turn, even if cancellation or error arrived without `final`.
+    final failedTurn = terminal && reason != null && reason != 'complete';
     if (failedTurn) {
       _cancelStreamingSpeech();
     } else {
@@ -847,7 +831,7 @@ class ChatScreenState extends State<ChatScreen> {
           final idx = _lastAssistantIndex();
           if (idx != null) _messages.removeAt(idx);
         }
-        _streamError = errorTurn
+        _streamError = reason == 'error'
             ? 'Chat response failed. Please try again.'
             : null;
       }
@@ -873,23 +857,8 @@ class ChatScreenState extends State<ChatScreen> {
   void _applyBufferedFrame(Map<String, dynamic> data) {
     if (!mounted) return;
     final mid = data['message_id'] as String? ?? '';
-    final terminal = isTerminalTokenFrame(data);
     if (!_composer.isActiveTurn(mid)) return;
-    // Replay goes through the same gate as a live frame, so a reconnect replay
-    // cannot double text or finalize an already-finalized turn twice. Its
-    // terminal is seq-exempt (it is the turn's only final).
-    if (!_acceptTokenFrame(mid, data, terminal, replayed: true)) return;
-    final delta = data['delta'] as String? ?? '';
-    final reason = data['reason'];
-    final failedTurn = terminal && reason != null && reason != 'complete';
-    final errorTurn = terminal && reason == 'error';
-    _applyTokenFrame(
-      mid: mid,
-      delta: delta,
-      terminal: terminal,
-      failedTurn: failedTurn,
-      errorTurn: errorTurn,
-    );
+    _applyTokenFrame(mid, data, replayed: true);
   }
 
   /// The event carries no values, only the changed section. Re-read the caches
@@ -2174,13 +2143,10 @@ class ChatScreenState extends State<ChatScreen> {
                 }
                 final messageIndex = index - (_historyCursor == null ? 0 : 1);
                 final m = _messages[messageIndex];
-                // Assistant markers are stripped only for display: `m.text`
-                // stays raw so GenUI parsing in `_finishGenUiTurn` sees the
-                // full turn. Both sides get display-only fence balancing;
-                // literally typed user text is never rewritten in storage.
-                final displayed = balanceChatCodeFences(
-                  m.isUser ? m.text : stripMarkers(m.text),
-                );
+                // GenUI needs the raw turn. Copy keeps literal user markers
+                // and omits assistant markers, but never adds preview repairs.
+                final source = m.isUser ? m.text : stripMarkers(m.text);
+                final displayed = balanceChatCodeFences(source);
                 final bubble = Card(
                   color: surfaceColorFor(
                     archetypeKey: _cardArchetypeKey,
@@ -2240,15 +2206,8 @@ class ChatScreenState extends State<ChatScreen> {
                                   size: 18,
                                 ),
                                 tooltip: 'Copy source',
-                                // Copy the source, not the fence-balanced
-                                // display: synthetic closers are not authored
-                                // by the model (or the user).
                                 onPressed: () => Clipboard.setData(
-                                  ClipboardData(
-                                    text: m.isUser
-                                        ? m.text
-                                        : stripMarkers(m.text),
-                                  ),
+                                  ClipboardData(text: source),
                                 ),
                               ),
                             ],

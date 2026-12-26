@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 // Coverage for starter_cards.dart branches the happy-path tests miss:
-// _fallbackPersona (unknown starter id) and _substituteUser with an
-// empty/whitespace user name falling back to 'there' (lines 86-103),
-// plus the companionName empty-branch at line 126.
+// an unknown starter, an empty/whitespace user name falling back to
+// 'there', and an empty companion name falling back to the catalog.
 
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/onboarding/onboarding_rules.dart';
-import 'package:anima_control/features/onboarding/starter_cards.dart';
+import 'package:anima_control/legacy/onboarding/starter_cards.dart';
 
 const StarterCompanion unknownCompanion = StarterCompanion(
   id: 'mystery-x',

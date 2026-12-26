@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Profile-open health behavior carried over from the legacy daemon service.
+//! Profile opening and event delivery during application startup.
 
-use anima_runtime::{OpenError, ProfilePaths, Runtime};
+use anima_core::settings::{ChatSendMode, ChatSettings, SettingsSection};
+use anima_core::CoreEvent;
+use anima_runtime::{AppEvent, OpenError, ProfilePaths, Runtime};
+use tokio::sync::broadcast::error::TryRecvError;
 
 fn profile() -> (tempfile::TempDir, ProfilePaths) {
     let directory = tempfile::tempdir().unwrap();
@@ -14,6 +17,46 @@ async fn open(paths: ProfilePaths) -> Runtime {
         .await
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn chat_saved_between_registration_and_first_relay_poll_is_not_lost() {
+    let (_directory, paths) = profile();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let executor = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let relay = executor();
+    // Enter registers the application listener but cannot poll the worker.
+    // Complete the edit on a separate setup executor before starting it.
+    let mut early = {
+        let _entered = relay.enter();
+        handle.subscribe()
+    };
+    executor()
+        .block_on(handle.update::<ChatSettings>(|s| s.send_mode = ChatSendMode::CtrlEnter))
+        .unwrap();
+    assert!(matches!(early.try_recv(), Err(TryRecvError::Empty)));
+
+    relay.block_on(async {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), early.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, AppEvent::Core(CoreEvent::SettingsChanged { key }) if key == ChatSettings::KEY));
+        assert!(matches!(early.try_recv(), Err(TryRecvError::Empty)));
+
+        // A genuinely late subscriber starts with the saved shortcut, not
+        // a replayed notification for a change preceding its own cursor.
+        let mut late = handle.subscribe();
+        assert_eq!(handle.settings::<ChatSettings>().await.unwrap().send_mode, ChatSendMode::CtrlEnter);
+        assert!(matches!(late.try_recv(), Err(TryRecvError::Empty)));
+        runtime.shutdown().await.unwrap();
+    });
 }
 
 #[tokio::test]

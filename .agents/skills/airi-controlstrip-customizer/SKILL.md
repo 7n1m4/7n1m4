@@ -24,6 +24,10 @@ surface.
 3. Check compact defaults separately from a sparse custom list. Canonicalize
    aliases before filtering disabled rows. Keep unknown entries and metadata
    on write, but never render a button with no working action.
+   Fill missing actions as disabled only when the user edits a valid
+   sparse list. An invalid edge or malformed list can force the visible
+   dock open for recovery; it cannot authorize overwriting the saved row.
+   Retry after correction.
 4. Verify the result on the actual stage. The caption action changes the
    caption preference, not character visibility. The character action pauses
    the renderer when hidden. Chat, Cards, Voice, Settings and the background
@@ -34,6 +38,10 @@ surface.
 
 - The first canonical row determines order and inclusion. A disabled control
   cannot reappear because a second entry uses an alias.
+- A background tint is a draft until Save. Changing it clears old success
+  feedback; partial hex input must not change the dock. Favoriting the current
+  character updates the global card list, not the per-character favorite maps.
+  Never apply a stale favorite edit to a newly selected character.
 - Collapsing is persisted through the typed settings update; open menus and
   panel state are view-local. A failed update leaves the prior visible state and
   reports safe feedback.

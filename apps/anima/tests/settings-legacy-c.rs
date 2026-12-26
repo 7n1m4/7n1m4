@@ -2,16 +2,16 @@
 //! Legacy Flutter settings-screen, captions, strip, theme hash and catalog cases.
 #![cfg(feature = "ui-test")]
 
-use anima_app::{Screen, State, test_app};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
     CaptionLayoutMode, CaptionsSettings, ControlStripDockedEdge, ControlStripSettings,
     GeneralSettings, HeadTetheredCaptionOffset, SettingsSection, StageModelSettings, ThemeSettings,
 };
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime as AppRuntime};
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime, rune_json::Value as Node};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (920.0, 1400.0);
 const DT: f64 = 1.0 / 60.0;
@@ -27,10 +27,10 @@ fn node<'a>(tree: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::run
 }
 
 fn result_keys(tree: &rune::rune_json::Value, keys: &mut Vec<String>) {
-    if let Some(key) = tree.get("key").and_then(rune::rune_json::Value::as_str) {
-        if key.starts_with("settings-search-result-") {
-            keys.push(key.to_owned());
-        }
+    if let Some(key) = tree.get("key").and_then(rune::rune_json::Value::as_str)
+        && key.starts_with("settings-search-result-")
+    {
+        keys.push(key.to_owned());
     }
     if let Some(children) = tree
         .get("children")
@@ -89,47 +89,92 @@ fn seed(paths: &ProfilePaths, key: &str, value: &str) {
         .unwrap();
 }
 
-fn stored(paths: &ProfilePaths, key: &str) -> Value {
+fn raw_stored(paths: &ProfilePaths, key: &str) -> String {
     let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
-    let raw: String = connection
+    connection
         .query_row(
             "select value from settings where key = ?1",
             rusqlite::params![key],
             |row| row.get(0),
         )
+        .unwrap()
+}
+
+fn stored(paths: &ProfilePaths, key: &str) -> Value {
+    serde_json::from_str(&raw_stored(paths, key)).unwrap()
+}
+
+fn preferences(paths: &ProfilePaths) -> Runtime<State> {
+    let profile = AppRuntime::open(paths.clone()).unwrap();
+    executor()
+        .block_on(profile.handle().skip_onboarding())
         .unwrap();
-    serde_json::from_str(&raw).unwrap()
+    let mut ui = test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    ui.frame(0.);
+    ui
+}
+
+fn state(tree: &Node, key: &str, flag: &str) -> bool {
+    node(tree, key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .get("states")
+        .and_then(Node::as_array)
+        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some(flag)))
+}
+
+fn press(ui: &mut Runtime<State>, key: &str) {
+    ui.update(|_, tx| tx.scroll_into_view(key));
+    ui.frame(DT);
+    ui.click(key);
+    ui.frame(DT);
+}
+
+fn wait_for(ui: &mut Runtime<State>, key: &str) -> Node {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui.frame(DT);
+        let tree = ui.accessibility_json();
+        if node(&tree, key).is_some() {
+            return tree;
+        }
+        assert!(Instant::now() < deadline, "missing {key}");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
 fn caption_write_failure_surfaces_safe_error_without_success() {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
-    seed(
-        &paths,
-        CaptionsSettings::KEY,
-        r#"{"enabled":"write denied"}"#,
-    );
+    let malformed = r#"{"enabled":"write denied"}"#;
+    seed(&paths, CaptionsSettings::KEY, malformed);
     let runtime = open(&paths);
-    let error = executor()
-        .block_on(
-            runtime
-                .handle()
-                .update::<CaptionsSettings>(|captions| captions.enabled = false),
-        )
-        .unwrap_err();
+    let workers = executor();
+    let disable = || {
+        workers
+            .block_on(
+                runtime
+                    .handle()
+                    .update::<CaptionsSettings>(|captions| captions.enabled = false),
+            )
+            .unwrap_err()
+    };
+    let invalid = disable();
+    assert!(matches!(invalid, SettingsError::Invalid));
+    assert!(!invalid.to_string().contains("write denied"));
+    assert_eq!(raw_stored(&paths, CaptionsSettings::KEY), malformed);
+
+    let original = r#"{"enabled":true}"#;
+    seed(&paths, CaptionsSettings::KEY, original);
+    drop(reject_writes::<CaptionsSettings>(&paths));
+    let error = disable();
     assert!(matches!(error, SettingsError::Storage));
     let text = error.to_string();
     assert!(text.contains("Settings could not be read or saved"));
-    assert!(
-        !text.contains("write denied"),
-        "raw storage text is never rendered"
-    );
-    assert_eq!(
-        stored(&paths, CaptionsSettings::KEY)["enabled"],
-        "write denied"
-    );
-    executor().block_on(runtime.shutdown()).unwrap();
+    assert!(!text.contains("private SQL detail"));
+    assert_eq!(raw_stored(&paths, CaptionsSettings::KEY), original);
+    workers.block_on(runtime.shutdown()).unwrap();
 }
 
 #[test]
@@ -331,11 +376,11 @@ fn general_updates_preserve_retired_keys_and_emit_committed_changes() {
         assert!(saved.remote_sync_enabled);
         let event = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                match events.recv().await.unwrap() {
-                    anima_runtime::AppEvent::Core(anima_core::CoreEvent::SettingsChanged {
-                        key,
-                    }) => return key,
-                    _ => {}
+                if let anima_runtime::AppEvent::Core(anima_core::CoreEvent::SettingsChanged {
+                    key,
+                }) = events.recv().await.unwrap()
+                {
+                    return key;
                 }
             }
         })
@@ -389,6 +434,298 @@ fn failing_section_stays_isolated_from_siblings() {
         );
     });
     executor().block_on(runtime.shutdown()).unwrap();
+}
+
+#[test]
+fn unreadable_theme_blocks_only_appearance_and_keeps_decode_details_private() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let broken = r#"{"dark":"theme decode failed"}"#;
+    seed(&paths, ThemeSettings::KEY, broken);
+    seed(
+        &paths,
+        GeneralSettings::KEY,
+        r#"{"language":"en","disableTransitions":true}"#,
+    );
+    seed(&paths, CaptionsSettings::KEY, r#"{"enabled":true}"#);
+    seed(
+        &paths,
+        ControlStripSettings::KEY,
+        r##"{"backgroundTint":"#171717","collapsed":false}"##,
+    );
+    let mut ui = preferences(&paths);
+    assert!(
+        !ui.accessibility_json()
+            .to_string()
+            .contains("theme decode failed")
+    );
+    press(&mut ui, "general-reduce-motion");
+    assert!(!state(&ui.accessibility_json(), "general-save", "disabled"));
+    press(&mut ui, "general-save");
+    wait_for(&mut ui, "general-saved");
+    let general = stored(&paths, GeneralSettings::KEY);
+    assert_eq!(general["language"], "en");
+    assert_eq!(general["disableTransitions"], false);
+
+    press(&mut ui, "settings-route-area-appearance");
+    let tree = wait_for(&mut ui, "appearance-load-error");
+    let error = node(&tree, "appearance-load-error").unwrap();
+    assert_eq!(error.get("role").and_then(Node::as_str), Some("alert"));
+    assert!(!tree.to_string().contains("theme decode failed"));
+    assert!(state(&tree, "appearance-save", "disabled"));
+    assert!(node(&tree, "appearance-dark").is_none());
+    ui.click("settings-back");
+    for (route, switch, save, saved) in [
+        (
+            "settings-route-stage-controls",
+            "strip-collapsed",
+            "strip-save",
+            "strip-saved",
+        ),
+        (
+            "settings-route-stage-captions",
+            "caption-enabled",
+            "caption-save",
+            "caption-saved",
+        ),
+    ] {
+        press(&mut ui, route);
+        wait_for(&mut ui, switch);
+        press(&mut ui, switch);
+        assert!(!state(&ui.accessibility_json(), save, "disabled"));
+        press(&mut ui, save);
+        wait_for(&mut ui, saved);
+        ui.click("settings-back");
+    }
+    let strip = stored(&paths, ControlStripSettings::KEY);
+    assert_eq!(strip["collapsed"], true);
+    assert_eq!(strip["backgroundTint"], "#171717");
+    assert_eq!(stored(&paths, CaptionsSettings::KEY)["enabled"], false);
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), broken);
+}
+
+#[test]
+fn ocean_and_light_mode_require_a_valid_theme_reload_before_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let broken = r#"{"hue":12.5,"hueDynamic":false,"chromaMultiplier":"not a number","dark":true,"futureKey":"keep-me"}"#;
+    seed(&paths, ThemeSettings::KEY, broken);
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    let tree = wait_for(&mut ui, "appearance-load-error");
+    assert!(state(&tree, "appearance-save", "disabled"));
+    assert!(node(&tree, "appearance-reset").is_none());
+    assert!(!tree.to_string().contains("not a number"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), broken);
+
+    // A display fallback is not authority to replace a malformed profile row.
+    let corrected = broken.replace("\"not a number\"", "1.0");
+    seed(&paths, ThemeSettings::KEY, &corrected);
+    ui.click("appearance-retry");
+    let tree = wait_for(&mut ui, "appearance-dark");
+    assert!(node(&tree, "appearance-load-error").is_none());
+    assert!(state(&tree, "appearance-dark", "checked"));
+    assert!(state(&tree, "appearance-save", "disabled"));
+    let ocean = "theme-swatch-ocean-cerulean";
+    assert_eq!(
+        node(&tree, ocean)
+            .unwrap()
+            .get("name")
+            .and_then(Node::as_str),
+        Some("Ocean")
+    );
+    press(&mut ui, ocean);
+    press(&mut ui, "appearance-dark");
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), corrected);
+    ui.click("appearance-save");
+    wait_for(&mut ui, "appearance-saved");
+    let saved = stored(&paths, ThemeSettings::KEY);
+    assert_eq!(saved["hue"], 262.88);
+    assert_eq!(saved["hueDynamic"], false);
+    assert_eq!(saved["chromaMultiplier"], 1.0);
+    assert_eq!(saved["dark"], false);
+    assert_eq!(saved["futureKey"], "keep-me");
+}
+
+#[test]
+fn reset_previews_signature_cyan_and_saves_without_changing_light_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let initial = r#"{"hue":17.58,"hueDynamic":true,"chromaMultiplier":1.5,"dark":false}"#;
+    seed(&paths, ThemeSettings::KEY, initial);
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    assert!(state(
+        &ui.accessibility_json(),
+        "appearance-hue",
+        "disabled"
+    ));
+    press(&mut ui, "appearance-reset");
+    let tree = ui.accessibility_json();
+    assert!(state(&tree, "theme-swatch-ocean-cyan", "selected"));
+    assert!(!state(&tree, "appearance-hue", "disabled"));
+    assert!(!state(&tree, "appearance-dark", "checked"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), initial);
+    ui.click("appearance-save");
+    wait_for(&mut ui, "appearance-saved");
+    let saved = stored(&paths, ThemeSettings::KEY);
+    assert_eq!(saved["hue"], 220.44);
+    assert_eq!(saved["hueDynamic"], false);
+    assert_eq!(saved["chromaMultiplier"], 1.0);
+    assert_eq!(saved["dark"], false);
+}
+
+#[test]
+fn failed_refresh_holds_the_swatch_until_retry_can_rebase_untouched_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    seed(
+        &paths,
+        ThemeSettings::KEY,
+        r#"{"hue":12.5,"hueDynamic":true,"dark":true}"#,
+    );
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    press(&mut ui, "theme-swatch-warm-crimson");
+    let broken = r#"{"hue":"invalid"}"#;
+    seed(&paths, ThemeSettings::KEY, broken);
+    ui.update(|s, _| s.refresh());
+    let blocked = wait_for(&mut ui, "appearance-load-error");
+    assert!(state(&blocked, "appearance-save", "disabled"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), broken);
+    seed(
+        &paths,
+        ThemeSettings::KEY,
+        r#"{"hue":65.0,"hueDynamic":true,"chromaMultiplier":0.75,"dark":false}"#,
+    );
+    ui.click("appearance-retry");
+    let tree = wait_for(&mut ui, "appearance-dark");
+    assert!(!state(&tree, "appearance-dark", "checked"));
+    assert!(state(&tree, "theme-swatch-warm-crimson", "selected"));
+    assert!(!state(&tree, "appearance-save", "disabled"));
+    ui.click("appearance-save");
+    wait_for(&mut ui, "appearance-saved");
+    let saved = stored(&paths, ThemeSettings::KEY);
+    assert_eq!(saved["hue"], 17.58);
+    assert_eq!(saved["hueDynamic"], false);
+    assert_eq!(saved["chromaMultiplier"], 0.75);
+    assert_eq!(saved["dark"], false);
+}
+
+fn reject_writes<S: SettingsSection>(paths: &ProfilePaths) -> rusqlite::Connection {
+    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    connection
+        .execute_batch(&format!(
+            "CREATE TRIGGER reject_write BEFORE UPDATE ON settings WHEN NEW.key = '{}'
+             BEGIN SELECT RAISE(ABORT, 'private SQL detail'); END;",
+            S::KEY
+        ))
+        .unwrap();
+    connection
+}
+
+#[test]
+fn rejected_theme_save_interrupts_quit_and_preserves_the_choice_for_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let original = r#"{"hue":12.5,"hueDynamic":true,"dark":false}"#;
+    seed(&paths, ThemeSettings::KEY, original);
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    let swatch = "theme-swatch-bloom-indigo";
+    press(&mut ui, swatch);
+    let connection = reject_writes::<ThemeSettings>(&paths);
+    connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+    ui.click("appearance-save");
+    let pending = ui.accessibility_json();
+    assert!(state(&pending, "appearance-save", "disabled"));
+    assert!(state(&pending, swatch, "disabled"));
+    assert!(node(&pending, "appearance-saved").is_none());
+    ui.click("settings-back");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    ui.request_quit(rune::QuitReason::User);
+    ui.frame(DT);
+    assert!(
+        ui.state.runtime_handle().is_some(),
+        "Quit dropped a pending write"
+    );
+    connection.execute_batch("COMMIT").unwrap();
+    let tree = wait_for(&mut ui, "appearance-error");
+    assert_eq!(ui.state.screen, Screen::Appearance);
+    assert!(!tree.to_string().contains("private SQL detail"));
+    assert!(node(&tree, "appearance-saved").is_none());
+    assert!(state(&tree, swatch, "selected"));
+    assert!(!state(&tree, "appearance-save", "disabled"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+    connection
+        .execute_batch("DROP TRIGGER reject_write")
+        .unwrap();
+    ui.click("appearance-save");
+    let saved = wait_for(&mut ui, "appearance-saved");
+    assert!(node(&saved, "appearance-error").is_none());
+    let theme = stored(&paths, ThemeSettings::KEY);
+    assert_eq!(theme["hue"], 293.01);
+    assert_eq!(theme["hueDynamic"], false);
+    assert_eq!(theme["dark"], false);
+}
+
+#[test]
+fn reselecting_a_failed_palette_clears_the_alert_and_discard_restores_the_saved_theme() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let original = r#"{"hue":17.58,"hueDynamic":false,"chromaMultiplier":1.5,"dark":false}"#;
+    seed(&paths, ThemeSettings::KEY, original);
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    drop(reject_writes::<ThemeSettings>(&paths));
+    press(&mut ui, "appearance-reset");
+    for same_choice in ["appearance-reset", "theme-swatch-ocean-cyan"] {
+        ui.click("appearance-save");
+        wait_for(&mut ui, "appearance-error");
+        press(&mut ui, same_choice);
+        let tree = ui.accessibility_json();
+        assert!(node(&tree, "appearance-error").is_none());
+        assert!(!state(&tree, "appearance-save", "disabled"));
+    }
+    ui.click("appearance-save");
+    wait_for(&mut ui, "appearance-discard");
+    ui.click("appearance-discard");
+    let tree = ui.accessibility_json();
+    assert!(state(&tree, "theme-swatch-warm-crimson", "selected"));
+    assert!(state(&tree, "appearance-save", "disabled"));
+    assert!(node(&tree, "appearance-error").is_none());
+    assert!(node(&tree, "appearance-saved").is_none());
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+}
+
+#[test]
+fn narrow_palette_fits_the_selected_signature_cyan_label_and_touch_target() {
+    let size = (320., 560.);
+    let mut ui =
+        test_app("appearance", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    ui.frame(0.);
+    let key = "theme-swatch-ocean-cyan";
+    ui.update(|_, tx| tx.scroll_into_view(key));
+    ui.frame(DT);
+    ui.settle_all();
+    let elements = ui.elements();
+    let button = elements
+        .iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .unwrap();
+    let [x, _, w, h] = button.rect;
+    assert!(x >= 0. && x + w <= size.0 && w >= 48. && h >= 48.);
+    let label = elements
+        .iter()
+        .find(|el| {
+            !el.exiting
+                && el.path.starts_with(&button.path)
+                && el.text.as_deref() == Some("Signature Cyan")
+        })
+        .unwrap();
+    let [width, height] = label.text_size.unwrap();
+    assert!(!label.text_cut && width <= label.visible[2] + 1. && height <= label.visible[3] + 1.);
+    assert!(state(&ui.accessibility_json(), key, "selected"));
 }
 
 #[test]
