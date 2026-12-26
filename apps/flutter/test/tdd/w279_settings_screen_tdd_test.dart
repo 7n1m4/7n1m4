@@ -3,12 +3,12 @@
 // TDD coverage for SettingsScreen's catalog routing and value defaults.
 //
 // The routing dispatch (`_openCatalogNode`), the provider deep-link guard
-// (`_providerIdFromRoute`) and the bottom value helpers (`_dockingValue`,
-// `_layoutModeValue`, `_captionOffsetValue`, `_edgeWire`, `_toggleStripButton`,
-// `_completeStripButtons`, `_stripStoredButtons`, `_stripButtonLabel`,
-// `_formatNumber`, `_chatModeValue`, `_chatTimeoutText`, `_userProfileText`)
-// are all library-private in settings_screen.dart, so they cannot be called
-// from here. Every branch is instead exercised through its consumer-visible
+// (`_providerIdFromRoute`) and strip button helpers live in SettingsScreen.
+// The caption editor displays defaults for malformed docking, layout and
+// offset values without changing the draft. These tests inspect what is
+// displayed; settings_captions_editor_test.dart checks what Save accepts.
+//
+// Exercise these behaviors through their consumer-visible
 // surface: tapping the real search result / hub tile and observing the pushed
 // screen or scroll position, reading the dropdown/field initial values the
 // helpers produce for loaded drafts, and saving to capture the exact wire
@@ -35,7 +35,7 @@ import 'package:anima_control/features/settings/settings_catalog.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
 import 'package:anima_control/features/settings/settings_search.dart';
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';
-import 'package:anima_control/features/stickers/sticker_manager_screen.dart';
+import 'package:anima_control/legacy/stickers/sticker_manager_screen.dart';
 
 import '../support/fakes.dart';
 

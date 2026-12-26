@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
-use anima_app::{State, test_app, test_app_with_runtime};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{
-    HearingSettings, OnboardingSettings, SpeechSettings, UserProfileSettings,
+    CardsSettings, ChatProviderSettings, HearingSettings, OnboardingSettings, SpeechSettings,
+    UserProfileSettings,
 };
-use anima_runtime::ProfilePaths;
+use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+use anima_runtime::{ProfilePaths, Runtime as Profile};
 use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
-use std::time::Duration;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (960.0, 800.0);
 const DT: f64 = 1.0 / 60.0;
@@ -110,6 +114,353 @@ fn replace_text(rt: &mut Runtime<State>, key: &str, text: &str) {
     rt.key(KeyEvent::from(Key::Backspace));
     rt.key(KeyEvent::from(Key::Text(text.into())));
     rt.frame(DT);
+}
+
+// Only the external provider is controlled. The wizard, account projections,
+// session admission, terminal events and history all use the profile runtime.
+struct StudioProvider {
+    replies: Mutex<VecDeque<(&'static str, bool)>>,
+}
+
+#[async_trait::async_trait]
+impl ChatProvider for StudioProvider {
+    fn id(&self) -> &str {
+        "openai-compatible"
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        Ok(vec![ModelInfo {
+            id: "gpt-4o-mini".into(),
+            owned_by: None,
+        }])
+    }
+
+    async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+        use futures_util::{StreamExt, stream};
+        if request.model != "gpt-4o-mini" {
+            return Err(LlmError::Provider("Wrong model selected".into()));
+        }
+        let (text, complete) = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| LlmError::Provider("Unexpected extra turn".into()))?;
+        let first = stream::iter([Ok(ChatChunk::text(text))]);
+        if complete {
+            Ok(Box::pin(
+                first.chain(stream::iter([Ok(ChatChunk::finish("stop"))])),
+            ))
+        } else {
+            Ok(Box::pin(first.chain(stream::pending())))
+        }
+    }
+}
+
+fn studio(paths: ProfilePaths, account: &str, replies: VecDeque<(&'static str, bool)>) -> Profile {
+    let provider: Arc<dyn ChatProvider> = Arc::new(StudioProvider {
+        replies: Mutex::new(replies),
+    });
+    Profile::open_with_providers(paths, HashMap::from([(account.into(), provider)])).unwrap()
+}
+
+fn wait_until(rt: &mut Runtime<State>, ready: impl Fn(&Value) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(DT);
+        if ready(&rt.accessibility_json()) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "account or conversation did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn send(rt: &mut Runtime<State>, message: &str) {
+    wait_until(rt, |tree| {
+        node(tree, "composer").is_some() && node(tree, "chat-loading").is_none()
+    });
+    type_text(rt, "composer", message);
+    press(rt, "send");
+}
+
+#[test]
+fn quiet_launch_activates_the_named_companion_for_chat() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = studio(
+        paths,
+        "openai-compatible",
+        VecDeque::from([("Welcome aboard, Alice!", true)]),
+    );
+    let h = profile.handle();
+    let mut rt = test_app_with_runtime("onboarding", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::default());
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let advance = |rt: &mut Runtime<State>, action: &str, step: &str| {
+        press(rt, action);
+        wait_for(rt, &format!("setup-step-{step}"));
+        wait_for(
+            rt,
+            if step == "finale" {
+                "setup-launch"
+            } else {
+                "setup-next"
+            },
+        );
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "stage-chat").is_none() && node(&tree, "composer").is_none());
+    };
+    wait_for(&mut rt, "setup-step-welcome");
+    assert!(
+        !executor
+            .block_on(h.settings::<OnboardingSettings>())
+            .unwrap()
+            .completed
+    );
+    advance(&mut rt, "setup-next", "triage");
+    advance(&mut rt, "setup-next", "appearance");
+    press(&mut rt, "setup-theme-dark");
+    advance(&mut rt, "setup-next", "experience");
+    advance(&mut rt, "setup-archetype-quiet", "profile");
+    replace_text(&mut rt, "setup-user-name", "Alice");
+    advance(&mut rt, "setup-next", "consciousness");
+    assert!(node(&rt.accessibility_json(), "setup-step-vessel").is_none());
+    replace_text(&mut rt, "setup-llm-provider", "openai-compatible");
+    replace_text(&mut rt, "setup-llm-model", "gpt-4o-mini");
+    advance(&mut rt, "setup-next", "persona");
+    replace_text(&mut rt, "setup-companion-name", "Airi Star");
+    for step in ["memory", "tools", "finale"] {
+        advance(&mut rt, "setup-next", step);
+    }
+    assert!(executor.block_on(h.cards()).unwrap().is_empty());
+    press(&mut rt, "setup-launch");
+    wait_for(&mut rt, "stage-chat");
+    assert!(node(&rt.accessibility_json(), "setup-root").is_none());
+    let saved = executor
+        .block_on(h.settings::<OnboardingSettings>())
+        .unwrap();
+    assert!(saved.completed && !saved.skipped);
+    assert_eq!(saved.draft["userName"], "Alice");
+    let cards = executor.block_on(h.cards()).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].name, "Airi Star");
+    let doc: serde_json::Value = serde_json::from_str(&cards[0].document).unwrap();
+    assert_eq!(doc["data"]["name"], "Airi Star");
+    assert_eq!(
+        doc["data"]["extensions"]["airi"]["modules"]["displayModelId"],
+        ""
+    );
+    assert_eq!(
+        executor
+            .block_on(h.settings::<CardsSettings>())
+            .unwrap()
+            .active_card_id,
+        cards[0].id
+    );
+    press(&mut rt, "stage-chat");
+    wait_for(&mut rt, "composer");
+    let tree = rt.accessibility_json();
+    assert!(text_present(
+        node(&tree, "chat-header").unwrap(),
+        "Airi Star"
+    ));
+    assert!(node(&tree, &format!("chat-character-{}", cards[0].id)).is_some());
+    send(&mut rt, "Hi Airi Star!");
+    wait_until(&mut rt, |tree| {
+        text_present(tree, "Welcome aboard, Alice!") && node(tree, "send").is_some()
+    });
+    assert!(text_present(&rt.accessibility_json(), "Hi Airi Star!"));
+    let sessions = executor.block_on(h.sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].metadata["characterId"], cards[0].id);
+    let rows = executor.block_on(h.history(&sessions[0].id)).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.role.as_str(), row.content.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("user", "Hi Airi Star!"),
+            ("assistant", "Welcome aboard, Alice!")
+        ]
+    );
+}
+
+#[test]
+fn reopened_private_account_validates_and_routes_chat_with_honest_stopped_prefixes() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let h = profile.handle();
+    executor.block_on(async {
+        h.skip_onboarding().await.unwrap();
+        let card = h
+            .create_card("Mira", r#"{"name":"Mira"}"#.into())
+            .await
+            .unwrap();
+        h.update::<CardsSettings>(move |s| s.active_card_id = card.id)
+            .await
+            .unwrap();
+        h.update::<SpeechSettings>(|s| s.enabled = false)
+            .await
+            .unwrap();
+    });
+    let size = (960., 1350.);
+    let mut rt = test_app_with_runtime("settings", size, profile)
+        .headless_runtime_with_on_ready(size, Env::default());
+    wait_for(&mut rt, "settings-route-area-providers");
+    press(&mut rt, "settings-route-area-providers");
+    wait_for(&mut rt, "providers-new");
+    press(&mut rt, "providers-new");
+    replace_text(&mut rt, "provider-definition-search", "openai");
+    wait_for(&mut rt, "provider-definition-openai");
+    press(&mut rt, "provider-definition-openai");
+    let secret = "sk-test-write-only-account-canary";
+    replace_text(&mut rt, "provider-id", "acme-llm");
+    replace_text(&mut rt, "provider-label", "Acme Studio");
+    replace_text(&mut rt, "provider-model", "gpt-4o-mini");
+    replace_text(
+        &mut rt,
+        "provider-base-url",
+        "https://acme.example.invalid/v1",
+    );
+    replace_text(&mut rt, "provider-key", secret);
+    assert!(!rt.accessibility_json().to_string().contains(secret));
+    press(&mut rt, "provider-save");
+    wait_until(&mut rt, |tree| {
+        node(tree, "provider-editor").is_none() && text_present(tree, "Acme Studio")
+    });
+    let rows = executor.block_on(h.providers()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "acme-llm");
+    let instance = rows[0].instance_id.as_deref().unwrap();
+    let account = format!("acme-llm:{instance}");
+    quit_and_release(&mut rt, &paths);
+    let reopened = studio(
+        paths,
+        &account,
+        VecDeque::from([
+            (
+                "Sunlight fills the studio!<|ACT:emotion=calm|> Ready to build.",
+                true,
+            ),
+            ("Partial stream in progress...", false),
+            ("Aborted fragment", false),
+        ]),
+    );
+    drop(rt);
+    let h = reopened.handle();
+    let mut rt = test_app_with_runtime("providers", size, reopened)
+        .headless_runtime_with_on_ready(size, Env::default());
+    let edit_key = format!("provider-edit-{account}");
+    wait_for(&mut rt, &edit_key);
+    let public = executor.block_on(h.providers()).unwrap();
+    assert_eq!(public.len(), 1);
+    for key in ["apiKey", "api_key"] {
+        assert!(public[0].config.get(key).is_none());
+    }
+    assert!(!serde_json::to_string(&public).unwrap().contains(secret));
+    assert!(!rt.accessibility_json().to_string().contains(secret));
+    assert!(
+        executor
+            .block_on(h.provider_validation("acme-llm", instance))
+            .unwrap()
+            .has_credentials
+    );
+    press(&mut rt, &edit_key);
+    assert!(!rt.accessibility_json().to_string().contains(secret));
+    press(&mut rt, "provider-advanced");
+    wait_for(&mut rt, "provider-validate");
+    press(&mut rt, "provider-validate");
+    wait_for(&mut rt, "provider-validation-result");
+    assert!(text_present(&rt.accessibility_json(), "passed validation"));
+    press(&mut rt, "provider-editor-back");
+    press(&mut rt, &format!("provider-choose-{account}"));
+    press(&mut rt, "provider-load-models");
+    wait_for(&mut rt, "provider-model-choice-gpt-4o-mini");
+    press(&mut rt, "provider-model-choice-gpt-4o-mini");
+    press(&mut rt, "provider-use-chat");
+    wait_until(&mut rt, |tree| text_present(tree, "Chat provider saved."));
+    let selected = executor
+        .block_on(h.settings::<ChatProviderSettings>())
+        .unwrap();
+    assert_eq!(selected.active_provider, account);
+    assert_eq!(selected.active_model, "gpt-4o-mini");
+    press(&mut rt, "providers-reload");
+    wait_until(&mut rt, |tree| {
+        node(tree, "providers-loading").is_none() && node(tree, "provider-chat-model").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_present(
+        node(&tree, "provider-chat-model").unwrap(),
+        "gpt-4o-mini"
+    ));
+    assert!(!tree.to_string().contains(secret));
+    press(&mut rt, "back");
+    wait_for(&mut rt, "stage-chat");
+    press(&mut rt, "stage-chat");
+    send(&mut rt, "How is the studio today?");
+    wait_until(&mut rt, |tree| {
+        text_present(tree, "Sunlight fills the studio! Ready to build.")
+            && node(tree, "send").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_present(&tree, "How is the studio today?"));
+    assert!(!tree.to_string().contains("<|ACT:"));
+    let sessions = executor.block_on(h.sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0].id;
+    let history = executor.block_on(h.history(session)).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].role, "user");
+    assert_eq!(history[0].content, "How is the studio today?");
+    assert_eq!(history[1].role, "assistant");
+    assert!(history[1].content.contains("Sunlight fills the studio!"));
+    for (question, partial, from_ui) in [
+        (
+            "Tell me an endless tale",
+            "Partial stream in progress...",
+            true,
+        ),
+        ("Will abort on daemon side", "Aborted fragment", false),
+    ] {
+        send(&mut rt, question);
+        wait_until(&mut rt, |tree| {
+            text_present(tree, partial) && node(tree, "stop").is_some()
+        });
+        if from_ui {
+            press(&mut rt, "stop");
+        } else {
+            let turn = executor.block_on(h.turn(session)).unwrap().unwrap();
+            assert!(
+                executor
+                    .block_on(h.stop(session, &turn.message_id))
+                    .unwrap()
+            );
+        }
+        wait_until(&mut rt, |tree| {
+            node(tree, "chat-stopped").is_some() && node(tree, "send").is_some()
+        });
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "stop").is_none());
+        assert!(text_present(&tree, question) && text_present(&tree, partial));
+        let history = executor.block_on(h.history(session)).unwrap();
+        let last = history.last().unwrap();
+        assert_eq!(last.content, partial);
+        assert_eq!(last.metadata["turnOutcome"], "cancelled");
+    }
+    assert_eq!(rt.state.screen, Screen::Chat);
 }
 
 #[test]
@@ -522,19 +873,8 @@ fn clearing_about_you_survives_continue_restart_and_launch() {
             .description,
         "Old profile"
     );
-    rt.request_quit(rune::QuitReason::User);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let reopened = loop {
-        rt.frame(DT);
-        if let Ok(profile) = anima_runtime::Runtime::open(paths.clone()) {
-            break profile;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the preview profile did not close"
-        );
-        std::thread::yield_now();
-    };
+    quit_and_release(&mut rt, &paths);
+    let reopened = Profile::open(paths).unwrap();
     drop(rt);
     let handle = reopened.handle();
     let mut rt = test_app_with_runtime("onboarding", SIZE, reopened)
@@ -551,6 +891,32 @@ fn clearing_about_you_survives_continue_restart_and_launch() {
         ""
     );
     assert_eq!(executor.block_on(handle.cards()).unwrap().len(), 1);
+}
+
+fn quit_and_release(rt: &mut Runtime<State>, paths: &ProfilePaths) {
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    rt.request_quit(rune::QuitReason::User);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(DT);
+        assert!(rt.find("retry-close").is_none(), "profile shutdown failed");
+        if rt.state.runtime_handle().is_none() {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(error)) => panic!("profile lock: {error}"),
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the preview profile did not close"
+        );
+        std::thread::yield_now();
+    }
 }
 
 #[test]

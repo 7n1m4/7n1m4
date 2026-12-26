@@ -15,7 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/stage/stage_background.dart';
-import 'package:anima_control/features/stage/stage_caption_overlay.dart';
+import 'package:anima_control/legacy/captions/stage_caption_overlay.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/features/stage/stage_scene_manager.dart';
 import 'package:anima_control/features/stage/stage_screen.dart';

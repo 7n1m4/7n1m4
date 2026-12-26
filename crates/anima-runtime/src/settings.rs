@@ -21,12 +21,14 @@ use std::collections::HashMap;
 mod voice_profiles;
 pub(crate) use voice_profiles::valid_voice_profile_base;
 pub use voice_profiles::{
-    valid_voice_profile_id, VoiceProfile, VoiceProfileError, VoiceProfileRevision, VoiceProfiles,
+    valid_voice_profile_id, VoiceProfile, VoiceProfileError, VoiceProfileRead,
+    VoiceProfileRevision, VoiceProfiles,
 };
 
 mod sealed {
     pub trait Sealed {
         fn project(&mut self) {}
+        fn project_authored(&mut self, _stored: &serde_json::Value) {}
         fn valid_for_update(&self) -> bool {
             true
         }
@@ -161,9 +163,26 @@ impl sealed::Sealed for VisionSettings {
     }
 }
 
+const DRAFT: &str = "onboarding/v3-draft";
+
 impl sealed::Sealed for OnboardingSettings {
     fn project(&mut self) {
         scrub_onboarding(&mut self.draft);
+    }
+
+    fn project_authored(&mut self, stored: &Value) {
+        // Browser factory labels aren't native file paths or an authored voice.
+        // An explicitly chosen af_bella, even on another starter, must survive.
+        let fields = self.draft.as_object_mut().expect("normalized setup draft");
+        for key in ["ttsVoiceId", "ttsModel", "sttModel"] {
+            if !stored[DRAFT][key].is_string() {
+                fields.remove(key);
+            }
+        }
+    }
+
+    fn valid_for_update(&self) -> bool {
+        self.draft.is_object()
     }
 }
 
@@ -208,8 +227,19 @@ fn scrub_onboarding(draft: &mut Value) {
         fields.retain(|key, _| {
             key == "sttTriggerKey" || !anima_core::providers::is_secret_config_key(key)
         });
-        for value in fields.values_mut() {
-            scrub_options(value);
+        for (key, value) in fields {
+            if let ("modules", Value::Object(modules)) = (key.as_str(), &mut *value) {
+                // A custom module ID may end in "key". Only a literal switch
+                // can use that spelling; its options still follow secret policy.
+                modules.retain(|name, option| {
+                    option.is_boolean() || !anima_core::providers::is_secret_config_key(name)
+                });
+                for option in modules.values_mut() {
+                    scrub_options(option);
+                }
+            } else {
+                scrub_options(value);
+            }
         }
     }
 }
@@ -231,7 +261,7 @@ pub enum SettingsError {
 impl crate::RuntimeHandle {
     /// Read one safe section, using its defaults only when no row is saved.
     pub async fn settings<S: PublicSection>(&self) -> Result<S, SettingsError> {
-        self.read(|services| Ok(saved_section::<S>(&services.core.settings())?.unwrap_or_default()))
+        self.read(|services| public_or_default::<S>(&services.core.settings()))
             .await
     }
 
@@ -254,6 +284,24 @@ impl crate::RuntimeHandle {
         self.update_checked(move |section, _| {
             change(section);
             Ok(())
+        })
+        .await
+    }
+
+    /// Merge only the setup fields the user touched into the latest V3 draft.
+    /// A null removes an override. Explicit defaults (including a cleared
+    /// prompt) are edits even when they match the normalized form exactly.
+    pub async fn save_onboarding_draft(
+        &self,
+        changes: Map<String, Value>,
+    ) -> Result<(), SettingsError> {
+        self.write(move |services| {
+            let store = services.core.settings();
+            let patch = Map::from_iter([(DRAFT.to_owned(), Value::Object(changes))]);
+            let saved = merged_onboarding(&store, patch, true)?;
+            store
+                .save(OnboardingSettings::KEY, &saved)
+                .map_err(|_| SettingsError::Storage)
         })
         .await
     }
@@ -331,7 +379,7 @@ impl crate::RuntimeHandle {
     ) -> Result<S, SettingsError> {
         self.write(move |services| {
             let store = services.core.settings();
-            let mut section = saved_section::<S>(&store)?.unwrap_or_default();
+            let mut section = public_or_default::<S>(&store)?;
             let before = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
             change(&mut section, &before)?;
             section.project();
@@ -359,6 +407,7 @@ impl crate::RuntimeHandle {
             let saved =
                 merged_section::<S>(&store, Value::Object(patch)).map_err(settings_error)?;
             let mut result = S::deserialize(&saved).map_err(|_| SettingsError::Invalid)?;
+            result.project_authored(&saved);
             result.project();
             match (S::KEY, mirrored) {
                 (ChatProviderSettings::KEY, Some(selection)) => {
@@ -402,6 +451,14 @@ fn decode_section<S: SettingsSection>(mut fields: Map<String, Value>) -> serde_j
     serde_json::from_value(Value::Object(fields))
 }
 
+fn public_or_default<S: PublicSection>(store: &SettingsStore) -> Result<S, SettingsError> {
+    Ok(saved_section::<S>(store)?.unwrap_or_else(|| {
+        let mut section = S::default();
+        section.project_authored(&Value::Null);
+        section
+    }))
+}
+
 pub(crate) fn saved_section<S: PublicSection>(
     store: &SettingsStore,
 ) -> Result<Option<S>, SettingsError> {
@@ -419,6 +476,12 @@ fn stored_section<S: PublicSection>(store: &SettingsStore) -> Result<Option<S>, 
         .load_opt::<Map<String, Value>>(S::KEY)
         .map_err(|_| SettingsError::Storage)?
         .map(|stored| {
+            if S::KEY == OnboardingSettings::KEY {
+                let stored = Value::Object(stored);
+                let mut section = S::deserialize(&stored).map_err(|_| SettingsError::Storage)?;
+                section.project_authored(&stored);
+                return Ok(section);
+            }
             decode_section::<S>(stored).map_err(|_| {
                 if S::KEY == UserProfileSettings::KEY {
                     SettingsError::Invalid
@@ -468,6 +531,92 @@ fn changed_fields(
     Ok(patch)
 }
 
+// The section's serde defaults are for display. Materializing them in SQLite
+// would turn Next, Setup Later or a flag-only commit into edits to the user's
+// profile, voice, vision prompts and every inherited module.
+fn merged_onboarding(
+    store: &SettingsStore,
+    mut patch: Map<String, Value>,
+    wizard: bool,
+) -> Result<Value, SettingsError> {
+    let mut stored = store
+        .load_opt::<Value>(OnboardingSettings::KEY)
+        .map_err(|_| SettingsError::Storage)?
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    OnboardingSettings::deserialize(&stored).map_err(|_| SettingsError::Storage)?;
+    let fields = stored.as_object_mut().ok_or(SettingsError::Storage)?;
+    if let Some(draft) = patch.get_mut(DRAFT) {
+        let changes = draft.as_object_mut().ok_or(SettingsError::Invalid)?;
+        validate_draft_changes(changes)?;
+        // The generic editor's explicit name reset writes the factory name.
+        // Other resets must inherit from the current preset and starter, not
+        // from a factory casual draft (notably modules and voice/model IDs).
+        if !wizard
+            && changes.get("userName").is_some_and(Value::is_null)
+            && fields
+                .get(DRAFT)
+                .is_some_and(|draft| draft.get("userName").is_some())
+        {
+            changes.insert("userName".into(), DRAFT_DEFAULTS["userName"].clone());
+        }
+    }
+    deep_merge(fields, &patch);
+    if let Some(draft) = fields.get_mut(DRAFT) {
+        if let Some(fields) = draft.as_object_mut() {
+            anima_core::settings::scrub_onboarding_draft(fields);
+            if wizard {
+                for key in ["llmProvider", "llmModel"] {
+                    if fields.get(key).and_then(Value::as_str) == Some("") {
+                        fields.remove(key);
+                    }
+                }
+            }
+        }
+        scrub_onboarding(draft);
+    }
+    Ok(stored)
+}
+
+static DRAFT_DEFAULTS: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| OnboardingSettings::default().draft);
+
+fn validate_draft_changes(changes: &Map<String, Value>) -> Result<(), SettingsError> {
+    for (key, value) in changes {
+        if value.is_null() {
+            continue;
+        }
+        let valid = match key.as_str() {
+            "modules" => value.as_object().is_some_and(|modules| {
+                modules.iter().all(|(module, flag)| {
+                    flag.is_null()
+                        || flag.is_boolean()
+                        || (module != "sensory" && DRAFT_DEFAULTS["modules"].get(module).is_none())
+                })
+            }),
+            "quickStart" => value.is_boolean(),
+            "currentStep"
+            | "userPrompt"
+            | "companionName"
+            | "vesselDisplayModelId"
+            | "llmProvider"
+            | "llmModel"
+            | "llmBaseUrl"
+            | "artistryComfyServerUrl"
+            | "speechProvider"
+            | "hearingProvider"
+            | "themeMode"
+            | "language" => value.is_string(),
+            _ => DRAFT_DEFAULTS.get(key).is_none_or(|default| {
+                std::mem::discriminant(default) == std::mem::discriminant(value)
+            }),
+        };
+        if !valid {
+            return Err(SettingsError::Invalid);
+        }
+    }
+    Ok(())
+}
+
 /// Merge a public typed patch into the stored shape without performing a write.
 ///
 /// Incoming undeclared fields do not enter storage. Already stored extensions
@@ -478,7 +627,13 @@ pub(crate) fn merged_section<S: PublicSection>(
     store: &SettingsStore,
     patch: Value,
 ) -> anyhow::Result<Value> {
-    let patch = patch.as_object().ok_or(SettingsError::Invalid)?;
+    let Value::Object(patch) = patch else {
+        return Err(SettingsError::Invalid.into());
+    };
+    if S::KEY == OnboardingSettings::KEY {
+        return Ok(merged_onboarding(store, patch, false)?);
+    }
+    let patch = &patch;
     let mut stored = store
         .load_opt::<Value>(S::KEY)
         .map_err(|_| SettingsError::Storage)?
@@ -496,15 +651,11 @@ pub(crate) fn merged_section<S: PublicSection>(
     let schema = serde_json::to_value(current).map_err(|_| SettingsError::Storage)?;
     let shape = schema.as_object().ok_or(SettingsError::Storage)?;
     let mut merged = stored.clone();
-    if S::KEY == OnboardingSettings::KEY {
-        deep_merge(&mut merged, patch);
-    } else {
-        for (key, value) in patch {
-            if value.is_null() {
-                merged.remove(key);
-            } else {
-                merged.insert(key.clone(), value.clone());
-            }
+    for (key, value) in patch {
+        if value.is_null() {
+            merged.remove(key);
+        } else {
+            merged.insert(key.clone(), value.clone());
         }
     }
     let parsed: S =
@@ -531,11 +682,6 @@ pub(crate) fn merged_section<S: PublicSection>(
             preserve_favorite_options(original, public, next)?;
         }
     }
-    if S::KEY == OnboardingSettings::KEY {
-        if let Some(draft) = saved.get_mut("onboarding/v3-draft") {
-            scrub_onboarding(draft);
-        }
-    }
     let saved = Value::Object(saved);
     if S::KEY == SpeechSettings::KEY && patch.contains_key("voiceProfiles") {
         voice_profiles::guard_replacement(store, &schema, &saved)?;
@@ -547,9 +693,14 @@ fn deep_merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
     for (key, value) in patch {
         if value.is_null() {
             base.remove(key);
-        } else if let (Some(Value::Object(base)), Value::Object(patch)) = (base.get_mut(key), value)
-        {
-            deep_merge(base, patch);
+        } else if let Value::Object(patch) = value {
+            if let Some(Value::Object(nested)) = base.get_mut(key) {
+                deep_merge(nested, patch);
+            } else {
+                let mut nested = Map::new();
+                deep_merge(&mut nested, patch);
+                base.insert(key.clone(), Value::Object(nested));
+            }
         } else {
             base.insert(key.clone(), value.clone());
         }

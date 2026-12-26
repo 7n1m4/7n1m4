@@ -797,7 +797,7 @@ fn document(
     budget: &mut Budget,
 ) -> Option<El> {
     budget.words(&source)?;
-    let parsed = rune_kit::markdown::parse_cached(&source);
+    let parsed = rune_kit::markdown::parse_cached_with(&source, super::TRANSCRIPT_DIALECT);
     reserve_markdown(&parsed, depth, budget)?;
     let mut style = rune_kit::MarkdownStyle::from_kit(&t.kit)
         .text(t.text)
@@ -815,13 +815,8 @@ fn document(
     } else if variant == "caption" {
         style = style.body_font(rune::tok::type_::LABEL).text(t.muted);
     }
-    // Rune's default link context menu can launch URLs even without on_link.
-    // Explicitly remove it. No images, custom fences, tasks, or link callbacks
-    // are supplied by generated content.
-    let mut view = rune_kit::Markdown::new(source.into_owned())
+    let mut view = super::transcript_markdown(source.into_owned())
         .style(style)
-        .link_menu(false)
-        .tasks_read_only()
         .build(&t.kit)
         .w_full()
         .min_w(0.0);

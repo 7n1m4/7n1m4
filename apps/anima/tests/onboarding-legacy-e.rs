@@ -141,6 +141,29 @@ async fn first_run_gate_requires_explicit_v3_boolean_flags() {
 }
 
 #[tokio::test]
+async fn snappy_thinking_is_enabled_in_the_saved_relu_card() {
+    let (_directory, paths) = profile();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    h.update::<OnboardingSettings>(|s| {
+        s.draft["userName"] = json!("Richy");
+        s.draft["llmProvider"] = json!("openai");
+        s.draft["modules"]["thinking"] = json!(true);
+        s.draft["pacingPreset"] = json!("snappy");
+    })
+    .await
+    .unwrap();
+    let id = h.commit_starter("default", "ReLU").await.unwrap();
+    assert!(!id.is_empty());
+    runtime.shutdown().await.unwrap();
+    let document = stored_document(&paths, &id);
+    assert_eq!(document["data"]["name"], "ReLU");
+    let pacing = &document["data"]["extensions"]["airi"]["acting"]["pacing"];
+    assert_eq!(pacing["enabled"], true);
+    assert_eq!(pacing["pacingProfile"], "snappy");
+}
+
+#[tokio::test]
 async fn starter_catalog_commits_known_personas_and_falls_back_for_unknown_ids() {
     let mut vessels = Vec::new();
     for (starter, name, vessel) in [

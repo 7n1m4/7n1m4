@@ -17,7 +17,7 @@ import 'package:anima_control/features/stage/model_asset_resolver.dart';
 import 'package:anima_control/features/stage/model_backend.dart';
 import 'package:anima_control/features/stage/model_stage_runtime.dart';
 import 'package:anima_control/features/stage/model_stage_state.dart';
-import 'package:anima_control/features/stickers/sticker_overlay.dart';
+import 'package:anima_control/legacy/stickers/sticker_overlay.dart';
 import 'package:anima_control/speech/lip_sync_rms_data.dart';
 import 'package:anima_control/theme/app_theme.dart';
 import 'package:anima_control/ui/model_stage.dart';

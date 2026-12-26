@@ -21,11 +21,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/stickers/sticker_overlay.dart';
+import '../../legacy/stickers/sticker_placement.dart';
 import '../../speech/lip_sync_rms_data.dart';
 import '../../ui/app_snackbar.dart';
 import '../../ui/model_stage.dart';
-import '../stickers/sticker_overlay.dart';
-import '../stickers/sticker_placement.dart';
 import 'method_channel_backend.dart';
 import 'model_asset_resolver.dart';
 import 'model_backend.dart';

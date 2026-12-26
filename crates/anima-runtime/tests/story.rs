@@ -8,7 +8,7 @@ use anima_runtime::memory::{MemoryCancellation, MemoryScope};
 use anima_runtime::story::{
     StoryAction, StoryCancellation, StoryError, StoryRequest, SummaryRange,
 };
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime, RuntimeError};
 use anima_store::{
     Database, DatingSimStateRepo, MessageRepo, SessionRepo, StoredMessage, StoredSummary,
     SummaryRepo,
@@ -636,6 +636,39 @@ async fn cancelled_or_stale_generation_cannot_overwrite_newer_state_or_other_car
 }
 
 #[tokio::test]
+async fn opaque_edits_at_the_same_revision_invalidate_a_pending_scene() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let (runtime, mut calls) = open(paths.clone());
+    let h = runtime.handle();
+    h.select_provider("controlled", "story-model")
+        .await
+        .unwrap();
+    let repo = DatingSimStateRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    let raw = r#"{"revision":7,"universeId":"park","transcript":["Open"],"choices":["Go"],"extension":{"memo":"before"}}"#;
+    repo.set("hana", raw).unwrap();
+    let before = h.story_state("hana").await.unwrap();
+    let task = tokio::spawn(async move {
+        h.advance_story(
+            request("hana", 7, StoryAction::Choice("Go".into())),
+            StoryCancellation::default(),
+        )
+        .await
+    });
+    let held = next(&mut calls).await;
+    let replacement = raw.replace("before", "edited elsewhere");
+    repo.set("hana", &replacement).unwrap();
+    finish(
+        held,
+        r#"{"subtitle":"Obsolete scene","topics":["Overwrite"]}"#,
+    );
+    assert!(matches!(task.await.unwrap(), Err(StoryError::Stale)));
+    assert_eq!(repo.get("hana").unwrap(), Some(replacement));
+    assert_eq!(runtime.handle().story_state("hana").await.unwrap(), before);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn deleting_the_character_during_generation_refuses_the_turn_and_future_requests() {
     let tmp = tempfile::tempdir().unwrap();
     let (runtime, mut calls) = open(ProfilePaths::preview(tmp.path()).unwrap());
@@ -706,6 +739,137 @@ async fn sqlite_commit_failure_rolls_back_generated_choice_and_revision() {
         Ok(())
     })
     .unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ignored_story_inserts_and_updates_never_publish_a_saved_scene() {
+    for operation in ["insert", "update"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(tmp.path()).unwrap();
+        let (runtime, mut calls) = open(paths.clone());
+        let h = runtime.handle();
+        h.select_provider("controlled", "story-model")
+            .await
+            .unwrap();
+        let mut before = h.story_state("hana").await.unwrap();
+        let action = if operation == "update" {
+            before.transcript = vec!["Opening line".into()];
+            before.choices = vec!["Approach".into()];
+            before = h.save_story(before, 0).await.unwrap();
+            StoryAction::Choice("Approach".into())
+        } else {
+            StoryAction::Begin("A new scene".into())
+        };
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        db.with_connection(|c| {
+            c.execute_batch(&format!("create trigger ignore_story before {operation} on dating_sim_state begin select raise(ignore); end;"))?;
+            Ok(())
+        }).unwrap();
+        drop(db);
+        let mut events = h.subscribe();
+        let req = request("hana", before.revision, action);
+        let task =
+            tokio::spawn(async move { h.advance_story(req, StoryCancellation::default()).await });
+        finish(
+            next(&mut calls).await,
+            r#"{"subtitle":"Not saved","topics":["Retry"]}"#,
+        );
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(StoryError::Runtime(RuntimeError::Store))
+        ));
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, AppEvent::StoryChanged { .. }));
+        }
+        assert_eq!(runtime.handle().story_state("hana").await.unwrap(), before);
+        runtime.shutdown().await.unwrap();
+        let reopened = Runtime::open(paths).unwrap();
+        assert_eq!(reopened.handle().story_state("hana").await.unwrap(), before);
+        reopened.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn only_recognized_evaluations_can_advance_a_saved_scene_and_its_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    DatingSimStateRepo::new(db).set("c1", r#"{"revision":4,"variables":{"intimacy":10,"tension":20,"mood":0.7,"turn":3},"choices":["Wait"]}"#).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let before = h.story_state("c1").await.unwrap();
+    for raw in [
+        r#"{"choice":"x"}"#,
+        r#"{"choice":"accept","mood":0.7,"nested":{"turn":3}}"#,
+        "hello",
+        "not json",
+        r#"{"intimacyChange":"private invalid input"}"#,
+    ] {
+        let err = h.evaluate_story("c1", 4, raw.into()).await.unwrap_err();
+        assert!(matches!(err, StoryError::InvalidState));
+        assert!(!err.to_string().contains("private invalid input"));
+        assert_eq!(h.story_state("c1").await.unwrap(), before);
+    }
+    let evaluation = r#"{"intimacyChange":5,"tensionChange":-2,"mood":"happy"}"#;
+    let after = h.evaluate_story("c1", 4, evaluation.into()).await.unwrap();
+    assert_eq!((after.intimacy, after.tension), (Some(15.0), 18.0));
+    assert_eq!(after.emotion.as_deref(), Some("happy"));
+    assert_eq!(after.mood, Some(0.7));
+    assert_eq!(after.choices, ["Wait"]);
+    assert_eq!(after.revision, 5);
+    assert!(matches!(
+        h.evaluate_story("c1", 4, evaluation.into()).await,
+        Err(StoryError::Stale)
+    ));
+    runtime.shutdown().await.unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let raw = DatingSimStateRepo::new(db).get("c1").unwrap().unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        saved["variables"],
+        serde_json::json!({"intimacy":15.0,"tension":18.0,"mood":0.7,"turn":3})
+    );
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(reopened.handle().story_state("c1").await.unwrap(), after);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn absent_intimacy_stays_unset_until_an_enabled_numeric_delta_is_applied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(ProfilePaths::preview(tmp.path()).unwrap()).unwrap();
+    let h = runtime.handle();
+    h.update::<DatingSimSettings>(|s| s.intimacy_gating = false)
+        .await
+        .unwrap();
+    let locked = h
+        .evaluate_story(
+            "hana",
+            0,
+            r#"{"intimacyChange":8,"tensionChange":-3}"#.into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((locked.intimacy, locked.tension), (None, 47.0));
+    h.update::<DatingSimSettings>(|s| s.intimacy_gating = true)
+        .await
+        .unwrap();
+    let unaffected = h
+        .evaluate_story("hana", locked.revision, r#"{"tensionChange":0}"#.into())
+        .await
+        .unwrap();
+    assert_eq!((unaffected.intimacy, unaffected.tension), (None, 47.0));
+    let explicit = h
+        .evaluate_story(
+            "hana",
+            unaffected.revision,
+            r#"{"intimacyChange":-9}"#.into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((explicit.intimacy, explicit.tension), (Some(0.0), 47.0));
+    assert_eq!(h.story_state("hana").await.unwrap(), explicit);
     runtime.shutdown().await.unwrap();
 }
 

@@ -6,6 +6,7 @@ use anima_app::{State, test_app, test_app_with_runtime};
 use anima_core::settings::{OnboardingSettings, onboarding_module_preset};
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
+use rune::rune_json::Value as Node;
 use rune::{Env, Key, KeyEvent, Mods, Runtime as Ui};
 use serde_json::Value;
 use serde_json::json;
@@ -33,6 +34,20 @@ fn text_present(tree: &rune::rune_json::Value, needle: &str) -> bool {
         .get("children")
         .and_then(rune::rune_json::Value::as_array)
         .is_some_and(|children| children.iter().any(|child| text_present(child, needle)))
+}
+
+fn has_state(tree: &Node, key: &str, expected: &str) -> bool {
+    node(tree, key)
+        .and_then(|control| control.get("states"))
+        .and_then(Node::as_array)
+        .is_some_and(|states| states.iter().any(|state| state.as_str() == Some(expected)))
+}
+
+fn property<'a>(tree: &'a Node, key: &str, field: &str) -> &'a str {
+    node(tree, key)
+        .and_then(|control| control.get(field))
+        .and_then(Node::as_str)
+        .unwrap_or_else(|| panic!("missing {field} on {key}"))
 }
 
 fn press(rt: &mut Ui<State>, key: &str) {
@@ -155,6 +170,301 @@ fn visible_jump_keys(rt: &mut Ui<State>) -> Vec<String> {
     keys.into_iter()
         .map(|key| key.trim_start_matches("setup-jump-").to_owned())
         .collect()
+}
+
+const GUIDED: [(&str, &str, &str); 19] = [
+    (
+        "welcome",
+        "Welcome",
+        "Choose Quick Start or take the guided tour.",
+    ),
+    (
+        "triage",
+        "This device",
+        "Learn what stays local and how to import your data.",
+    ),
+    (
+        "appearance",
+        "Appearance",
+        "Choose your language and theme.",
+    ),
+    (
+        "experience",
+        "Experience",
+        "Pick a starting point and adjust the included steps.",
+    ),
+    (
+        "profile",
+        "Your profile",
+        "Tell your companion how to address you.",
+    ),
+    (
+        "vessel",
+        "Physical vessel",
+        "Choose a model or continue without a body.",
+    ),
+    (
+        "consciousness",
+        "Reasoning engine",
+        "Choose the provider and model for conversation.",
+    ),
+    (
+        "persona",
+        "Your companion",
+        "Choose a personality and a name.",
+    ),
+    (
+        "hearing",
+        "Hearing",
+        "Transcribe speech locally or in the cloud.",
+    ),
+    ("speech", "Speech", "Choose how replies sound."),
+    ("thinking", "Thinking", "Set the pace and thinking asides."),
+    ("emotions", "Emotions", "Explore expressions and motion."),
+    ("vision", "Vision", "Choose how to handle attached photos."),
+    (
+        "screen",
+        "Screen",
+        "Remember your preference. Screen capture stays off.",
+    ),
+    (
+        "proactivity",
+        "Proactivity",
+        "Plan check-ins and quiet hours.",
+    ),
+    (
+        "artistry",
+        "Artistry",
+        "Image journal (deprecated). No image service runs.",
+    ),
+    (
+        "memory",
+        "Memory",
+        "Choose summaries, journal context and reflection.",
+    ),
+    (
+        "tools",
+        "Tools",
+        "Search, files and motion need separate permission.",
+    ),
+    (
+        "finale",
+        "Ready for the stage",
+        "Review your choices before launching your companion.",
+    ),
+];
+
+#[test]
+fn guided_navigation_pairs_every_saved_step_with_its_title_help_and_selected_shortcut() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let (mut rt, _directory) = setup_with_draft(json!({
+        "experienceArchetype": "swiss-army", "modules": {"screen": true},
+        "currentStep": "welcome", "label": "", "subtitle": "NOT THE SUBTITLE",
+        "steps": {"finale": {"label": "NOT THE LABEL", "subtitle": ""}}
+    }));
+    let handle = rt.state.runtime_handle().unwrap();
+    for (index, (id, title, subtitle)) in GUIDED.into_iter().enumerate() {
+        if index != 0 {
+            press(&mut rt, "setup-next");
+            wait_for(&mut rt, &format!("setup-step-{id}"));
+        }
+        let tree = rt.accessibility_json();
+        let n = index + 1;
+        let heading = node(&tree, "setup-progress").unwrap();
+        assert!(
+            text_present(heading, &format!("Step {n} of 19 · {title}")),
+            "{id}"
+        );
+        assert!(
+            text_present(node(&tree, "setup-subtitle").unwrap(), subtitle),
+            "{id}"
+        );
+        let start = index.saturating_sub(2).min(14);
+        for (position, (candidate, name, description)) in GUIDED.into_iter().enumerate() {
+            let key = format!("setup-near-{candidate}");
+            if !(start..start + 5).contains(&position) {
+                assert!(node(&tree, &key).is_none(), "{key} at {id}");
+                continue;
+            }
+            assert_eq!(
+                property(&tree, &key, "name"),
+                format!("Step {}: {name}", position + 1)
+            );
+            assert_eq!(property(&tree, &key, "description"), description);
+            assert!(has_state(
+                &tree,
+                &key,
+                if position == index {
+                    "selected"
+                } else {
+                    "unselected"
+                }
+            ));
+        }
+        assert_eq!(node(&tree, "setup-previous-step").is_some(), index > 0);
+        assert_eq!(node(&tree, "setup-next-step").is_some(), n < 19);
+        assert_eq!(
+            executor
+                .block_on(handle.settings::<OnboardingSettings>())
+                .unwrap()
+                .draft["currentStep"],
+            id
+        );
+        press(&mut rt, "setup-all-steps");
+        let picker = rt.accessibility_json();
+        assert!(text_present(
+            node(&picker, "setup-picker").unwrap(),
+            "All Onboarding Steps (19)"
+        ));
+        for (candidate, name, description) in GUIDED {
+            let key = format!("setup-jump-{candidate}");
+            assert_eq!(property(&picker, &key, "name"), name);
+            assert_eq!(property(&picker, &key, "description"), description);
+            assert!(has_state(
+                &picker,
+                &key,
+                if candidate == id {
+                    "selected"
+                } else {
+                    "unselected"
+                }
+            ));
+        }
+        assert!(!text_present(&picker, "NOT THE LABEL"));
+        assert!(!text_present(&picker, "NOT THE SUBTITLE"));
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(DT);
+        assert!(node(&rt.accessibility_json(), &format!("setup-step-{id}")).is_some());
+    }
+    assert!(node(&rt.accessibility_json(), "setup-launch").is_some());
+    for (id, _, _) in GUIDED.into_iter().rev().skip(1) {
+        press(&mut rt, "setup-back");
+        wait_for(&mut rt, &format!("setup-step-{id}"));
+        assert_eq!(
+            executor
+                .block_on(handle.settings::<OnboardingSettings>())
+                .unwrap()
+                .draft["currentStep"],
+            id
+        );
+    }
+    assert!(node(&rt.accessibility_json(), "setup-back").is_none());
+}
+
+#[test]
+fn quiet_switches_reindex_only_their_own_steps_without_writing_on_picker_dismissal() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let (mut rt, _directory) = setup_with_draft(json!({
+        "experienceArchetype":"quiet", "currentStep":"experience", "modules":modules(&[])
+    }));
+    let handle = rt.state.runtime_handle().unwrap();
+    let original = executor
+        .block_on(handle.settings::<OnboardingSettings>())
+        .unwrap();
+    let fixed = [
+        "welcome",
+        "triage",
+        "appearance",
+        "experience",
+        "profile",
+        "consciousness",
+        "persona",
+        "finale",
+    ];
+    assert_eq!(visible_jump_keys(&mut rt), fixed);
+    press(&mut rt, "setup-all-steps");
+    for (module, label, help) in &GUIDED[8..18] {
+        let key = format!("setup-module-{module}");
+        let tree = rt.accessibility_json();
+        assert!(text_present(
+            node(&tree, "setup-progress").unwrap(),
+            "Step 4 of 8 · Experience"
+        ));
+        assert!(has_state(&tree, &key, "unchecked"));
+        assert_eq!(property(&tree, &key, "description"), *help);
+        press(&mut rt, &key);
+        let tree = rt.accessibility_json();
+        assert_eq!(property(&tree, &key, "name"), format!("{label}: On"));
+        assert!(has_state(&tree, &key, "checked"));
+        assert!(text_present(
+            node(&tree, "setup-progress").unwrap(),
+            "Step 4 of 9 · Experience"
+        ));
+        let mut expected = fixed.to_vec();
+        expected.insert(7, *module);
+        assert_eq!(visible_jump_keys(&mut rt), expected);
+        press(&mut rt, "setup-all-steps");
+        press(&mut rt, &key);
+        assert!(has_state(&rt.accessibility_json(), &key, "unchecked"));
+        assert_eq!(visible_jump_keys(&mut rt), fixed);
+        press(&mut rt, "setup-all-steps");
+    }
+    let unchanged = executor
+        .block_on(handle.settings::<OnboardingSettings>())
+        .unwrap();
+    assert_eq!(unchanged.draft["modules"], original.draft["modules"]);
+    assert_eq!(unchanged.draft["currentStep"], "experience");
+}
+
+#[test]
+fn quiet_body_policy_keeps_every_eligible_module_in_order_and_resists_non_boolean_flags() {
+    let all: Vec<_> = GUIDED[8..18].iter().map(|entry| entry.0).collect();
+    let (mut rt, _directory) =
+        setup_with_draft(json!({"experienceArchetype":"quiet", "modules":modules(&all)}));
+    let expected: Vec<_> = GUIDED
+        .iter()
+        .map(|entry| entry.0)
+        .filter(|&id| id != "vessel")
+        .collect();
+    assert_eq!(visible_jump_keys(&mut rt), expected);
+    let (mut rt, _directory) = setup_with_draft(json!({"experienceArchetype":"quiet"}));
+    let restored = visible_jump_keys(&mut rt);
+    assert!(restored.iter().any(|id| id == "memory"));
+    assert!(!restored.iter().any(|id| id == "vessel"));
+    let (mut rt, _directory) = setup_with_draft(json!({
+        "experienceArchetype":"quiet", "modules":modules(&["tools", "hearing", "memory"])
+    }));
+    assert_eq!(
+        visible_jump_keys(&mut rt),
+        [
+            "welcome",
+            "triage",
+            "appearance",
+            "experience",
+            "profile",
+            "consciousness",
+            "persona",
+            "hearing",
+            "memory",
+            "tools",
+            "finale"
+        ]
+    );
+    let mut invalid = modules(&[]);
+    for (index, key) in all.iter().enumerate() {
+        invalid[*key] = match index {
+            0 => Value::Null,
+            1 => json!(0),
+            4 => json!([]),
+            _ => json!(1),
+        };
+    }
+    invalid["vessel"] = json!("yes");
+    let (mut rt, _directory) = setup_with_draft(json!({"modules": invalid}));
+    assert_eq!(
+        visible_jump_keys(&mut rt),
+        [
+            "welcome",
+            "triage",
+            "appearance",
+            "experience",
+            "profile",
+            "vessel",
+            "consciousness",
+            "persona",
+            "finale"
+        ]
+    );
 }
 
 #[test]
@@ -435,9 +745,28 @@ fn setup_text_field_edits_and_clears_draft_values() {
     }));
     wait_for(&mut rt, "setup-step-profile");
     assert!(text_present(&rt.accessibility_json(), "Ada"));
+    let help = "For example, Alex. Some starter greetings use this name.";
+    let initial = rt.accessibility_json();
+    let input = node(&initial, "setup-user-name").unwrap();
+    assert_eq!(property(input, "input", "name"), "Your name");
+    assert_eq!(property(input, "input", "value"), "Ada");
+    assert!(text_present(
+        node(&initial, "setup-user-name-guide").unwrap(),
+        help
+    ));
     replace_text(&mut rt, "setup-user-name", "Grace");
-    assert!(text_present(&rt.accessibility_json(), "Grace"));
+    let edited = rt.accessibility_json();
+    assert!(text_present(&edited, "Grace"));
+    assert!(text_present(
+        node(&edited, "setup-step-profile").unwrap(),
+        help
+    ));
     let handle = rt.state.runtime_handle().unwrap();
+    let prior = executor
+        .block_on(handle.settings::<OnboardingSettings>())
+        .unwrap();
+    assert_eq!(prior.draft["userName"], "Ada");
+    assert_eq!(prior.draft["currentStep"], "profile");
     press(&mut rt, "setup-next");
     wait_for(&mut rt, "setup-step-vessel");
     let saved = executor
@@ -490,7 +819,28 @@ fn setup_choices_toggles_and_info_steps_write_draft() {
         "currentStep": "appearance"
     }));
     wait_for(&mut rt, "setup-step-appearance");
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-theme-dark",
+        "unchecked"
+    ));
     press(&mut rt, "setup-theme-dark");
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-theme-dark",
+        "checked"
+    ));
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-theme-light",
+        "unchecked"
+    ));
+    press(&mut rt, "setup-theme-dark");
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-theme-dark",
+        "checked"
+    ));
     press(&mut rt, "setup-next");
     wait_for(&mut rt, "setup-step-experience");
     let handle = rt.state.runtime_handle().unwrap();
@@ -504,7 +854,21 @@ fn setup_choices_toggles_and_info_steps_write_draft() {
         &rt.accessibility_json(),
         "Thinking asides: On"
     ));
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-asides",
+        "checked"
+    ));
+    assert!(text_present(
+        &rt.accessibility_json(),
+        "Save a preference for short remarks"
+    ));
     press(&mut rt, "setup-asides");
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "setup-asides",
+        "unchecked"
+    ));
     assert!(text_present(
         &rt.accessibility_json(),
         "Thinking asides: Off"

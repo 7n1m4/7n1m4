@@ -1248,11 +1248,64 @@ async fn nested_onboarding_edits_keep_other_choices_and_reset_removed_fields() {
     assert_eq!(saved.draft["userName"], "Richy");
     assert_eq!(saved.draft["modules"]["vision"], false);
     assert_eq!(saved.draft["modules"]["speech"], true);
+    let raw = stored(&paths, OnboardingSettings::KEY);
+    assert_eq!(raw["onboarding/v3-draft"]["userName"], "Richy");
     assert_eq!(
-        stored(&paths, OnboardingSettings::KEY)["onboarding/v3-draft"]["userName"],
-        "Richy"
+        raw["onboarding/v3-draft"]["modules"],
+        json!({"vision":false, "speech":true})
     );
+    assert!(raw["onboarding/v3-draft"].get("ttsVoiceId").is_none());
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn resetting_a_voice_and_modules_follows_the_current_starter_and_preset() {
+    let (_directory, paths) = profile();
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    handle
+        .update::<OnboardingSettings>(|settings| {
+            settings.draft["experienceArchetype"] = json!("quiet");
+            settings.draft["personaCardId"] = json!("aria");
+            settings.draft["ttsProvider"] = json!("pocket-tts-local");
+            settings.draft["ttsVoiceId"] = json!("prior-voice");
+            settings.draft["ttsModel"] = json!("prior-speech");
+            settings.draft["sttModel"] = json!("prior-listening");
+            settings.draft["modules"]["memory"] = json!(false);
+        })
+        .await
+        .unwrap();
+    let removed = ["ttsVoiceId", "ttsModel", "sttModel", "modules"];
+    let reset = handle
+        .update::<OnboardingSettings>(move |settings| {
+            let draft = settings.draft.as_object_mut().unwrap();
+            for key in removed {
+                assert!(draft.remove(key).is_some());
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reset.draft["modules"],
+        anima_core::settings::onboarding_module_preset("quiet")
+    );
+    assert!(reset.draft.get("ttsVoiceId").is_none());
+    handle.commit_starter("aria", "").await.unwrap();
+    let speech = handle.settings::<SpeechSettings>().await.unwrap();
+    assert!(!speech.enabled);
+    assert_eq!(speech.voice, "airi_aria");
+    assert!(speech.active_model.is_empty());
+    assert!(handle
+        .settings::<HearingSettings>()
+        .await
+        .unwrap()
+        .active_model
+        .is_empty());
+    runtime.shutdown().await.unwrap();
+    let raw = stored(&paths, OnboardingSettings::KEY);
+    for key in removed {
+        assert!(raw["onboarding/v3-draft"].get(key).is_none(), "{key}");
+    }
 }
 
 #[tokio::test]

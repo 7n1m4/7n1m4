@@ -11,7 +11,8 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
 | Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `theme.rs` | `settings.rs` |
 | Send, drafts, streaming, sessions | `chat/mod.rs`, `chat/surfaces.rs` | `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs`, `sessions.rs` |
-| First run, cards and story | `onboarding.rs`, `library.rs`, `story.rs` | `onboarding.rs`, `cards.rs`, `story.rs` |
+| First run and starter choices | `onboarding.rs`, `onboarding/pages.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs` |
+| Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |
 | Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
 | Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs` |
 | Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
@@ -60,7 +61,7 @@ Use the [coordinator runbook](./agents/hillclimb-runbook.md) for Rune PNGs and s
 Architecture-only Markdown policy: this index and `docs/` keep architecture, decisions and history; per-feature technical detail lives beside the code it documents. The documents below are the source of truth — the `docs/` files that used to carry that detail are architecture pointers only.
 
 - Live2D DSL / runtime — RETIRED with JS toolchain (waves 55–58) and RETIRED w7387 (Rust VM deleted; former live home `crates/anima-core/src/live2d_dsl/`)
-- Captions & scenes / actor tokens — RETIRED with `packages/stage-ui/src/components/scenes/` (web-death C3); live homes `apps/flutter/lib/features/stage/` (`stage_caption_overlay.dart`, `head_tethered_caption.dart`)
+- Captions & scenes / actor tokens — RETIRED with `packages/stage-ui/src/components/scenes/` (web-death C3). Compare the Rune stage above with `apps/flutter/lib/legacy/captions/` and the separate `apps/flutter/lib/features/stage/head_tethered_caption.dart`.
 - TTS transformer (UST) — RETIRED with `packages/stage-ui/src/stores/modules/README-speech-transformer.md` (web-death C3); live home `apps/flutter/lib/speech/ust_transform.dart`
 - Storage / providers / text journal — RETIRED with `packages/stage-ui/src/{database,stores/providers}/README.md` (web-death C2/C3); live homes daemon `crates/anima-core/src/memory/` + `crates/anima-store`
 - Cards / CCC / Spine / image journal — RETIRED with the JS toolchain (waves 55–58; `packages/ccc` deleted from tracking); `packages/stage-pages/.../airi-card/README.md`, `packages/stage-ui-spine/README.md`, `packages/stage-ui/src/types/image-journal.ts` RETIRED (web-death C1/C3); live homes `apps/flutter/lib/features/{cards,models}/`, `crates/anima-core/src/cards.rs`
@@ -112,7 +113,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
 | **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). Live: Flutter `apps/flutter/lib/features/speech/` live-session controller. |
 | **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
-| **Caption Overlay** | `apps/flutter/lib/features/stage/stage_caption_overlay.dart` + `head_tethered_caption.dart` |
+| **Caption Overlay** | `apps/anima/src/stage/captions.rs`; Flutter comparison: `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart` |
 | **Widgets Host** | RETIRED as host windows (web-death C1); live GenUI surfaces `apps/flutter/lib/features/chat/genui_surface_controller.dart` |
 | **Onboarding V3 (Canonical)** | `apps/flutter/lib/features/onboarding/` (18-step flow) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
 
@@ -186,7 +187,7 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 | :--- | :--- | :--- |
 | Background images | `bg-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/background.ts` (web-death C3); live: Flutter `features/stage/stage_scene_manager.dart` builtin scenes |
 | Display models (VRM/Live2D/Spine/MMD) | `display-model-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/display-models.ts` (web-death C3); live: daemon `display-model.resolve` + Flutter `model_asset_resolver.dart` |
-| Stickers | `sticker-data-{id}` | RETIRED — `packages/stage-ui/src/stores/stickers.ts` (web-death C3); live: Flutter `features/stickers/` |
+| Stickers | `sticker-data-{id}` | RETIRED — `packages/stage-ui/src/stores/stickers.ts` (web-death C3); Rune: `apps/anima/src/stage/stickers.rs`; Flutter: `apps/flutter/lib/legacy/stickers/` |
 | Custom VRM animations | `custom-vrma-animation-{id}` | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); live: Flutter model stage (no custom-VRMA store) |
 
 ### Sync Engine

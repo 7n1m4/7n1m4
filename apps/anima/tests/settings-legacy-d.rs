@@ -112,6 +112,12 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
         ("floating controls", "area-stage", Screen::Stage),
         ("inference providers", "area-providers", Screen::Providers),
         ("memory systems", "area-memory", Screen::Memory),
+        (
+            "companion connectors",
+            "area-integrations",
+            Screen::Integrations,
+        ),
+        ("sessions", "area-sessions", Screen::Sessions),
     ] {
         let mut rt = settings();
         rt.click("settings-search");
@@ -123,8 +129,30 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
         );
         rt.click(&key);
         until(&mut rt, |rt| rt.state.screen == screen);
+        let control = match screen {
+            Screen::Cards => "card-new",
+            Screen::Data => "data-export-vault",
+            Screen::Providers => "providers-new",
+            Screen::Memory => "memory-tab-journal",
+            Screen::Integrations => "integrations-mcp",
+            Screen::Sessions => "session-new",
+            Screen::Appearance => "appearance-dark",
+            Screen::Stage => "stage-backdrop",
+            _ => unreachable!(),
+        };
+        assert!(
+            node(&rt.accessibility_json(), control).is_some(),
+            "{query} must reach {control}"
+        );
     }
     let mut rt = settings();
+    rt.click("settings-search");
+    type_text(&mut rt, "companion avatars");
+    assert_eq!(results(&rt), ["settings-search-result-stage-models"]);
+    rt.click("settings-search-result-stage-models");
+    until(&mut rt, |rt| rt.find("model-customizer-reload").is_some());
+    assert_eq!(rt.state.screen, Screen::Settings);
+    rt.click("settings-back");
     rt.click("settings-search");
     type_text(&mut rt, "stickers");
     rt.click("settings-search-result-stage-stickers");
@@ -133,8 +161,6 @@ fn search_opens_retained_destinations_and_omits_removed_destinations() {
     assert_eq!(rt.state.screen, Screen::Settings);
     drop(rt);
     for query in [
-        "companion avatars",
-        "companion connectors",
         "display models",
         "emotion calibration",
         "discover avatars",
@@ -187,10 +213,15 @@ fn search_groups_card_and_provider_entries_with_flat_destination_categories() {
     rt.frame(0.0);
     rt.click("settings-search");
     type_text(&mut rt, "special");
-    until(&mut rt, |rt| results(rt).len() == 2);
+    until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Providers (Chat)")
+    });
+    assert_eq!(results(&rt).len(), 2);
     let tree = rt.accessibility_json().to_string();
     assert!(tree.contains("Character Cards · Edit this character card."));
-    assert!(tree.contains("Providers · Edit this provider account."));
+    assert!(tree.contains("Providers (Chat) · Edit this provider account."));
     rt.click("settings-search-clear");
     type_text(&mut rt, "memory");
     assert_eq!(results(&rt), ["settings-search-result-area-memory"]);

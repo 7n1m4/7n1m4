@@ -4,7 +4,8 @@ use anima_core::event_log::AiriSystemEvent;
 use anima_core::settings::{CardsSettings, DatingSimSettings};
 use anima_runtime::memory::{JournalSearch, MemoryCancellation, MemoryScope, RetrievalResult};
 use anima_runtime::story::{
-    StoryAction, StoryCancellation, StoryError, StoryRequest, StoryState, SummaryRange,
+    MAX_CONTEXT_BYTES, StoryAction, StoryCancellation, StoryError, StoryRequest, StoryState,
+    SummaryRange,
 };
 use anima_store::StoredSummary;
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
@@ -32,6 +33,13 @@ struct Pending {
     id: u64,
     kind: Work,
     cancellation: StoryCancellation,
+    story_changed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadFailure {
+    Character,
+    Scene,
 }
 
 #[derive(Clone, Copy)]
@@ -84,7 +92,7 @@ pub struct Story {
     revision: u64,
     loading: bool,
     state: Option<StoryState>,
-    load_error: bool,
+    load_error: Option<LoadFailure>,
     premise: TextEdit,
     pending: Option<Pending>,
     next_work: u64,
@@ -124,6 +132,20 @@ impl Drop for Story {
 }
 
 impl Story {
+    /// Only capture the saved rooftop scene once both offered choices are ready.
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn capture_ready(&self) -> bool {
+        self.tab == Tab::Scene
+            && !self.loading
+            && self.pending.is_none()
+            && self.generation_error.is_none()
+            && self.state.as_ref().is_some_and(|state| {
+                !state.transcript.is_empty()
+                    && !state.subtitle.is_empty()
+                    && state.choices.len() == 2
+            })
+    }
+
     fn cancel(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.cancellation.cancel();
@@ -147,7 +169,7 @@ impl Story {
         self.revision = self.revision.wrapping_add(1);
         self.state = None;
         self.loading = false;
-        self.load_error = false;
+        self.load_error = None;
         self.character = None;
         self.premise = TextEdit::default();
         self.generation_error = None;
@@ -212,35 +234,47 @@ pub(crate) fn refresh(s: &mut State) {
     let revision = s.story.revision;
     let settings_epoch = s.story.settings_epoch;
     s.story.loading = true;
-    s.story.load_error = false;
+    s.story.load_error = None;
     s.story.invalidate_recall();
     s.story.summaries_revision = s.story.summaries_revision.wrapping_add(1);
     s.story.summaries_loading = false;
     s.task(
         move |handle| async move {
-            let state = match resolve_character(&handle, selected).await {
-                Ok(Some(id)) => handle.story_state(&id).await.map(Some).map_err(|_| ()),
-                Ok(None) => Ok(None),
-                Err(()) => Err(()),
+            let (character, state) = match resolve_character(&handle, selected).await {
+                Ok(Some(id)) => {
+                    let state = handle
+                        .story_state(&id)
+                        .await
+                        .map(Some)
+                        .map_err(|_| LoadFailure::Scene);
+                    (Some(id), state)
+                }
+                Ok(None) => (None, Ok(None)),
+                Err(()) => (None, Err(LoadFailure::Character)),
             };
             let settings = handle.settings::<DatingSimSettings>().await;
-            (revision, settings_epoch, state, settings)
+            (revision, settings_epoch, character, state, settings)
         },
-        |s, (revision, settings_epoch, state, settings)| {
+        |s, (revision, settings_epoch, character, state, settings)| {
             if s.screen != Screen::Story || s.story.revision != revision {
                 return;
             }
             s.story.loading = false;
+            s.story.generation_error = None;
+            s.story.failed_action = None;
+            // A known new owner retires the previous draft even if its scene
+            // cannot be read. Failed discovery alone must not discard a draft.
+            if !matches!(state, Err(LoadFailure::Character)) {
+                if character != s.story.selected {
+                    s.story.selected = None;
+                }
+                if character != s.story.character {
+                    s.story.clear_character();
+                    s.story.character = character;
+                }
+            }
             match state {
                 Ok(state) => {
-                    let character = state.as_ref().map(|state| state.character_id.as_str());
-                    if character != s.story.selected.as_deref() {
-                        s.story.selected = None;
-                    }
-                    if character != current_character(s) {
-                        s.story.clear_character();
-                        s.story.character = character.map(str::to_owned);
-                    }
                     if s.story.state.as_ref().map(|value| &value.universe_id)
                         != state.as_ref().map(|value| &value.universe_id)
                     {
@@ -253,13 +287,11 @@ pub(crate) fn refresh(s: &mut State) {
                         s.story.summaries_error = None;
                     }
                     s.story.state = state;
-                    s.story.load_error = false;
-                    s.story.generation_error = None;
-                    s.story.failed_action = None;
                 }
-                Err(_) => {
+                Err(error) => {
                     s.story.state = None;
-                    s.story.load_error = true;
+                    s.story.status = None;
+                    s.story.load_error = Some(error);
                 }
             }
             if s.story.settings_epoch == settings_epoch
@@ -316,7 +348,16 @@ pub(crate) fn cards_changed(s: &mut State) {
 
 /// Reconcile an invalidation for the page-local character, not the stage selection.
 pub(crate) fn changed(s: &mut State, character_id: &str) {
-    if s.screen == Screen::Story && current_character(s) == Some(character_id) {
+    if s.screen != Screen::Story || (!s.story.loading && current_character(s) != Some(character_id))
+    {
+        return;
+    }
+    if let Some(pending) = s.story.pending.as_mut() {
+        // This may be our own commit. Don't cancel it or lose a later invalidation.
+        pending.story_changed = true;
+    } else {
+        // During discovery even the owner is not yet known. Supersede the old read.
+        s.story.loading = false;
         refresh(s);
     }
 }
@@ -331,15 +372,36 @@ pub(crate) fn stop(s: &mut State) {
     s.story.events_revision = s.story.events_revision.wrapping_add(1);
     s.story.events_loading = false;
     s.story.confirmation = None;
+    s.story.status = None;
 }
 
 fn select_character(s: &mut State, id: String) {
-    if current_character(s) == Some(id.as_str()) {
+    let same = current_character(s) == Some(id.as_str());
+    let pinning = s.story.selected.as_deref() != Some(id.as_str());
+    s.story.selected = Some(id);
+    if !same {
+        s.story.clear_character();
+    } else if pinning && s.story.pending.is_some() {
+        // A concurrent Stage switch may already be resolving the automatic
+        // owner. Recheck the explicit pick instead, including deletion.
+        cards_changed(s);
+        return;
+    } else if s.story.loading {
+        s.story.loading = false;
+    } else if s.story.load_error.is_none() {
         return;
     }
-    s.story.selected = Some(id);
-    s.story.clear_character();
     refresh(s);
+}
+
+/// Enter the scene from Settings without discarding drafts on another tab.
+pub(crate) fn open_scene(s: &mut State) {
+    tab(s, Tab::Scene);
+}
+
+/// Open the actual preferences editor for a targeted Settings search result.
+pub(crate) fn open_preferences(s: &mut State) {
+    tab(s, Tab::Settings);
 }
 
 fn tab(s: &mut State, next: Tab) {
@@ -359,33 +421,24 @@ fn load_tab(s: &mut State) {
     }
 }
 
-fn generation_message(error: &StoryError) -> &'static str {
-    match error {
-        StoryError::ProviderUnavailable => {
-            "Narrative unavailable. Choose a saved provider and model, then try again."
-        }
-        StoryError::Stale | StoryError::InvalidChoice => {
-            "This story changed before your choice could be saved. Refresh the story to continue."
-        }
-        StoryError::InvalidCharacter | StoryError::InvalidState => {
-            "This story couldn’t be continued. Refresh it and choose an available scene or character."
-        }
-        StoryError::Cancelled => "Scene generation was cancelled. Your saved story hasn’t changed.",
-        StoryError::GenerationFailed | StoryError::Runtime(_) => {
-            "Narrative unavailable. Your saved story hasn’t changed. Check your provider and try again."
-        }
-    }
-}
-
 fn advance(s: &mut State, action: StoryAction) {
-    if !s.ready() || s.story.pending.is_some() || s.story.loading {
+    if !s.interactive()
+        || s.screen != Screen::Story
+        || s.story.tab != Tab::Scene
+        || s.story.pending.is_some()
+        || s.story.loading
+    {
         return;
     }
     let Some(state) = s.story.state.as_ref() else {
         return;
     };
     match &action {
-        StoryAction::Begin(premise) if premise.trim().is_empty() => return,
+        StoryAction::Begin(premise)
+            if premise.len() > MAX_CONTEXT_BYTES || premise.trim().is_empty() =>
+        {
+            return;
+        }
         StoryAction::Choice(choice) if !state.choices.contains(choice) => return,
         _ => {}
     }
@@ -403,6 +456,7 @@ fn advance(s: &mut State, action: StoryAction) {
         id,
         kind: Work::Narrative,
         cancellation: cancellation.clone(),
+        story_changed: false,
     });
     s.story.generation_error = None;
     s.story.failed_action = None;
@@ -417,16 +471,12 @@ fn advance(s: &mut State, action: StoryAction) {
             )
         },
         |s, (character, id, action, result)| {
-            if !active(s, &character)
-                || !s
-                    .story
-                    .pending
-                    .as_ref()
-                    .is_some_and(|pending| pending.id == id)
-            {
+            if !active(s, &character) {
                 return;
             }
-            s.story.pending = None;
+            let Some(pending) = s.story.pending.take_if(|pending| pending.id == id) else {
+                return;
+            };
             match result {
                 Ok(turn) => {
                     s.story.state = Some(turn.state);
@@ -437,24 +487,37 @@ fn advance(s: &mut State, action: StoryAction) {
                     s.story.summaries_loaded = false;
                     s.story.invalidate_recall();
                 }
-                // A new action may have superseded the card-deletion read.
-                // Reconcile the selection instead of leaving a dead choice.
-                Err(StoryError::InvalidCharacter) => refresh(s),
-                Err(error) => {
-                    s.story.generation_error = Some(generation_message(&error));
-                    if !matches!(
-                        error,
-                        StoryError::Stale | StoryError::InvalidChoice | StoryError::InvalidState
-                    ) {
-                        s.story.failed_action = Some(action);
-                    }
+                Err(StoryError::InvalidCharacter | StoryError::Cancelled) => refresh(s),
+                Err(StoryError::Stale | StoryError::InvalidChoice) => {
+                    s.story.status = Some("The story changed. Your previous choice wasn’t applied.".into());
+                    refresh(s);
                 }
+                Err(error @ (StoryError::ProviderUnavailable | StoryError::GenerationFailed)) => {
+                    s.story.generation_error = Some(if matches!(error, StoryError::ProviderUnavailable) {
+                        "Narrative unavailable. Choose a saved provider and model, then try again."
+                    } else {
+                        "Narrative unavailable. Your saved story hasn’t changed. Check your provider and try again."
+                    });
+                    s.story.failed_action = Some(action);
+                }
+                Err(StoryError::InvalidState) => {
+                    s.story.generation_error = Some("This story couldn’t be continued. Refresh it and choose an available scene or character.");
+                }
+                Err(StoryError::Runtime(_)) => {
+                    s.story.generation_error = Some("The turn couldn’t be saved. Refresh your saved story before trying again.");
+                }
+            }
+            if pending.story_changed {
+                refresh(s);
             }
         },
     );
 }
 
 fn begin(s: &mut State) {
+    if s.story.generation_error.is_some() || s.story.premise.text.len() > MAX_CONTEXT_BYTES {
+        return;
+    }
     let premise = s.story.premise.text.clone();
     advance(s, StoryAction::Begin(premise));
 }
@@ -465,14 +528,14 @@ fn retry(s: &mut State) {
     }
 }
 
-fn cancel_work(s: &mut State) {
-    if let Some(pending) = s.story.pending.take() {
+fn cancel_work(s: &mut State, id: u64) {
+    if let Some(pending) = s.story.pending.take_if(|pending| pending.id == id) {
         pending.cancellation.cancel();
         s.story.generation_error = None;
         s.story.failed_action = None;
         // Cancellation can arrive just after the runtime commits. Reload its
         // authoritative state instead of claiming an already-committed turn was undone.
-        s.story.status = Some("Cancellation requested. Refreshing the saved story…".into());
+        s.story.status = None;
         refresh(s);
     }
 }
@@ -572,14 +635,15 @@ fn rebuild(s: &mut State, range: SummaryRange) {
         id,
         kind: Work::Rebuild,
         cancellation: cancellation.clone(),
+        story_changed: false,
     });
     s.story.confirmation = None;
     s.story.summaries_error = None;
     s.story.status = None;
     s.task(move |handle| async move { (character, id, handle.rebuild_summaries(scope, range, cancellation).await) },
         |s, (character, id, result)| {
-            if !active(s, &character) || !s.story.pending.as_ref().is_some_and(|pending| pending.id == id) { return; }
-            s.story.pending = None;
+            if !active(s, &character) { return; }
+            let Some(pending) = s.story.pending.take_if(|pending| pending.id == id) else { return; };
             match result {
                 Ok(result) => {
                     s.story.status = Some(format!("Summary rebuild complete: {} created, {} updated, {} skipped, {} pruned.",
@@ -592,6 +656,7 @@ fn rebuild(s: &mut State, range: SummaryRange) {
                     _ => "Summaries couldn’t be rebuilt. No successful rebuild was reported. Refresh and try again.",
                 }),
             }
+            if pending.story_changed { refresh(s); }
         });
 }
 
@@ -726,6 +791,52 @@ fn selected_button(
     button.selected(selected)
 }
 
+// Offered dialogue is prose, not a single-line kit label. Preserve the entire
+// choice on phones and expose one named, keyboard-operable action.
+fn choice_button(s: &State, i: usize, choice: &str) -> El {
+    let t = &s.theme;
+    let revision = s.story.revision;
+    row()
+        .key(format!("story-choice-{i}"))
+        .role("button")
+        .label(choice)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .w_full()
+        .min_w(0.)
+        .min_h(48.)
+        .px(16.)
+        .py(12.)
+        .center_y()
+        .radius(8.)
+        .fill(t.accent)
+        .border(1., t.accent)
+        .focus_border(t.on_accent)
+        .press_scale(if t.reduced_motion { 1. } else { 0.95 })
+        .on_press(move |s: &mut State| {
+            if s.story.revision == revision
+                && let Some(choice) = s
+                    .story
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.choices.get(i))
+            {
+                let action = StoryAction::Choice(choice.clone());
+                advance(s, action);
+            }
+        })
+        .child(
+            text(choice)
+                .font(t.kit.ty.ui_medium)
+                .color(t.on_accent)
+                .grow(1.)
+                .min_w(0.)
+                .wrap_anywhere()
+                .a11y_hidden(),
+        )
+}
+
 fn scene_view(s: &State) -> El {
     let t = &s.theme;
     let mut body = col().w_full().gap(16.0);
@@ -736,21 +847,28 @@ fn scene_view(s: &State) -> El {
                 .role("status"),
         );
     }
-    if current_character(s).is_none() && !s.story.load_error {
-        return body
-            .child(heading(t, "Select a character card to begin.").key("story-select-character"))
-            .child(theme::hint(
+    if s.story.load_error == Some(LoadFailure::Character)
+        || (current_character(s).is_none() && s.story.load_error.is_none())
+    {
+        body = body
+            .child(heading(t, "Select a character card to begin.").key("story-select-character"));
+        body = body.child(if s.story.load_error.is_some() {
+            alert(
                 t,
-                "No active character is selected for the story yet.",
-            ))
-            .child(theme::primary(
-                t,
-                "story-choose-character",
-                "Choose a character",
-                |s| s.navigate(Screen::Cards),
-            ));
+                "story-character-error",
+                "The active character couldn’t be loaded. Choose a character or try refreshing.",
+            )
+        } else {
+            theme::hint(t, "No active character is selected for the story yet.")
+        });
+        return body.child(theme::primary(
+            t,
+            "story-choose-character",
+            "Choose a character",
+            |s| s.navigate(Screen::Cards),
+        ));
     }
-    if s.story.load_error {
+    if s.story.load_error == Some(LoadFailure::Scene) {
         body = body.child(alert(
             t,
             "story-load-error",
@@ -800,7 +918,7 @@ fn scene_view(s: &State) -> El {
                     .key(format!("story-line-{i}"))
                     .font(t.kit.ty.body)
                     .color(t.text)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         if !state.subtitle.trim().is_empty() && !state.transcript.contains(&state.subtitle) {
@@ -809,54 +927,67 @@ fn scene_view(s: &State) -> El {
                     .key("story-subtitle")
                     .font(t.kit.ty.body)
                     .color(t.text)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         if let Some(error) = s.story.generation_error {
             body = body.child(alert(t, "story-generation-error", error));
             if s.story.failed_action.is_some() {
-                body = body.child(theme::button(
-                    t,
-                    "story-retry",
-                    "Retry scene generation",
-                    retry,
-                ));
+                body = body
+                    .child(theme::button(
+                        t,
+                        "story-retry",
+                        "Retry scene generation",
+                        retry,
+                    ))
+                    .child(theme::button(
+                        t,
+                        "story-provider-setup",
+                        "Provider settings",
+                        |s| s.navigate(Screen::Providers),
+                    ));
             }
-            body = body.child(theme::button(
-                t,
-                "story-provider-setup",
-                "Provider settings",
-                |s| s.navigate(Screen::Providers),
-            ));
         }
         if s.story.pending.is_none() && s.story.generation_error.is_none() {
             for (i, choice) in state.choices.iter().enumerate() {
-                let chosen = choice.clone();
-                body = body.child(
-                    theme::primary(t, &format!("story-choice-{i}"), choice, move |s| {
-                        advance(s, StoryAction::Choice(chosen.clone()))
-                    })
-                    .w_full(),
-                );
+                body = body.child(choice_button(s, i, choice));
             }
         }
         if state.transcript.is_empty() && state.subtitle.is_empty() && state.choices.is_empty() {
+            let too_long = s.story.premise.text.len() > MAX_CONTEXT_BYTES;
             body = body
                 .child(theme::hint(
                     t,
                     "Write a premise below to begin a scene with your saved provider.",
                 ))
                 .child(
-                    theme::field(t, "story-premise", "Scene premise", &s.story.premise, |s| {
-                        &mut s.story.premise
-                    })
+                    theme::field_changed(
+                        t,
+                        "story-premise",
+                        "Scene premise",
+                        &s.story.premise,
+                        |s| &mut s.story.premise,
+                        |s, _| {
+                            if s.story.failed_action.take().is_some() {
+                                s.story.generation_error = None;
+                            }
+                        },
+                    )
                     .disabled(s.story.pending.is_some()),
-                )
-                .child(
-                    theme::button(t, "story-begin", "Begin scene", begin).disabled(
-                        s.story.pending.is_some() || s.story.premise.text.trim().is_empty(),
-                    ),
                 );
+            if too_long {
+                body = body.child(alert(t, "story-premise-limit", &format!(
+                    "Shorten the premise to {MAX_CONTEXT_BYTES} UTF-8 bytes or less. Nothing has been sent."
+                )));
+            }
+            body = body.child(
+                theme::button(t, "story-begin", "Begin scene", begin).disabled(
+                    s.story.pending.is_some()
+                        || s.story.generation_error.is_some()
+                        || too_long
+                        || s.story.premise.text.trim().is_empty(),
+                ),
+            );
         } else if state.choices.is_empty() && s.story.pending.is_none() {
             let character_id = state.character_id.clone();
             body = body.child(theme::hint(t, "This saved scene has no offered choices. You can continue the conversation in chat."))
@@ -1310,7 +1441,7 @@ fn confirmation(s: &State, confirmation: Confirmation) -> El {
 
 pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
     let t = &s.theme;
-    let mut tabs = col().w_full().gap(8.0);
+    let mut tabs = row().w_full().flex_wrap().gap(8.0);
     for (tab_kind, key, label) in [
         (Tab::Scene, "scene", "Scene"),
         (Tab::Settings, "settings", "Story preferences"),
@@ -1326,38 +1457,77 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             move |s| tab(s, tab_kind),
         ));
     }
+    tabs = tabs.child(
+        theme::button(t, "story-refresh", "Refresh saved story", refresh)
+            .disabled(s.story.loading || s.story.pending.is_some()),
+    );
     let mut body = col().w_full().gap(16.0).child(tabs);
     if !s.cards.is_empty() {
-        let mut characters = col().w_full().gap(8.0).child(heading(t, "Character"));
+        let mut characters = row().gap(8.0);
         for card in &s.cards {
             let id = card.id.clone();
             characters = characters.child(selected_button(
                 s,
                 &format!("story-character-{}", card.id),
                 &card.name,
-                current_character(s) == Some(card.id.as_str()),
+                s.story.load_error != Some(LoadFailure::Character)
+                    && current_character(s) == Some(card.id.as_str()),
                 move |s| select_character(s, id.clone()),
             ));
         }
-        body = body.child(characters);
+        body = body.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(heading(t, "Character"))
+                .child(
+                    row()
+                        .grow(1.)
+                        .min_w(0.)
+                        .h(52.)
+                        .scroll_x()
+                        .scroll_x_wheel(true)
+                        .child(characters),
+                ),
+        );
     }
-    body = body.child(
-        theme::button(t, "story-refresh", "Refresh saved story", refresh)
-            .disabled(s.story.loading || s.story.pending.is_some()),
+    // A choice can be thousands of lines below the top of the transcript.
+    // Keep cancellation beside Back, outside the scrolled reading surface.
+    let mut header = col().w_full().gap(8.).child(
+        row()
+            .w_full()
+            .gap(16.)
+            .center_y()
+            .child(theme::back(t))
+            .child(theme::title(t, "Story")),
     );
-    if !s.story.loading {
-        if let Some(pending) = &s.story.pending {
-            let (key, message) = match pending.kind {
-                Work::Narrative => ("story-generating", "Creating the next scene…"),
-                Work::Rebuild => ("story-rebuilding", "Rebuilding daily summaries…"),
-            };
-            body = body
-                .child(theme::hint(t, message).key(key).role("status"))
-                .child(theme::button(t, "story-cancel", "Cancel", cancel_work));
-        }
-        if let Some(status) = &s.story.status {
-            body = body.child(theme::hint(t, status).key("story-status").role("status"));
-        }
+    if let Some(pending) = &s.story.pending {
+        let (key, message) = match pending.kind {
+            Work::Narrative => ("story-generating", "Creating the next scene…"),
+            Work::Rebuild => ("story-rebuilding", "Rebuilding daily summaries…"),
+        };
+        let id = pending.id;
+        header = header.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(
+                    theme::hint(t, message)
+                        .key(key)
+                        .role("status")
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .child(theme::button(t, "story-cancel", "Cancel", move |s| {
+                    cancel_work(s, id)
+                })),
+        );
+    } else if !s.story.loading
+        && let Some(status) = &s.story.status
+    {
+        body = body.child(theme::hint(t, status).key("story-status").role("status"));
     }
     body = body.child(match s.story.tab {
         Tab::Scene => scene_view(s),
@@ -1373,14 +1543,7 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .padding(16.0)
             .gap(16.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(16.0)
-                    .center_y()
-                    .child(theme::back(t))
-                    .child(theme::title(t, "Story")),
-            )
+            .child(header)
             .child(
                 col()
                     .w_full()

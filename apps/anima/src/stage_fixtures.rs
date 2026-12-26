@@ -5,7 +5,8 @@ use std::io::Cursor;
 
 use anima_core::settings::{
     CaptionLayoutMode, CaptionsSettings, CardsSettings, ControlStripButton, ControlStripDockedEdge,
-    ControlStripSettings, StageModelSettings, UserProfileSettings,
+    ControlStripSettings, OnboardingSettings, StageModelSettings, UserProfileSettings,
+    onboarding_module_preset,
 };
 use anima_runtime::{
     RuntimeHandle, models::ModelImport, settings::VoiceProfile, stickers::StickerPut,
@@ -84,7 +85,67 @@ async fn companion(h: &RuntimeHandle) {
         .unwrap();
 }
 
+pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
+    match scene {
+        "onboarding" => Some("welcome"),
+        "onboarding-experience" => Some("experience"),
+        "onboarding-persona" => Some("persona"),
+        "onboarding-reasoning" => Some("consciousness"),
+        "onboarding-review" | "onboarding-quick-review" => Some("finale"),
+        _ => None,
+    }
+}
+
+async fn rooftop(h: &RuntimeHandle) {
+    let card = h
+        .create_card(
+            "Hana",
+            r#"{"name":"Hana","description":"A rooftop companion."}"#.into(),
+        )
+        .await
+        .unwrap();
+    let mut scene = h.story_state(&card.id).await.unwrap();
+    let revision = scene.revision;
+    scene.universe_id = Some("univ-tokyo".into());
+    scene.mood = Some(0.65);
+    scene.intimacy = Some(0.4);
+    scene.transcript = vec!["Evening breeze crosses the rooftop.".into()];
+    scene.subtitle = "Hana looks toward the skyline.".into();
+    scene.choices = vec!["Offer her a warm drink".into(), "Ask about her day".into()];
+    h.save_story(scene, revision).await.unwrap();
+    h.update::<CardsSettings>(move |s| s.active_card_id = card.id)
+        .await
+        .unwrap();
+}
+
 pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
+    if let Some(step) = setup_step(scene) {
+        if step != "welcome" {
+            let quiet = scene == "onboarding-review";
+            let quick = scene == "onboarding-quick-review";
+            h.update::<OnboardingSettings>(move |s| {
+                let archetype = if quiet { "quiet" } else { "casual" };
+                let draft = &mut s.draft;
+                draft["currentStep"] = json!(step);
+                draft["experienceArchetype"] = json!(archetype);
+                draft["modules"] = onboarding_module_preset(archetype);
+                draft["quickStart"] = json!(quick);
+                draft["userName"] = json!("Alice");
+                draft["personaCardId"] = json!(if quiet { "lupin" } else { "aria" });
+                draft["companionName"] = json!(if quick { "Airi Star" } else { "" });
+                if quiet {
+                    draft["vesselDisplayModelId"] = json!("");
+                }
+                if quick || step == "consciousness" {
+                    draft["llmProvider"] = json!("openai");
+                    draft["llmModel"] = json!("gpt-4o-mini");
+                }
+            })
+            .await
+            .unwrap();
+        }
+        return;
+    }
     if matches!(scene, "caption-stage" | "stickers" | "sticker-stage") {
         companion(h).await;
     }
@@ -110,6 +171,7 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
         .unwrap();
     }
     match scene {
+        "story-rooftop" => rooftop(h).await,
         "caption-stage" | "caption-settings" => {
             h.update::<CaptionsSettings>(|s| {
                 s.enabled = true;

@@ -27,6 +27,10 @@ Rune coverage or override this destination.
 
 | Action | Observable result | Scoped witnesses in `apps/anima/tests` |
 |---|---|---|
+| Start setup, or reopen it from Settings | Setup Later saves progress without creating a character. Back from a reopened wizard returns to Settings. Quick Start keeps profile details you did not edit; clearing a field deliberately is different. A failed launch can be retried without creating a second character. | `first_run`, `onboarding_flow`, `onboarding-legacy-c`, `onboarding-legacy-f` |
+| Read a formatted reply | Select the displayed words or copy the source. Balancing an unfinished code block for display does not rewrite the message. A link or image label is not an instruction to open anything. | `chat`, `chat-legacy` |
+| Search Settings after visiting Cards | A character outside the first page remains searchable. Open the matching editor and return to the results. Provider categories describe the account, not its credentials. | `settings`, `settings-legacy-d`, `library` |
+| Open Story and choose an action | A double tap advances only once. A rejected save does not replace the last scene. A failed read is not an invitation to start over. | `story` |
 | Open Captions from the stage or Settings | Preview without changing the stage, then save. A completed reply keeps sentence punctuation. Playback moves emphasis; cancelling clears partial text. Floating text uses the visible stage, **not** a tracked head pose. | `caption_settings`, `captions`, `stage_studio` |
 | Open Stage controls | Reorder or disable actions, move the dock, collapse it and reopen the profile. Expand remains reachable. Hiding the character and disabling captions are separate choices. | `control_strip`, `stage`, `adaptive` |
 | Edit a model's controls | Select the exact catalog entry, change labels, availability, outfit slots or effects, then reload. This does not switch the active model or the card's wardrobe. | `model_customizer` |
@@ -41,7 +45,7 @@ Use the [stage capture guide](../.agents/skills/airi-stage-ui-surfaces/SKILL.md)
 for visual review. A fixture with a prepared reply does not demonstrate an
 online provider, audio output, native document chooser or live compositor.
 
-The Flutter About tab and Settings profile section remain reachable during coexistence. Their isolated code in `apps/flutter/lib/legacy/` serves the release bundle and regression tests, not the Rune host. Removing those routes still requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
+The Flutter About tab, profile editor, caption controls and stickers remain reachable during coexistence. The code in `apps/flutter/lib/legacy/` serves the release bundle and regression tests, not the Rune host. Flutter still has a separate head tether. Removing these routes requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
 
 ### Reading the matrix
 

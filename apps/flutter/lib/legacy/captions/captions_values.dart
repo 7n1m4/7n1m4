@@ -72,33 +72,17 @@ CaptionsValidation validateCaptions(Map<String, dynamic> values) {
   for (final key in captionsPersistedKeys) {
     if (!values.containsKey(key)) continue;
     final value = values[key];
-    switch (key) {
-      case 'enabled':
-      case 'followStageVisibility':
-      case 'followStagePosition':
-      case 'headTetheredCaptionEnabled':
-        if (value is! bool) return CaptionsValidation.invalid;
-      case 'fontSize':
-        if (!_isInRange(value, 50, 200)) return CaptionsValidation.invalid;
-      case 'opacity':
-      case 'headTetheredCaptionFollowStrength':
-        if (!_isInRange(value, 0, 100)) return CaptionsValidation.invalid;
-      case 'docking':
-        if (value is! String || !captionsDockingValues.contains(value)) {
-          return CaptionsValidation.invalid;
-        }
-      case 'layoutMode':
-        if (value is! String || !captionsLayoutModes.contains(value)) {
-          return CaptionsValidation.invalid;
-        }
-      case 'resetTrigger':
-        // u64 on the wire: a double or a negative would fail to deserialize.
-        if (value is! int || value.isNegative) {
-          return CaptionsValidation.invalid;
-        }
-      case 'headTetheredCaptionOffset':
-        if (!_isOffset(value)) return CaptionsValidation.invalid;
-    }
+    final valid = switch (key) {
+      'fontSize' => _isInRange(value, 50, 200),
+      'opacity' || 'headTetheredCaptionFollowStrength' =>
+        _isInRange(value, 0, 100),
+      'docking' => value is String && captionsDockingValues.contains(value),
+      'layoutMode' => value is String && captionsLayoutModes.contains(value),
+      'resetTrigger' => value is int && !value.isNegative,
+      'headTetheredCaptionOffset' => _isOffset(value),
+      _ => captionsDefaults[key] is bool && value is bool,
+    };
+    if (!valid) return CaptionsValidation.invalid;
   }
   return CaptionsValidation.valid;
 }
@@ -123,8 +107,7 @@ Map<String, dynamic> normalizeCaptions(Map<String, dynamic> values) {
   // unrelated save silently replaces the user's size. A migrated value that
   // is out of range stays in the draft so validateCaptions still fails closed.
   if (result['fontSize'] == null && result['font_size'] != null) {
-    result['fontSize'] = result['font_size'];
-    result.remove('font_size');
+    result['fontSize'] = result.remove('font_size');
   }
   for (final entry in captionsDefaults.entries) {
     if (result.containsKey(entry.key)) continue;

@@ -59,6 +59,18 @@ enum Phase {
     Closed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstRun {
+    Inactive,
+    Required,
+    // The write already succeeded. Retry only the read, never the action.
+    Refreshing,
+    RetryRead,
+    RecoverWrite,
+}
+
+type OpenedProfile = (Runtime, broadcast::Receiver<AppEvent>, Snapshot);
+
 /// Only count a frame for which Rune reports actual presentation, not a
 /// skeleton, CPU render completion, or an offscreen frame.
 pub(crate) struct Launch {
@@ -221,7 +233,7 @@ pub struct State {
     refresh_busy: bool,
     refresh_again: bool,
     task_epoch: u64,
-    first_run: bool,
+    first_run: FirstRun,
     hidden: bool,
     primary_width: std::cell::Cell<f32>,
     system_reduced_motion: std::cell::Cell<bool>,
@@ -302,7 +314,7 @@ impl State {
             refresh_busy: false,
             refresh_again: false,
             task_epoch: 0,
-            first_run: false,
+            first_run: FirstRun::Inactive,
             hidden: false,
             primary_width: std::cell::Cell::new(0.),
             system_reduced_motion: std::cell::Cell::new(false),
@@ -321,6 +333,9 @@ impl State {
     }
 
     pub(crate) fn open_window(&mut self, window: WindowHandle) {
+        if self.phase == Phase::Closed {
+            return;
+        }
         self.primary = Some(window);
         if self.phase == Phase::Opening {
             self.open();
@@ -355,23 +370,25 @@ impl State {
                 Ok::<_, OpenError>((profile, events, snapshot))
             }
             .await;
-            app.update(move |s, _| {
-                if s.phase != Phase::Opening {
-                    return;
-                }
-                match opened {
-                    Err(error) => s.phase = Phase::Failed(error),
-                    Ok((profile, events, snapshot)) => {
-                        s.attach(profile, events);
-                        s.apply(snapshot, true);
-                        stage::refresh(s);
-                        if s.screen == Screen::Chat && s.free_chat() {
-                            s.open_detached();
-                        }
-                    }
-                }
-            });
+            app.update(move |s, _| s.opened(opened));
         });
+    }
+
+    fn opened(&mut self, opened: Result<OpenedProfile, OpenError>) {
+        if self.phase != Phase::Opening {
+            return;
+        }
+        match opened {
+            Err(error) => self.phase = Phase::Failed(error),
+            Ok((profile, events, snapshot)) => {
+                self.attach(profile, events);
+                self.apply(snapshot, true);
+                stage::refresh(self);
+                if self.screen == Screen::Chat && self.free_chat() {
+                    self.open_detached();
+                }
+            }
+        }
     }
 
     fn attach(&mut self, profile: Runtime, mut events: broadcast::Receiver<AppEvent>) {
@@ -743,6 +760,7 @@ impl State {
                         matches!(key.as_str(), "settings/mcp" | "settings/discord" | "acp");
                     captions |= key == CaptionsSettings::KEY;
                     strip |= key == ControlStripSettings::KEY;
+                    story_cards |= key == CardsSettings::KEY;
                     actor |= matches!(
                         key.as_str(),
                         CardsSettings::KEY
@@ -899,10 +917,14 @@ impl State {
         if !self.interactive() {
             return;
         }
-        if self.refresh_busy {
+        // A draft save and a starter commit can publish separate invalidations.
+        // Never apply a snapshot that read the gate before the commit and the
+        // library after it. The receipt (or the next poll) re-reads both.
+        if self.refresh_busy || onboarding::committing(self) {
             self.refresh_again = true;
             return;
         }
+        self.refresh_again = false;
         self.refresh_busy = true;
         self.task(
             |h| async move { Snapshot::read(&h).await },
@@ -911,12 +933,15 @@ impl State {
                     return;
                 }
                 s.refresh_busy = false;
-                if std::mem::take(&mut s.refresh_again) {
+                if s.refresh_again || onboarding::committing(s) {
                     s.refresh();
                     return;
                 }
                 match result {
                     Ok(snapshot) => s.apply(snapshot, false),
+                    Err(_) if s.first_run == FirstRun::Refreshing => {
+                        s.first_run = FirstRun::RetryRead;
+                    }
                     Err(_) => {
                         s.cancel_pending_speech();
                         s.notice = Some(
@@ -928,8 +953,43 @@ impl State {
         );
     }
 
+    /// A successful save must not expose chat until its selected identity is loaded.
+    pub(crate) fn finish_setup(&mut self) {
+        onboarding::finish_refresh(self);
+        self.refresh_setup();
+    }
+
+    fn refresh_setup(&mut self) {
+        self.first_run = FirstRun::Refreshing;
+        self.refresh();
+    }
+
+    /// Preserve a rejected wizard write while the other accepted writes drain.
+    pub(crate) fn recover_setup_write(&mut self) {
+        self.first_run = FirstRun::RecoverWrite;
+    }
+
+    pub(crate) fn can_leave_setup(&self) -> bool {
+        self.interactive()
+            && self.screen == Screen::Onboarding
+            && self.first_run == FirstRun::Inactive
+            && !self.stack.is_empty()
+    }
+
+    fn setup_blocks_navigation(&mut self) -> bool {
+        if self.first_run == FirstRun::Inactive
+            || (self.screen != Screen::Onboarding && !self.stack.contains(&Screen::Onboarding))
+        {
+            return false;
+        }
+        self.notice =
+            Some("Go back and finish setup or choose Setup Later before opening chat.".into());
+        true
+    }
+
     fn apply(&mut self, snapshot: Snapshot, initial: bool) {
         let previous_card = std::mem::replace(&mut self.card_id, snapshot.card);
+        library::apply_snapshot(self, &snapshot.cards, &snapshot.sessions);
         self.cards = snapshot.cards;
         self.sessions = snapshot.sessions;
         self.card_name = self.name(&self.card_id);
@@ -945,23 +1005,37 @@ impl State {
                 theme::Theme::new(&self.theme_settings, snapshot.general.disable_transitions);
         }
         let first_run = !snapshot.setup.completed && !snapshot.setup.skipped;
-        let leaving = self.first_run && !first_run;
-        self.first_run = first_run;
         if initial {
             self.window = snapshot.window;
             self.screen = if first_run {
+                self.first_run = FirstRun::Required;
                 Screen::Onboarding
             } else if snapshot.open_chat && !self.mobile {
                 Screen::Chat
             } else {
                 Screen::Stage
             };
-            if first_run {
-                onboarding::restore(self, snapshot.setup.draft);
+            // Settings → Setup also resumes the saved form after dismissal.
+            onboarding::restore(self, snapshot.setup.draft);
+        } else if !first_run && self.first_run != FirstRun::Inactive {
+            let dismissed = snapshot.setup.skipped
+                && !snapshot.setup.completed
+                && matches!(self.first_run, FirstRun::Refreshing | FirstRun::RetryRead);
+            self.first_run = FirstRun::Inactive;
+            // A completion after leaving setup must not pull the user out of
+            // another screen, nor let Back reopen the finished wizard.
+            if self.screen == Screen::Onboarding {
+                self.stack.clear();
+                self.show(Screen::Stage);
+                if dismissed {
+                    self.notice =
+                        Some("Setup saved for later. Reopen it in Settings → Setup.".into());
+                }
+            } else {
+                self.stack.retain(|screen| *screen != Screen::Onboarding);
             }
-        } else if leaving {
-            self.stack.clear();
-            self.show(Screen::Stage);
+        } else if self.first_run == FirstRun::Refreshing {
+            self.first_run = FirstRun::RetryRead;
         }
         if initial
             || (!self.session_id.is_empty()
@@ -1028,7 +1102,7 @@ impl State {
     }
 
     pub fn open_session(&mut self, id: String) {
-        if !self.interactive() {
+        if !self.interactive() || self.setup_blocks_navigation() {
             return;
         }
         self.selecting_chat = false;
@@ -1050,7 +1124,7 @@ impl State {
     }
 
     pub(crate) fn start_chat(&mut self, card_id: String) {
-        if !self.interactive() {
+        if !self.interactive() || self.setup_blocks_navigation() {
             return;
         }
         if !self.cards.iter().any(|row| row.id == card_id) {
@@ -1154,6 +1228,9 @@ impl State {
             return;
         }
         if target == Screen::Stage || target == Screen::Chat {
+            if self.setup_blocks_navigation() {
+                return;
+            }
             self.stack.clear();
         } else if self.screen != target {
             self.stack.push(self.screen);
@@ -1519,6 +1596,8 @@ impl State {
             self.phase,
             Phase::Closed | Phase::Failed(_) | Phase::Opening
         ) {
+            // Fence both a queued on_ready and an already running profile read.
+            self.phase = Phase::Closed;
             return true;
         }
         if self.phase != Phase::Ready && self.phase != Phase::RetryClose {
@@ -1551,6 +1630,7 @@ impl State {
         // Confirmed writes may still be acquiring a runtime permit or flushing
         // an external document after their originating editor has closed.
         if chat::pending_saves(self)
+            || onboarding::committing(self)
             || self.data.committing()
             || self.library.committing()
             || settings::committing(self)
@@ -1559,6 +1639,14 @@ impl State {
             || self.stage.stickers.committing()
             || self.changing.is_some()
         {
+            return;
+        }
+        if self.first_run == FirstRun::RecoverWrite {
+            self.first_run = FirstRun::Required;
+            self.keep_editing();
+            self.stack.clear();
+            self.show(Screen::Onboarding);
+            self.app.show();
             return;
         }
         if self.recover_failed_profile() {
@@ -1674,10 +1762,10 @@ impl State {
             return;
         }
         let screen = match scene {
-            "floating" | "legacy" | "missing-provider" => Screen::Chat,
-            "settings" => Screen::Settings,
+            "floating" | "legacy" | "missing-provider" | "chat-markdown" => Screen::Chat,
+            "settings" | "settings-search" => Screen::Settings,
             "providers" => Screen::Providers,
-            "onboarding" => Screen::Onboarding,
+            name if crate::stage_fixtures::setup_step(name).is_some() => Screen::Onboarding,
             "about" | "about-notices" => Screen::About,
             "appearance" => Screen::Appearance,
             "cards" => Screen::Cards,
@@ -1689,7 +1777,7 @@ impl State {
                 voice::open_profiles(self);
                 Screen::Voice
             }
-            "story" => Screen::Story,
+            "story" | "story-rooftop" => Screen::Story,
             "integrations" => Screen::Integrations,
             "stage" | "model-ready" | "model-error" | "phone" | "tablet" | "contacts"
             | "drawer" | "caption-stage" | "sticker-stage" => Screen::Stage,
@@ -1705,24 +1793,33 @@ impl State {
         match scene {
             "sticker-stage" => stage::stickers::seed_stage(self),
             "about-notices" => settings::open_notices(self),
+            "settings-search" => self.settings.set_search("dating sim"),
             _ => {}
         }
     }
 
     #[cfg(feature = "ui-test")]
     pub(crate) fn studio_ready(&self, scene: &str) -> bool {
-        self.scene.as_deref() == Some(scene)
-            && match scene {
-                "caption-stage" => {
-                    stage::capture_ready(self, scene) && stage::captions::showing(self)
-                }
-                "sticker-stage" => {
-                    stage::capture_ready(self, scene) && self.stage.stickers.ready(scene)
-                }
-                "voice-profiles" => voice::profiles_ready(self),
-                "about-notices" => settings::notices_ready(self),
-                _ => settings::studio_ready(self),
+        if self.scene.as_deref() != Some(scene) || !self.interactive() {
+            return false;
+        }
+        if let Some(step) = crate::stage_fixtures::setup_step(scene) {
+            return self.screen == Screen::Onboarding
+                && self.first_run == FirstRun::Required
+                && self.setup.capture_ready(step);
+        }
+        match scene {
+            "settings-search" => self.screen == Screen::Settings && self.settings.search_ready(),
+            "story-rooftop" => self.screen == Screen::Story && self.story.capture_ready(),
+            "chat-markdown" => self.screen == Screen::Chat && chat::markdown_ready(self),
+            "caption-stage" => stage::capture_ready(self, scene) && stage::captions::showing(self),
+            "sticker-stage" => {
+                stage::capture_ready(self, scene) && self.stage.stickers.ready(scene)
             }
+            "voice-profiles" => voice::profiles_ready(self),
+            "about-notices" => settings::notices_ready(self),
+            _ => settings::studio_ready(self),
+        }
     }
 }
 
@@ -1733,6 +1830,9 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if s.phase != Phase::Ready {
         return false;
+    }
+    if s.refresh_again && !s.refresh_busy && !onboarding::committing(s) {
+        s.refresh();
     }
     let mut changed = chat::poll(s)
         | stage::poll(s)
@@ -1781,6 +1881,12 @@ pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
         tx.blur();
         return true;
     }
+    if s.screen == Screen::Onboarding
+        && (matches!(s.first_run, FirstRun::Refreshing | FirstRun::RetryRead)
+            || onboarding::back(s))
+    {
+        return true;
+    }
     if s.stack.is_empty() && matches!(s.screen, Screen::Stage | Screen::Onboarding) {
         return false;
     }
@@ -1822,6 +1928,12 @@ fn status(s: &State) -> El {
             page.child(theme::primary(t, "retry-profile", "Retry", State::open))
                 .child(theme::button(t, "quit", "Quit", State::quit))
         }
+        Phase::Ready if s.first_run == FirstRun::RetryRead => page
+            .child(theme::title(t, "Setup saved"))
+            .child(theme::hint(t, "Your profile could not be reloaded. Retry to open the stage.").role("alert"))
+            .child(theme::primary(t, "retry-setup-refresh", "Retry", State::refresh_setup))
+            .child(theme::button(t, "quit", "Quit", State::quit)),
+        Phase::Ready => page.child(theme::hint(t, "Opening the stage…").role("status")),
         Phase::RetryClose => page
             .child(theme::title(t, "Your draft has not been saved").role("alert"))
             .child(theme::hint(
@@ -1843,7 +1955,10 @@ fn status(s: &State) -> El {
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.system_reduced_motion.set(cx.system_reduced_motion());
     cx.reduced_motion(s.theme.reduced_motion || cx.system_reduced_motion());
-    if s.phase != Phase::Ready {
+    if s.phase != Phase::Ready
+        || (s.screen == Screen::Onboarding
+            && matches!(s.first_run, FirstRun::Refreshing | FirstRun::RetryRead))
+    {
         s.launch.character.store(false, Ordering::Relaxed);
         return status(s);
     }
@@ -1938,6 +2053,199 @@ mod tests {
             assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn closing_during_boot_cannot_install_a_late_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let size = (450., 600.);
+        let app = crate::preview_app(root.path().to_owned()).unwrap();
+        let handle = app.handle();
+        let mut ui = app.headless_runtime_with_on_ready(size, rune::Env::default());
+        ui.frame(0.);
+        assert!(ui.find("opening-profile").is_some());
+        // Deliver a real, already-read snapshot behind the queued on_ready.
+        // Quit wins even though neither callback has reached the view yet.
+        let profile = Runtime::open(paths.clone()).unwrap();
+        let events = profile.handle().subscribe();
+        let snapshot = ui
+            .state
+            .executor
+            .block_on(Snapshot::read(&profile.handle()))
+            .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        handle.update(move |s, _| {
+            s.opened(Ok((profile, events, snapshot)));
+            sent.send(()).unwrap();
+        });
+        ui.request_quit(rune::QuitReason::User);
+        assert!(received.try_recv().is_err());
+        ui.frame(0.);
+        received
+            .try_recv()
+            .expect("queued startup result was not delivered");
+        assert!(ui.state.phase == Phase::Closed);
+        assert!(ui.state.primary.is_none() && ui.state.owner.is_none());
+        assert!(ui.find("setup-root").is_none() && ui.find("stage-chat").is_none());
+        let reopened = Runtime::open(paths).unwrap();
+        ui.state.executor.block_on(async {
+            let h = reopened.handle();
+            assert!(
+                h.saved_settings::<OnboardingSettings>()
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(h.cards().await.unwrap().is_empty());
+            reopened.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn resync_rejects_replays_and_denied_writes_keep_the_draft_and_general_edit() {
+        let size = (960., 1200.);
+        let mut ui = crate::test_app("floating", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+        let wait_for = |ui: &mut rune::Runtime<State>, key: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                ui.frame(1. / 60.);
+                if ui.find(key).is_some() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "missing {key}");
+                std::thread::yield_now();
+            }
+        };
+        wait_for(&mut ui, "chat-empty");
+        let session = ui.state.session_id.clone();
+        let character = ui.state.chat_card_id.clone();
+        let receive = |ui: &mut rune::Runtime<State>, revision, text: &str, outcome| {
+            ui.update(|s, _| {
+                chat::seed_turn(
+                    s,
+                    TurnSnapshot {
+                        session_id: session.clone(),
+                        message_id: "msg-dedup-1".into(),
+                        character_id: character.clone(),
+                        text: text.into(),
+                        revision,
+                        outcome,
+                    },
+                )
+            });
+            ui.frame(1. / 60.);
+        };
+        receive(&mut ui, 100, "Alpha ", None);
+        wait_for(&mut ui, "message-msg-dedup-1");
+        assert!(ui.find("stop").is_some());
+        receive(&mut ui, 100, "Alpha Alpha", None);
+        receive(&mut ui, 99, "STALE", None);
+        let tree = ui.accessibility_json().to_string();
+        assert!(tree.contains("Alpha") && !tree.contains("Alpha Alpha") && !tree.contains("STALE"));
+        ui.update(|s, _| s.apply_events(vec![AppEvent::CoreResyncRequired]));
+        until(&mut ui, |s| !s.refresh_busy);
+        receive(&mut ui, 100, "Alpha Alpha", None);
+        assert!(!ui.accessibility_json().to_string().contains("Alpha Alpha"));
+        receive(&mut ui, 101, "Alpha Omega.", Some(TurnOutcome::Complete));
+        receive(&mut ui, 102, "DUPLICATE-AFTER-FINAL", None);
+        // Markdown exposes both a semantic label and its text. Count the
+        // mounted message body and its visible prose, not JSON occurrences.
+        let nodes = ui.elements();
+        let mut bodies = nodes.iter().filter(|node| {
+            !node.exiting && !node.flying && node.key.as_deref() == Some("message-content")
+        });
+        let body = bodies.next().expect("missing terminal reply");
+        assert!(bodies.next().is_none(), "replay mounted a second message");
+        let mut prose = nodes.iter().filter(|node| {
+            !node.exiting
+                && !node.flying
+                && node
+                    .path
+                    .strip_prefix(&body.path)
+                    .is_some_and(|p| p.starts_with('/'))
+                && node.text.as_ref().is_some_and(|text| !text.is_empty())
+        });
+        let line = prose.next().expect("empty terminal reply");
+        assert_eq!(line.text.as_deref(), Some("Alpha Omega."));
+        assert!(
+            !line.text_cut && line.visible[2] > 0. && line.visible[3] > 0. && line.opacity > 0.
+        );
+        assert!(prose.next().is_none(), "replay appended text to the reply");
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("DUPLICATE-AFTER-FINAL")
+        );
+        assert!(ui.find("send").is_some() && ui.find("stop").is_none());
+
+        // Reject only the two attempted mutations, leaving profile reads and
+        // draft storage intact. There is no remote allow-actions switch.
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_send BEFORE INSERT ON messages WHEN NEW.role = 'user'
+             BEGIN SELECT RAISE(ABORT, 'private admission denial'); END;
+             CREATE TRIGGER refuse_preferences BEFORE INSERT ON settings WHEN NEW.key = 'settings/general'
+             BEGIN SELECT RAISE(ABORT, 'private preference denial'); END;",
+        ).unwrap();
+        let h = ui.state.runtime_handle().unwrap();
+        let text = "Blocked while read-only";
+        ui.click("composer");
+        ui.key(KeyEvent::from(Key::Text(text.into())));
+        ui.frame(1. / 60.);
+        ui.click("send");
+        wait_for(&mut ui, "chat-draft-error");
+        let tree = ui.accessibility_json().to_string();
+        assert!(
+            tree.contains("Your message was not sent.")
+                && !tree.contains("private admission denial")
+        );
+        assert_eq!(
+            chat::persist(&ui.state),
+            Some((session.clone(), text.into()))
+        );
+        assert!(ui.find("send").is_some() && ui.find("stop").is_none());
+        assert!(
+            ui.state
+                .executor
+                .block_on(h.history(&session))
+                .unwrap()
+                .is_empty()
+        );
+        let motion = |s: &State| {
+            s.executor
+                .block_on(h.settings::<GeneralSettings>())
+                .unwrap()
+                .disable_transitions
+        };
+        let initial = motion(&ui.state);
+        ui.update(|s, _| s.navigate(Screen::Settings));
+        let press = |ui: &mut rune::Runtime<State>, key: &str| {
+            ui.update(|_, tx| tx.scroll_into_view(key));
+            ui.frame(0.);
+            ui.click(key);
+        };
+        wait_for(&mut ui, "general-reduce-motion");
+        press(&mut ui, "general-reduce-motion");
+        press(&mut ui, "general-save");
+        wait_for(&mut ui, "general-error");
+        assert!(ui.find("general-saved").is_none());
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("private preference denial")
+        );
+        assert_eq!(motion(&ui.state), initial);
+        db.execute_batch("DROP TRIGGER refuse_preferences").unwrap();
+        press(&mut ui, "general-save");
+        wait_for(&mut ui, "general-saved");
+        assert!(ui.find("general-error").is_none());
+        assert_eq!(motion(&ui.state), !initial);
+        ui.update(|s, _| s.back());
+        wait_for(&mut ui, "composer");
+        assert_eq!(chat::persist(&ui.state), Some((session, text.into())));
     }
 
     #[test]

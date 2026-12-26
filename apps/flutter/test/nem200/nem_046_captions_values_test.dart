@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anima_control/features/settings/captions_values.dart';
+import 'package:anima_control/legacy/captions/captions_values.dart';
 
 void main() {
   group('captions_values defaults', () {

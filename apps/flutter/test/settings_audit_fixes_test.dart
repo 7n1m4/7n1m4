@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/settings/captions_values.dart';
+import 'package:anima_control/legacy/captions/captions_values.dart';
 import 'package:anima_control/features/settings/memory_signals_screen.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
 

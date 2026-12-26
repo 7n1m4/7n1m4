@@ -4,7 +4,8 @@
 use anima_core::settings::{
     ChatProviderSettings, ControlStripSettings, OnboardingSettings, SettingsSection,
 };
-use anima_runtime::onboarding::OnboardingState;
+use anima_runtime::cards::CardError;
+use anima_runtime::onboarding::{OnboardingError, OnboardingState};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
 use rusqlite::{Connection, OptionalExtension};
@@ -120,6 +121,20 @@ async fn starter_commit_persists_draft_flags_and_one_settings_notification() {
             .unwrap(),
         "Aria"
     );
+    let document: String = first_connection
+        .query_row("SELECT document FROM cards WHERE id=?1", [&id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let document: Value = serde_json::from_str(&document).unwrap();
+    assert_eq!(document["spec"], "chara_card_v3");
+    assert_eq!(document["data"]["name"], "Aria");
+    assert_eq!(document["data"]["nickname"], "Aria");
+    assert_eq!(document["data"]["tags"], json!(["starter", "aria"]));
+    assert_eq!(
+        section(&first_connection, "settings/cards").unwrap()["activeCardId"],
+        id
+    );
     let stored = section(&first_connection, OnboardingSettings::KEY).unwrap();
     assert_eq!(stored["onboarding/v3-completed"], true);
     assert_eq!(stored["onboarding/v3-skipped"], false);
@@ -130,6 +145,7 @@ async fn starter_commit_persists_draft_flags_and_one_settings_notification() {
     assert_eq!(draft["modules"]["hearing"], true);
     let committed_at = updated_at(&first_connection, OnboardingSettings::KEY);
 
+    drop(first_connection);
     let reopened = Runtime::open(paths.clone()).unwrap();
     let mut reopened_events = reopened.handle().subscribe();
     reopened
@@ -145,6 +161,150 @@ async fn starter_commit_persists_draft_flags_and_one_settings_notification() {
         committed_at
     );
     assert!(reopened_events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn invalid_card_identity_is_rejected_but_a_blank_starter_alias_is_optional() {
+    // Caller-supplied documents enter only through the library. An optional
+    // setup alias must never become permission to insert an unnamed card.
+    let (_directory, paths) = profile();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    for name in ["Aria", "X"] {
+        let document = json!({"spec":"chara_card_v3", "data":{"name":name}});
+        assert!(matches!(
+            handle.create_card("   ", document.to_string()).await,
+            Err(CardError::MissingName)
+        ));
+    }
+    assert!(matches!(
+        handle.create_card("Aria", String::new()).await,
+        Err(CardError::MissingDocument)
+    ));
+    assert!(handle.cards().await.unwrap().is_empty());
+    assert!(handle
+        .saved_settings::<OnboardingSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    let flags = handle.settings::<OnboardingSettings>().await.unwrap();
+    assert!(!flags.completed && !flags.skipped);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    close(runtime).await;
+    {
+        let db = connection(&paths);
+        assert_eq!(card_count(&db), 0);
+        assert!(section(&db, OnboardingSettings::KEY).is_none());
+        assert!(section(&db, "settings/cards").is_none());
+        // Reject even a trusted, resolved starter identity at storage. The
+        // wizard must still retain both flags and avoid a dangling selection.
+        db.execute_batch("CREATE TRIGGER reject_identity BEFORE INSERT ON cards WHEN NEW.name = 'ReLU' BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    }
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.commit_starter("default", "   ").await,
+        Err(OnboardingError::Store)
+    ));
+    assert_eq!(
+        handle.onboarding_state().await.unwrap(),
+        OnboardingState::Required
+    );
+    close(runtime).await;
+    {
+        let db = connection(&paths);
+        assert_eq!(card_count(&db), 0);
+        assert!(section(&db, OnboardingSettings::KEY).is_none());
+        assert!(section(&db, "settings/cards").is_none());
+        db.execute_batch("DROP TRIGGER reject_identity").unwrap();
+    }
+    let retry = Runtime::open(paths.clone()).unwrap();
+    let id = retry
+        .handle()
+        .commit_starter("default", "   ")
+        .await
+        .unwrap();
+    let record = retry.handle().card(&id).await.unwrap().unwrap();
+    assert_eq!(record.name, "ReLU");
+    let doc: Value = serde_json::from_str(&record.document).unwrap();
+    assert_eq!(doc["spec"], "chara_card_v3");
+    assert_eq!(doc["data"]["name"], "ReLU");
+    assert_eq!(doc["data"]["nickname"], "ReLU");
+    close(retry).await;
+    let db = connection(&paths);
+    assert_eq!(card_count(&db), 1);
+    assert_eq!(section(&db, "settings/cards").unwrap()["activeCardId"], id);
+    let flags = section(&db, OnboardingSettings::KEY).unwrap();
+    assert_eq!(flags["onboarding/v3-completed"], true);
+    assert_eq!(flags["onboarding/v3-skipped"], false);
+}
+
+#[tokio::test]
+async fn named_relu_rejects_a_failed_completion_without_an_independent_fallback() {
+    let (_directory, paths) = profile();
+    seed(
+        &paths,
+        json!({"onboarding/v3-draft":{"personaCardId":"relu", "companionName":"Aria"}}),
+    );
+    let before = {
+        let db = connection(&paths);
+        db.execute_batch("CREATE TRIGGER reject_completion BEFORE INSERT ON settings WHEN NEW.key='settings/onboarding' BEGIN SELECT RAISE(ABORT, 'private fixture'); END").unwrap();
+        section(&db, OnboardingSettings::KEY)
+    };
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.commit_starter("relu", "Aria").await,
+        Err(OnboardingError::Store)
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(handle.cards().await.unwrap().is_empty());
+    assert_eq!(
+        handle.onboarding_state().await.unwrap(),
+        OnboardingState::Required
+    );
+    close(runtime).await;
+    {
+        let db = connection(&paths);
+        assert_eq!(section(&db, OnboardingSettings::KEY), before);
+        assert!(section(&db, "settings/cards").is_none());
+        assert!(section(&db, "settings/chat-provider").is_none());
+        db.execute_batch("DROP TRIGGER reject_completion").unwrap();
+    }
+    let retry = Runtime::open(paths.clone()).unwrap();
+    let id = retry.handle().commit_starter("relu", "Aria").await.unwrap();
+    assert_eq!(
+        retry.handle().commit_starter("relu", "Aria").await.unwrap(),
+        id
+    );
+    close(retry).await;
+    let db = connection(&paths);
+    let (name, document): (String, String) = db
+        .query_row(
+            "SELECT name, document FROM cards WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let document: Value = serde_json::from_str(&document).unwrap();
+    assert_eq!(name, "Aria");
+    assert_eq!(document["data"]["name"], "Aria");
+    assert_eq!(document["data"]["nickname"], "Aria");
+    assert_eq!(document["data"]["tags"], json!(["starter", "default"]));
+    assert_eq!(card_count(&db), 1);
+    assert_eq!(section(&db, "settings/cards").unwrap()["activeCardId"], id);
+    assert_eq!(
+        section(&db, OnboardingSettings::KEY).unwrap()["onboarding/v3-completed"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -167,7 +327,7 @@ async fn blank_starter_name_falls_back_to_starter_name() {
 }
 
 #[tokio::test]
-async fn missing_starter_document_is_impossible_and_writes_nothing() {
+async fn absent_starter_identifier_commits_only_the_trusted_catalog_default() {
     // The runtime takes a trusted starter id, never a caller-supplied document.
     // An unknown or absent starter still commits the trusted default only.
     let (_directory, paths) = profile();
@@ -177,6 +337,9 @@ async fn missing_starter_document_is_impossible_and_writes_nothing() {
         OnboardingState::Required
     );
     let id = runtime.handle().commit_starter("", "").await.unwrap();
+    let trusted = runtime.handle().card_document(&id).await.unwrap().unwrap();
+    assert_eq!(trusted.name(), "ReLU");
+    assert_eq!(trusted.data.tags, ["starter", "default"]);
     close(runtime).await;
     let opened = connection(&paths);
     assert_eq!(card_count(&opened), 1);

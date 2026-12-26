@@ -27,10 +27,7 @@ import 'sticker_placement.dart';
 /// expired sticker lingers at most one extra tick, exactly like Vue.
 const Duration kStickerSweepInterval = Duration(seconds: 2);
 
-/// TS default lifespan when `duration` is omitted is "no expiry"; the
-/// `spawn_sticker` tool passes its own default. The overlay's spawn button
-/// asks for an explicit duration, so this is only the fallback for callers
-/// that pass none.
+/// First timed option. Spawning without a duration still means no expiry.
 const Duration kStickerDefaultDuration = Duration(seconds: 60);
 
 /// Displayed sticker box, mirroring the Vue widget's `min-w-32 min-h-32`
@@ -97,8 +94,8 @@ class StickerPlacementStore {
 
   /// Drop expired placements; returns how many were purged. Mirrors the TS
   /// sweep predicate `!p.expiresAt || p.expiresAt > now`.
-  int sweepExpired([DateTime? at]) {
-    final now = at ?? _now();
+  int sweepExpired() {
+    final now = _now();
     final before = _placements.length;
     _placements.removeWhere(
       (placement) =>
@@ -160,25 +157,28 @@ class StickerOverlay extends StatefulWidget {
 }
 
 class _StickerOverlayState extends State<StickerOverlay> {
-  Timer? _sweep;
-  // Bytes are immutable per sticker id, so cache decoded images for the
-  // overlay's lifetime instead of refetching on every rebuild.
+  late Timer _sweep;
+  // Copies on the same stage share one read until the store or client changes.
   final Map<String, Future<Uint8List?>> _imageCache =
       <String, Future<Uint8List?>>{};
   int _generation = 0;
 
+  Timer _startSweep() => Timer.periodic(widget.sweepInterval, (_) {
+    if (widget.store.sweepExpired() > 0) setState(() {});
+  });
+
   @override
   void initState() {
     super.initState();
-    _sweep = Timer.periodic(widget.sweepInterval, (_) => _sweepNow());
+    _sweep = _startSweep();
   }
 
   @override
   void didUpdateWidget(StickerOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sweepInterval != widget.sweepInterval) {
-      _sweep?.cancel();
-      _sweep = Timer.periodic(widget.sweepInterval, (_) => _sweepNow());
+      _sweep.cancel();
+      _sweep = _startSweep();
     }
     if (oldWidget.store != widget.store || oldWidget.client != widget.client) {
       _generation++;
@@ -188,22 +188,11 @@ class _StickerOverlayState extends State<StickerOverlay> {
 
   @override
   void dispose() {
-    _sweep?.cancel();
+    _sweep.cancel();
     super.dispose();
   }
 
-  void _sweepNow() {
-    if (!mounted) return;
-    if (widget.store.sweepExpired() > 0) setState(() {});
-  }
-
-  Future<Uint8List?> _loadImage(String stickerId) {
-    final cached = _imageCache[stickerId];
-    if (cached != null) return cached;
-    final future = _fetchImage(stickerId);
-    _imageCache[stickerId] = future;
-    return future;
-  }
+  Future<Uint8List?> _loadImage(String id) => _imageCache[id] ??= _fetchImage(id);
 
   Future<Uint8List?> _fetchImage(String stickerId) async {
     final generation = _generation;
@@ -214,11 +203,7 @@ class _StickerOverlayState extends State<StickerOverlay> {
       if (client == null) return null;
       final data = await client.stickersGet(stickerId);
       if (generation != _generation) return null;
-      try {
-        return base64Decode(data.dataB64);
-      } on FormatException {
-        return null;
-      }
+      return base64Decode(data.dataB64);
     } on Object {
       // A failed fetch paints the placeholder frame; surfacing a snackbar
       // from a background image load would spam the stage.
@@ -325,21 +310,16 @@ class _StickerWidgetState extends State<_StickerWidget> {
                         child: FutureBuilder<Uint8List?>(
                           future: widget.image,
                           builder: (context, snapshot) {
+                            const unavailable = Icon(
+                              Icons.sticky_note_2_outlined,
+                              size: kStickerImageSize,
+                            );
                             final bytes = snapshot.data;
-                            if (bytes == null || bytes.isEmpty) {
-                              return const Icon(
-                                Icons.sticky_note_2_outlined,
-                                size: kStickerImageSize,
-                              );
-                            }
+                            if (bytes == null || bytes.isEmpty) return unavailable;
                             return Image.memory(
                               bytes,
                               fit: BoxFit.contain,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  const Icon(
-                                    Icons.sticky_note_2_outlined,
-                                    size: kStickerImageSize,
-                                  ),
+                              errorBuilder: (context, error, stackTrace) => unavailable,
                             );
                           },
                         ),
@@ -398,14 +378,12 @@ class StickerSpawnButton extends StatefulWidget {
   State<StickerSpawnButton> createState() => _StickerSpawnButtonState();
 }
 
-/// Sentinel returned by the duration picker when the user picks "Until
-/// removed", distinguishing an explicit no-expiry choice from dialog
-/// cancellation (`null`).
-final class _StickerForever {
-  const _StickerForever();
-}
-
 class _StickerSpawnButtonState extends State<StickerSpawnButton> {
+  static const _lifetimes = <(String, String, Duration?)>[
+    ('60', '60 seconds', kStickerDefaultDuration),
+    ('300', '5 minutes', Duration(minutes: 5)),
+    ('none', 'Until removed', null),
+  ];
   bool _busy = false;
 
   Future<void> _pickAndSpawn() async {
@@ -436,36 +414,23 @@ class _StickerSpawnButtonState extends State<StickerSpawnButton> {
         ),
       );
       if (picked == null || !mounted) return;
-      final durationChoice = await showDialog<Object>(
+      // Dismissal returns null. Only an explicit choice can carry a null duration.
+      final choice = await showDialog<({Duration? duration})>(
         context: context,
         builder: (context) => SimpleDialog(
           title: const Text('How long should it stay?'),
           children: <Widget>[
-            SimpleDialogOption(
-              key: const Key('sticker-duration-60'),
-              onPressed: () =>
-                  Navigator.of(context).pop<Object>(kStickerDefaultDuration),
-              child: const Text('60 seconds'),
-            ),
-            SimpleDialogOption(
-              key: const Key('sticker-duration-300'),
-              onPressed: () => Navigator.of(
-                context,
-              ).pop<Object>(const Duration(seconds: 300)),
-              child: const Text('5 minutes'),
-            ),
-            SimpleDialogOption(
-              key: const Key('sticker-duration-none'),
-              onPressed: () =>
-                  Navigator.of(context).pop<Object>(const _StickerForever()),
-              child: const Text('Until removed'),
-            ),
+            for (final (key, label, duration) in _lifetimes)
+              SimpleDialogOption(
+                key: Key('sticker-duration-$key'),
+                onPressed: () => Navigator.of(context).pop((duration: duration)),
+                child: Text(label),
+              ),
           ],
         ),
       );
-      if (durationChoice == null || !mounted) return;
-      final duration = durationChoice is Duration ? durationChoice : null;
-      widget.onSpawn(picked.id, duration);
+      if (choice == null || !mounted) return;
+      widget.onSpawn(picked.id, choice.duration);
     } on Object catch (error) {
       if (mounted) {
         showAppSnackbar(

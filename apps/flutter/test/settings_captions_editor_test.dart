@@ -7,7 +7,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/settings/captions_values.dart';
+import 'package:anima_control/legacy/captions/captions_values.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
 
 import 'support/fakes.dart';

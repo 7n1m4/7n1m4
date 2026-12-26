@@ -1,6 +1,6 @@
 # Design & Architecture: Contextual Prosody vs. Real-Time Sentence-Sync in Streaming Neural TTS
 
-> **wave58 rewrite pointer:** Live homes: daemon speech (`crates/anima-speech/`); Flutter sentence-sync captions/speech (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `apps/flutter/lib/speech/`). Deleted Vue pipeline paths below are historical (web-death C3, 2026-12-13).
+> **Current paths:** Rune follows consumed speech in `crates/anima-runtime/src/voice/captions.rs` and `apps/anima/src/stage/captions.rs`. Compare `crates/anima-speech/`, `apps/flutter/lib/legacy/captions/` and `apps/flutter/lib/speech/`. Deleted Vue pipeline paths below are historical (web-death C3, 2026-12-13).
 
 **Status:** Proposed Architecture & Research Specification
 **Target Subsystems:**

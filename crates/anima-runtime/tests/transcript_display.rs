@@ -172,6 +172,89 @@ fn streamed_turn_prefixes_have_independently_specified_display_text() {
 }
 
 #[test]
+fn mixed_fence_stream_has_exact_intermediate_previews_at_each_chunk_boundary() {
+    let raw = "before\n```dart\ncode\nmid\n~~~\nmore\nafter";
+    // Indexed by the length of the received ASCII prefix. The language is
+    // visible as prose only until the first nonblank body character arrives.
+    let snapshots = [
+        "",
+        "b",
+        "be",
+        "bef",
+        "befo",
+        "befor",
+        "before",
+        "before\n",
+        "before\n`",
+        "before\n``",
+        "before\n```\n```",
+        "before\n```d\n```\nd",
+        "before\n```da\n```\nda",
+        "before\n```dar\n```\ndar",
+        "before\n```dart\n```\ndart",
+        "before\n```dart\n```\ndart\n",
+        "before\n```dart\n```\nc",
+        "before\n```dart\n```\nco",
+        "before\n```dart\n```\ncod",
+        "before\n```dart\n```\ncode",
+        "before\n```dart\n```\ncode\n",
+        "before\n```dart\n```\ncode\nm",
+        "before\n```dart\n```\ncode\nmi",
+        "before\n```dart\n```\ncode\nmid",
+        "before\n```dart\n```\ncode\nmid\n",
+        "before\n```dart\n```\ncode\nmid\n~",
+        "before\n```dart\n```\ncode\nmid\n~~",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\n",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nm",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmo",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmor",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\n",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\na",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\naf",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\naft",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\nafte",
+        "before\n```dart\n```\ncode\nmid\n~~~\n~~~\nmore\nafter",
+    ];
+    for chunk_size in [1, 2, 5, 100] {
+        for start in (0..raw.len()).step_by(chunk_size) {
+            let end = (start + chunk_size).min(raw.len());
+            assert_eq!(
+                message_text(&raw[..end]),
+                snapshots[end],
+                "chunk size {chunk_size}, received {end} bytes",
+            );
+        }
+    }
+}
+
+#[test]
+fn fences_cannot_pair_across_separate_quote_containers() {
+    assert_eq!(
+        balance_chat_code_fences("> ```rust\r\n> code\r\nafter\r\n> ```\r\n> tail"),
+        "> ```rust\n> ```\n> code\nafter\n> ```\n> ```\n> tail",
+    );
+    assert_eq!(
+        balance_chat_code_fences(">> ~~~~py\n>> code\ngap\n>> ~~~~\n>> after"),
+        ">> ~~~~py\n>> ~~~~\n>> code\ngap\n>> ~~~~\n>> ~~~~\n>> after",
+    );
+    let raw = "> ```rs\r\n> <|ACT:motion=wave|>code\r\n\r\n> ```\r\n> tail";
+    assert_eq!(
+        balance_chat_code_fences(raw),
+        "> ```rs\n> ```\n> <|ACT:motion=wave|>code\n\n> ```\n> ```\n> tail",
+    );
+    assert_eq!(
+        message_text(raw),
+        "> ```rs\n> ```\n> code\n\n> ```\n> ```\n> tail",
+    );
+    assert_eq!(
+        strip_markers(raw),
+        "> ```rs\r\n> code\r\n\r\n> ```\r\n> tail"
+    );
+}
+
+#[test]
 fn fence_table_preserves_exact_matching_and_repair_outputs() {
     // Indices 0..18 retain the reviewed w213 exact-output table identities.
     let cases = [
@@ -303,6 +386,98 @@ fn fence_table_preserves_exact_matching_and_repair_outputs() {
             "some `code` here and `more` there",
             "some `code` here and `more` there",
         ),
+        ("inline code alone", "`code`", "`code`"),
+        ("single line", "single line", "single line"),
+        ("multi-line prose", "hello\nworld", "hello\nworld"),
+        (
+            "three lines of prose",
+            "Hello world\nmore plain text\nand a final line",
+            "Hello world\nmore plain text\nand a final line",
+        ),
+        (
+            "Unicode prose",
+            "héllo\nwörld\n日本語",
+            "héllo\nwörld\n日本語",
+        ),
+        ("plain block", "```\ncode\n```", "```\ncode\n```"),
+        (
+            "Dart block with indented body",
+            "```dart\nvoid main() {\n  print(\"hi\");\n}\n```",
+            "```dart\nvoid main() {\n  print(\"hi\");\n}\n```",
+        ),
+        (
+            "tagged block between paragraphs",
+            "before\n```dart\nvar x = 1;\n```\nafter",
+            "before\n```dart\nvar x = 1;\n```\nafter",
+        ),
+        (
+            "balanced blocks of both kinds",
+            "```\na\n```\nmid\n~~~\nb\n~~~\nend",
+            "```\na\n```\nmid\n~~~\nb\n~~~\nend",
+        ),
+        ("backtick in language", "```da`rt\ncode", "```da`rt\ncode"),
+        ("four leading spaces", "    ```\ncode", "    ```\ncode"),
+        ("two prose lines", "```\ncode\nmore", "```\n```\ncode\nmore"),
+        ("open Dart block", "```dart\ncode", "```dart\n```\ncode"),
+        (
+            "closed then open block",
+            "```\na\n```\nmid\n```\nb",
+            "```\na\n```\nmid\n```\n```\nb",
+        ),
+        (
+            "two open blocks",
+            "```\na\n~~~\nb",
+            "```\n```\na\n~~~\n~~~\nb",
+        ),
+        ("open tilde", "~~~\ncode", "~~~\n~~~\ncode"),
+        ("terminal opener", "text\n```", "text\n```\n```"),
+        (
+            "three leading spaces",
+            "   ```\ncode",
+            "   ```\n   ```\ncode",
+        ),
+        ("equal four-tick runs", "````\nx\n````", "````\nx\n````"),
+        (
+            "longer closer before prose",
+            "```\ncode\n````\nafter",
+            "```\ncode\n````\nafter",
+        ),
+        (
+            "shorter run after code becomes a separate opener",
+            "````\ncode\n```\nafter",
+            "````\n````\ncode\n```\n```\nafter",
+        ),
+        (
+            "closed quote",
+            "> ```\n> code\n> ```",
+            "> ```\n> code\n> ```",
+        ),
+        ("open quote", "> ```\n> code", "> ```\n> ```\n> code"),
+        (
+            "adjacent quote markers",
+            ">> ```dart\n>> code",
+            ">> ```dart\n>> ```\n>> code",
+        ),
+        (
+            "quoted opener then unquoted delimiter",
+            "> ```\n> code\n```\nafter",
+            "> ```\n> ```\n> code\n```\n```\nafter",
+        ),
+        (
+            "unquoted opener then quoted delimiter",
+            "```\ncode\n> ```\nafter",
+            "```\n```\ncode\n> ```\n> ```\nafter",
+        ),
+        (
+            "closed with final LF",
+            "```\ncode\n```\n",
+            "```\ncode\n```\n",
+        ),
+        ("open with final LF", "```\ncode\n", "```\n```\ncode\n"),
+        ("closed CRLF", "```\r\ncode\r\n```\r\n", "```\ncode\n```\n"),
+        ("open CRLF", "```\r\ncode\r\n", "```\n```\ncode\n"),
+        ("tagged CRLF", "```dart\r\ncode\r\n", "```dart\n```\ncode\n"),
+        ("lone CR", "a\r```\rcode", "a\n```\n```\ncode"),
     ];
 
     for (index, (name, input, expected)) in cases.into_iter().enumerate() {
@@ -324,6 +499,13 @@ fn fence_normalizes_crlf_and_cr_while_retaining_the_trailing_newline() {
 
 #[test]
 fn fence_line_limit_keeps_2000_lines_and_marks_the_2001st_cut_exactly() {
+    let terminated = "a\n".repeat(2_000);
+    assert_eq!(balance_chat_code_fences(&terminated), terminated);
+    assert_eq!(
+        balance_chat_code_fences(&format!("{terminated}a")),
+        format!("{}{TRUNCATION_MARKER}", terminated.trim_end_matches('\n')),
+    );
+
     let mut input_lines = vec!["```rust".to_owned()];
     input_lines.extend((1..2000).map(|line| format!("line {line}")));
     let input = input_lines.join("\n");
@@ -389,6 +571,13 @@ fn fence_length_limit_counts_utf16_units_and_never_splits_a_scalar() {
 
 #[test]
 fn fenced_length_cap_balances_the_exact_normalized_prefix() {
+    let prefix = "x".repeat(DISPLAY_UTF16_LIMIT - 3);
+    assert_eq!(
+        balance_chat_code_fences(&format!("{prefix}\r\n😀\rmore")),
+        format!("{prefix}\n😀{TRUNCATION_MARKER}"),
+        "CRLF occupies one preview unit before the final scalar pair",
+    );
+
     let raw = format!("```dart\r\n{}\r\ntail sentinel", "x".repeat(257 * 1024));
     assert_eq!(
         balance_chat_code_fences(&raw).as_ref(),

@@ -19,7 +19,7 @@ import 'package:anima_control/features/modules/acp_status_screen.dart';
 import 'package:anima_control/features/modules/mcp_config_screen.dart';
 import 'package:anima_control/features/speech/live_session_controller.dart';
 import 'package:anima_control/features/speech/stt_session_controller.dart';
-import 'package:anima_control/features/stickers/sticker_manager_screen.dart';
+import 'package:anima_control/legacy/stickers/sticker_manager_screen.dart';
 import 'package:anima_control/speech/mic_input.dart';
 import 'package:anima_control/speech/pcm_player.dart';
 

@@ -306,6 +306,20 @@ async fn launch_never_inherits_a_virtual_selector_as_a_provider_voice_after_reop
             direct,
             "alloy",
         ),
+        (
+            "openai-audio-speech:private",
+            "previous-account-voice",
+            json!({"ttsProvider":"openai-audio-speech:work"}),
+            "openai-audio-speech:work",
+            "",
+        ),
+        (
+            "kokoro-local",
+            "af_nicole",
+            json!({"ttsProvider":direct}),
+            direct,
+            "",
+        ),
     ] {
         let (_directory, paths) = profile();
         seed(&paths, json!({"onboarding/v3-draft":draft}));
@@ -539,6 +553,10 @@ async fn disabled_modules_cannot_activate_stale_preferences_or_overwrite_unchose
     close(runtime).await;
     let connection = connection(&paths);
     let (card, _) = stored_card(&connection, &id);
+    assert!(card
+        .data
+        .first_mes
+        .starts_with("Good morning, Saved person!"));
     let airi = card.airi_extension().unwrap();
     let pacing = airi.acting.as_ref().unwrap().pacing.as_ref().unwrap();
     assert!(!pacing.enabled);
@@ -558,6 +576,36 @@ async fn disabled_modules_cannot_activate_stale_preferences_or_overwrite_unchose
         airi.screen_watching.as_ref().unwrap().delivery_mode,
         Some(AiriScreenWatchingDeliveryMode::Off)
     );
+}
+
+#[tokio::test]
+async fn migrated_profile_and_greeting_use_the_same_person_after_launch() {
+    let (_directory, paths) = profile();
+    seed(
+        &paths,
+        json!({"onboarding/v3-draft": {
+            "userName":"User", "userDescription":"An observer/manager of this stage."
+        }}),
+    );
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let id = runtime
+        .handle()
+        .commit_starter("default", "")
+        .await
+        .unwrap();
+    close(runtime).await;
+    let db = connection(&paths);
+    let profile = section(&db, "settings/user-profile").unwrap();
+    assert_eq!(profile["name"], "Richy");
+    assert!(profile["description"]
+        .as_str()
+        .unwrap()
+        .starts_with("A hands-on, down-to-earth creator"));
+    assert!(stored_card(&db, &id)
+        .0
+        .data
+        .first_mes
+        .starts_with("Good morning, Richy!"));
 }
 
 #[tokio::test]
@@ -909,6 +957,120 @@ async fn every_transaction_write_failure_rolls_back_then_retry_creates_one_compa
 }
 
 #[tokio::test]
+async fn ignored_starter_or_completion_write_retains_the_draft_until_explicit_retry() {
+    for ignored in ["cards", "settings WHEN NEW.key = 'settings/onboarding'"] {
+        let (_directory, paths) = profile();
+        let draft = json!({"personaCardId":"default", "currentStep":"finale", "themeMode":"light"});
+        seed(&paths, json!({"onboarding/v3-draft":draft}));
+        SettingsRepo::new(database(&paths)).set("settings/user-profile", &json!({
+            "name":"Pia", "description":"Private biography", "prompt":"Private prompt", "voiceProfileId":"voice-7"
+        })).unwrap();
+        let before = {
+            let db = connection(&paths);
+            db.execute_batch(&format!(
+                "CREATE TRIGGER ignore_setup BEFORE INSERT ON {ignored} BEGIN SELECT RAISE(IGNORE); END"
+            )).unwrap();
+            settings_snapshot(&db)
+        };
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+        let error = handle.commit_starter("default", "").await.unwrap_err();
+        assert!(matches!(error, OnboardingError::Store));
+        assert_eq!(
+            error.to_string(),
+            "Could not save your setup. Please try again."
+        );
+        assert_eq!(
+            handle.onboarding_state().await.unwrap(),
+            OnboardingState::Required
+        );
+        assert!(handle.cards().await.unwrap().is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        close(runtime).await;
+        {
+            let db = connection(&paths);
+            assert_eq!(settings_snapshot(&db), before);
+            db.execute_batch("DROP TRIGGER ignore_setup").unwrap();
+        }
+        let retry = Runtime::open(paths.clone()).unwrap();
+        let id = retry.handle().commit_starter("default", "").await.unwrap();
+        assert!(!id.trim().is_empty());
+        close(retry).await;
+        let db = connection(&paths);
+        assert_eq!(card_count(&db), 1);
+        assert_eq!(section(&db, "settings/cards").unwrap()["activeCardId"], id);
+        let onboarding = section(&db, "settings/onboarding").unwrap();
+        assert_eq!(onboarding["onboarding/v3-completed"], true);
+        assert_eq!(onboarding["onboarding/v3-skipped"], false);
+        assert_eq!(onboarding["onboarding/v3-draft"]["currentStep"], "finale");
+        assert!(onboarding["onboarding/v3-draft"].get("userName").is_none());
+        let (card, _) = stored_card(&db, &id);
+        assert_eq!(card.name(), "ReLU");
+        assert!(card.data.first_mes.starts_with("Good morning, Pia!"));
+    }
+}
+
+#[tokio::test]
+async fn rejected_speech_preference_defers_every_choice_until_one_successful_launch() {
+    let (_directory, paths) = profile();
+    seed(
+        &paths,
+        json!({"onboarding/v3-draft":{
+            "themeMode":"light", "language":"en", "ttsProvider":"kokoro-local", "sttProvider":"browser"
+        }}),
+    );
+    SettingsRepo::new(database(&paths))
+        .set("settings/theme", &json!({"dark":true}))
+        .unwrap();
+    let before = {
+        let db = connection(&paths);
+        db.execute_batch("CREATE TRIGGER reject_speech BEFORE INSERT ON settings WHEN NEW.key = 'settings/speech' BEGIN SELECT RAISE(ABORT, 'private fixture detail'); END").unwrap();
+        settings_snapshot(&db)
+    };
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    assert!(matches!(
+        handle.commit_starter("default", "").await,
+        Err(OnboardingError::Store)
+    ));
+    assert_eq!(
+        handle.onboarding_state().await.unwrap(),
+        OnboardingState::Required
+    );
+    close(runtime).await;
+    {
+        let db = connection(&paths);
+        assert_eq!(settings_snapshot(&db), before);
+        assert_eq!(card_count(&db), 0);
+        db.execute_batch("DROP TRIGGER reject_speech").unwrap();
+    }
+    let retry = Runtime::open(paths.clone()).unwrap();
+    let id = retry.handle().commit_starter("default", "").await.unwrap();
+    close(retry).await;
+    let db = connection(&paths);
+    assert_eq!(card_count(&db), 1);
+    assert_eq!(section(&db, "settings/cards").unwrap()["activeCardId"], id);
+    assert_eq!(section(&db, "settings/theme").unwrap()["dark"], false);
+    assert_eq!(section(&db, "settings/general").unwrap()["language"], "en");
+    assert_eq!(
+        section(&db, "settings/speech").unwrap()["activeProvider"],
+        "kokoro-local"
+    );
+    assert_eq!(
+        section(&db, "settings/hearing").unwrap()["activeProvider"],
+        "browser"
+    );
+    assert_eq!(
+        section(&db, "settings/onboarding").unwrap()["onboarding/v3-completed"],
+        true
+    );
+}
+
+#[tokio::test]
 async fn stale_settings_guard_rolls_back_card_and_selection_before_retry() {
     let (_directory, paths) = profile();
     seed(&paths, json!({"onboarding/v3-draft": {"userName": "Ada"}}));
@@ -1150,6 +1312,26 @@ async fn completed_setup_without_its_active_card_is_not_silently_recreated() {
     ));
     close(runtime).await;
     assert_eq!(card_count(&connection(&paths)), 0);
+}
+
+#[tokio::test]
+async fn a_blank_active_id_never_counts_as_a_completed_launch_identity() {
+    let (_directory, paths) = profile();
+    seed(&paths, json!({"onboarding/v3-completed":true}));
+    let before = {
+        let db = connection(&paths);
+        db.execute("INSERT INTO cards(id,name,document,created_at,updated_at) VALUES ('','Unselectable','{}',1,1)", []).unwrap();
+        settings_snapshot(&db)
+    };
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    assert!(matches!(
+        runtime.handle().commit_starter("aria", "").await,
+        Err(OnboardingError::MissingActiveCard)
+    ));
+    close(runtime).await;
+    let db = connection(&paths);
+    assert_eq!(settings_snapshot(&db), before);
+    assert_eq!(card_count(&db), 1);
 }
 
 #[tokio::test]

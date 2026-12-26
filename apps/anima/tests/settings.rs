@@ -2,7 +2,10 @@
 #![cfg(feature = "ui-test")]
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
-use anima_core::settings::{CaptionsSettings, GeneralSettings, ThemeSettings};
+use anima_core::settings::{
+    CaptionsSettings, GeneralSettings, SettingsSection, ThemeSettings, UserProfileSettings,
+};
+use anima_runtime::providers::ProviderEdit;
 use rune::rune_json::Value;
 use rune::{BackGestureEvent, Env, Key, KeyEvent, Mods, Runtime};
 use std::time::{Duration, Instant};
@@ -126,6 +129,7 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
             results(&rt),
             [
                 "settings-search-result-area-memory",
+                "settings-search-result-sys-general",
                 "settings-search-result-area-appearance"
             ]
         );
@@ -189,6 +193,255 @@ fn selecting_search_then_back_restores_focus_without_reopening_suggestions() {
         rt.presented_focus_key(),
         Some("settings-route-area-card"),
         "Escape restores the control that search replaced"
+    );
+}
+
+#[test]
+fn find_tabs_through_ranked_hits_and_cancel_returns_to_the_original_control() {
+    let mut rt = settings();
+    rt.update(|_, tx| tx.focus("settings-route-area-card", true));
+    rt.frame(DT);
+    rt.key(KeyEvent::from(Key::Command('f')));
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    let blank = results(&rt);
+    type_text(&mut rt, "   ");
+    assert_eq!(results(&rt), blank);
+    rt.key(KeyEvent::from(Key::Command('f')));
+    rt.frame(DT);
+    type_text(&mut rt, "system preferences");
+    let hits = [
+        "settings-search-result-sys-general",
+        "settings-search-result-area-appearance",
+    ];
+    assert_eq!(results(&rt), hits);
+    for hit in hits {
+        rt.key(KeyEvent::from(Key::Tab));
+        rt.frame(DT);
+        assert_eq!(rt.presented_focus_key(), Some(hit));
+    }
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    assert_eq!(
+        rt.state.screen,
+        Screen::Appearance,
+        "Enter must follow focus, not the first hit"
+    );
+    rt.key(KeyEvent::from(Key::Command('f')));
+    rt.frame(DT);
+    assert!(rt.find("settings-search").is_none());
+    rt.click("settings-back");
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search"));
+    assert!(results(&rt).is_empty());
+    type_text(&mut rt, "memory");
+    rt.key(KeyEvent::from(Key::Command('f')));
+    rt.frame(DT);
+    assert_eq!(results(&rt), ["settings-search-result-area-memory"]);
+    type_text(&mut rt, "zzzznope");
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(tree.to_string().contains("Search results"));
+    assert!(
+        node(&tree, "settings-search-empty")
+            .unwrap()
+            .to_string()
+            .contains("No results")
+    );
+    assert_eq!(
+        node(&tree, "settings-search")
+            .unwrap()
+            .get("value")
+            .and_then(Value::as_str),
+        Some("zzzznope")
+    );
+    assert!(rt.back_gesture(BackGestureEvent::Cancelled));
+    rt.frame(DT);
+    assert!(rt.find("settings-search-empty").is_some());
+    rt.key(KeyEvent::from(Key::Tab));
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("settings-search-clear"));
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    assert_eq!(results(&rt), blank);
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("settings-route-area-card"));
+    assert!(results(&rt).is_empty());
+}
+
+#[test]
+fn system_and_general_preferences_reveal_the_inline_language_editor_and_clear_search() {
+    let size = (480., 500.);
+    for query in ["system preferences", "general preferences"] {
+        let mut rt =
+            test_app("settings", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+        rt.frame(DT);
+        let before = rt.find("general-preferences").unwrap().1;
+        rt.click("settings-search");
+        type_text(&mut rt, query);
+        assert_eq!(
+            results(&rt).first().map(String::as_str),
+            Some("settings-search-result-sys-general")
+        );
+        rt.key(KeyEvent::from(Key::Enter));
+        until(&mut rt, |rt| {
+            language_editor(&rt.accessibility_json())
+                .is_some_and(|editor| has_state(editor, "focused"))
+        });
+        let y = rt.find("general-preferences").unwrap().1;
+        assert!(y < before, "{query} did not scroll to General");
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let [left, top, width, height] = rect("settings-scroll");
+        let [x, y, w, h] = rect("general-language");
+        assert!(
+            w > 0.
+                && h > 0.
+                && x >= left
+                && y >= top
+                && x + w <= left + width
+                && y + h <= top + height,
+            "{query} clipped the focused language editor"
+        );
+        assert_eq!(rt.state.screen, Screen::Settings);
+        let tree = rt.accessibility_json();
+        let search = node(&tree, "settings-search").unwrap();
+        assert_eq!(
+            node(search, "input")
+                .unwrap_or(search)
+                .get("value")
+                .and_then(Value::as_str),
+            Some("")
+        );
+        assert!(rt.find("settings-search-clear").is_none());
+        assert!(results(&rt).is_empty());
+        type_text(&mut rt, "fr");
+        rt.key(KeyEvent::from(Key::Command('f')));
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        let editor = language_editor(&tree).unwrap();
+        assert!(has_state(editor, "focused"));
+        assert_eq!(editor.get("value").and_then(Value::as_str), Some("fr"));
+        assert!(results(&rt).is_empty());
+    }
+}
+
+#[test]
+fn control_strip_and_audio_aliases_offer_working_controls_not_a_module_placeholder() {
+    let mut rt = settings();
+    rt.click("settings-search");
+    type_text(&mut rt, "control strip");
+    assert_eq!(results(&rt), ["settings-search-result-stage-controls"]);
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("strip-toggle-mic").is_some());
+    assert_eq!(rt.state.screen, Screen::Settings);
+    rt.click("settings-back");
+    for (id, screen, control) in [
+        ("area-voice", Screen::Voice, "voice-tab-listening"),
+        ("area-providers", Screen::Providers, "providers-new"),
+    ] {
+        rt.click("settings-search");
+        type_text(&mut rt, "audio & llm");
+        assert_eq!(
+            results(&rt),
+            [
+                "settings-search-result-area-providers",
+                "settings-search-result-area-voice"
+            ]
+        );
+        rt.click(&format!("settings-search-result-{id}"));
+        until(&mut rt, |rt| rt.find(control).is_some());
+        assert_eq!(rt.state.screen, screen);
+        assert!(rt.find("voice-mic-consent").is_none());
+        if screen == Screen::Voice {
+            rt.click(control);
+            until(&mut rt, |rt| rt.find("voice-hearing-provider").is_some());
+            rt.click("voice-back");
+        }
+    }
+}
+
+#[test]
+fn dating_sim_reopens_the_saved_scene_after_preferences_and_returns_to_closed_search() {
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let saved = executor.block_on(async {
+        let card = handle
+            .create_card("Hana", r#"{"name":"Hana"}"#.into())
+            .await
+            .unwrap();
+        let mut scene = handle.story_state(&card.id).await.unwrap();
+        let revision = scene.revision;
+        scene.subtitle = "The train pulls into the station.".into();
+        scene.choices = vec!["Step onto the platform".into()];
+        handle.save_story(scene, revision).await.unwrap()
+    });
+    rt.click("settings-search");
+    type_text(&mut rt, "story preferences");
+    rt.click("settings-search-result-story-preferences");
+    until(&mut rt, |rt| rt.find("story-settings-save").is_some());
+    assert_eq!(rt.state.screen, Screen::Story);
+    assert!(has_state(
+        node(&rt.accessibility_json(), "story-tab-settings").unwrap(),
+        "selected"
+    ));
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    assert!(results(&rt).is_empty());
+    type_text(&mut rt, "dating sim");
+    assert_eq!(
+        results(&rt),
+        [
+            "settings-search-result-area-story",
+            "settings-search-result-story-preferences"
+        ]
+    );
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("story-choice-0").is_some());
+    assert_eq!(rt.state.screen, Screen::Story);
+    let tree = rt.accessibility_json();
+    assert!(has_state(
+        node(&tree, "story-tab-scene").unwrap(),
+        "selected"
+    ));
+    assert!(
+        tree.to_string()
+            .contains("The train pulls into the station.")
+    );
+    assert_eq!(
+        node(&tree, "story-choice-0")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Step onto the platform")
+    );
+    rt.click("back");
+    until(&mut rt, |rt| {
+        rt.presented_focus_key() == Some("settings-search")
+    });
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(results(&rt).is_empty());
+    assert!(rt.find("settings-search-clear").is_none());
+    assert_eq!(
+        executor
+            .block_on(handle.story_state(&saved.character_id))
+            .unwrap(),
+        saved
     );
 }
 
@@ -658,6 +911,335 @@ fn provider_search_preserves_account_identity_and_never_renders_credentials() {
     assert!(tree.contains("Special Account"));
     assert!(tree.contains("model-for-special-account"));
     assert!(!tree.contains("test-private-key-must-not-appear"));
+}
+
+fn search(rt: &mut Runtime<State>, query: &str) {
+    rt.key(KeyEvent::from(Key::Command('k')));
+    rt.frame(DT);
+    rt.key(KeyEvent::from(Key::Text(query.into())));
+    rt.frame(DT);
+}
+
+fn field_value<'a>(tree: &'a Value, key: &str) -> Option<&'a str> {
+    node(node(tree, key)?, "input")?.get("value")?.as_str()
+}
+
+#[test]
+fn saved_accounts_keep_literal_family_and_instance_through_search_and_back() {
+    use anima_runtime::providers::ProviderError;
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(matches!(
+        executor.block_on(handle.save_provider(ProviderEdit::default())),
+        Err(ProviderError::InvalidIdentity)
+    ));
+    let accounts = [
+        ("plain", "", "ordinary"),
+        ("openai", "", "gpt-test"),
+        ("acme", "", "decoy-model"),
+        ("acme/llm", "", "special-model"),
+        ("acme/llm", "work&?", "work-model"),
+        ("acme&?rival", "", "rival-model"),
+        ("my prov", "", "spaces-model"),
+    ];
+    for (id, instance, model) in accounts {
+        executor
+            .block_on(handle.save_provider(ProviderEdit {
+                id: id.into(),
+                instance_id: instance.into(),
+                model: model.into(),
+                enabled: true,
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    search(&mut rt, "acme");
+    until(&mut rt, |rt| results(rt).len() == 4);
+    let hits = results(&rt);
+    for id in ["acme:", "acme/llm:", "acme/llm:work&?", "acme&?rival:"] {
+        assert!(hits.contains(&format!("settings-search-result-prov-{id}")));
+    }
+    assert!(rt.duplicate_keys().is_empty());
+    for (id, instance, model) in accounts {
+        search(&mut rt, if id.starts_with("acme") { "acme" } else { id });
+        let key = format!("settings-search-result-prov-{id}:{instance}");
+        until(&mut rt, |rt| rt.find(&key).is_some());
+        let tree = rt.accessibility_json();
+        let result = node(&tree, &key).unwrap();
+        assert_eq!(result.get("name").and_then(Value::as_str), Some(id));
+        assert!(
+            result.to_string().contains(model),
+            "sibling accounts must be distinguishable"
+        );
+        rt.click(&key);
+        until(&mut rt, |rt| rt.find("provider-editor").is_some());
+        let tree = rt.accessibility_json();
+        assert_eq!(rt.state.screen, Screen::Providers);
+        assert!(
+            node(&tree, "provider-editor")
+                .unwrap()
+                .to_string()
+                .contains(&format!("Provider: {id}"))
+        );
+        assert_eq!(field_value(&tree, "provider-model"), Some(model));
+        rt.click("provider-editor-back");
+        rt.click("back");
+        until(&mut rt, |rt| {
+            rt.presented_focus_key() == Some("settings-search")
+        });
+        assert!(results(&rt).is_empty());
+    }
+}
+
+#[test]
+fn account_categories_come_from_the_registry_not_endpoints_or_private_options() {
+    use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let repo = ProviderRepo::new(db.clone());
+    for (id, label, model, category) in [
+        ("openai", "Written answers", "local-model", ""),
+        ("kokoro-local", "Read aloud", "voice-model", "chat"),
+        ("whisper-local", "Dictation", "hearing-model", "speech"),
+        ("p1", "Local", "custom-model", ""),
+    ] {
+        repo.upsert_instance(&StoredProvider {
+            id: id.into(), kind: ProviderKind::OpenAiCompatible, label: label.into(),
+            config: serde_json::json!({
+                "model": model, "apiKey": "private-api-marker", "baseUrl": "https://private-host.example/?token=private-token-marker",
+                "tasks": "private-scalar-task", "deployment": 42, "category": category,
+                "extra": {"secret": "private-nested-marker"}
+            }),
+            enabled: false, updated_at: 0, instance_id: String::new(), is_primary: false,
+        }).unwrap();
+    }
+    drop(repo);
+    anima_store::CardRepo::new(db)
+        .insert("card-1", r#"{"name":"Mika"}"#, "Mika")
+        .unwrap();
+    let profile = anima_runtime::Runtime::open(paths).unwrap();
+    let mut rt = test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(DT);
+    search(&mut rt, "providers (speech)");
+    until(&mut rt, |rt| {
+        rt.find("settings-search-result-prov-kokoro-local:")
+            .is_some()
+    });
+    for (query, id, category) in [
+        ("providers (speech)", "kokoro-local", "Providers (Speech)"),
+        ("synthesis", "kokoro-local", "Providers (Speech)"),
+        ("TRANSCRIPTION", "whisper-local", "Providers (Hearing)"),
+        (
+            "providers (hearing)",
+            "whisper-local",
+            "Providers (Hearing)",
+        ),
+        ("providers (chat)", "openai", "Providers (Chat)"),
+        ("p1", "p1", "Providers"),
+        ("CUSTOM-MODEL", "p1", "Providers"),
+    ] {
+        search(&mut rt, query);
+        let key = format!("settings-search-result-prov-{id}:");
+        assert_eq!(results(&rt), [key.as_str()], "{query}");
+        let tree = rt.accessibility_json();
+        let row = node(&tree, &key).unwrap();
+        assert!(
+            row.to_string()
+                .contains(&format!("{category} · Edit this provider account."))
+        );
+        if id == "p1" {
+            assert_eq!(row.get("name").and_then(Value::as_str), Some("Local"));
+        }
+        assert!(!tree.to_string().contains("private-"));
+    }
+    for query in [
+        "private-api-marker",
+        "private-token-marker",
+        "private-host",
+        "private-nested-marker",
+        "private-scalar-task",
+        "42",
+        "zzz-no-such-term",
+        "/settings/providers/",
+        "prov-openai:",
+    ] {
+        search(&mut rt, query);
+        assert!(
+            results(&rt).is_empty(),
+            "non-public metadata must not produce a hit"
+        );
+        assert!(rt.find("settings-search-empty").is_some());
+    }
+    search(&mut rt, "synthesis");
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("provider-editor").is_some());
+    let tree = rt.accessibility_json();
+    assert_eq!(field_value(&tree, "provider-model"), Some("voice-model"));
+    assert!(tree.to_string().contains("Account disabled"));
+    assert!(!tree.to_string().contains("private-api-marker"));
+    assert!(!tree.to_string().contains("private-token-marker"));
+}
+
+#[test]
+fn character_search_preserves_display_case_missing_names_and_reserved_identities() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let cards = anima_store::CardRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    );
+    for (id, document, label) in [
+        ("missing", "{}", ""),
+        ("blank", r#"{"name":""}"#, ""),
+        ("card-2", r#"{"name":"Ren"}"#, "Ren"),
+        ("a b/c?d&e", r#"{"name":"MiKa Chan"}"#, "MiKa Chan"),
+    ] {
+        cards.insert(id, document, label).unwrap();
+    }
+    drop(cards);
+    let runtime = anima_runtime::Runtime::open(paths).unwrap();
+    let mut rt = test_app_with_runtime("settings", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(DT);
+    search(&mut rt, "Unnamed Character");
+    let tree = rt.accessibility_json();
+    for id in ["blank", "missing"] {
+        let row = node(&tree, &format!("settings-search-result-card-{id}")).unwrap();
+        assert_eq!(
+            row.get("name").and_then(Value::as_str),
+            Some("Unnamed Character")
+        );
+        assert!(
+            row.get("description")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("Unnamed Character")
+        );
+    }
+    let special = "settings-search-result-card-a b/c?d&e";
+    for query in ["character", "card"] {
+        search(&mut rt, query);
+        assert!(results(&rt).iter().any(|hit| hit == special));
+    }
+    for query in ["a b/c?d&e", "mika", "mika chan"] {
+        search(&mut rt, query);
+        assert_eq!(results(&rt), [special]);
+        let tree = rt.accessibility_json();
+        let row = node(&tree, special).unwrap();
+        assert_eq!(row.get("name").and_then(Value::as_str), Some("MiKa Chan"));
+        assert!(row.to_string().contains("Character Cards"));
+    }
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("card-detail").is_some());
+    assert_eq!(
+        node(&rt.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("MiKa Chan")
+    );
+    assert_eq!(rt.state.screen, Screen::Cards);
+}
+
+#[test]
+fn caption_search_opens_saved_top_multiline_style_with_fractional_and_integral_offsets() {
+    use anima_core::settings::CaptionLayoutMode;
+    let mut rt = settings();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor
+        .block_on(
+            rt.state
+                .runtime_handle()
+                .unwrap()
+                .update::<CaptionsSettings>(|values| {
+                    values.enabled = true;
+                    values.docking = "top".into();
+                    values.layout_mode = CaptionLayoutMode::Multi;
+                    values.font_size = 125.;
+                    values.head_tethered_caption_offset.x = -2.25;
+                    values.head_tethered_caption_offset.y = 7.;
+                }),
+        )
+        .unwrap();
+    search(&mut rt, "closed captions");
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("caption-font").is_some());
+    let tree = rt.accessibility_json();
+    assert!(has_state(
+        node(&tree, "caption-dock-top").unwrap(),
+        "selected"
+    ));
+    assert!(has_state(
+        node(&tree, "caption-layout-multi").unwrap(),
+        "selected"
+    ));
+    assert_eq!(field_value(&tree, "caption-font"), Some("125"));
+    assert_eq!(field_value(&tree, "caption-x"), Some("-2.25"));
+    assert_eq!(field_value(&tree, "caption-y"), Some("7"));
+}
+
+#[test]
+fn searching_for_malformed_captions_or_profile_does_not_offer_a_destructive_default() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let repo = anima_store::SettingsRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    );
+    let captions = serde_json::json!({"enabled":true, "docking":"sideways", "layoutMode":42, "fontSize":"big", "headTetheredCaptionOffset":{"x":"bad","y":3.5}});
+    let profile = serde_json::json!({"name":42, "description":"About Kira", "prompt":true, "voiceProfileId":"vp-1"});
+    repo.set(CaptionsSettings::KEY, &captions).unwrap();
+    repo.set(UserProfileSettings::KEY, &profile).unwrap();
+    drop(repo);
+    let runtime = anima_runtime::Runtime::open(paths.clone()).unwrap();
+    let mut rt = test_app_with_runtime("settings", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(DT);
+    search(&mut rt, "captions");
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("caption-retry").is_some());
+    let tree = rt.accessibility_json();
+    assert!(has_state(node(&tree, "caption-save").unwrap(), "disabled"));
+    assert!(node(&tree, "caption-font").is_none());
+    rt.click("settings-back");
+    search(&mut rt, "user profile");
+    rt.key(KeyEvent::from(Key::Enter));
+    until(&mut rt, |rt| rt.find("user-profile-retry").is_some());
+    let tree = rt.accessibility_json();
+    assert!(
+        node(&tree, "user-profile-load-error")
+            .unwrap()
+            .to_string()
+            .contains("invalid values")
+    );
+    assert!(node(&tree, "user-profile-save").is_none());
+    assert!(!tree.to_string().contains("About Kira"));
+    assert!(!tree.to_string().contains("vp-1"));
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    for (key, expected) in [
+        (UserProfileSettings::KEY, profile),
+        (CaptionsSettings::KEY, captions),
+    ] {
+        let stored: String = db
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            expected
+        );
+    }
 }
 
 // Rune Kit routes focus through the keyed control to its nested text editor.

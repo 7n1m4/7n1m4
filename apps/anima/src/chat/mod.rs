@@ -1264,19 +1264,43 @@ fn message_source<'a>(s: &'a State, id: &str) -> Option<std::borrow::Cow<'a, str
 }
 
 fn reply_to(s: &mut State, id: &str) {
-    if let Some(preview) = message_source(s, id).map(|source| source.into_owned()) {
-        let quoted = preview
-            .lines()
-            .map(|line| format!("> {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        s.chat.input.insert(&format!("{quoted}\n\n"));
-        s.chat.reply = Some((id.to_owned(), preview));
+    if let Some(source) = message_source(s, id).map(|source| source.into_owned()) {
+        // Unlike lines(), preserve CRLF and a final empty line in the quoted source.
+        let mut quoted = String::with_capacity(source.len() + 4);
+        for line in source.split('\n') {
+            quoted.push_str("> ");
+            quoted.push_str(line);
+            quoted.push('\n');
+        }
+        quoted.push('\n');
+        s.chat.input.insert(&quoted);
+        s.chat.reply = Some((id.to_owned(), source));
         poll(s);
     }
 }
 
-fn message_content(t: &theme::Theme, raw: &str, assistant: bool, completed: bool) -> El {
+const TRANSCRIPT_DIALECT: rune_kit::markdown::Dialect = rune_kit::markdown::Dialect::new()
+    .hard_breaks(true)
+    .html_as_text(true)
+    .autolink(false);
+
+// Selection copies the words as drawn, not HTML or repaired Markdown. Only the
+// bubble's explicit Copy source and Reply actions read the original message.
+fn transcript_markdown(visible: String) -> rune_kit::Markdown {
+    rune_kit::Markdown::new(visible)
+        .dialect(TRANSCRIPT_DIALECT)
+        .selectable(true)
+        .copy_html(false)
+        .link_targets(|_| false)
+        .link_menu(false)
+        .missing_image(rune_kit::MissingImage::AltText)
+        .tasks_read_only()
+        .wrap_anywhere(true)
+        .wrap_code(true)
+}
+
+fn message_content(s: &State, id: &str, raw: &str, assistant: bool, completed: bool) -> El {
+    let t = &s.theme;
     if assistant
         && completed
         && let Some(surface) = surfaces::render(t, raw)
@@ -1291,10 +1315,20 @@ fn message_content(t: &theme::Theme, raw: &str, assistant: bool, completed: bool
     if visible.is_empty() {
         return text("…").color(t.muted);
     }
-    rune_kit::Markdown::new(visible)
-        .link_menu(false)
-        .tasks_read_only()
+    // Only a still-arriving reply may hide a tentative delimiter. Failed,
+    // cancelled and unsealed history must show all their remaining text.
+    let streaming = assistant
+        && !completed
+        && s.chat
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.message_id == id && turn.outcome.is_none());
+    transcript_markdown(visible)
+        .streaming(streaming)
+        .streaming_motion(false)
         .build(&t.kit)
+        .w_full()
+        .min_w(0.0)
 }
 
 fn bubble(
@@ -1324,13 +1358,21 @@ fn bubble(
             "Companion message"
         })
         .w_full()
+        .min_w(0.0)
         .gap(8.0)
         .padding(16.0)
         .radius(20.0)
         .fill(if user { t.subtle } else { t.surface })
-        .child(text(name).font(t.kit.ty.small).color(t.muted));
+        .child(
+            text(name)
+                .font(t.kit.ty.small)
+                .color(t.muted)
+                .wrap_anywhere(),
+        );
     if !raw.is_empty() {
-        content = content.child(message_content(t, raw, role == "assistant", completed));
+        content = content.child(
+            message_content(s, id, raw, role == "assistant", completed).key("message-content"),
+        );
     }
     if let Some(files) = metadata
         .and_then(|value| value.get("attachments"))
@@ -1371,7 +1413,8 @@ fn bubble(
     let actions = row()
         .gap(8.0)
         .w_full()
-        .scroll_x()
+        .min_w(0.0)
+        .flex_wrap()
         .child(
             theme::button(t, &format!("reply-{id}"), "Reply", move |s| {
                 reply_to(s, &reply)
@@ -2090,6 +2133,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = row()
         .key("chat-header")
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .min_h(44.0)
         .gap(8.0)
         .px(12.0)
@@ -2104,6 +2149,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .level(1)
                 .color(t.text)
                 .truncate()
+                .min_w(104.0)
                 .grow(1.0)
                 .shrink(),
         )
@@ -2130,6 +2176,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("chat-conversation")
         .grow(1.0)
         .shrink()
+        .min_w(0.0)
         .h_full()
         .min_h(0.0)
         .radius(28.0)
@@ -2175,10 +2222,31 @@ pub(crate) fn seed_turn(s: &mut State, turn: TurnSnapshot) {
 }
 
 #[cfg(feature = "ui-test")]
+const MARKDOWN_SAMPLE: &str = concat!(
+    "<|ACTOR|>**Night sky** · [Chart](https://example.invalid/chart)\n\n",
+    "```rust\nlet stars = 42;\n```\n\n",
+    "![Orion illustration](https://example.invalid/orion.png)\n\nLook south."
+);
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn markdown_ready(s: &State) -> bool {
+    !s.chat.loading
+        && !s.chat.refresh_busy
+        && !s.chat.refresh_again
+        && s.chat.turn.as_ref().is_some_and(|turn| {
+            turn.session_id == s.chat.session
+                && turn.message_id == "preview-markdown"
+                && turn.text == MARKDOWN_SAMPLE
+                && turn.outcome == Some(TurnOutcome::Complete)
+        })
+}
+
+#[cfg(feature = "ui-test")]
 pub(crate) fn seed(s: &mut State, scene: &str) {
     s.chat.settings.suggest_mode = ChatSuggestMode::Disabled;
     let (message, text, outcome) = match scene {
         "missing-provider" => ("preview-missing-provider", "", TurnOutcome::MissingProvider),
+        "chat-markdown" => ("preview-markdown", MARKDOWN_SAMPLE, TurnOutcome::Complete),
         "caption-stage" => (
             "preview-caption",
             crate::stage_fixtures::CAPTION,

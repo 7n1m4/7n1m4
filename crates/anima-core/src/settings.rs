@@ -2062,7 +2062,9 @@ fn sanitize_onboarding_url(value: serde_json::Value) -> serde_json::Value {
     serde_json::json!(format!("{scheme}://{host}{}", &rest[end..]))
 }
 
-fn scrub_onboarding_draft(draft: &mut serde_json::Map<String, serde_json::Value>) {
+/// Remove wizard credentials and endpoint userinfo without filling defaults.
+/// Use this on sparse draft writes as well as on the normalized section.
+pub fn scrub_onboarding_draft(draft: &mut serde_json::Map<String, serde_json::Value>) {
     // NOTICE: `providers::strip_secret_config_keys` cannot be used here: it
     // removes any key ending in `key`, which would delete `sttTriggerKey`
     // (a keyboard key name, not a credential). Scrub the TS draft's known
@@ -2107,12 +2109,10 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
         }),
     );
 
-    let preset = onboarding_module_preset(&archetype);
-    let preset_fields = preset.as_object().cloned().unwrap_or_default();
-    let mut modules = map
-        .remove("modules")
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    let mut modules = match map.remove("modules") {
+        Some(serde_json::Value::Object(modules)) => modules,
+        _ => serde_json::Map::new(),
+    };
     // Only an *authored* legacy sensory flag fans out to the split modules;
     // when it is missing, the archetype preset below supplies their defaults.
     if let Some(sensory) = modules.get("sensory").and_then(|value| value.as_bool()) {
@@ -2123,8 +2123,10 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
             modules.insert("proactivity".to_string(), serde_json::json!(sensory));
         }
     }
-    for (key, value) in preset_fields {
-        modules.entry(key).or_insert(value);
+    if let serde_json::Value::Object(preset) = onboarding_module_preset(&archetype) {
+        for (key, value) in preset {
+            modules.entry(key).or_insert(value);
+        }
     }
     map.insert("modules".to_string(), serde_json::Value::Object(modules));
 
@@ -2132,21 +2134,29 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
         map.insert("personaCardId".to_string(), serde_json::json!("relu"));
         map.insert("personaSource".to_string(), serde_json::json!("creator"));
     }
-    if onboarding_text(map, "sttProvider").is_empty() {
-        map.insert(
-            "sttProvider".to_string(),
-            serde_json::json!("whisper-local"),
-        );
-        map.insert(
-            "sttModel".to_string(),
-            serde_json::json!("onnx-community/whisper-tiny"),
-        );
-        map.insert("sttTriggerKey".to_string(), serde_json::json!("Caps"));
+    // Do not coerce malformed text into an editable name, route or model ID.
+    // An explicit empty string is still meaningful (in particular: no vessel).
+    for key in [
+        "userName",
+        "userDescription",
+        "userPrompt",
+        "companionName",
+        "vesselDisplayModelId",
+        "llmProvider",
+        "llmModel",
+        "ttsVoiceId",
+        "ttsModel",
+        "sttModel",
+    ] {
+        if map.get(key).is_some_and(|value| !value.is_string()) {
+            map.remove(key);
+        }
     }
-    if onboarding_text(map, "ttsProvider").is_empty() {
-        map.insert("ttsProvider".to_string(), serde_json::json!("kokoro-local"));
-        map.insert("ttsModel".to_string(), serde_json::json!("q4"));
-        map.insert("ttsVoiceId".to_string(), serde_json::json!("af_bella"));
+    if !map
+        .get("pacingPreset")
+        .is_some_and(serde_json::Value::is_string)
+    {
+        map.insert("pacingPreset".into(), "balanced".into());
     }
     // Missing fields already received factory defaults. Only migrate legacy
     // placeholders: a user can intentionally clear either field.
@@ -2166,35 +2176,46 @@ where
     D: serde::Deserializer<'de>,
 {
     let mut incoming = serde_json::Value::deserialize(deserializer)?;
-    let has_modules = incoming
-        .as_object()
-        .is_some_and(|map| map.get("modules").is_some_and(|v| !v.is_null()));
     let mut draft = default_onboarding_v3_draft();
-    if let (Some(fields), Some(defaults)) = (incoming.as_object_mut(), draft.as_object_mut()) {
-        // Resolve the authored selector before overlaying factory preferences.
-        // Otherwise a legacy virtual profile ID looks like a direct Kokoro voice.
-        if onboarding_text(fields, "ttsProvider").trim().is_empty() {
-            let legacy = onboarding_text(fields, "speechProvider").trim();
+    let (Some(fields), Some(defaults)) = (incoming.as_object_mut(), draft.as_object_mut()) else {
+        return Ok(draft);
+    };
+    // Restore selectors before overlaying factory preferences. A padded primary
+    // stays verbatim; a whitespace-only primary without a usable alias means
+    // leave the existing speech/hearing route alone at launch.
+    for (primary, alias) in [
+        ("ttsProvider", "speechProvider"),
+        ("sttProvider", "hearingProvider"),
+    ] {
+        if onboarding_text(fields, primary).trim().is_empty() {
+            let legacy = onboarding_text(fields, alias).trim();
             if !legacy.is_empty() {
-                fields.insert("ttsProvider".into(), legacy.into());
+                fields.insert(primary.into(), legacy.into());
+            } else if onboarding_text(fields, primary).is_empty() {
+                fields.remove(primary);
             }
         }
-        if !matches!(
-            onboarding_text(fields, "ttsProvider").trim(),
-            "" | "kokoro-local"
-        ) {
-            defaults.remove("ttsModel");
-            defaults.remove("ttsVoiceId");
-        }
     }
-    overlay_json(&mut draft, &incoming);
-    if !has_modules {
-        // A legacy draft without `modules` must take the preset of *its*
-        // archetype, not the casual preset baked into the factory defaults.
-        if let Some(map) = draft.as_object_mut() {
-            map.remove("modules");
-        }
+    if !matches!(
+        onboarding_text(fields, "ttsProvider").trim(),
+        "" | "kokoro-local"
+    ) {
+        defaults.remove("ttsModel");
+        defaults.remove("ttsVoiceId");
     }
+    if !matches!(
+        onboarding_text(fields, "sttProvider").trim(),
+        "" | "whisper-local"
+    ) {
+        defaults.remove("sttModel");
+    }
+    // The selected archetype supplies missing modules, never the casual defaults.
+    defaults.remove("modules");
+    defaults.extend(
+        std::mem::take(fields)
+            .into_iter()
+            .filter(|(_, value)| !value.is_null()),
+    );
     normalize_onboarding_draft(&mut draft);
     Ok(draft)
 }
@@ -2215,8 +2236,8 @@ where
 
 /// First-run V3 onboarding state (`settings/onboarding`).
 ///
-/// The three wire fields keep the TS `localStorage` key names so a thin client
-/// can move its draft/flats unchanged. The draft is an opaque JSON object: its
+/// The three fields keep the original V3 storage names. The draft is an
+/// extensible JSON object: its
 /// ~90 wizard-owned fields belong to the setup UI, and only provider *ids*
 /// (provider/model/voice) are persisted — credential fields are scrubbed on
 /// both read and write. [`Self::completed`] and [`Self::skipped`] mirror

@@ -176,7 +176,10 @@ fn launch() -> Result<App<State>, &'static str> {
             | "model-ready" => Some(stage::capture_ready),
             "caption-stage" | "caption-settings" | "strip-settings" | "model-customizer"
             | "stickers" | "sticker-stage" | "user-profile" | "voice-profiles"
-            | "about-notices" => Some(State::studio_ready),
+            | "about-notices" | "settings-search" | "story-rooftop" | "chat-markdown" => {
+                Some(State::studio_ready)
+            }
+            name if stage_fixtures::setup_step(name).is_some() => Some(State::studio_ready),
             _ => None,
         };
         if let Some(ready) = ready {
@@ -296,7 +299,7 @@ mod scene {
                     let paths = ProfilePaths::preview(root.path()).unwrap();
                     let runtime = Runtime::open(paths).unwrap();
                     let h = runtime.handle();
-                    if scene != "onboarding" {
+                    if stage_fixtures::setup_step(&scene).is_none() {
                         h.skip_onboarding().await.unwrap();
                     }
                     if matches!(
@@ -310,6 +313,7 @@ mod scene {
                             | "model-error"
                             | "model-ready"
                             | "missing-provider"
+                            | "chat-markdown"
                             | "legacy"
                             | "floating"
                     ) {
@@ -408,7 +412,14 @@ mod scene {
         "floating",
         "legacy",
         "settings",
+        "settings-search",
         "onboarding",
+        "onboarding-experience",
+        "onboarding-persona",
+        "onboarding-reasoning",
+        "onboarding-review",
+        "onboarding-quick-review",
+        "chat-markdown",
         "phone",
         "contacts",
         "drawer",
@@ -423,6 +434,7 @@ mod scene {
         "about-notices",
         "memory",
         "story",
+        "story-rooftop",
         "integrations",
         "data",
         "voice",

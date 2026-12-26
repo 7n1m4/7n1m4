@@ -20,7 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/stickers/sticker_manager_screen.dart';
+import 'package:anima_control/legacy/stickers/sticker_manager_screen.dart';
 
 import '../support/fakes.dart';
 

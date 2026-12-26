@@ -18,7 +18,7 @@ import 'package:anima_control/features/stage/model_expression.dart';
 import 'package:anima_control/features/stage/model_runtime.dart';
 import 'package:anima_control/features/stage/stage_atmosphere.dart';
 import 'package:anima_control/features/stage/stage_background.dart';
-import 'package:anima_control/features/stage/stage_caption_overlay.dart';
+import 'package:anima_control/legacy/captions/stage_caption_overlay.dart';
 import 'package:anima_control/features/stage/stage_control_strip.dart';
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';

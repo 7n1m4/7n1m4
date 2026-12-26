@@ -4,7 +4,7 @@
 
 use anima_app::{State, test_app, test_app_with_runtime};
 use anima_core::cards::{CharacterCard, parse_card_json};
-use anima_core::settings::OnboardingSettings;
+use anima_core::settings::{OnboardingSettings, SpeechSettings};
 use anima_runtime::onboarding::OnboardingError;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
@@ -35,6 +35,68 @@ fn text_present(tree: &UiValue, needle: &str) -> bool {
         .get("children")
         .and_then(UiValue::as_array)
         .is_some_and(|children| children.iter().any(|child| text_present(child, needle)))
+}
+
+fn field_value<'a>(tree: &'a UiValue, key: &str) -> &'a str {
+    fn editor_value(tree: &UiValue) -> Option<&str> {
+        if tree.get("role").and_then(UiValue::as_str) == Some("text-input") {
+            return tree.get("value").and_then(UiValue::as_str);
+        }
+        tree.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(editor_value)
+    }
+    node(tree, key)
+        .and_then(editor_value)
+        .unwrap_or_else(|| panic!("missing editor value for {key}"))
+}
+
+fn assert_guided_radio(tree: &UiValue, key: &str, label: &str, help: &str) {
+    let group =
+        node(tree, &format!("{key}-guide")).unwrap_or_else(|| panic!("missing {key} guide"));
+    let control = node(group, key).unwrap_or_else(|| panic!("missing {key} choice"));
+    assert_eq!(
+        control.get("role").and_then(UiValue::as_str),
+        Some("radio-button")
+    );
+    assert_eq!(control.get("name").and_then(UiValue::as_str), Some(label));
+    assert!(text_present(group, help), "wrong description for {key}");
+}
+
+fn companion_order<'a>(tree: &'a UiValue, ids: &mut Vec<&'a str>) {
+    if tree.get("role").and_then(UiValue::as_str) == Some("radio-button")
+        && let Some(id) = tree
+            .get("key")
+            .and_then(UiValue::as_str)
+            .and_then(|key| key.strip_prefix("setup-companion-"))
+    {
+        ids.push(id);
+    }
+    if let Some(children) = tree.get("children").and_then(UiValue::as_array) {
+        for child in children {
+            companion_order(child, ids);
+        }
+    }
+}
+
+fn assert_selected_companion(tree: &UiValue, selected: &str) {
+    for id in ["default", "aria", "lupin"] {
+        let states = node(tree, &format!("setup-companion-{id}"))
+            .unwrap()
+            .get("states")
+            .and_then(UiValue::as_array)
+            .unwrap();
+        let expected = if id == selected {
+            "checked"
+        } else {
+            "unchecked"
+        };
+        assert!(
+            states.iter().any(|s| s.as_str() == Some(expected)),
+            "{id} should be {expected}"
+        );
+    }
 }
 
 fn press(rt: &mut Ui<State>, key: &str) {
@@ -320,16 +382,47 @@ fn setup_screen_exposes_every_step_and_archetype_copy_on_the_real_form() {
     press(&mut rt, "setup-jump-experience");
     wait_for(&mut rt, "setup-archetype-quiet");
     let experience = rt.accessibility_json();
-    for needle in [
-        "How would you like to spend time together?",
-        "Quiet — a text companion without a body",
-        "Casual — a little of everything",
-        "Muse — a creative partner",
-        "Copilot — get things done together",
-        "Roommate — a familiar presence",
-        "Swiss Army — explore every module",
+    assert!(text_present(
+        &experience,
+        "How would you like to spend time together?"
+    ));
+    assert!(text_present(
+        &experience,
+        "Choose a preset to reset the module switches and continue. To keep your own mix, adjust the switches below and choose Continue."
+    ));
+    for (id, label, help) in [
+        (
+            "quiet",
+            "Quiet Observer",
+            "Text and memory, without a body or voice.",
+        ),
+        (
+            "casual",
+            "Casual Companion",
+            "Dictation, spoken replies and shared photos.",
+        ),
+        (
+            "muse",
+            "Creative Muse",
+            "Photos, expressive reactions and spoken replies.",
+        ),
+        (
+            "copilot",
+            "Executive Copilot",
+            "Dictation, speech and tool preferences.",
+        ),
+        (
+            "roommate",
+            "Ambient Roommate",
+            "Spoken replies, check-in preferences and quiet hours.",
+        ),
+        (
+            "swiss-army",
+            "Swiss Army",
+            "All setup modules except screen awareness.",
+        ),
     ] {
-        assert!(text_present(&experience, needle), "missing {needle}");
+        assert_guided_radio(&experience, &format!("setup-archetype-{id}"), label, help);
     }
     press(&mut rt, "setup-archetype-quiet");
     wait_for(&mut rt, "setup-user-name");
@@ -348,6 +441,119 @@ fn setup_screen_exposes_every_step_and_archetype_copy_on_the_real_form() {
     let restored = rt.accessibility_json();
     assert!(node(&restored, "setup-jump-vessel").is_some());
     assert!(node(&restored, "setup-jump-speech").is_some());
+}
+
+#[test]
+fn restored_picker_order_titles_and_voices_survive_review_and_launch() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (restored, selected, name, vessel, authored, expected_voice) in [
+        (
+            "default",
+            "default",
+            "ReLU",
+            "preset-live2d-2",
+            false,
+            "af_bella",
+        ),
+        (
+            " aria",
+            "default",
+            "ReLU",
+            "preset-live2d-2",
+            false,
+            "af_bella",
+        ),
+        (
+            "aria",
+            "aria",
+            "Dr. Aria",
+            "preset-vrm-1",
+            false,
+            "af_sarah",
+        ),
+        (
+            "lupin",
+            "lupin",
+            "Lupin",
+            "preset-vrm-2",
+            false,
+            "af_nicole",
+        ),
+        ("relu", "aria", "Dr. Aria", "preset-vrm-1", true, "af_bella"),
+    ] {
+        let (_directory, paths) = profile();
+        let mut draft = json!({
+            "currentStep": "persona", "personaCardId": restored,
+            "ttsProvider": "kokoro-local", "ttsModel": "q4"
+        });
+        if authored {
+            draft["ttsVoiceId"] = json!("af_bella");
+        }
+        seed(&paths, draft);
+        let runtime = Runtime::open(paths).unwrap();
+        let handle = runtime.handle();
+        let mut rt = test_app_with_runtime("onboarding", SIZE, runtime)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        wait_for(&mut rt, "setup-companion-default");
+        let picker = rt.accessibility_json();
+        let mut order = Vec::new();
+        companion_order(&picker, &mut order);
+        assert_eq!(order, ["default", "aria", "lupin"]);
+        for (id, label, description) in [
+            ("default", "ReLU", "Playful, curious and warm."),
+            ("aria", "Dr. Aria", "Analytical, witty and thoughtful."),
+            ("lupin", "Lupin", "Quiet, loyal and grounding."),
+        ] {
+            assert_guided_radio(
+                &picker,
+                &format!("setup-companion-{id}"),
+                label,
+                description,
+            );
+        }
+        assert_selected_companion(&picker, if authored { "default" } else { selected });
+        if authored {
+            // This is an explicit voice matching the factory hint. It must
+            // survive changing the starter, unlike an absent voice field.
+            press(&mut rt, "setup-companion-aria");
+            rt.frame(DT);
+            assert_selected_companion(&rt.accessibility_json(), selected);
+        }
+        press(&mut rt, "setup-all-steps");
+        wait_for(&mut rt, "setup-jump-speech");
+        press(&mut rt, "setup-jump-speech");
+        wait_for(&mut rt, "setup-tts-voice");
+        let speech = rt.accessibility_json();
+        assert_eq!(
+            field_value(&speech, "setup-tts-voice"),
+            if authored { "af_bella" } else { "" }
+        );
+        assert_eq!(field_value(&speech, "setup-tts-model"), "");
+        press(&mut rt, "setup-all-steps");
+        wait_for(&mut rt, "setup-jump-finale");
+        press(&mut rt, "setup-jump-finale");
+        wait_for(&mut rt, "setup-launch");
+        assert!(text_present(
+            &rt.accessibility_json(),
+            &format!("Meet {name}.")
+        ));
+        press(&mut rt, "setup-launch");
+        wait_for(&mut rt, "stage-chat");
+        let cards = executor.block_on(handle.cards()).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, name);
+        let document: Value = serde_json::from_str(&cards[0].document).unwrap();
+        assert_eq!(document["data"]["nickname"], name);
+        assert_eq!(document["data"]["tags"], json!(["starter", selected]));
+        let airi = &document["data"]["extensions"]["airi"];
+        assert_eq!(airi["modules"]["displayModelId"], vessel);
+        assert_eq!(airi["active_state"]["displayModelId"], vessel);
+        let speech = executor
+            .block_on(handle.settings::<SpeechSettings>())
+            .unwrap();
+        assert_eq!(speech.active_provider, "kokoro-local");
+        assert_eq!(speech.voice, expected_voice, "restoring {restored:?}");
+    }
 }
 
 #[test]
@@ -394,7 +600,12 @@ fn asleep_and_malformed_draft_values_never_render_into_the_setup_form() {
         .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
     wait_for(&mut rt, "setup-step-profile");
     let tree = rt.accessibility_json();
-    assert!(node(&tree, "setup-user-name").is_some());
+    assert_eq!(field_value(&tree, "setup-user-name"), "");
+    let guide = node(&tree, "setup-user-name-guide").unwrap();
+    assert!(text_present(
+        guide,
+        "For example, Alex. Some starter greetings use this name."
+    ));
     type_text(&mut rt, "setup-user-name", "rewritten");
     press(&mut rt, "setup-next");
     wait_for(&mut rt, "setup-step-vessel");
@@ -434,6 +645,14 @@ fn speech_engine_aliases_resolve_to_one_voice_catalog_and_unknown_ids_are_reject
             .block_on(handle.provider_voices(canonical))
             .unwrap();
         assert_eq!(aliased.voices.len(), direct.voices.len(), "{alias}");
+        assert!(
+            aliased
+                .voices
+                .iter()
+                .map(|voice| &voice.id)
+                .eq(direct.voices.iter().map(|voice| &voice.id)),
+            "wrong voice catalog for {alias}"
+        );
     }
     let kokoro = executor
         .block_on(handle.provider_voices("kokoro-local"))

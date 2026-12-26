@@ -152,8 +152,15 @@ fn create_edit_and_refresh_preserve_unknown_document_and_later_greetings() {
         ))
         .unwrap();
     rt.activate("library-refresh");
+    assert!(
+        rt.file_dialog().is_none(),
+        "Refresh must not activate the file picker"
+    );
     wait_for(&mut rt, |rt| {
-        !has(rt, "library-loading") && !has(rt, "library-working")
+        let tree = rt.accessibility_json();
+        node(&tree, "library-loading").is_none()
+            && node(&tree, "library-working").is_none()
+            && has_name(&tree, "Newer character")
     });
     let cards = executor.block_on(handle(&rt).cards()).unwrap();
     assert_eq!(cards.len(), 2);
@@ -476,6 +483,34 @@ fn cancel_and_confirm_deletion_target_only_the_selected_card() {
 }
 
 #[test]
+fn cancelling_saved_card_export_leaves_the_editor_and_saved_document_untouched() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Keep me");
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let before = executor.block_on(handle(&rt).card(&id)).unwrap().unwrap();
+    replace(&mut rt, "card-description", "Unsaved description");
+    rt.activate("card-export");
+    let (_, options) = rt.file_dialog().expect("save picker");
+    assert_eq!(options.file_name.as_deref(), Some("character.json"));
+    rt.resolve_file_dialog_handle(None).unwrap();
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "library-status").is_none());
+    assert!(node(&tree, "library-error").is_none());
+    assert!(
+        node(&tree, "card-description")
+            .unwrap()
+            .to_string()
+            .contains("Unsaved description")
+    );
+    assert_eq!(executor.block_on(handle(&rt).cards()).unwrap(), [before]);
+    assert!(rt.file_dialog().is_none());
+}
+
+#[test]
 fn picked_json_import_retains_extensions_and_exports_saved_not_draft_json() {
     let mut rt = start("cards");
     let original = json!({"name":"Imported", "extensions":{"vendor":{"keep":[true,7]}}});
@@ -716,10 +751,15 @@ fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
                 has(rt, "library-error") && !has(rt, "library-working")
             });
             assert!(!has(&rt, "library-status"));
-            assert!(
-                !rt.accessibility_json()
-                    .to_string()
-                    .contains("private native write failure")
+            let tree = rt.accessibility_json();
+            assert!(node(&tree, "library-error").unwrap().to_string().contains(
+                "The export could not be saved completely. Choose a destination and try again."
+            ));
+            assert!(!tree.to_string().contains("private native write failure"));
+            assert!(destination.read_bytes().unwrap().is_empty());
+            assert_eq!(
+                executor.block_on(handle(&rt).export_card(&id)).unwrap(),
+                expected
             );
             continue;
         }
@@ -1208,12 +1248,80 @@ fn a_short_document_provider_read_is_not_imported_or_reported_as_success() {
 }
 
 #[test]
+fn library_refresh_recovers_changed_and_deleted_rows_when_the_shell_snapshot_is_unavailable() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let runtime = profile.handle();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor.block_on(runtime.skip_onboarding()).unwrap();
+    let saved = executor
+        .block_on(runtime.create_card("Before", r#"{"name":"Before"}"#.into()))
+        .unwrap();
+    let mut rt = anima_app::test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    rt.frame(DT);
+    rt.activate("settings-route-area-card");
+    let row = format!("card-{}", saved.id);
+    wait_for(&mut rt, |rt| has(rt, &row) && !has(rt, "library-loading"));
+    // An unrelated corrupt section prevents the global snapshot from repairing
+    // this list. Explicit refresh must use the labels from its own page read.
+    anima_store::SettingsRepo::new(
+        anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+    )
+    .set("settings/theme", &json!({"dark":"not a boolean"}))
+    .unwrap();
+    let id = saved.id.clone();
+    executor
+        .block_on(runtime.update_card_if_unchanged(saved, "After", r#"{"name":"After"}"#.into()))
+        .unwrap();
+    // Observe the failed global read first: the notice reflows the page, and
+    // the old label proves that only the manual keyset read can repair it.
+    wait_for(&mut rt, |rt| {
+        has(rt, "app-notice") && !has(rt, "library-loading")
+    });
+    assert_eq!(
+        node(&rt.accessibility_json(), &row)
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Before")
+    );
+    rt.click("library-refresh");
+    wait_for(&mut rt, |rt| {
+        !has(rt, "library-loading")
+            && node(&rt.accessibility_json(), &row)
+                .and_then(|row| row.get("name"))
+                .and_then(Value::as_str)
+                == Some("After")
+    });
+    // Leave and return before the response can be delivered to the first visit.
+    rt.update(|s, _| {
+        s.navigate(anima_app::Screen::Settings);
+        s.navigate(anima_app::Screen::Cards);
+        s.navigate(anima_app::Screen::Settings);
+    });
+    assert!(executor.block_on(runtime.delete_card(&id)).unwrap());
+    rt.update(|s, _| s.navigate(anima_app::Screen::Cards));
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-empty") && !has(rt, "library-loading")
+    });
+    assert!(!has(&rt, &row));
+    assert!(!has(&rt, "library-load-more"));
+    assert!(!has(&rt, "library-error"));
+}
+
+#[test]
 fn cards_and_sessions_reach_records_beyond_the_first_page_without_losing_newer_rows() {
     let temp = tempfile::tempdir().unwrap();
     let profile = Profile::open(ProfilePaths::preview(temp.path()).unwrap()).unwrap();
     let executor = tokio::runtime::Runtime::new().unwrap();
     let runtime = profile.handle();
     let (cards, sessions) = executor.block_on(async {
+        runtime.skip_onboarding().await.unwrap();
         let mut cards = Vec::new();
         let mut sessions = Vec::new();
         for number in 0..=200 {
@@ -1233,13 +1341,37 @@ fn cards_and_sessions_reach_records_beyond_the_first_page_without_losing_newer_r
         }
         (cards, sessions)
     });
-    let mut rt = anima_app::test_app_with_runtime("cards", SIZE, profile)
+    let mut rt = anima_app::test_app_with_runtime("settings", SIZE, profile)
         .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(DT);
+    let oldest = format!("settings-search-result-card-{}", cards[0].id);
+    replace(&mut rt, "settings-search", "Character 000");
+    assert!(has(&rt, &oldest));
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(DT);
+    rt.activate("settings-route-area-card");
     wait_for(&mut rt, |rt| {
         has(rt, "library-load-more") && !has(rt, "library-loading")
     });
     assert!(!has(&rt, &format!("card-{}", cards[0].id)));
     assert!(has(&rt, &format!("card-{}", cards[200].id)));
+    rt.activate("back");
+    replace(&mut rt, "settings-search", "Character 000");
+    assert!(
+        has(&rt, &oldest),
+        "a library page must not truncate hub search"
+    );
+    rt.activate(&oldest);
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && has(rt, "library-load-more") && !has(rt, "library-loading")
+    });
+    assert_eq!(
+        node(&rt.accessibility_json(), "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Character 000")
+    );
     rt.activate("library-load-more");
     wait_for(&mut rt, |rt| {
         has(rt, &format!("card-{}", cards[0].id)) && !has(rt, "library-load-more")
@@ -1247,12 +1379,24 @@ fn cards_and_sessions_reach_records_beyond_the_first_page_without_losing_newer_r
     for card in &cards {
         assert!(has(&rt, &format!("card-{}", card.id)));
     }
-    rt.update(|s, _| s.navigate(anima_app::Screen::Sessions));
+    rt.activate("back");
+    rt.activate("settings-route-area-sessions");
     wait_for(&mut rt, |rt| {
         has(rt, "library-load-more") && !has(rt, "library-loading")
     });
     assert!(!has(&rt, &format!("session-{}", sessions[0].id)));
     assert!(has(&rt, &format!("session-{}", sessions[200].id)));
+    rt.activate("back");
+    rt.activate("settings-route-area-data");
+    assert!(
+        has(&rt, &format!("data-export-{}", sessions[0].id)),
+        "a paged library cannot hide an exportable session"
+    );
+    rt.activate("data-back");
+    rt.activate("settings-route-area-sessions");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-load-more") && !has(rt, "library-loading")
+    });
     rt.activate("library-load-more");
     wait_for(&mut rt, |rt| {
         has(rt, &format!("session-{}", sessions[0].id)) && !has(rt, "library-load-more")

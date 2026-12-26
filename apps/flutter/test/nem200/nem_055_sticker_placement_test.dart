@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Deterministic unit tests for the exact public API of
-// apps/flutter/lib/features/stickers/sticker_placement.dart: field storage,
+// apps/flutter/lib/legacy/stickers/sticker_placement.dart: field storage,
 // geometry bounds, expiry/lifetime (null vs timed), copyWith expiry
 // transitions, and identity-based equality. There is no ==, hashCode,
 // toJson or fromJson on StickerPlacement, so equality is identity-based and
@@ -10,7 +10,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/stickers/sticker_placement.dart';
+import 'package:anima_control/legacy/stickers/sticker_placement.dart';
 
 void main() {
   final created = DateTime(2026, 1, 2, 3, 4, 5);

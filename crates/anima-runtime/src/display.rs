@@ -129,354 +129,210 @@ pub fn strip_markers(text: &str) -> Cow<'_, str> {
     remove_all(text, Pass::Legacy)
 }
 
-#[derive(Clone, Copy)]
-struct Fence<'a> {
-    prefix: &'a str,
-    info: &'a str,
-    marker_kind: u8,
-    marker_len: usize,
-    quote_depth: usize,
+// Count CRLF as one display unit. Stop before scanning or allocating for the
+// rest of an oversized paste, even if its first line alone exceeds the cap.
+fn preview_prefix(text: &str) -> &str {
+    if text.len() <= MAX_PREVIEW_LINES {
+        return text;
+    }
+    let mut chars = text.char_indices().peekable();
+    let mut lines = 0;
+    let mut units = 0;
+    while let Some((offset, ch)) = chars.next() {
+        if ch == '\r' {
+            chars.next_if(|&(_, next)| next == '\n');
+        }
+        if matches!(ch, '\r' | '\n') {
+            lines += 1;
+            // A final newline terminates the last line; it isn't another one.
+            if lines == MAX_PREVIEW_LINES && chars.peek().is_some() {
+                return &text[..offset];
+            }
+        }
+        units += ch.len_utf16();
+        if units > MAX_PREVIEW_UTF16_UNITS {
+            return &text[..offset];
+        }
+    }
+    text
 }
 
-fn parse_fence(line: &str) -> Option<Fence<'_>> {
-    let bytes = line.as_bytes();
-    let mut prefix_end = 0;
-    let mut quote_depth = 0;
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+    let Some((head, rest)) = text.split_once('\r') else {
+        return Cow::Borrowed(text);
+    };
+    let mut normalized = String::with_capacity(text.len());
+    normalized.push_str(head);
+    for part in rest.split('\r') {
+        normalized.push('\n');
+        normalized.push_str(part.strip_prefix('\n').unwrap_or(part));
+    }
+    Cow::Owned(normalized)
+}
 
+// Non-fence lines also establish whether a quoted block is still contiguous.
+fn quote_prefix(line: &str) -> (usize, usize) {
+    let bytes = line.as_bytes();
+    let mut depth = 0;
+    let mut cursor = 0;
     loop {
-        let group_start = prefix_end;
-        let mut cursor = group_start;
-        while cursor < bytes.len() && bytes[cursor] == b' ' && cursor - group_start < 3 {
+        let group_start = cursor;
+        while cursor - group_start < 3 && bytes.get(cursor) == Some(&b' ') {
             cursor += 1;
         }
         if bytes.get(cursor) != Some(&b'>') {
-            break;
+            return (depth, cursor);
         }
-
+        depth += 1;
         cursor += 1;
         if bytes.get(cursor) == Some(&b' ') {
             cursor += 1;
         }
-        prefix_end = cursor;
-        quote_depth += 1;
     }
-
-    let mut marker_start = prefix_end;
-    let mut leading_spaces = 0;
-    while marker_start < bytes.len() && bytes[marker_start] == b' ' && leading_spaces < 3 {
-        marker_start += 1;
-        leading_spaces += 1;
-    }
-
-    let marker_kind = *bytes.get(marker_start)?;
-    if marker_kind != b'`' && marker_kind != b'~' {
-        return None;
-    }
-
-    let mut marker_end = marker_start;
-    while marker_end < bytes.len() && bytes[marker_end] == marker_kind {
-        marker_end += 1;
-    }
-    let marker_len = marker_end - marker_start;
-    if marker_len < 3 {
-        return None;
-    }
-
-    let raw_info = &line[marker_end..];
-    if marker_kind == b'`' && raw_info.contains('`') {
-        return None;
-    }
-
-    Some(Fence {
-        prefix: &line[..marker_start],
-        info: raw_info.trim(),
-        marker_kind,
-        marker_len,
-        quote_depth,
-    })
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+fn parse_fence(content: &str) -> Option<(&str, &str)> {
+    let kind = *content.as_bytes().first()?;
+    if !matches!(kind, b'`' | b'~') {
+        return None;
+    }
+    let len = content.bytes().take_while(|&byte| byte == kind).count();
+    if len < 3 {
+        return None;
+    }
+    let (marker, info) = content.split_at(len);
+    if kind == b'`' && info.contains('`') {
+        return None;
+    }
+    Some((marker, info.trim()))
+}
+
+#[derive(Eq, Hash, PartialEq)]
 struct FenceKey {
     quote_depth: usize,
+    quote_boundary: usize,
     marker_kind: u8,
 }
 
+#[derive(Default)]
 struct CloserIndex {
-    lengths: Vec<usize>,
-    tree: Vec<usize>,
-    leaf_count: usize,
+    // (delimiter width, line end), from farthest/widest to nearest/narrowest.
+    candidates: Vec<(usize, usize)>,
 }
 
 impl CloserIndex {
-    fn new(mut lengths: Vec<usize>) -> Self {
-        lengths.sort_unstable();
-        lengths.dedup();
-        let leaf_count = lengths.len().next_power_of_two();
-        Self {
-            lengths,
-            tree: vec![usize::MAX; leaf_count * 2],
-            leaf_count,
+    fn insert(&mut self, width: usize, end: usize) {
+        // In a reverse scan this closer supersedes every shorter or equal
+        // one: any earlier opener they could close will reach this one first.
+        while self.candidates.last().is_some_and(|&(len, _)| len <= width) {
+            self.candidates.pop();
         }
+        self.candidates.push((width, end));
     }
 
-    fn insert(&mut self, marker_len: usize, line_index: usize) {
-        let slot = self
-            .lengths
-            .binary_search(&marker_len)
-            .expect("every closer length is indexed before the reverse scan");
-        let mut node = self.leaf_count + slot;
-        self.tree[node] = self.tree[node].min(line_index);
-        while node > 1 {
-            node /= 2;
-            self.tree[node] = self.tree[node * 2].min(self.tree[node * 2 + 1]);
-        }
-    }
-
-    fn nearest_at_least(&self, marker_len: usize) -> Option<usize> {
-        let start = self.lengths.partition_point(|length| *length < marker_len);
-        if start == self.lengths.len() {
-            return None;
-        }
-
-        let mut left = self.leaf_count + start;
-        let mut right = self.leaf_count + self.lengths.len();
-        let mut nearest = usize::MAX;
-        while left < right {
-            if left & 1 == 1 {
-                nearest = nearest.min(self.tree[left]);
-                left += 1;
-            }
-            if right & 1 == 1 {
-                right -= 1;
-                nearest = nearest.min(self.tree[right]);
-            }
-            left /= 2;
-            right /= 2;
-        }
-
-        (nearest != usize::MAX).then_some(nearest)
+    fn nearest_at_least(&self, width: usize) -> Option<usize> {
+        let count = self.candidates.partition_point(|&(len, _)| len >= width);
+        self.candidates[..count].last().map(|&(_, end)| end)
     }
 }
 
-#[derive(Clone, Copy)]
-enum OutputLine<'a> {
-    Source(&'a str),
-    Synthetic(&'a str),
-    DemotedInfo { prefix: &'a str, info: &'a str },
+struct Fence<'a> {
+    end: usize,
+    matched_end: Option<usize>,
+    closer: &'a str,
+    demoted_info: Option<(&'a str, &'a str)>,
 }
 
-impl OutputLine<'_> {
-    fn byte_len(self) -> usize {
-        match self {
-            Self::Source(text) | Self::Synthetic(text) => text.len(),
-            Self::DemotedInfo { prefix, info } => prefix.len() + info.len(),
+fn fence_repairs(text: &str) -> Vec<Fence<'_>> {
+    let mut closers = HashMap::<FenceKey, CloserIndex>::new();
+    let mut fences = Vec::new();
+    let mut end = text.len();
+    let mut quote_boundary = end;
+    let mut rest_blank = true;
+    for line in text.rsplit('\n') {
+        let (quote_depth, start) = quote_prefix(line);
+        if quote_depth == 0 {
+            // Nested depths may recur within one outer quote, but not across
+            // separate blockquotes divided by unquoted prose or a blank line.
+            quote_boundary = end;
         }
-    }
-
-    fn append_to(self, output: &mut String) {
-        match self {
-            Self::Source(text) | Self::Synthetic(text) => output.push_str(text),
-            Self::DemotedInfo { prefix, info } => {
-                output.push_str(prefix);
-                output.push_str(info);
+        if let Some((marker, info)) = parse_fence(&line[start..]) {
+            let key = FenceKey {
+                quote_depth,
+                quote_boundary: if quote_depth == 0 { 0 } else { quote_boundary },
+                marker_kind: marker.as_bytes()[0],
+            };
+            let matched_end = closers
+                .get(&key)
+                .and_then(|index| index.nearest_at_least(marker.len()));
+            if info.is_empty() {
+                closers.entry(key).or_default().insert(marker.len(), end);
             }
+            fences.push(Fence {
+                end,
+                matched_end,
+                closer: &line[..start + marker.len()],
+                demoted_info: (rest_blank && !info.is_empty()).then_some((&line[..start], info)),
+            });
         }
-    }
-}
-
-fn normalize_line_endings(text: &str) -> Option<String> {
-    if !text.contains('\r') {
-        return None;
+        rest_blank = rest_blank && line.trim().is_empty();
+        end = end.saturating_sub(line.len() + 1);
     }
 
-    let mut normalized = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'\r' {
-            normalized.push('\n');
-            cursor += 1;
-            if bytes.get(cursor) == Some(&b'\n') {
-                cursor += 1;
-            }
-        } else {
-            let character = text[cursor..]
-                .chars()
-                .next()
-                .expect("cursor always points to a UTF-8 character boundary");
-            normalized.push(character);
-            cursor += character.len_utf8();
+    // Traverse in source order. A matched block owns all its lines, including
+    // anything resembling another fence, through the closing delimiter.
+    let mut skip_through = 0;
+    fences.reverse();
+    fences.retain(|fence| {
+        if fence.end <= skip_through {
+            return false;
         }
-    }
-    Some(normalized)
-}
-
-fn utf16_prefix_end(text: &str, max_units: usize) -> Option<usize> {
-    let mut used_units = 0;
-    for (byte_index, character) in text.char_indices() {
-        used_units += character.len_utf16();
-        if used_units > max_units {
-            return Some(byte_index);
+        if let Some(end) = fence.matched_end {
+            skip_through = end;
+            return false;
         }
-    }
-    None
+        true
+    });
+    fences.truncate(MAX_INSERTED_CLOSERS);
+    fences
 }
 
 /// Adds display-only closers to unmatched Markdown fences and bounds previews.
 ///
-/// The line and UTF-16-unit limits are independent, and an unchanged transcript
-/// is borrowed. Closer lookup is indexed by quote depth, delimiter kind, and
-/// delimiter length, avoiding a suffix scan for every unmatched opener.
+/// Unchanged text is borrowed. Limits apply to normalized source lines and
+/// UTF-16 units before any synthetic closers or truncation notice are added.
 pub fn balance_chat_code_fences(text: &str) -> Cow<'_, str> {
-    let normalized_owned = normalize_line_endings(text);
-    let normalized = normalized_owned.as_deref().unwrap_or(text);
-    let has_terminal_newline = normalized.ends_with('\n');
-    let mut line_count: usize = 0;
-    let mut has_fence = false;
-    for line in normalized.split('\n').take(MAX_PREVIEW_LINES + 2) {
-        line_count += 1;
-        has_fence |= parse_fence(line).is_some();
-    }
-    let content_lines = if has_terminal_newline {
-        line_count.saturating_sub(1)
-    } else {
-        line_count
-    };
-    let utf16_end = utf16_prefix_end(normalized, MAX_PREVIEW_UTF16_UNITS);
-    let truncated = content_lines > MAX_PREVIEW_LINES || utf16_end.is_some();
-
-    if !truncated && !has_fence {
-        return match normalized_owned {
-            Some(normalized) => Cow::Owned(normalized),
-            None => Cow::Borrowed(text),
-        };
+    let prefix = preview_prefix(text);
+    let truncated = prefix.len() != text.len();
+    let normalized = normalize_line_endings(prefix);
+    let repairs = fence_repairs(&normalized);
+    if repairs.is_empty() && !truncated {
+        return normalized;
     }
 
-    let mut lines = normalized
-        .split('\n')
-        .take(MAX_PREVIEW_LINES + 2)
-        .collect::<Vec<_>>();
-    if truncated {
-        if let Some(end) = utf16_end {
-            lines = normalized[..end]
-                .split('\n')
-                .take(MAX_PREVIEW_LINES)
-                .collect();
-        } else {
-            lines.truncate(MAX_PREVIEW_LINES);
+    let suffix = if truncated { TRUNCATION_MARKER } else { "" };
+    let mut bytes = normalized.len() + suffix.len();
+    for repair in &repairs {
+        bytes += 1 + repair.closer.len();
+        if let Some((prefix, info)) = repair.demoted_info {
+            bytes += 1 + prefix.len() + info.len();
         }
     }
-
-    let fences = lines
-        .iter()
-        .map(|line| parse_fence(line))
-        .collect::<Vec<_>>();
-    let mut lengths_by_key = HashMap::<FenceKey, Vec<usize>>::new();
-    for fence in fences
-        .iter()
-        .flatten()
-        .filter(|fence| fence.info.is_empty())
-    {
-        lengths_by_key
-            .entry(FenceKey {
-                quote_depth: fence.quote_depth,
-                marker_kind: fence.marker_kind,
-            })
-            .or_default()
-            .push(fence.marker_len);
-    }
-    let mut closers = lengths_by_key
-        .into_iter()
-        .map(|(key, lengths)| (key, CloserIndex::new(lengths)))
-        .collect::<HashMap<_, _>>();
-
-    // The reverse index answers each opener with its nearest later empty-info
-    // fence of compatible depth, delimiter kind, and sufficient length.
-    let mut matching_closer = vec![None; lines.len()];
-    for line_index in (0..lines.len()).rev() {
-        let Some(fence) = fences[line_index] else {
-            continue;
-        };
-        let key = FenceKey {
-            quote_depth: fence.quote_depth,
-            marker_kind: fence.marker_kind,
-        };
-        if let Some(index) = closers.get(&key) {
-            matching_closer[line_index] = index.nearest_at_least(fence.marker_len);
-        }
-        if fence.info.is_empty() {
-            closers
-                .get_mut(&key)
-                .expect("empty-info fences were indexed before the reverse scan")
-                .insert(fence.marker_len, line_index);
-        }
-    }
-
-    // A single suffix pass replaces the old per-opener scan of all later lines.
-    let mut has_nonblank_suffix = vec![false; lines.len() + 1];
-    for line_index in (0..lines.len()).rev() {
-        has_nonblank_suffix[line_index] =
-            !lines[line_index].trim().is_empty() || has_nonblank_suffix[line_index + 1];
-    }
-
-    let mut output_lines = Vec::with_capacity(lines.len() + MAX_INSERTED_CLOSERS);
-    let mut closers_added = 0;
-    let mut line_index = 0;
-    while line_index < lines.len() {
-        let Some(opener) = fences[line_index] else {
-            output_lines.push(OutputLine::Source(lines[line_index]));
-            line_index += 1;
-            continue;
-        };
-
-        output_lines.push(OutputLine::Source(lines[line_index]));
-        if let Some(closer_index) = matching_closer[line_index] {
-            for &line in &lines[line_index + 1..=closer_index] {
-                output_lines.push(OutputLine::Source(line));
-            }
-            line_index = closer_index + 1;
-            continue;
-        }
-
-        if closers_added < MAX_INSERTED_CLOSERS {
-            let closer_end = opener.prefix.len() + opener.marker_len;
-            output_lines.push(OutputLine::Synthetic(&lines[line_index][..closer_end]));
-            if !opener.info.is_empty() && !has_nonblank_suffix[line_index + 1] {
-                output_lines.push(OutputLine::DemotedInfo {
-                    prefix: opener.prefix,
-                    info: opener.info,
-                });
-            }
-            closers_added += 1;
-        }
-        line_index += 1;
-    }
-
-    if !truncated && normalized_owned.is_none() && closers_added == 0 {
-        return Cow::Borrowed(text);
-    }
-
-    let output_bytes = output_lines
-        .iter()
-        .map(|line| line.byte_len())
-        .sum::<usize>()
-        + output_lines.len().saturating_sub(1)
-        + if truncated {
-            TRUNCATION_MARKER.len()
-        } else {
-            0
-        };
-    let mut output = String::with_capacity(output_bytes);
-    for (line_index, line) in output_lines.into_iter().enumerate() {
-        if line_index != 0 {
+    let mut output = String::with_capacity(bytes);
+    let mut copied = 0;
+    for repair in repairs {
+        output.push_str(&normalized[copied..repair.end]);
+        copied = repair.end;
+        output.push('\n');
+        output.push_str(repair.closer);
+        if let Some((prefix, info)) = repair.demoted_info {
             output.push('\n');
+            output.push_str(prefix);
+            output.push_str(info);
         }
-        line.append_to(&mut output);
     }
-    if truncated {
-        output.push_str(TRUNCATION_MARKER);
-    }
+    output.push_str(&normalized[copied..]);
+    output.push_str(suffix);
     Cow::Owned(output)
 }
 

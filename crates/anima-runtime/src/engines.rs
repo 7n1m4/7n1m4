@@ -403,7 +403,7 @@ fn append_audio(bytes: &mut Vec<u8>, chunk: &[u8], cap: usize) -> Result<(), Voi
     Ok(())
 }
 
-fn normalize_speech(id: &str) -> &str {
+pub(crate) fn normalize_speech(id: &str) -> &str {
     match id.trim() {
         "kokoro" => "kokoro-local",
         "piper" => "piper-local",
@@ -420,7 +420,7 @@ pub(crate) fn speech_family(id: &str) -> bool {
     family == "piper-local" || anima_speech::find_tts_provider(family).is_some()
 }
 
-fn split_selection(selected: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_selection(selected: &str) -> (&str, Option<&str>) {
     match selected.trim().split_once(':') {
         Some((family, rest)) => {
             let family = family.trim();

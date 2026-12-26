@@ -1,6 +1,6 @@
 # Head-Tethered Caption Plank — Architecture
 
-> **wave58 rewrite pointer:** Live homes: Flutter caption overlay + head tether (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `head_tethered_caption.dart`). Deleted Pixi/Canvas2D renderer split below is historical (web-death C3, 2026-12-13).
+> **Current paths:** Rune's `apps/anima/src/stage/captions.rs` uses a fixed stage anchor, not a tracked head pose. Flutter retains `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart`. Deleted Pixi/Canvas2D renderer split below is historical (web-death C3, 2026-12-13).
 
 Architecture-level pointer. The capability is an in-scene caption plank rendered inside the
 active avatar renderer, anchored above the head and skewed/scaled/rotated per frame from the

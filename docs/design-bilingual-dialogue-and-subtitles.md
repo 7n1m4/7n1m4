@@ -1,6 +1,6 @@
 # Design & Architecture: Bilingual Spoken Dialogue & Synchronized Subtitles
 
-> **wave58 rewrite pointer:** Live homes: daemon speech (`crates/anima-speech/`); Flutter captions/speech (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `apps/flutter/lib/speech/`). Deleted Vue speech/caption stores below are historical (web-death C3, 2026-12-13).
+> **Current paths:** Rune captions and Story subtitles live in `apps/anima/src/stage/captions.rs` and `apps/anima/src/story.rs`. Compare `crates/anima-speech/`, `apps/flutter/lib/legacy/captions/` and `apps/flutter/lib/speech/`. Deleted Vue speech/caption stores below are historical (web-death C3, 2026-12-13).
 
 **Status:** Proposed Architecture & Deferred Specification
 **Authors:** Richard Pinedo (@dasilva333) & Antigravity

@@ -5,7 +5,9 @@
 
 use anima_runtime::{
     RuntimeHandle,
-    settings::{VoiceProfile, VoiceProfileError, VoiceProfiles, valid_voice_profile_id},
+    settings::{
+        VoiceProfile, VoiceProfileError, VoiceProfileRead, VoiceProfiles, valid_voice_profile_id,
+    },
     voice::{
         BracketAction, CodeBlockAction, LegacyMode, LinkMode, UstOptions, apply_ust,
         is_virtual_provider,
@@ -144,7 +146,8 @@ fn draft(s: &mut State) -> &mut Draft {
 /// Refresh just speech on a settings invalidation. This must not revoke a
 /// pending microphone request or change its captured listening route.
 pub(crate) fn speech_changed(s: &mut State) {
-    if !s.interactive() || s.screen != Screen::Voice || s.voice.saving[0] {
+    if !s.interactive() || s.screen != Screen::Voice || s.voice.saving[0] || s.voice.speech_loading
+    {
         return;
     }
     s.voice.speech_generation = s.voice.speech_generation.wrapping_add(1);
@@ -158,16 +161,22 @@ pub(crate) fn speech_changed(s: &mut State) {
                 return;
             }
             v.speech_loading = false;
-            let reset = std::mem::take(&mut v.resetting_route);
-            let saved = match result {
-                Ok((speech, profiles)) => {
-                    if reset {
+            // Invalidations join the outstanding read. Only a commit that
+            // raced its snapshot, or lost history, needs a trailing read.
+            let saved = match result.and_then(VoiceProfileRead::into_current) {
+                Ok(None) => {
+                    speech_changed(s);
+                    return;
+                }
+                Ok(Some((speech, profiles))) => {
+                    if std::mem::take(&mut v.resetting_route) {
                         v.dirty[0] &= !ROUTE;
                     }
                     v.install_speech(speech);
                     profiles.map_err(|error| error.to_string())
                 }
                 Err(_) => {
+                    v.resetting_route = false;
                     v.speech_ready = false;
                     v.load_errors[0] = true;
                     Err("Voice profiles couldn’t be read. Reload to try again.".into())
@@ -970,4 +979,131 @@ pub(super) fn view(s: &State) -> El {
         None => list(s),
     };
     body.child(panel.on_mount(mount))
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::*;
+    use anima_core::settings::SpeechSettings;
+    use std::time::{Duration, Instant};
+
+    fn until(ui: &mut rune::Runtime<State>, ready: impl Fn(&rune::Runtime<State>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(1. / 60.);
+            if ready(ui) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
+            std::thread::yield_now();
+        }
+    }
+
+    fn preview_is(ui: &rune::Runtime<State>, expected: &str) -> bool {
+        ui.elements().iter().any(|item| {
+            !item.exiting
+                && item.key.as_deref() == Some("voice-profile-preview")
+                && item.text.as_deref() == Some(expected)
+        })
+    }
+
+    fn finish_read(worker: &tokio::runtime::Runtime) {
+        // Drive the actual typed acquisition to completion without pumping
+        // Rune. Its result is now queued, not yet installed by the editor.
+        worker.block_on(async {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while worker.metrics().num_alive_tasks() != 0 {
+                assert!(Instant::now() < deadline);
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
+    #[test]
+    fn three_pending_speech_changes_read_once_and_preview_the_latest_selected_profile() {
+        let size = (720., 1100.);
+        let mut ui = crate::test_app("voice-profiles", size)
+            .headless_runtime(size, rune::Env::new(true, 1.));
+        until(&mut ui, |ui| {
+            profiles_ready(&ui.state)
+                && preview_is(ui, "Hello meow")
+                && ui.state.chat.automatic_speech().is_some()
+        });
+        ui.click("voice-back");
+        until(&mut ui, |ui| {
+            ui.find("voice-profile-current-cafe").is_some()
+                && !ui.state.voice.speech_loading
+                && ui.state.chat.automatic_speech().is_some()
+        });
+        let h = ui.state.runtime_handle().unwrap();
+        let enabled = !ui.state.chat.automatic_speech().unwrap();
+        // Dispatch two independent invalidations to Voice on a paused executor.
+        // Each admitted task reads one projected speech section.
+        let worker = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let generation = ui.state.voice.speech_generation;
+        let normal = std::mem::replace(&mut ui.state.executor, worker.handle().clone());
+        speech_changed(&mut ui.state);
+        speech_changed(&mut ui.state);
+        ui.state.executor = normal;
+        assert_eq!(worker.metrics().num_alive_tasks(), 1);
+        assert!(ui.state.voice.speech_loading);
+
+        // Deliver the third via an actual commit while the read is pending.
+        // Wait for the shell batch via its independent automatic-speech read.
+        ui.state
+            .executor
+            .block_on(h.update::<SpeechSettings>(move |s| {
+                s.enabled = enabled;
+                s.voice_profiles[0]["ust"]["tildeReplacement"] = "nyan".into();
+            }))
+            .unwrap();
+        until(&mut ui, |ui| {
+            ui.state.chat.automatic_speech() == Some(enabled)
+        });
+        assert_eq!(worker.metrics().num_alive_tasks(), 1);
+        assert_eq!(ui.state.voice.speech_generation, generation + 1);
+        finish_read(&worker);
+        let normal = std::mem::replace(&mut ui.state.executor, worker.handle().clone());
+        ui.frame(0.);
+        ui.state.executor = normal;
+        assert_eq!(worker.metrics().num_alive_tasks(), 0);
+        assert_eq!(ui.state.voice.speech_generation, generation + 1);
+        assert!(!ui.state.voice.speech_loading);
+        assert!(ui.find("voice-profile-current-cafe").is_some());
+        ui.click("voice-profile-edit-cafe");
+        until(&mut ui, |ui| preview_is(ui, "Hello nyan"));
+
+        // A committed change *after* acquisition cannot join that snapshot.
+        // The outstanding draft stays put; reopening must use the newer row.
+        ui.click("voice-profile-ust");
+        until(&mut ui, |ui| preview_is(ui, "Hello~ *smiles*"));
+        let normal = std::mem::replace(&mut ui.state.executor, worker.handle().clone());
+        speech_changed(&mut ui.state);
+        ui.state.executor = normal;
+        finish_read(&worker);
+        ui.state
+            .executor
+            .block_on(h.update::<SpeechSettings>(|s| {
+                s.voice_profiles[0]["ust"]["tildeReplacement"] = "purr".into();
+            }))
+            .unwrap();
+        speech_changed(&mut ui.state);
+        until(&mut ui, |ui| {
+            let v = &ui.state.voice;
+            !v.speech_loading
+                && v.profiles
+                    .get("cafe")
+                    .is_some_and(|p| p.ust.tilde_replacement.as_deref() == Some("purr"))
+        });
+        assert!(preview_is(&ui, "Hello~ *smiles*"));
+        ui.click("voice-back");
+        until(&mut ui, |ui| {
+            ui.find("voice-profile-current-cafe").is_some()
+        });
+        ui.click("voice-profile-edit-cafe");
+        until(&mut ui, |ui| preview_is(ui, "Hello purr"));
+    }
 }

@@ -19,7 +19,7 @@ import 'package:anima_control/features/models/display_models_screen.dart';
 import 'package:anima_control/features/models/model_customizer_screen.dart';
 import 'package:anima_control/features/settings/settings_screen.dart';
 import 'package:anima_control/features/stage/presence_status_chip.dart';
-import 'package:anima_control/features/stage/stage_caption_overlay.dart';
+import 'package:anima_control/legacy/captions/stage_caption_overlay.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/features/stage/stage_screen.dart';
 import 'package:anima_control/l10n/app_localizations.dart';

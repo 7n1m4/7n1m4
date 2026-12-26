@@ -11,7 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:anima_control/features/stage/model_expression.dart';
 import 'package:anima_control/features/stage/stage_atmosphere.dart';
 import 'package:anima_control/features/stage/stage_background.dart';
-import 'package:anima_control/features/stage/stage_caption_overlay.dart';
+import 'package:anima_control/legacy/captions/stage_caption_overlay.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/features/stage/stage_overlays.dart';
 import 'package:anima_control/features/stage/head_tethered_caption.dart';

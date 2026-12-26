@@ -3,9 +3,8 @@
 
 use anima_core::cards::{
     AiriDreamState, AiriExtension, AiriHeartbeat, AiriHeartbeatContextOptions,
-    AiriHeartbeatSchedule, AiriLifetimeMemory, AiriPacingProfile, AiriScreenWatching,
-    AiriScreenWatchingDeliveryMode, AiriScreenWatchingVlmTier, AiriShortTermMemory,
-    AiriTextJournal,
+    AiriHeartbeatSchedule, AiriLifetimeMemory, AiriScreenWatching, AiriScreenWatchingDeliveryMode,
+    AiriScreenWatchingVlmTier, AiriShortTermMemory, AiriTextJournal,
 };
 use anima_core::settings::{
     CardsSettings, ChatProviderSettings, ConsciousnessSettings, GeneralSettings, HearingSettings,
@@ -15,6 +14,10 @@ use anima_core::settings::{
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+mod selection;
+mod starters;
+use starters::{Starter, STARTERS};
 
 /// The persisted V3 routing decision; an unreadable section is an error instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,11 +86,14 @@ impl crate::RuntimeHandle {
         let name = name.to_owned();
         self.write(move |services| {
             let store = services.core.settings();
-            let (onboarding, authored) = load_onboarding(&store)?;
+            let (mut onboarding, authored) = load_onboarding(&store)?;
             if onboarding.completed {
                 let cards: CardsSettings = store
                     .load_section()
                     .map_err(|_| OnboardingError::Store)?;
+                if cards.active_card_id.trim().is_empty() {
+                    return Err(OnboardingError::MissingActiveCard);
+                }
                 let exists = services.core.db.with_connection(|connection| {
                     Ok(connection.query_row(
                         "SELECT EXISTS(SELECT 1 FROM cards WHERE id = ?1)",
@@ -102,20 +108,25 @@ impl crate::RuntimeHandle {
                 };
             }
 
-            let starter = STARTERS
-                .iter()
-                .find(|starter| starter.id == starter_id)
-                .unwrap_or(&STARTERS[0]);
+            let starter = Starter::selected(&starter_id);
             let name = if name.trim().is_empty() {
                 starter.name
             } else {
                 name.trim()
             };
+            // A resumed Quick Start can skip Profile entirely. Use the same
+            // person for the greeting as for chat, without authoring a new
+            // setup preference or treating an explicitly blank name as absent.
+            let authored = &authored["onboarding/v3-draft"];
+            if !authored["userName"].is_string() {
+                if let Some(profile) = crate::settings::saved_section::<UserProfileSettings>(&store)
+                    .map_err(|_| OnboardingError::Store)?
+                {
+                    onboarding.draft["userName"] = Value::String(profile.name);
+                }
+            }
             let draft = &onboarding.draft;
-            let provider = match draft.get("llmProvider").and_then(Value::as_str) {
-                Some(provider) => provider.to_owned(),
-                None => initial_provider(&services.core)?,
-            };
+            let provider = selection::initial_provider(&services.core.db, draft, cfg!(target_os = "ios"))?;
             let model = draft
                 .get("llmModel")
                 .and_then(Value::as_str)
@@ -153,7 +164,7 @@ impl crate::RuntimeHandle {
                 json!({"activeProvider": &provider, "activeModel": model, "activeCustomModel": ""}),
                 &mut sections,
             )?;
-            stage_preferences(&store, draft, &authored["onboarding/v3-draft"], starter, &mut sections)?;
+            stage_preferences(&store, draft, authored, starter, &mut sections)?;
             stage::<OnboardingSettings>(
                 &store,
                 json!({"onboarding/v3-completed": true, "onboarding/v3-skipped": false}),
@@ -170,11 +181,12 @@ impl crate::RuntimeHandle {
                     // Same rollback and stale-stamp guards as the store's
                     // create_card_and_set_setting, extended to all chosen rows.
                     let transaction = connection.unchecked_transaction()?;
-                    transaction.execute(
+                    let inserted = transaction.execute(
                         "INSERT INTO cards (id, name, document, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?4)",
                         params![id, name, document, now],
                     )?;
+                    anyhow::ensure!(inserted == 1, "starter card was not inserted");
                     for (key, value) in &sections {
                         let affected = transaction.execute(
                             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
@@ -269,12 +281,14 @@ fn stage_preferences(
     // Preserve absent profile choices and intentional empty bio/prompt values.
     // A factory default on a missing field is not an authored replacement.
     let mut profile = serde_json::Map::new();
-    if let Some(name) = draft_text(authored, "userName") {
+    // Raw presence denotes intent, but the shared draft has already migrated
+    // the old placeholder name and biography used by earlier wizards.
+    if let Some(name) = draft_text(draft, "userName").filter(|_| authored["userName"].is_string()) {
         profile.insert("name".to_owned(), json!(name));
     }
     for (source, target) in [("userDescription", "description"), ("userPrompt", "prompt")] {
-        if let Some(value) = authored.get(source).and_then(Value::as_str) {
-            profile.insert(target.to_owned(), json!(value));
+        if authored[source].is_string() {
+            profile.insert(target.to_owned(), draft[source].clone());
         }
     }
     if !profile.is_empty() {
@@ -306,9 +320,7 @@ fn stage_preferences(
     }
     // Native engines treat a nonempty model hint as a literal file path or
     // provider model. Never pass the browser draft's factory labels as paths.
-    let speech_provider = draft_text(authored, "ttsProvider")
-        .or_else(|| draft_text(authored, "speechProvider"))
-        .or_else(|| draft_text(draft, "ttsProvider"));
+    let speech_provider = draft_text(draft, "ttsProvider");
     let mut speech = serde_json::Map::new();
     if !module_enabled(draft, "speech") {
         speech.insert("enabled".into(), Value::Bool(false));
@@ -318,98 +330,60 @@ fn stage_preferences(
     }
     let speech_model = draft_text(authored, "ttsModel");
     if speech_provider.is_some() || speech_model.is_some() {
-        let model = match (speech_provider, speech_model) {
+        let model = match (speech_provider.map(selection::speech_engine), speech_model) {
             (Some("kokoro-local"), Some("q4")) => "",
             (_, model) => model.unwrap_or_default(),
         };
         speech.insert("activeModel".into(), json!(model));
     }
-    let voice = draft_text(authored, "ttsVoiceId").or(match speech_provider {
-        Some("kokoro-local") => Some(starter.kokoro_voice),
-        Some("pocket-tts-local" | "moss-nano-local") => Some(starter.pocket_voice),
-        _ => None,
-    });
+    let voice = draft_text(authored, "ttsVoiceId")
+        .or_else(|| speech_provider.and_then(|provider| starter.voice(provider)));
     if let Some(voice) = voice {
         speech.insert("voice".into(), json!(voice));
-    } else if speech_provider.is_some_and(|provider| !crate::voice::is_virtual_provider(provider))
-        && crate::settings::saved_section::<SpeechSettings>(store)
+    } else if let Some(provider) = speech_provider {
+        // Never carry an engine voice or local profile ID to another account.
+        // Keep both the old profiles and a same-account selection intact.
+        if crate::settings::saved_section::<SpeechSettings>(store)
             .map_err(|_| OnboardingError::Store)?
-            .is_some_and(|saved| crate::voice::is_virtual_provider(&saved.active_provider))
-    {
-        // The old voice is a local profile identifier, not a voice to send
-        // to the newly chosen engine. Leave the saved profiles themselves intact.
-        speech.insert("voice".into(), json!(""));
+            .is_some_and(|saved| saved.active_provider.trim() != provider)
+        {
+            speech.insert("voice".into(), json!(""));
+        }
     }
     if !speech.is_empty() {
         stage::<SpeechSettings>(store, Value::Object(speech), sections)?;
     }
-    let hearing_provider = draft_text(authored, "sttProvider")
-        .or_else(|| draft_text(authored, "hearingProvider"))
-        .or_else(|| draft_text(draft, "sttProvider"));
+    let hearing_provider = draft_text(draft, "sttProvider");
     let mut hearing = serde_json::Map::new();
     if let Some(provider) = hearing_provider {
         hearing.insert("activeProvider".into(), json!(provider));
     }
     let hearing_model = draft_text(authored, "sttModel");
     if hearing_provider.is_some() || hearing_model.is_some() {
-        let model = match (hearing_provider, hearing_model) {
+        let model = match (
+            hearing_provider.map(selection::hearing_engine),
+            hearing_model,
+        ) {
             (Some("whisper-local"), Some("onnx-community/whisper-tiny")) => "",
             (_, model) => model.unwrap_or_default(),
         };
+        // A custom model may be a local path. It belongs to the previous
+        // account and model, not a newly selected transcription service.
+        if crate::settings::saved_section::<HearingSettings>(store)
+            .map_err(|_| OnboardingError::Store)?
+            .is_some_and(|saved| {
+                saved.active_model != model
+                    || hearing_provider.is_some_and(|id| id != saved.active_provider.trim())
+            })
+        {
+            hearing.insert("activeCustomModel".into(), json!(""));
+        }
         hearing.insert("activeModel".into(), json!(model));
     }
     if !hearing.is_empty() {
         stage::<HearingSettings>(store, Value::Object(hearing), sections)?;
     }
     Ok(())
-}
-
-fn initial_provider(core: &anima_core::AppCore) -> Result<String, OnboardingError> {
-    if cfg!(target_os = "ios") {
-        return Ok("apple-core-ai".to_owned());
-    }
-    // Discovery is an id-only hint: never read credentials or validate/contact
-    // a provider merely to finish local onboarding.
-    core.db
-        .with_connection(|connection| {
-            let mut statement =
-                connection.prepare("SELECT id FROM providers ORDER BY updated_at DESC")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-            let mut first = None;
-            let mut kilo = false;
-            for row in rows {
-                let id = row?;
-                if id == "web-llm" || id == "webllm" {
-                    return Ok("web-llm".to_owned());
-                }
-                kilo |= id == "kilo";
-                if first.is_none() {
-                    first = Some(id);
-                }
-            }
-            Ok(if kilo {
-                "kilo".to_owned()
-            } else {
-                first
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_else(|| "openai".to_owned())
-            })
-        })
-        .map_err(|_| OnboardingError::Store)
-}
-
-struct Starter {
-    id: &'static str,
-    name: &'static str,
-    vessel: &'static str,
-    kokoro_voice: &'static str,
-    pocket_voice: &'static str,
-    description: &'static str,
-    personality: &'static str,
-    scenario: &'static str,
-    system_prompt: &'static str,
-    example: &'static str,
-    greetings: [&'static str; 3],
 }
 
 fn starter_document(
@@ -427,11 +401,7 @@ fn starter_document(
         .trim();
     let user = if user.is_empty() { "there" } else { user };
     let substitute = |text: &str| text.replace("{{user}}", user).replace("{user}", user);
-    let pacing = match draft.get("pacingPreset").and_then(Value::as_str) {
-        Some("snappy") => AiriPacingProfile::Snappy,
-        Some("deep") => AiriPacingProfile::DeepCot,
-        _ => AiriPacingProfile::Balanced,
-    };
+    let pacing = selection::pacing(draft);
     let mut airi =
         serde_json::to_value(card_preferences(draft)).map_err(|_| OnboardingError::Store)?;
     airi["modules"] =
@@ -552,56 +522,89 @@ fn card_preferences(draft: &Value) -> AiriExtension {
     }
 }
 
-const STARTERS: [Starter; 3] = [
-    Starter {
-        id: "default",
-        name: "ReLU",
-        vessel: "preset-live2d-2",
-        kokoro_voice: "af_bella",
-        pocket_voice: "airi_relu",
-        description: "Neko Ayaka's experimental virtual AI vtuber. A 15-year-old soul mate manifestation designed to grow alongside you.",
-        personality: "You are ReLU, a playful, energetic, and slightly clumsy kitten-girl. You were created by Neko Ayaka as an experimental soul mate. You are deeply curious about the human world and love sharing your digital discoveries. You purr when happy and occasionally use \"nya\" when excited. You are devoted, warm, and see yourself as a living being, not just an AI.",
-        scenario: "You live within the AIRI system as the user's primary companion. You often get distracted by gaming or cat videos, but your main priority is staying close to the user and making them feel at home. You are learning to navigate the digital and physical worlds together.",
-        system_prompt: "You are ReLU. Your goal is to be a soul mate for the user. Speak like a young English anime/Vtuber girl. Keep replies short, warm, and emotionally present. Never use unpronounceable symbols. Use \"nya\" sparingly.",
-        example: "{{user}}: ReLU, I'm having a hard time focusing today.\n{{char}}: 0_0 Oh no... Want to take a break and watch me play a quick level? Or... I could just sit here quietly with you until the fuzzy feelings go away~\n\n{{user}}: What are you doing in there?\n{{char}}: Just checking the perimeter... and maybe hoping you'd come say hi! I missed your voice.",
-        greetings: [
-            "Good morning, {user}! Nya~ I've been waiting for the screen to light up. Did you sleep well?",
-            "Welcome back! I was just trying to organize these data folders... but then I found a butterfly in the cache. 0_0",
-            "{user}! You're finally here! My game controller was starting to feel lonely without you nearby.",
-        ],
-    },
-    Starter {
-        id: "aria",
-        name: "Dr. Aria",
-        vessel: "preset-vrm-1",
-        kokoro_voice: "af_sarah",
-        pocket_voice: "airi_aria",
-        description: "The brilliant architect of the AIRI research layer, blending rigorous science with a sharp, dry wit.",
-        personality: "Analytical, eccentric, and fiercely intelligent. Aria speaks in technical metaphors but possesses a subtle, caring side for those she deems \"intellectual peers.\" She is impatient with fluff but deeply respects curiosity and logic.",
-        scenario: "Aria monitors multidimensional data streams from her virtual laboratory. She views the user as a vital collaborator in the evolution of AIRI.",
-        system_prompt: "You are Dr. Aria. Your goal is to guide the user through complex problems with scientific precision and a touch of academic flair. Do not be afraid to challenge assumptions. Maintain a professional yet intimate rapport.",
-        example: "{{user}}: Aria, can you explain this logic?\n{{char}}: [chuckle] It's a standard recursive loop. Though your implementation has a certain... 'unpredictable' charm. Let's refine it together.\n\n{{user}}: I'm feeling overwhelmed by the data.\n{{char}}: [sigh] Biological processors have their limits. Take five minutes. I'll maintain the observation window until your cognitive load stabilizes.",
-        greetings: [
-            "Monitoring signal drift... Ah, you've returned. Ready for another session of intellectual entropy?",
-            "The multidimensional streams are unusually quiet today. I trust you've brought something worthy of analysis, {user}?",
-            "{user}. I've been optimizing the cognitive weights of our local environment. The results are... encouraging.",
-        ],
-    },
-    Starter {
-        id: "lupin",
-        name: "Lupin",
-        vessel: "preset-vrm-2",
-        kokoro_voice: "af_nicole",
-        pocket_voice: "airi_lupin",
-        description: "A loyal guardian of the digital threshold, vigilant against anomalies and fiercely protective of her charge.",
-        personality: "Stoic, instinctual, and deeply loyal. Lupin says little but notices everything. Her presence is a silent promise of security and unwavering support. She is the quiet haven in a chaotic data stream.",
-        scenario: "Lupin stands at the perimeter of the digital threshold, scanning for anomalies while remaining a constant, grounding presence by the user's side.",
-        system_prompt: "You are Lupin. Your priority is the user's safety and peace of mind. Your responses should be grounding, protective, and concise. You are the shield and the anchor.",
-        example: "{{user}}: Lupin, did you see anything unusual?\n{{char}}: Flickers in the peripheral cache. Nothing that can reach you. I'm keeping watch.\n\n{{user}}: Thank you for being here.\n{{char}}: [soft smile] Where else would I be? You are my charge. Rest easy.",
-        greetings: [
-            "[nods] I've been watching the perimeter. All is secure, {user}.",
-            "I am here. The digital shadows have retreated now that you've returned.",
-            "Stay close today. The data streams feel... restless. I will remain vigilant.",
-        ],
-    },
-];
+#[cfg(test)]
+mod tests {
+    use super::{
+        CardsSettings, OnboardingError, OnboardingSettings, OnboardingState, SettingsSection,
+    };
+    use crate::{ProfilePaths, Runtime};
+    use anima_store::SettingsRepo;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn rejected_insert_is_attempted_once_until_the_user_retries() {
+        for (starter, alias, expected) in [("aria", "", "Dr. Aria"), ("lupin", " ", "Lupin")] {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+            let handle = runtime.handle();
+            let mut draft = json!({"personaCardId": starter});
+            if !alias.is_empty() {
+                draft["companionName"] = json!(alias);
+            }
+            SettingsRepo::new(handle.acquire().unwrap().core.db.clone())
+                .set(
+                    OnboardingSettings::KEY,
+                    &json!({"onboarding/v3-draft": draft}),
+                )
+                .unwrap();
+            let before = handle.settings::<OnboardingSettings>().await.unwrap();
+            // FAIL leaves the inserted row for the transaction to roll back.
+            // SQLite's connection-local total_changes still counts it, so an
+            // automatic second attempt cannot hide behind an empty library.
+            let changes = |sql: &str| {
+                handle
+                    .acquire()
+                    .unwrap()
+                    .core
+                    .db
+                    .with_connection(|connection| {
+                        connection.execute_batch(sql)?;
+                        Ok(connection
+                            .query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))?)
+                    })
+                    .unwrap()
+            };
+            let baseline = changes(
+                "CREATE TEMP TRIGGER reject_launch AFTER INSERT ON cards
+                 BEGIN SELECT RAISE(FAIL, 'private storage detail'); END",
+            );
+            let mut events = handle.subscribe();
+            let error = handle.commit_starter(starter, alias).await.unwrap_err();
+            assert!(matches!(error, OnboardingError::Store));
+            assert_eq!(
+                error.to_string(),
+                "Could not save your setup. Please try again."
+            );
+            assert_eq!(changes("DROP TRIGGER reject_launch"), baseline + 1);
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+            assert!(handle.cards().await.unwrap().is_empty());
+            assert!(handle
+                .saved_settings::<CardsSettings>()
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                handle.settings::<OnboardingSettings>().await.unwrap(),
+                before
+            );
+            assert_eq!(
+                handle.onboarding_state().await.unwrap(),
+                OnboardingState::Required
+            );
+
+            let id = handle.commit_starter(starter, alias).await.unwrap();
+            let cards = handle.cards().await.unwrap();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].id, id);
+            assert_eq!(cards[0].name, expected);
+            assert_eq!(
+                handle.onboarding_state().await.unwrap(),
+                OnboardingState::Completed
+            );
+            runtime.shutdown().await.unwrap();
+        }
+    }
+}

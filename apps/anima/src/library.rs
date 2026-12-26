@@ -24,8 +24,12 @@ pub(crate) struct Library {
     search: TextEdit,
     card: Option<CardEditor>,
     session: Option<SessionEditor>,
-    card_next: Option<CardCursor>,
-    session_next: Option<SessionCursor>,
+    // Only the visible labels belong to this list. The shell's complete
+    // snapshots supply Settings search, Story, chat and Data Management.
+    rows: Vec<(String, String)>,
+    next: Option<PageRequest>,
+    requested: usize,
+    snapshot_during_read: bool,
     list_revision: u64,
     request: u64,
     pending_picker: Option<u64>,
@@ -38,7 +42,78 @@ pub(crate) struct Library {
     deleting: Option<Delete>,
 }
 
+#[derive(Clone)]
+enum PageRequest {
+    Cards(Option<CardCursor>),
+    Sessions(Option<SessionCursor>),
+}
+
+impl PageRequest {
+    async fn read(
+        mut self,
+        handle: anima_runtime::RuntimeHandle,
+        count: usize,
+    ) -> Result<(Vec<(String, String)>, Option<Self>), String> {
+        let mut rows = Vec::new();
+        loop {
+            let next = match self {
+                Self::Cards(cursor) => {
+                    let page = handle
+                        .cards_page(PAGE, cursor)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    rows.extend(page.records.into_iter().map(|row| (row.id, row.name)));
+                    page.next.map(|after| Self::Cards(Some(after)))
+                }
+                Self::Sessions(cursor) => {
+                    let page = handle
+                        .sessions_page(PageSize::new(PAGE).unwrap(), cursor)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    rows.extend(page.sessions.into_iter().map(|row| (row.id, row.title)));
+                    page.next.map(|after| Self::Sessions(Some(after)))
+                }
+            };
+            match next {
+                Some(request) if rows.len() < count => self = request,
+                _ => return Ok((rows, next)),
+            }
+        }
+    }
+}
+
 impl Library {
+    fn invalidate_list(&mut self) {
+        self.list_revision = self.list_revision.wrapping_add(1);
+        self.snapshot_during_read = false;
+        self.loading = false;
+        self.more = false;
+    }
+
+    fn current(&self, cards: &[StoredCard], sessions: &[StoredSession]) -> bool {
+        let visible = self.rows.iter().map(|(id, label)| (id, label));
+        let count = self.rows.len();
+        match self.route {
+            Some(Screen::Cards) => {
+                (cards.len() > count) == self.next.is_some()
+                    && visible.eq(cards.iter().take(count).map(|row| (&row.id, &row.name)))
+            }
+            Some(Screen::Sessions) => {
+                (sessions.len() > count) == self.next.is_some()
+                    && visible.eq(sessions.iter().take(count).map(|row| (&row.id, &row.title)))
+            }
+            _ => true,
+        }
+    }
+
+    fn put(&mut self, id: &str, label: &str) {
+        if let Some((_, name)) = self.rows.iter_mut().find(|(key, _)| key == id) {
+            label.clone_into(name);
+        } else {
+            self.rows.insert(0, (id.to_owned(), label.to_owned()));
+        }
+    }
+
     /// A confirmed transfer can still be reading before runtime admission or
     /// flushing after it, even if another route or editor has since opened.
     pub(crate) fn committing(&self) -> bool {
@@ -324,6 +399,10 @@ fn begin_picker(s: &mut State) -> Option<u64> {
 /// Navigation invalidates an unanswered chooser, not the editor draft, a
 /// confirmed import/export or an in-flight save. Temporary blur is not Back.
 pub(crate) fn leave(s: &mut State) {
+    s.library.invalidate_list();
+    s.library.rows.clear();
+    s.library.next = None;
+    s.library.requested = 0;
     if s.library.pending_picker.take() == Some(s.library.request) {
         s.library.request = s.library.request.wrapping_add(1);
         s.library.busy = false;
@@ -333,9 +412,7 @@ pub(crate) fn leave(s: &mut State) {
 fn begin_write(s: &mut State) -> Option<u64> {
     let request = begin(s)?;
     // A pre-commit list read must not replace rows just committed by this action.
-    s.library.list_revision = s.library.list_revision.wrapping_add(1);
-    s.library.loading = false;
-    s.library.more = false;
+    s.library.invalidate_list();
     Some(request)
 }
 
@@ -367,103 +444,95 @@ pub(crate) fn refresh(s: &mut State) {
         s.library.search.replace_text("");
         s.library.route = Some(s.screen);
     }
-    s.library.list_revision = s.library.list_revision.wrapping_add(1);
-    let revision = s.library.list_revision;
-    let cards = s.screen == Screen::Cards;
-    s.library.loading = true;
-    s.library.more = false;
     s.library.error = None;
-    if cards {
-        s.task(|runtime| async move { runtime.cards_page(PAGE, None).await }, move |s, result| {
-            if revision != s.library.list_revision { return; }
-            s.library.loading = false;
-            match result {
-                Ok(page) => { s.cards = page.records; s.library.card_next = page.next; }
-                Err(error) => s.library.error = Some(format!("Could not refresh characters. {error} Your existing list has been kept.")),
-            }
-        });
-    } else {
-        s.task(|runtime| async move { runtime.sessions_page(PageSize::new(PAGE).unwrap(), None).await }, move |s, result| {
-            if revision != s.library.list_revision { return; }
-            s.library.loading = false;
-            match result {
-                Ok(page) => { s.sessions = page.sessions; s.library.session_next = page.next; }
-                Err(error) => s.library.error = Some(format!("Could not refresh conversations. {error} Your existing list has been kept.")),
-            }
-        });
+    request_page(s, PAGE, false);
+}
+
+/// Reconcile changes from other views without resetting the loaded prefix or
+/// its editor. Re-read through the keyset API so the next cursor is valid
+/// even if rows moved, were inserted or were deleted during Load more.
+pub(crate) fn apply_snapshot(s: &mut State, cards: &[StoredCard], sessions: &[StoredSession]) {
+    if s.library.route != Some(s.screen) {
+        return;
+    }
+    if s.library.loading || s.library.more {
+        // A snapshot can change only the pending page, not the installed prefix.
+        // Check the combined result on delivery rather than dropping Load more.
+        s.library.snapshot_during_read = true;
+    } else if !s.library.current(cards, sessions) {
+        let requested = s.library.requested.max(PAGE);
+        request_page(s, requested, false);
     }
 }
 
 fn load_more(s: &mut State) {
-    if !s.ready() || s.library.loading || s.library.more {
+    if !s.ready() || s.library.loading || s.library.more || s.library.next.is_none() {
         return;
     }
-    let revision = s.library.list_revision;
-    if s.screen == Screen::Cards {
-        let Some(cursor) = s.library.card_next else {
-            return;
-        };
-        s.library.more = true;
-        s.library.error = None;
-        s.task(
-            move |runtime| async move { runtime.cards_page(PAGE, Some(cursor)).await },
-            move |s, result| {
-                if revision != s.library.list_revision {
-                    return;
-                }
-                s.library.more = false;
-                match result {
-                    Ok(page) => {
-                        for card in page.records {
-                            if !s.cards.iter().any(|saved| saved.id == card.id) {
-                                s.cards.push(card);
-                            }
-                        }
-                        s.library.card_next = page.next;
-                    }
-                    Err(error) => {
-                        s.library.error = Some(format!(
-                            "Could not load more characters. {error} Try again."
-                        ))
-                    }
-                }
-            },
-        );
+    s.library.error = None;
+    let requested = s.library.rows.len() + PAGE;
+    request_page(s, requested, true);
+}
+
+fn request_page(s: &mut State, requested: usize, append: bool) {
+    let (first, subject) = if s.screen == Screen::Cards {
+        (PageRequest::Cards(None), "characters")
     } else {
-        let Some(cursor) = s.library.session_next.clone() else {
-            return;
-        };
-        s.library.more = true;
-        s.library.error = None;
-        s.task(
-            move |runtime| async move {
-                runtime
-                    .sessions_page(PageSize::new(PAGE).unwrap(), Some(cursor))
-                    .await
-            },
-            move |s, result| {
-                if revision != s.library.list_revision {
-                    return;
-                }
-                s.library.more = false;
-                match result {
-                    Ok(page) => {
-                        for session in page.sessions {
-                            if !s.sessions.iter().any(|saved| saved.id == session.id) {
-                                s.sessions.push(session);
-                            }
+        (PageRequest::Sessions(None), "conversations")
+    };
+    let request = if append {
+        s.library.next.clone().expect("a pending page")
+    } else {
+        first
+    };
+    s.library.invalidate_list();
+    let revision = s.library.list_revision;
+    s.library.requested = requested;
+    s.library.more = append;
+    s.library.loading = !append;
+    s.task(
+        move |handle| request.read(handle, if append { PAGE } else { requested }),
+        move |s, result| {
+            let list = &mut s.library;
+            if revision != list.list_revision {
+                return;
+            }
+            list.loading = false;
+            list.more = false;
+            match result {
+                Ok((mut rows, next)) => {
+                    let previous_next = std::mem::replace(&mut list.next, next);
+                    let previous_count = list.rows.len();
+                    if append {
+                        let known: HashSet<_> = list.rows.iter().map(|(id, _)| id).collect();
+                        rows.retain(|(id, _)| !known.contains(id));
+                        list.rows.append(&mut rows);
+                    } else {
+                        std::mem::swap(&mut list.rows, &mut rows);
+                    }
+                    if list.snapshot_during_read && !list.current(&s.cards, &s.sessions) {
+                        // Preserve the last accepted rows on failure of the fresh read.
+                        list.next = previous_next;
+                        if append {
+                            list.rows.truncate(previous_count);
+                        } else {
+                            list.rows = rows;
                         }
-                        s.library.session_next = page.next;
-                    }
-                    Err(error) => {
-                        s.library.error = Some(format!(
-                            "Could not load more conversations. {error} Try again."
-                        ))
+                        request_page(s, requested, false);
                     }
                 }
-            },
-        );
-    }
+                Err(error) => {
+                    list.error = Some(if append {
+                        format!("Could not load more {subject}. {error} Try again.")
+                    } else {
+                        format!(
+                            "Could not refresh {subject}. {error} Your existing list has been kept."
+                        )
+                    });
+                }
+            }
+        },
+    );
 }
 
 pub(crate) fn edit_card(s: &mut State, id: String) {
@@ -537,6 +606,9 @@ fn edit_session(s: &mut State, id: String) {
 }
 
 fn put_card(s: &mut State, card: StoredCard) {
+    if s.screen == Screen::Cards {
+        s.library.put(&card.id, &card.name);
+    }
     if let Some(existing) = s.cards.iter_mut().find(|saved| saved.id == card.id) {
         *existing = card;
     } else {
@@ -545,6 +617,9 @@ fn put_card(s: &mut State, card: StoredCard) {
 }
 
 fn put_session(s: &mut State, session: StoredSession) {
+    if s.screen == Screen::Sessions {
+        s.library.put(&session.id, &session.title);
+    }
     if let Some(existing) = s.sessions.iter_mut().find(|saved| saved.id == session.id) {
         *existing = session;
     } else {
@@ -889,6 +964,9 @@ fn delete(s: &mut State) {
                 match result {
                     Ok((deleted, cleanup)) => {
                         s.cards.retain(|card| card.id != removed);
+                        if s.screen == Screen::Cards {
+                            s.library.rows.retain(|(id, _)| *id != removed);
+                        }
                         if !finish(s, request) { return; }
                         s.library.card = None;
                         s.library.deleting = None;
@@ -907,6 +985,9 @@ fn delete(s: &mut State) {
                 move |s, result| match result {
                     Ok(deleted) => {
                         s.sessions.retain(|session| session.id != removed);
+                        if s.screen == Screen::Sessions {
+                            s.library.rows.retain(|(id, _)| *id != removed);
+                        }
                         if !finish(s, request) {
                             return;
                         }
@@ -1614,8 +1695,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut controls = actions(compact)
         .child(
-            theme::button(t, "library-refresh", "Refresh", refresh)
-                .disabled(s.library.loading || !s.ready()),
+            // A background reconciliation must not move keyboard focus to
+            // Import file. An explicit refresh supersedes the old list revision.
+            theme::button(t, "library-refresh", "Refresh", refresh).disabled(!s.ready()),
         )
         .child(file_button(
             s,
@@ -1699,66 +1781,50 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         "Conversations"
     });
     let mut count = 0;
-    if cards {
-        for card in &s.cards {
-            if !matches(&query, &card.name, &card.id) {
-                continue;
-            }
-            count += 1;
-            let id = card.id.clone();
-            let selected = s
-                .library
-                .card
-                .as_ref()
-                .and_then(|editor| editor.saved.as_ref())
-                .is_some_and(|saved| saved.id == card.id);
-            list = list.child(
-                theme::button(t, &format!("card-{}", card.id), &card.name, move |s| {
-                    edit_card(s, id.clone())
-                })
-                .w_full()
-                .role("option")
-                .checked(selected)
-                .description(&card.id),
-            );
+    for (id, label) in &s.library.rows {
+        if !matches(&query, label, id) {
+            continue;
         }
-    } else {
-        for session in &s.sessions {
-            if !matches(&query, &session.title, &session.id) {
-                continue;
-            }
-            count += 1;
-            let id = session.id.clone();
-            let selected = s
-                .library
-                .session
-                .as_ref()
-                .and_then(|editor| editor.saved.as_ref())
-                .is_some_and(|saved| saved.id == session.id);
-            list = list.child(
-                theme::button(
-                    t,
-                    &format!("session-{}", session.id),
-                    &session.title,
-                    move |s| edit_session(s, id.clone()),
-                )
-                .w_full()
-                .role("option")
-                .checked(selected)
-                .description(&session.id),
-            );
-        }
-    }
-    if count == 0 && !s.library.loading {
-        let empty = if cards {
-            s.cards.is_empty()
+        count += 1;
+        let (kind, selected) = if cards {
+            (
+                "card",
+                s.library
+                    .card
+                    .as_ref()
+                    .and_then(|editor| editor.saved.as_ref())
+                    .is_some_and(|saved| saved.id == *id),
+            )
         } else {
-            s.sessions.is_empty()
+            (
+                "session",
+                s.library
+                    .session
+                    .as_ref()
+                    .and_then(|editor| editor.saved.as_ref())
+                    .is_some_and(|saved| saved.id == *id),
+            )
         };
+        let target = id.clone();
+        list = list.child(
+            theme::button(t, &format!("{kind}-{id}"), label, move |s| {
+                if cards {
+                    edit_card(s, target.clone());
+                } else {
+                    edit_session(s, target.clone());
+                }
+            })
+            .w_full()
+            .role("option")
+            .checked(selected)
+            .description(id),
+        );
+    }
+    if count == 0 && !s.library.loading && s.library.error.is_none() {
         list = list.child(
             theme::hint(
                 t,
-                if empty {
+                if s.library.rows.is_empty() {
                     if cards {
                         "No characters yet. Create one or import a character card."
                     } else {
@@ -1768,14 +1834,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     "No matching results. Try another name or identifier."
                 },
             )
-            .key(if empty {
+            .key(if s.library.rows.is_empty() {
                 "library-empty"
             } else {
                 "library-no-matches"
             }),
         );
     }
-    if (cards && s.library.card_next.is_some()) || (!cards && s.library.session_next.is_some()) {
+    if s.library.next.is_some() {
         list = list.child(
             theme::button(
                 t,

@@ -116,6 +116,10 @@ pub struct ParameterOutcome {
     pub tension: f64,
     /// Broadcast mood, when the response supplied a non-empty string.
     pub mood: Option<String>,
+    /// A numeric intimacy delta was supplied, even if zero, clamped or gated.
+    pub has_intimacy_change: bool,
+    /// A numeric tension delta was supplied, even if zero or clamped.
+    pub has_tension_change: bool,
 }
 
 /// Parse an `evaluateParameters` response and compute the new metric values.
@@ -131,15 +135,16 @@ pub fn evaluate_parameters(
 ) -> Result<ParameterOutcome, ParseError> {
     let object: Value = serde_json::from_str(extract_json_object(raw)?)
         .map_err(|err| ParseError::InvalidJson(err.to_string()))?;
-    let changed = |current: f64, key: &str| {
-        object
-            .get(key)
-            .and_then(Value::as_f64)
-            .map_or(current, |delta| (current + delta).clamp(0.0, 100.0))
+    let intimacy_change = object.get("intimacyChange").and_then(Value::as_f64);
+    let tension_change = object.get("tensionChange").and_then(Value::as_f64);
+    let changed = |current: f64, change: Option<f64>| {
+        change.map_or(current, |delta| (current + delta).clamp(0.0, 100.0))
     };
     Ok(ParameterOutcome {
-        intimacy: changed(intimacy, "intimacyChange"),
-        tension: changed(tension, "tensionChange"),
+        intimacy: changed(intimacy, intimacy_change),
+        tension: changed(tension, tension_change),
+        has_intimacy_change: intimacy_change.is_some(),
+        has_tension_change: tension_change.is_some(),
         mood: object
             .get("mood")
             .and_then(Value::as_str)
@@ -416,7 +421,10 @@ mod tdd_w082_tests {
 
     #[test]
     fn parse_choices_reports_missing_topics_and_invalid_json() {
-        assert!(matches!(parse_choices("{}"), Err(ParseError::MissingTopics)));
+        assert!(matches!(
+            parse_choices("{}"),
+            Err(ParseError::MissingTopics)
+        ));
         assert!(matches!(
             parse_choices(r#"{"topics":"not-an-array"}"#),
             Err(ParseError::MissingTopics)
@@ -512,7 +520,9 @@ mod tdd_w082_tests {
         assert!(system.contains("- Current mood: -3\n"), "{system}");
         assert!(system.contains("- Current intimacy: 0\n"), "{system}");
         assert!(user.contains("line1\nline2"), "{user}");
-        assert!(user.ends_with("Generate 4 options for what the User could say next and the subtitle."));
+        assert!(
+            user.ends_with("Generate 4 options for what the User could say next and the subtitle.")
+        );
 
         let (system, _) = narrative_prompt("ctx", Some(10.26), Some(7.24));
         assert!(system.contains("Current mood: 10.3"), "{system}");
@@ -521,8 +531,9 @@ mod tdd_w082_tests {
 
     #[test]
     fn parse_narrative_trims_and_rejects_whitespace_subtitle() {
-        let out = parse_narrative(r#"{"subtitle":"  hi  ","topics":["  go  ",{"text":"  stay  "}]}"#)
-            .unwrap();
+        let out =
+            parse_narrative(r#"{"subtitle":"  hi  ","topics":["  go  ",{"text":"  stay  "}]}"#)
+                .unwrap();
         assert_eq!(out.subtitle, "hi");
         assert_eq!(out.choices, ["go", "stay"]);
 
@@ -557,8 +568,8 @@ mod tdd_w082_tests {
         let out = parse_narrative(r#"{"subtitle":"Hi","topics":["  ","A","B","C","D"]}"#).unwrap();
         assert_eq!(out.choices, ["A", "B", "C"]);
 
-        let out =
-            parse_narrative(r#"{"subtitle":"Hi","topics":["Stay",42,"Go","Stop","Extra"]}"#).unwrap();
+        let out = parse_narrative(r#"{"subtitle":"Hi","topics":["Stay",42,"Go","Stop","Extra"]}"#)
+            .unwrap();
         assert_eq!(out.choices, ["Stay", "Go", "Stop"]);
     }
 }

@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/captions/captions_editor.dart';
+import '../../legacy/stickers/sticker_manager_screen.dart';
 import '../../legacy/user_profile/user_profile_editor.dart';
 import '../../theme/app_theme.dart';
 import '../cards/cards_screen.dart';
@@ -19,12 +21,11 @@ import '../sessions/sessions_screen.dart';
 import '../stage/stage_control_strip_state.dart';
 import 'audio_llm_settings_screen.dart';
 import 'avatar_model_settings_editor.dart';
-import 'captions_values.dart';
+import '../../legacy/captions/captions_values.dart';
 import 'chat_values.dart';
 import 'memory_signals_screen.dart';
 import '../models/display_models_screen.dart';
 import '../models/model_explore_screen.dart';
-import '../stickers/sticker_manager_screen.dart';
 import 'emotion_calibration_screen.dart';
 import 'settings_catalog.dart';
 import 'settings_search.dart';
@@ -629,7 +630,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   : Text(node.description!),
               onTap: () => _openCatalogNode(node),
             ),
-      _buildCaptionsCard(context),
+      _buildCard(
+        _SettingsSection.captions,
+        children: captionFields(
+          values: _drafts[_SettingsSection.captions]!.values,
+          enabled: _drafts[_SettingsSection.captions]!.loaded && !_settingsBusy,
+          generation: _captionsLoadGeneration,
+          formatNumber: _formatNumber,
+          onChanged: (key, value) => _edit(_SettingsSection.captions, key, value),
+          onOffsetChanged: _editCaptionOffset,
+        ),
+      ),
       _buildCard(
         _SettingsSection.userProfile,
         children: _userProfile.fields(
@@ -856,166 +867,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  Widget _buildCaptionsCard(BuildContext context) {
-    final draft = _drafts[_SettingsSection.captions]!;
-    final values = draft.values;
-    final enabled = draft.loaded && !_settingsBusy;
-    return _buildCard(
-      _SettingsSection.captions,
-      children: <Widget>[
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: values['enabled'] != false,
-          onChanged: enabled
-              ? (value) => _edit(_SettingsSection.captions, 'enabled', value)
-              : null,
-          title: const Text('Show captions'),
-        ),
-        _percentField(
-          label: 'Font size (%)',
-          value: values['fontSize'],
-          min: 50,
-          max: 200,
-          enabled: enabled,
-          onChanged: (value) =>
-              _edit(_SettingsSection.captions, 'fontSize', value),
-        ),
-        _percentField(
-          label: 'Opacity (%)',
-          value: values['opacity'],
-          min: 0,
-          max: 100,
-          enabled: enabled,
-          onChanged: (value) =>
-              _edit(_SettingsSection.captions, 'opacity', value),
-        ),
-        DropdownButtonFormField<String>(
-          initialValue: _dockingValue(values['docking']),
-          decoration: const InputDecoration(labelText: 'Docking'),
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem<String>(value: 'top', child: Text('Top')),
-            DropdownMenuItem<String>(value: 'bottom', child: Text('Bottom')),
-            DropdownMenuItem<String>(
-              value: 'head',
-              child: Text('Head (bottom alias)'),
-            ),
-            DropdownMenuItem<String>(value: 'none', child: Text('Hidden')),
-          ],
-          onChanged: enabled
-              ? (value) => _edit(_SettingsSection.captions, 'docking', value)
-              : null,
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: values['followStageVisibility'] != false,
-          onChanged: enabled
-              ? (value) => _edit(
-                  _SettingsSection.captions,
-                  'followStageVisibility',
-                  value,
-                )
-              : null,
-          title: const Text('Follow stage visibility'),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: values['followStagePosition'] != false,
-          onChanged: enabled
-              ? (value) => _edit(
-                  _SettingsSection.captions,
-                  'followStagePosition',
-                  value,
-                )
-              : null,
-          title: const Text('Follow stage position'),
-        ),
-        DropdownButtonFormField<String>(
-          initialValue: _layoutModeValue(values['layoutMode']),
-          decoration: const InputDecoration(labelText: 'Layout mode'),
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem<String>(
-              value: 'single',
-              child: Text('Active sentence only'),
-            ),
-            DropdownMenuItem<String>(
-              value: 'multi',
-              child: Text('Full dialog block'),
-            ),
-          ],
-          onChanged: enabled
-              ? (value) => _edit(_SettingsSection.captions, 'layoutMode', value)
-              : null,
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: values['headTetheredCaptionEnabled'] == true,
-          onChanged: enabled
-              ? (value) => _edit(
-                  _SettingsSection.captions,
-                  'headTetheredCaptionEnabled',
-                  value,
-                )
-              : null,
-          title: const Text('In-scene head-tethered caption (Live2D)'),
-        ),
-        _percentField(
-          label: 'Head tether strength (%)',
-          value: values['headTetheredCaptionFollowStrength'],
-          min: 0,
-          max: 100,
-          enabled: enabled,
-          onChanged: (value) => _edit(
-            _SettingsSection.captions,
-            'headTetheredCaptionFollowStrength',
-            value,
-          ),
-        ),
-        for (final axis in const <String>['x', 'y'])
-          KeyedSubtree(
-            key: ValueKey<String>(
-              'Head offset $axis (px)-$_captionsLoadGeneration',
-            ),
-            child: TextFormField(
-              key: ValueKey<String>('Head offset $axis (px)'),
-              enabled: enabled,
-              initialValue: _formatNumber(
-                _captionOffsetValue(values['headTetheredCaptionOffset'], axis),
-              ),
-              keyboardType: const TextInputType.numberWithOptions(
-                signed: true,
-                decimal: true,
-              ),
-              decoration: InputDecoration(labelText: 'Head offset $axis (px)'),
-              onChanged: (text) {
-                final parsed = double.tryParse(text);
-                if (parsed != null && parsed.isFinite) {
-                  _editCaptionOffset(axis, parsed);
-                }
-              },
-            ),
-          ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton(
-            onPressed: enabled
-                ? () => _edit(
-                    _SettingsSection.captions,
-                    'resetTrigger',
-                    ((values['resetTrigger'] is int
-                            ? values['resetTrigger'] as int
-                            : 0) +
-                        1),
-                  )
-                : null,
-            child: const Text('Reset caption panel'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// Increment the monotonic reset trigger without dropping the nested
-  /// offset's other axis or any unknown key in the section.
+  /// Merge against the current draft, not the offset captured at widget build.
   void _editCaptionOffset(String axis, double value) {
     final draft = _drafts[_SettingsSection.captions]!;
     if (!draft.loaded) return;
@@ -1024,12 +876,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? Map<String, dynamic>.from(raw)
         : <String, dynamic>{};
     offset[axis] = value;
-    setState(() {
-      draft.values = Map<String, dynamic>.from(draft.values)
-        ..['headTetheredCaptionOffset'] = offset;
-      _dirtySections.add(_SettingsSection.captions);
-      _settingsStatus = null;
-    });
+    _edit(_SettingsSection.captions, 'headTetheredCaptionOffset', offset);
   }
 
   Widget _buildChatCard(BuildContext context) {
@@ -1248,39 +1095,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  /// A bounded percentage field. The clamp applies as the user types; an
-  /// empty field edits nothing.
-  Widget _percentField({
-    required String label,
-    required Object? value,
-    required double min,
-    required double max,
-    required bool enabled,
-    required ValueChanged<double> onChanged,
-  }) {
-    return KeyedSubtree(
-      key: ValueKey<String>('$label-$_captionsLoadGeneration'),
-      child: TextFormField(
-        key: ValueKey<String>(label),
-        enabled: enabled,
-        initialValue: value is num && value.isFinite
-            ? _formatNumber(value.toDouble())
-            : _formatNumber(min),
-        keyboardType: TextInputType.number,
-        inputFormatters: <TextInputFormatter>[
-          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-        ],
-        decoration: InputDecoration(labelText: label),
-        onChanged: (text) {
-          final parsed = double.tryParse(text);
-          if (parsed != null && parsed != value) {
-            onChanged(parsed.clamp(min, max));
-          }
-        },
-      ),
-    );
-  }
-
   Widget _buildCard(
     _SettingsSection section, {
     required List<Widget> children,
@@ -1433,35 +1247,6 @@ String _chatModeValue(Object? value, Set<String> allowed, String fallback) =>
 /// Display text for the persisted idle timeout. A malformed value reads as
 /// empty but stays in the draft, so Save still fails closed on it.
 String _chatTimeoutText(Object? value) => value is int ? '$value' : '';
-
-/// Wire value of a stored caption docking (`top`/`bottom`/`head`/`none`);
-/// anything unrecognized reads as the daemon's own default, `none`.
-String _dockingValue(Object? value) => switch (value) {
-  'top' => 'top',
-  'bottom' => 'bottom',
-  'head' => 'head',
-  'none' => 'none',
-  _ => 'none',
-};
-
-/// Display value of a stored caption layout mode; anything unrecognized reads
-/// as the daemon default, `single`. The raw value is kept in the draft so Save
-/// still fails closed on a malformed blob.
-String _layoutModeValue(Object? value) => switch (value) {
-  'single' => 'single',
-  'multi' => 'multi',
-  _ => 'single',
-};
-
-/// Display value of one axis of the head-tethered plank offset; the daemon
-/// defaults are x=0, y=-15.
-double _captionOffsetValue(Object? raw, String axis) {
-  if (raw is Map) {
-    final value = raw[axis];
-    if (value is num && value.isFinite) return value.toDouble();
-  }
-  return axis == 'x' ? 0.0 : -15.0;
-}
 
 /// Wire value of a stored docked edge (`ControlStripDockedEdge`); anything
 /// unrecognized reads as the daemon default, `right`.

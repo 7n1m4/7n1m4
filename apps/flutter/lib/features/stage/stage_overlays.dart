@@ -12,7 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'stage_atmosphere.dart';
 import 'stage_background.dart';
-import 'stage_caption_overlay.dart';
+import '../../legacy/captions/stage_caption_overlay.dart';
 import 'head_tethered_caption.dart';
 import 'stage_overlay_state.dart';
 

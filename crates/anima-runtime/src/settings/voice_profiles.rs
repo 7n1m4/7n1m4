@@ -10,12 +10,13 @@ use crate::voice::{
 };
 use crate::{RuntimeError, RuntimeHandle};
 use anima_core::settings::{SettingsSection, SpeechSettings, UserProfileSettings};
-use anima_core::SettingsStore;
+use anima_core::{CoreEvent, SettingsStore};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fmt;
+use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 use zeroize::Zeroizing;
 
 const VIRTUAL: &str = "virtual-audio-studio";
@@ -95,6 +96,39 @@ pub struct VoiceProfiles {
     pub active_model: String,
     /// Original voice selector, retained even when no profile matches.
     pub voice: String,
+}
+
+type ProfileSettings = (SpeechSettings, Result<VoiceProfiles, VoiceProfileError>);
+
+/// A single Voice page read awaiting delivery to the editor. Neither the
+/// settings worker nor the profile lock is retained while the view is busy.
+#[must_use]
+pub struct VoiceProfileRead {
+    changes: Receiver<CoreEvent>,
+    result: Result<ProfileSettings, SettingsError>,
+}
+
+impl VoiceProfileRead {
+    /// Consume immediately before rendering. `None` means speech changed or
+    /// the event cursor lagged; discard even a stale error and read again.
+    pub fn into_current(mut self) -> Result<Option<ProfileSettings>, SettingsError> {
+        // Bound work on the view thread to the notifications already pending.
+        for _ in 0..self.changes.len() {
+            match self.changes.try_recv() {
+                Ok(CoreEvent::SettingsChanged { key }) if key == SpeechSettings::KEY => {
+                    return Ok(None);
+                }
+                Err(TryRecvError::Lagged(_)) => return Ok(None),
+                Err(TryRecvError::Closed) => return Err(RuntimeError::Closed.into()),
+                Err(TryRecvError::Empty) => break,
+                Ok(_) => {}
+            }
+        }
+        if self.changes.is_closed() {
+            return Err(RuntimeError::Closed.into());
+        }
+        self.result.map(Some)
+    }
 }
 
 /// Actionable profile failures without stored values, SQL or provider details.
@@ -365,21 +399,25 @@ impl RuntimeHandle {
 
     /// Read the Voice page from one section. A malformed profile does not
     /// disguise an otherwise readable speech setting as unset or uneditable.
-    pub async fn voice_profile_settings(
-        &self,
-    ) -> Result<(SpeechSettings, Result<VoiceProfiles, VoiceProfileError>), SettingsError> {
+    pub async fn voice_profile_settings(&self) -> Result<VoiceProfileRead, SettingsError> {
         self.read(|services| {
-            let mut speech =
-                stored_section::<SpeechSettings>(&services.core.settings())?.unwrap_or_default();
-            let profiles = VoiceProfiles::read(&speech);
-            if profiles.is_ok() {
-                speech.project();
-            } else {
-                // A malformed row can itself be arbitrary text. Return the
-                // explicit profile error, not that payload, to the editor.
-                speech.voice_profiles.clear();
-            }
-            Ok((speech, profiles))
+            // Subscribe on the worker, not when the first invalidation queues
+            // the task. Earlier commits are included in this read. The core
+            // publishes synchronously; playback revocation can happen later.
+            let changes = services.core.subscribe();
+            let result = stored_section::<SpeechSettings>(&services.core.settings()).map(|saved| {
+                let mut speech = saved.unwrap_or_default();
+                let profiles = VoiceProfiles::read(&speech);
+                if profiles.is_ok() {
+                    speech.project();
+                } else {
+                    // A malformed row can itself be arbitrary text. Return the
+                    // explicit profile error, not that payload, to the editor.
+                    speech.voice_profiles.clear();
+                }
+                (speech, profiles)
+            });
+            Ok(VoiceProfileRead { changes, result })
         })
         .await
     }

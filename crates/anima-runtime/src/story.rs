@@ -9,6 +9,9 @@
 use crate::memory::MemoryScope;
 use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
 use anima_core::dating_sim::{MoodState, Variables};
+use anima_core::dating_sim_choices::{
+    NARRATIVE_MAX_CHOICES, NARRATIVE_MAX_CHOICE_BYTES, NARRATIVE_MAX_SUBTITLE_BYTES,
+};
 use anima_core::memory::{
     bucket_sessions_by_day, format_local_day_key, session_matches_scope, SessionBucket,
     ShortTermMemoryConfig, ShortTermMemoryService,
@@ -32,7 +35,8 @@ use tokio::sync::watch;
 /// Counts from the existing core daily-summary service.
 pub use anima_core::memory::RebuildResult as SummaryRebuild;
 
-const MAX_CONTEXT_BYTES: usize = 8 * 1024;
+/// UTF-8 budget for a scene request. Only history may be shortened to fit.
+pub const MAX_CONTEXT_BYTES: usize = 8 * 1024;
 
 /// Durable progress belonging to exactly one character.
 ///
@@ -94,12 +98,45 @@ impl StoryState {
         }
         .mood()
     }
+
+    // Stage the action on the private snapshot. No history is published until
+    // the provider has supplied a valid scene and the revision check commits.
+    fn prepare_narrative(
+        &mut self,
+        action: StoryAction,
+    ) -> Result<anima_types::DatingSimGenerateNarrativeRequest, StoryError> {
+        let action = match action {
+            StoryAction::Begin(premise)
+                if premise.len() <= MAX_CONTEXT_BYTES
+                    && !premise.trim().is_empty()
+                    && self.transcript.is_empty()
+                    && self.subtitle.is_empty()
+                    && self.choices.is_empty() =>
+            {
+                premise
+            }
+            StoryAction::Choice(choice) if self.choices.contains(&choice) => choice,
+            _ => return Err(StoryError::InvalidChoice),
+        };
+        // Legacy progress can display a subtitle outside the transcript.
+        if !self.subtitle.trim().is_empty() && !self.transcript.contains(&self.subtitle) {
+            self.transcript.push(std::mem::take(&mut self.subtitle));
+        }
+        self.transcript.push(action);
+        Ok(anima_types::DatingSimGenerateNarrativeRequest {
+            character_id: Some(self.character_id.clone()),
+            universe_id: self.universe_id.clone(),
+            context: bounded_context(&self.transcript),
+            mood: self.mood,
+            intimacy: self.intimacy,
+        })
+    }
 }
 
 /// An explicit player action, not a command or provider configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoryAction {
-    /// Begin empty progress with the user's nonempty premise.
+    /// Begin empty progress with a nonblank premise of at most [`MAX_CONTEXT_BYTES`].
     Begin(String),
     /// Select one of the exact choices currently offered by the story.
     Choice(String),
@@ -231,11 +268,16 @@ struct StorySnapshot {
     raw: Option<String>,
 }
 
+enum StoryUpdate<'a> {
+    Edit,
+    Generated(&'a StoryOperations, &'a StoryCancellation),
+}
+
 impl RuntimeHandle {
     /// Read one explicit character's saved progress without generating content.
     ///
-    /// Missing and unreadable legacy progress are honestly empty. A database
-    /// failure is an error, and an embedded different owner is never followed.
+    /// Missing progress is empty. An unreadable row or mismatched embedded
+    /// owner is an error, never permission to overwrite an apparently empty scene.
     pub async fn story_state(&self, character_id: &str) -> Result<StoryState, StoryError> {
         let character_id = character(character_id)?;
         self.read(move |services| Ok(load_story(services, &character_id)?.state))
@@ -257,7 +299,13 @@ impl RuntimeHandle {
             if state.revision != expected_revision || snapshot.state.revision != expected_revision {
                 return Err(StoryError::Stale);
             }
-            commit_story(services, snapshot.raw, expected_revision, state, None)
+            commit_story(
+                services,
+                snapshot.raw,
+                expected_revision,
+                state,
+                StoryUpdate::Edit,
+            )
         })
         .await
     }
@@ -276,7 +324,7 @@ impl RuntimeHandle {
         let lifecycle = permit.story.clone();
         lifecycle.check(&cancellation)?;
         let character_id = character(&request.character_id)?;
-        let (snapshot, action, context, provider, chat) = self
+        let (snapshot, input, provider, chat) = self
             .read(move |services| {
                 services
                     .core
@@ -286,51 +334,13 @@ impl RuntimeHandle {
                 if snapshot.state.revision != request.revision {
                     return Err(StoryError::Stale);
                 }
-                let action = match request.action {
-                    StoryAction::Begin(premise) => {
-                        if premise.trim().is_empty()
-                            || !snapshot.state.transcript.is_empty()
-                            || !snapshot.state.subtitle.is_empty()
-                            || !snapshot.state.choices.is_empty()
-                        {
-                            return Err(StoryError::InvalidChoice);
-                        }
-                        premise
-                    }
-                    StoryAction::Choice(choice) => {
-                        if !snapshot.state.choices.contains(&choice) {
-                            return Err(StoryError::InvalidChoice);
-                        }
-                        choice
-                    }
-                };
-                // Legacy progress can display a subtitle outside the transcript.
-                // Keep that visible line exactly once before replacing it.
-                let scene = &mut snapshot.state;
-                if !scene.subtitle.trim().is_empty() && !scene.transcript.contains(&scene.subtitle)
-                {
-                    scene.transcript.push(std::mem::take(&mut scene.subtitle));
-                }
-                let context = bounded_context(&snapshot.state.transcript, &action);
+                let input = snapshot.state.prepare_narrative(request.action)?;
                 let provider = crate::providers::selection(&services.core)
                     .map_err(|_| StoryError::ProviderUnavailable)?
                     .ok_or(StoryError::ProviderUnavailable)?;
-                Ok((
-                    snapshot,
-                    action,
-                    context,
-                    provider,
-                    services.core.chat.clone(),
-                ))
+                Ok((snapshot, input, provider, services.core.chat.clone()))
             })
             .await?;
-        let input = anima_types::DatingSimGenerateNarrativeRequest {
-            character_id: Some(snapshot.state.character_id.clone()),
-            universe_id: snapshot.state.universe_id.clone(),
-            context,
-            mood: snapshot.state.mood,
-            intimacy: snapshot.state.intimacy,
-        };
         let (provider_id, config, model) = provider;
         let result = tokio::select! {
             biased;
@@ -342,7 +352,6 @@ impl RuntimeHandle {
         lifecycle.check(&cancellation)?;
         let revision = snapshot.state.revision;
         let mut state = snapshot.state;
-        state.transcript.push(action);
         state.transcript.push(result.subtitle.clone());
         state.subtitle = result.subtitle;
         state.choices = result.choices;
@@ -353,7 +362,7 @@ impl RuntimeHandle {
                     snapshot.raw,
                     revision,
                     state,
-                    Some((&lifecycle, &cancellation)),
+                    StoryUpdate::Generated(&lifecycle, &cancellation),
                 )
             })
             .await?;
@@ -392,13 +401,21 @@ impl RuntimeHandle {
                 &settings,
             )
             .map_err(|_| StoryError::InvalidState)?;
+            // A syntactically valid but unrelated object is not an evaluation.
+            // Zero and clamped deltas, on the other hand, are legitimate results.
+            if !outcome.has_intimacy_change && !outcome.has_tension_change && outcome.mood.is_none()
+            {
+                return Err(StoryError::InvalidState);
+            }
             let mut state = snapshot.state;
-            state.intimacy = Some(outcome.intimacy);
+            if settings.intimacy_gating && outcome.has_intimacy_change {
+                state.intimacy = Some(outcome.intimacy);
+            }
             state.tension = outcome.tension;
             if outcome.mood.is_some() {
                 state.emotion = outcome.mood;
             }
-            commit_story(services, snapshot.raw, revision, state, None)
+            commit_story(services, snapshot.raw, revision, state, StoryUpdate::Edit)
         })
         .await
     }
@@ -571,16 +588,17 @@ fn decode_story(character_id: &str, raw: Option<&str>) -> Result<StoryState, Sto
         character_id: character_id.to_owned(),
         ..StoryState::default()
     };
-    let Some(value) = raw.and_then(document) else {
+    let Some(raw) = raw.filter(|text| !text.trim().is_empty()) else {
         return Ok(state);
     };
-    if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
-        state.transcript.push(text.to_owned());
+    let value = document(raw).ok_or(StoryError::InvalidState)?;
+    if let Some(text) = value.as_str() {
+        if !text.is_empty() {
+            state.transcript.push(text.to_owned());
+        }
         return Ok(state);
     }
-    let Some(object) = value.as_object() else {
-        return Ok(state);
-    };
+    let object = value.as_object().ok_or(StoryError::InvalidState)?;
     if object
         .get("characterId")
         .and_then(Value::as_str)
@@ -619,25 +637,50 @@ fn decode_story(character_id: &str, raw: Option<&str>) -> Result<StoryState, Sto
         .get("emotion")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let strings = |key| {
-        object
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|value| !value.is_empty())
+    if let Some(value) = object.get("transcript").filter(|value| !value.is_null()) {
+        let lines = value.as_array().ok_or(StoryError::InvalidState)?;
+        state.transcript = lines
+            .iter()
+            .filter_map(transcript_line)
             .map(str::to_owned)
-            .collect()
-    };
-    state.transcript = strings("transcript");
-    state.choices = strings("choices");
+            .collect();
+        if state.transcript.is_empty() && lines.iter().any(|line| !line.is_string()) {
+            return Err(StoryError::InvalidState);
+        }
+    }
+    if let Some(value) = object.get("choices").filter(|value| !value.is_null()) {
+        let choices = value.as_array().ok_or(StoryError::InvalidState)?;
+        for choice in selectable_choices(choices) {
+            if state.choices.len() == NARRATIVE_MAX_CHOICES {
+                return Err(StoryError::InvalidState);
+            }
+            state.choices.push(choice.to_owned());
+        }
+        if !choices.is_empty() && state.choices.is_empty() {
+            return Err(StoryError::InvalidState);
+        }
+    }
     state.subtitle = object
         .get("subtitle")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
     Ok(state)
+}
+
+fn transcript_line(value: &Value) -> Option<&str> {
+    value.as_str().filter(|line| !line.is_empty())
+}
+
+fn valid_choice(choice: &str) -> bool {
+    choice.len() <= NARRATIVE_MAX_CHOICE_BYTES && !choice.trim().is_empty()
+}
+
+fn selectable_choices(choices: &[Value]) -> impl Iterator<Item = &str> {
+    choices
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|choice| valid_choice(choice))
 }
 
 fn require_character(connection: &Connection, id: &str) -> anyhow::Result<()> {
@@ -657,7 +700,7 @@ fn commit_story(
     raw: Option<String>,
     expected_revision: u64,
     mut state: StoryState,
-    cancellation: Option<(&StoryOperations, &StoryCancellation)>,
+    update: StoryUpdate<'_>,
 ) -> Result<StoryState, StoryError> {
     if state.revision != expected_revision || !state.tension.is_finite() {
         return Err(StoryError::InvalidState);
@@ -673,12 +716,9 @@ fn commit_story(
         .universe_id
         .as_ref()
         .is_some_and(|id| id.chars().count() > 128)
-        || state.subtitle.len() > anima_core::dating_sim_choices::NARRATIVE_MAX_SUBTITLE_BYTES
-        || state.choices.len() > anima_core::dating_sim_choices::NARRATIVE_MAX_CHOICES
-        || state.choices.iter().any(|choice| {
-            choice.trim().is_empty()
-                || choice.len() > anima_core::dating_sim_choices::NARRATIVE_MAX_CHOICE_BYTES
-        })
+        || state.subtitle.len() > NARRATIVE_MAX_SUBTITLE_BYTES
+        || state.choices.len() > NARRATIVE_MAX_CHOICES
+        || state.choices.iter().any(|choice| !valid_choice(choice))
     {
         return Err(StoryError::InvalidState);
     }
@@ -693,25 +733,48 @@ fn commit_story(
             _ => None,
         })
         .unwrap_or_default();
-    for key in [
-        "characterId",
-        "universeId",
-        "revision",
-        "mood",
-        "intimacy",
-        "tension",
-        "emotion",
-        "transcript",
-        "subtitle",
-        "choices",
-    ] {
+    // Optional fields may be absent from the new projection. Required fields
+    // are replaced by `extend` below.
+    for key in ["universeId", "mood", "intimacy", "emotion"] {
         object.remove(key);
     }
-    let Value::Object(known) =
+    let Value::Object(mut known) =
         serde_json::to_value(&state).map_err(|_| StoryError::InvalidState)?
     else {
         return Err(StoryError::InvalidState);
     };
+    // An older transcript may interleave dialogue with opaque objects. Keep
+    // those positions intact and append only the new visible suffix. Replacing
+    // the visible prefix would make the opaque entries ambiguous.
+    if let Some(lines) = object
+        .get_mut("transcript")
+        .and_then(Value::as_array_mut)
+        .filter(|lines| lines.iter().any(|line| transcript_line(line).is_none()))
+    {
+        let Some(Value::Array(projected)) = known.remove("transcript") else {
+            return Err(StoryError::InvalidState);
+        };
+        let mut suffix = projected.into_iter();
+        for previous in lines.iter().filter_map(transcript_line) {
+            if suffix.next().as_ref().and_then(Value::as_str) != Some(previous) {
+                return Err(StoryError::InvalidState);
+            }
+        }
+        lines.extend(suffix);
+    }
+    // A metric edit must not erase opaque legacy entries filtered from the
+    // choice buttons. A generated scene always replaces the previous offers.
+    if matches!(update, StoryUpdate::Edit)
+        && object
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices.len() > state.choices.len()
+                    && selectable_choices(choices).eq(state.choices.iter().map(String::as_str))
+            })
+    {
+        known.remove("choices");
+    }
     object.extend(known);
     if let Some(variables) = object.get_mut("variables").and_then(Value::as_object_mut) {
         for (key, value) in [
@@ -739,18 +802,20 @@ fn commit_story(
         if current != raw {
             return Err(StoryError::Stale.into());
         }
-        if let Some((lifecycle, caller)) = cancellation {
+        if let StoryUpdate::Generated(lifecycle, caller) = update {
             lifecycle.check(caller)?;
             require_character(&tx, &state.character_id)?;
         }
         // The core repository deliberately stores opaque values; this native
         // compare-and-replace needs its surrounding transaction as well.
-        tx.execute(
+        let written = tx.execute(
             "insert into dating_sim_state (key,value) values (?1,?2)
              on conflict(key) do update set value = excluded.value",
             params![state.character_id, encoded],
         )?;
-        if let Some((lifecycle, caller)) = cancellation {
+        // SQLite can silently ignore a write. Never publish an uncommitted scene.
+        anyhow::ensure!(written == 1, "story write refused");
+        if let StoryUpdate::Generated(lifecycle, caller) = update {
             lifecycle.check(caller)?;
         }
         tx.commit()?;
@@ -762,10 +827,10 @@ fn commit_story(
     Ok(state)
 }
 
-fn bounded_context(history: &[String], action: &str) -> String {
+fn bounded_context(history: &[String]) -> String {
     let mut remaining = MAX_CONTEXT_BYTES;
     let mut parts = Vec::new();
-    for text in std::iter::once(action).chain(history.iter().rev().map(String::as_str)) {
+    for text in history.iter().rev() {
         if !parts.is_empty() {
             if remaining == 0 {
                 break;
@@ -1023,4 +1088,75 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrative_input_uses_exact_saved_scope_and_metrics_before_prompt_formatting() {
+        for (universe, expected) in [
+            (r#""universeId":"uni-9","#, Some("uni-9")),
+            ("", None),
+            (r#""universeId":"","#, None),
+            (r#""universeId":42,"#, None),
+        ] {
+            let raw = format!(
+                r#"{{"characterId":"c1",{universe}"transcript":["Open"],"choices":["Go"]}}"#
+            );
+            let mut state = decode_story("c1", Some(&raw)).unwrap();
+            let input = state
+                .prepare_narrative(StoryAction::Choice("Go".into()))
+                .unwrap();
+            assert_eq!(input.character_id.as_deref(), Some("c1"));
+            assert_eq!(input.universe_id.as_deref(), expected);
+            assert_eq!(input.context, "Open\nGo");
+            assert_eq!((input.mood, input.intimacy), (None, None));
+        }
+
+        for (raw, universe, mood, intimacy) in [
+            (r#"{"mood":30,"intimacy":1.5}"#, None, 30.0, Some(1.5)),
+            (r#"{"universeId":"u1","mood":0.5}"#, Some("u1"), 0.5, None),
+        ] {
+            let mut state = decode_story("c1", Some(raw)).unwrap();
+            let input = state
+                .prepare_narrative(StoryAction::Begin("ctx".into()))
+                .unwrap();
+            assert_eq!(input.character_id.as_deref(), Some("c1"));
+            assert_eq!(input.universe_id.as_deref(), universe);
+            assert_eq!((input.mood, input.intimacy), (Some(mood), intimacy));
+            assert_eq!(input.context, "ctx");
+        }
+
+        let mut state = decode_story("char-1", Some(r#"{"mood":30,"intimacy":42.5,"transcript":["Opening line"],"subtitle":"Opening line","choices":["Approach"]}"#)).unwrap();
+        let input = state
+            .prepare_narrative(StoryAction::Choice("Approach".into()))
+            .unwrap();
+        assert_eq!(input.character_id.as_deref(), Some("char-1"));
+        assert_eq!((input.mood, input.intimacy), (Some(30.0), Some(42.5)));
+        assert_eq!(input.context, "Opening line\nApproach");
+
+        let mut state = decode_story("char-hana", Some(r#"{"universeId":"univ-tokyo","mood":0.65,"intimacy":0.4,"transcript":["Evening breeze crosses the rooftop."],"subtitle":"Hana looks toward the skyline.","choices":["Offer her a warm drink"]}"#)).unwrap();
+        let input = state
+            .prepare_narrative(StoryAction::Choice("Offer her a warm drink".into()))
+            .unwrap();
+        assert_eq!(input.character_id.as_deref(), Some("char-hana"));
+        assert_eq!(input.universe_id.as_deref(), Some("univ-tokyo"));
+        assert_eq!((input.mood, input.intimacy), (Some(0.65), Some(0.4)));
+        assert_eq!(input.context, "Evening breeze crosses the rooftop.\nHana looks toward the skyline.\nOffer her a warm drink");
+
+        let mut state = decode_story("c1", None).unwrap();
+        let input = state
+            .prepare_narrative(StoryAction::Begin("short".into()))
+            .unwrap();
+        assert_eq!(input.context, "short");
+        let turns: Vec<_> = (0..50)
+            .map(|i| format!("turn-{i}-{}", "y".repeat(200)))
+            .collect();
+        let bounded = bounded_context(&turns);
+        assert_eq!(bounded.len(), 8192);
+        assert!(bounded.ends_with(&turns[49]));
+        assert!(!bounded.contains("turn-0-"));
+    }
 }

@@ -1,6 +1,6 @@
 # Unified Sticker Architecture: Card Directives, Prefix-Cache Alignment & Modality Routing
 
-> **wave58 rewrite pointer:** Live homes: Flutter stickers (`apps/flutter/lib/features/stickers/`); daemon cards (`crates/anima-core/src/cards.rs`). Deleted Vue paths below are historical (web-death C3, 2026-12-13). Upstream PR provenance below is preserved.
+> **Current paths:** Rune uses `apps/anima/src/stage/stickers.rs` and `crates/anima-runtime/src/stickers.rs`. Flutter retains `apps/flutter/lib/legacy/stickers/`. Deleted Vue paths below are historical (web-death C3, 2026-12-13). Upstream PR provenance below is preserved.
 
 > **Living Technical Specification & Architecture Refinement**:
 > * **Tracking Issue / Base Reference**: Ported from upstream PR [#2714](https://github.com/moeru-ai/airi/pull/2714) (`moeru-ai/airi` / commit `7187df8caf`), heavily revised to eliminate upstream prefix-cache destruction and unhooked mockups.

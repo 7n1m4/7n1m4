@@ -8,7 +8,8 @@ description: >-
 
 # First-run companion setup
 
-`apps/anima/src/onboarding.rs` owns `Setup`, `STEPS`, `content` and `perform`.
+`apps/anima/src/onboarding.rs` owns the step order, navigation and saves.
+`apps/anima/src/onboarding/pages.rs` renders the choices and review page.
 `crates/anima-runtime/src/onboarding.rs` owns `onboarding_state`,
 `skip_onboarding` and `commit_starter`. Use these typed local calls and follow
 [AGENTS.md](../../../AGENTS.md). `apps/flutter/lib/features/onboarding/` is
@@ -23,15 +24,21 @@ historical comparison material, not a client to invoke.
   bypass setup; a storage error is not a fresh profile.
 - `Setup::visible` filters the 19 steps by module and omits Vessel for Quiet.
   `path` narrows Quick Start further. Use step IDs, not indices; a restored
-  hidden step returns to Experience. `perform` saves a snapshot before moving,
-  leaving, skipping or launching; busy and generation guards protect retries.
-  `Setup Later` persists dismissal, not completion, and creates no card.
-- The `STARTERS` catalog is ReLU (`default`), Dr. Aria (`aria`), Lupin
+  hidden step returns to Experience. The wizard saves edits before advancing,
+  skipping or launching. Trace `save_onboarding_draft` in the runtime's
+  `settings.rs`: missing fields inherit defaults for display, but do not
+  overwrite existing profile data. An edited field can be deliberately cleared
+  or set to the displayed default. Preserve that distinction across restart.
+  `Setup Later` persists dismissal, not completion, and creates no card. Back
+  from a Settings visit must not write another dismissal.
+- The `onboarding/starters.rs` catalog is ReLU (`default`), Dr. Aria (`aria`), Lupin
   (`lupin`). Legacy `relu` and unknown IDs resolve to ReLU. Blank names use
   the starter name. An absent vessel follows the starter; an explicit empty
   selection or Quiet means no body. Preserve both `modules.displayModelId`
   and `active_state.displayModelId` in the [card](../airi-card-schema/SKILL.md).
-- Blank provider/model controls remove draft overrides. `initial_provider`
+- Clearing a provider or model control removes its draft override. Match exact
+  account IDs, never engine names embedded in custom IDs. `initial_provider`
+  in `onboarding/selection.rs`
   considers iOS, web aliases, `kilo`, then the first registered ID or `openai`;
   it does not contact a provider. Keep credentials in provider settings.
 - `stage_preferences` maps the old Kokoro `q4` and Whisper
@@ -63,8 +70,8 @@ recreate a companion.
 Focused coordinator checks:
 
 ```sh
-cargo test --locked -p anima-app --features ui-test --test onboarding --test onboarding-legacy-f
-cargo test --locked -p anima-runtime --test onboarding
+cargo test --locked -p anima-app --features ui-test --test onboarding --test onboarding_flow --test first_run --test onboarding-legacy-f
+cargo test --locked -p anima-runtime --test onboarding --test onboarding_drafts --test onboarding_selection --test starter_catalog
 ```
 
 Inspect reopened card identity, voice, model hints, pacing and settings after

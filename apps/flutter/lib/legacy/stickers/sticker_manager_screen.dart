@@ -37,7 +37,6 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
   final TextEditingController _nameController = TextEditingController();
 
   List<StickerInfo> _stickers = const <StickerInfo>[];
-  int _generation = 0;
   bool _busy = false;
   bool _loaded = false;
   String? _error;
@@ -66,30 +65,38 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
     return (name: file.name, bytes: await file.readAsBytes());
   }
 
-  Future<void> _load() async {
-    final generation = ++_generation;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+  // Lock before picking, reading or confirming, including taps before the next
+  // frame. A later action must never supersede an already committed write.
+  Future<void> _run(String operation, Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
-      final stickers = await widget.client.stickersList();
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _stickers = stickers;
-        _loaded = true;
-      });
-    } on Object catch (e) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _loaded = true;
-        _error = userSafeConnectionError(e, context: 'stickers.list');
-      });
+      await action();
+    } on Object catch (error) {
+      if (mounted) _error = userSafeConnectionError(error, context: operation);
     } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          // Even a failed initial list leaves the controls available to retry.
+          _loaded = true;
+        });
       }
     }
+  }
+
+  Future<void> _load() => _run('stickers.list', () async {
+    _error = null;
+    final stickers = await widget.client.stickersList();
+    if (mounted) _stickers = stickers;
+  });
+
+  // Refresh, preview and cancelling deletion leave the previous status intact.
+  void _beginWrite() {
+    setState(() {
+      _error = null;
+      _status = null;
+    });
   }
 
   static String _slugify(String name) {
@@ -101,115 +108,74 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
     return slug.isEmpty ? 'sticker' : slug;
   }
 
-  Future<void> _add() async {
-    if (_busy) return;
-    final StickerFilePicker picker = widget.pickStickerFile ?? _pickStickerFile;
+  Future<void> _add() => _run('stickers.put', () async {
+    final picker = widget.pickStickerFile ?? _pickStickerFile;
     final ({String name, List<int> bytes})? selection;
     try {
       selection = await picker();
     } on Object {
-      if (mounted) {
-        setState(() => _error = 'Could not read the sticker file.');
-      }
+      if (mounted) _error = 'Could not read the sticker file.';
       return;
     }
     if (!mounted) return;
     if (selection == null) {
-      setState(() => _status = 'Add cancelled; no file was selected.');
+      _status = 'Add cancelled; no file was selected.';
       return;
     }
-    final pickedName = selection.name;
-    if (selection.bytes.isEmpty) {
-      setState(() => _error = '$pickedName is empty; nothing was saved.');
+    final (:name, :bytes) = selection;
+    if (bytes.isEmpty) {
+      _error = '$name is empty; nothing was saved.';
       return;
     }
     final typedId = _idController.text.trim();
-    final id = typedId.isEmpty ? _slugify(selection.name) : typedId;
     final typedName = _nameController.text.trim();
-    final name = typedName.isEmpty ? selection.name : typedName;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final info = await widget.client.stickersPut(
-        id: id,
-        name: name,
-        dataB64: base64Encode(selection.bytes),
-      );
-      if (!mounted) return;
-      setState(() {
-        _stickers = <StickerInfo>[
-          info,
-          for (final existing in _stickers)
-            if (existing.id != info.id) existing,
-        ];
-        _status = 'Sticker saved.';
-      });
-    } on Object catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = userSafeConnectionError(e, context: 'stickers.put'),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+    _beginWrite();
+    final info = await widget.client.stickersPut(
+      id: typedId.isEmpty ? _slugify(name) : typedId,
+      name: typedName.isEmpty ? name : typedName,
+      dataB64: base64Encode(bytes),
+    );
+    if (!mounted) return;
+    _stickers = <StickerInfo>[
+      info,
+      for (final existing in _stickers)
+        if (existing.id != info.id) existing,
+    ];
+    _status = 'Sticker saved.';
+  });
 
-  Future<void> _preview(StickerInfo sticker) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+  Future<void> _preview(StickerInfo sticker) => _run('stickers.get', () async {
+    _error = null;
+    final data = await widget.client.stickersGet(sticker.id);
+    if (!mounted) return;
+    final Uint8List bytes;
     try {
-      final data = await widget.client.stickersGet(sticker.id);
-      final Uint8List bytes;
-      try {
-        bytes = base64Decode(data.dataB64);
-      } on FormatException {
-        if (mounted) {
-          setState(
-            () =>
-                _error = 'Sticker data is not valid base64; nothing was shown.',
-          );
-        }
-        return;
-      }
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(data.name),
-          content: Image.memory(
-            bytes,
-            fit: BoxFit.contain,
-            errorBuilder: (context, error, stackTrace) =>
-                const Text('Preview unavailable for this sticker.'),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Close'),
-            ),
-          ],
+      bytes = base64Decode(data.dataB64);
+    } on FormatException {
+      _error = 'Sticker data is not valid base64; nothing was shown.';
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(data.name),
+        content: Image.memory(
+          bytes,
+          fit: BoxFit.contain,
+          errorBuilder: (context, error, stackTrace) =>
+              const Text('Preview unavailable for this sticker.'),
         ),
-      );
-    } on Object catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = userSafeConnectionError(e, context: 'stickers.get'),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  });
 
-  Future<void> _delete(StickerInfo sticker) async {
-    if (_busy) return;
+  Future<void> _delete(StickerInfo sticker) => _run('stickers.delete', () async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -229,34 +195,18 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final deleted = await widget.client.stickersDelete(sticker.id);
-      if (!mounted) return;
-      setState(() {
-        if (deleted) {
-          _stickers = _stickers
-              .where((existing) => existing.id != sticker.id)
-              .toList(growable: false);
-          _status = 'Sticker deleted.';
-        } else {
-          _status = 'Sticker ${sticker.name} was already gone.';
-        }
-      });
-    } on Object catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = userSafeConnectionError(e, context: 'stickers.delete'),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    _beginWrite();
+    final deleted = await widget.client.stickersDelete(sticker.id);
+    if (!mounted) return;
+    if (deleted) {
+      _stickers = _stickers
+          .where((existing) => existing.id != sticker.id)
+          .toList(growable: false);
+      _status = 'Sticker deleted.';
+    } else {
+      _status = 'Sticker ${sticker.name} was already gone.';
     }
-  }
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -272,7 +222,7 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
           ),
         ],
       ),
-      body: _busy && !_loaded
+      body: !_loaded
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.all(16),
@@ -327,7 +277,7 @@ class _StickerManagerScreenState extends State<StickerManagerScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                if (_loaded && _stickers.isEmpty)
+                if (_stickers.isEmpty)
                   const ListTile(title: Text('No stickers yet.'))
                 else
                   for (final sticker in _stickers)

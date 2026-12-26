@@ -100,6 +100,44 @@ async fn blank_duplicate_and_unsafe_profile_ids_never_persist_or_revoke_playback
 }
 
 #[tokio::test]
+async fn pending_voice_read_ignores_other_settings_but_not_lost_events_or_a_closed_profile() {
+    let (_root, _paths, runtime) = open(Some(json!({"voice":"narrator"})));
+    let h = runtime.handle();
+    let pending = h.voice_profile_settings().await.unwrap();
+    h.update::<UserProfileSettings>(|s| s.name = "Ari".into())
+        .await
+        .unwrap();
+    let (speech, _) = pending.into_current().unwrap().unwrap();
+    assert_eq!(speech.voice, "narrator");
+
+    let pending = h.voice_profile_settings().await.unwrap();
+    h.update::<SpeechSettings>(|s| s.voice = "new".into())
+        .await
+        .unwrap();
+    assert!(pending.into_current().unwrap().is_none());
+    let pending = h.voice_profile_settings().await.unwrap();
+    h.update::<SpeechSettings>(|s| s.voice = "latest".into())
+        .await
+        .unwrap();
+    // Push the speech event out of the core receiver's bounded history.
+    for n in 0..65 {
+        h.update::<UserProfileSettings>(move |s| s.name = format!("Name {n}"))
+            .await
+            .unwrap();
+    }
+    assert!(pending.into_current().unwrap().is_none());
+
+    let pending = h.voice_profile_settings().await.unwrap();
+    runtime.shutdown().await.unwrap();
+    assert!(matches!(
+        pending.into_current(),
+        Err(anima_runtime::settings::SettingsError::Runtime(
+            anima_runtime::RuntimeError::Closed
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn virtual_pet_uses_the_named_transform_and_renaming_keeps_its_exact_identity() {
     let (_root, paths, runtime) = open(Some(json!({
         "activeProvider": "virtual-audio-studio", "voice": "Pet",
@@ -110,7 +148,13 @@ async fn virtual_pet_uses_the_named_transform_and_renaming_keeps_its_exact_ident
         ]
     })));
     let h = runtime.handle();
-    let (speech, profiles) = h.voice_profile_settings().await.unwrap();
+    let (speech, profiles) = h
+        .voice_profile_settings()
+        .await
+        .unwrap()
+        .into_current()
+        .unwrap()
+        .unwrap();
     let profiles = profiles.unwrap();
     assert_eq!(profiles.selected_id.as_deref(), Some("other"));
     let options = UstOptions::from_settings(&speech);
@@ -134,7 +178,14 @@ async fn virtual_pet_uses_the_named_transform_and_renaming_keeps_its_exact_ident
     assert_eq!(saved.selected_id.as_deref(), Some("other"));
     runtime.shutdown().await.unwrap();
     let reopened = Runtime::open(paths).unwrap();
-    let (speech, profiles) = reopened.handle().voice_profile_settings().await.unwrap();
+    let (speech, profiles) = reopened
+        .handle()
+        .voice_profile_settings()
+        .await
+        .unwrap()
+        .into_current()
+        .unwrap()
+        .unwrap();
     assert_eq!(profiles.unwrap().profiles[1].name, "Cat");
     assert_eq!(UstOptions::from_settings(&speech), options);
     reopened.shutdown().await.unwrap();
@@ -158,7 +209,13 @@ async fn piper_base_match_and_scalar_edits_preserve_private_options_rules_and_la
     });
     let (_root, paths, runtime) = open(Some(original.clone()));
     let h = runtime.handle();
-    let (speech, profiles) = h.voice_profile_settings().await.unwrap();
+    let (speech, profiles) = h
+        .voice_profile_settings()
+        .await
+        .unwrap()
+        .into_current()
+        .unwrap()
+        .unwrap();
     let profiles = profiles.unwrap();
     assert!(!format!("{profiles:?} {speech:?}").contains(PRIVATE));
     assert_eq!(profiles.selected_id.as_deref(), Some("pet-voice"));
@@ -195,7 +252,14 @@ async fn piper_base_match_and_scalar_edits_preserve_private_options_rules_and_la
     assert_eq!(raw["voiceProfiles"], expected);
     assert_eq!(raw["futureSection"], original["futureSection"]);
     let reopened = Runtime::open(paths).unwrap();
-    let (speech, profiles) = reopened.handle().voice_profile_settings().await.unwrap();
+    let (speech, profiles) = reopened
+        .handle()
+        .voice_profile_settings()
+        .await
+        .unwrap()
+        .into_current()
+        .unwrap()
+        .unwrap();
     assert_eq!(speech.output_volume, 0.32);
     let profiles = profiles.unwrap();
     let ust = &profiles.profiles[0].ust;
@@ -398,7 +462,13 @@ async fn corrupt_or_ambiguous_rows_are_not_empty_lists_and_cannot_be_overwritten
         let route = h.voice_route().unwrap();
         let error = h.voice_profiles().await.unwrap_err();
         assert!(!format!("{error}: {error:?}").contains(PRIVATE));
-        let (speech, profiles) = h.voice_profile_settings().await.unwrap();
+        let (speech, profiles) = h
+            .voice_profile_settings()
+            .await
+            .unwrap()
+            .into_current()
+            .unwrap()
+            .unwrap();
         assert_eq!(profiles.unwrap_err(), error);
         assert!(!format!("{speech:?}").contains(PRIVATE));
         assert_eq!(

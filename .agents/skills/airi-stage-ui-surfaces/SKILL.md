@@ -119,7 +119,8 @@ Wayland compositor.
 The former Flutter paths under
 [`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage),
 [`apps/flutter/lib/features/models`](../../../apps/flutter/lib/features/models),
-[`apps/flutter/lib/features/stickers`](../../../apps/flutter/lib/features/stickers),
+[`apps/flutter/lib/legacy/captions`](../../../apps/flutter/lib/legacy/captions),
+[`apps/flutter/lib/legacy/stickers`](../../../apps/flutter/lib/legacy/stickers),
 [`crates/anima-render`](../../../crates/anima-render),
 [`crates/anima-mmd`](../../../crates/anima-mmd), and
 [`packages/flutter_anima_render`](../../../packages/flutter_anima_render) are

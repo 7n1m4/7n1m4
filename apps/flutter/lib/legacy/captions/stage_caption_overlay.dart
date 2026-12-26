@@ -14,7 +14,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
-import 'stage_overlay_state.dart';
+import '../../features/stage/stage_overlay_state.dart';
 
 /// The stage caption/subtitle overlay.
 class StageCaptionOverlay extends StatelessWidget {
@@ -33,54 +33,58 @@ class StageCaptionOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    if (!style.isVisible || style.isHead || caption.isEmpty) {
+    if (!style.isVisible || style.isHead) return const SizedBox.shrink();
+    final segments = caption.segments;
+    final speaker = caption.speakerText;
+    if (segments.isEmpty
+        ? speaker.trim().isEmpty
+        : segments.every((segment) => segment.text.trim().isEmpty)) {
       return const SizedBox.shrink();
     }
-    final text = caption.segments.isEmpty
-        ? caption.speakerText
-        : caption.segments.map((segment) => segment.text).join(' ');
-    if (text.trim().isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final body = (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
+      color: scheme.onPrimary,
+      height: 1.35,
+      fontWeight: segments.isEmpty ? null : FontWeight.w500,
+    );
+    final alpha = style.alpha;
 
     final bar = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: scheme.scrim.withValues(alpha: style.alpha * 0.85),
+        color: scheme.scrim.withValues(alpha: alpha * 0.85),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: scheme.onSurface.withValues(alpha: style.alpha * 0.12),
+          color: scheme.onSurface.withValues(alpha: alpha * 0.12),
         ),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          if (caption.speakerText.isNotEmpty)
+          if (speaker.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
               child: Text(
-                caption.speakerText,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                speaker,
+                style: theme.textTheme.labelMedium?.copyWith(
                   color: scheme.onPrimary,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-          if (caption.segments.isEmpty)
-            Text(text, style: _bodyStyle(context))
-          else
-            for (final segment in caption.segments)
-              Text(
-                segment.text,
-                style: _bodyStyle(context).copyWith(
-                  color: segment.isActive && segment.color.isNotEmpty
-                      ? _parseAccent(segment.color)
-                      : null,
-                  fontWeight: segment.isActive
-                      ? FontWeight.w700
-                      : FontWeight.w500,
-                ),
-              ),
+          if (segments.isEmpty) Text(speaker, style: body),
+          for (final segment in segments)
+            Text(
+              segment.text,
+              style: segment.isActive
+                  ? body.copyWith(
+                      color: _parseAccent(segment.color),
+                      fontWeight: FontWeight.w700,
+                    )
+                  : body,
+            ),
         ],
       ),
     );
@@ -108,10 +112,4 @@ class StageCaptionOverlay extends StatelessWidget {
     if (parsed == null) return null;
     return Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
   }
-
-  TextStyle _bodyStyle(BuildContext context) =>
-      (Theme.of(context).textTheme.bodyLarge ?? const TextStyle()).copyWith(
-        color: Theme.of(context).colorScheme.onPrimary,
-        height: 1.35,
-      );
 }

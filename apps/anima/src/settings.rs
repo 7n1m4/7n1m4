@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anima_core::settings::{GeneralSettings, ThemeSettings};
 use anima_runtime::RuntimeHandle;
+use anima_runtime::provider_tools::ProviderCategory;
 use rune::{
     BackGestureEvent, Cx, El, Key, KeyEvent, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col,
     el, row, text, text_input,
@@ -63,7 +64,13 @@ impl StagePage {
                 "stage-models",
                 "Model customizer",
                 "Customize expressions, motions, outfit slots and effects for a catalog model.",
-                &["model customiser", "avatar", "cue labels", "vfx", "aura"],
+                &[
+                    "model customiser",
+                    "companion avatars",
+                    "cue labels",
+                    "vfx",
+                    "aura",
+                ],
             ),
             Self::Stickers => entry(
                 "stage-stickers",
@@ -92,6 +99,7 @@ enum Target {
     Screen(Screen),
     Stage(StagePage),
     General,
+    StoryPreferences,
     Card(String),
     Provider { id: String, instance: String },
 }
@@ -103,6 +111,7 @@ impl Target {
             Self::Stage(StagePage::Profile) | Self::Card(_) => Screen::Cards,
             Self::Stage(_) => Screen::Stage,
             Self::General => Screen::Settings,
+            Self::StoryPreferences => Screen::Story,
             Self::Provider { .. } => Screen::Providers,
         }
     }
@@ -266,7 +275,7 @@ const DESTINATIONS: &[Destination] = &[
         id: "area-stage",
         title: "Companion Stage",
         description: "Return to your avatar and use the floating controls on the stage.",
-        keywords: &["avatar", "model", "stage", "control strip"],
+        keywords: &["avatar", "model", "stage"],
         target: Target::Screen(Screen::Stage),
     },
     Destination {
@@ -287,7 +296,13 @@ const DESTINATIONS: &[Destination] = &[
         id: "area-providers",
         title: "Inference Providers",
         description: "Set up language models and manage your provider accounts.",
-        keywords: &["api key", "model setup", "llm", "consciousness"],
+        keywords: &[
+            "api key",
+            "model setup",
+            "llm",
+            "audio & llm",
+            "consciousness",
+        ],
         target: Target::Screen(Screen::Providers),
     },
     Destination {
@@ -314,16 +329,8 @@ const DESTINATIONS: &[Destination] = &[
     Destination {
         id: "area-appearance",
         title: "Appearance",
-        description: "Choose your palette, hue, vibrancy and dark or light theme.",
-        keywords: &[
-            "system preferences",
-            "theme",
-            "color",
-            "colour",
-            "dark",
-            "light",
-            "hue",
-        ],
+        description: "System preferences for your palette, hue, vibrancy and dark or light theme.",
+        keywords: &["theme", "color", "colour", "dark", "light", "hue"],
         target: Target::Screen(Screen::Appearance),
     },
     Destination {
@@ -334,6 +341,7 @@ const DESTINATIONS: &[Destination] = &[
             "tts",
             "stt",
             "audio",
+            "audio & llm",
             "speech",
             "microphone",
             "voice designs",
@@ -381,6 +389,7 @@ const DESTINATIONS: &[Destination] = &[
             "agent",
             "permissions",
             "modules",
+            "companion connectors",
         ],
         target: Target::Screen(Screen::Integrations),
     },
@@ -390,22 +399,38 @@ fn catalog() -> impl Iterator<Item = SearchItem> {
     DESTINATIONS
         .iter()
         .map(Destination::search_item)
-        .chain(std::iter::once(SearchItem::new(
-            "sys-general",
-            "General Preferences",
-            "Settings",
-            "Set your preferred language and reduce motion.",
-            &[
-                "language",
-                "locale",
-                "i18n",
-                "accessibility",
-                "transitions",
-                "animations",
-            ],
-            "sys-general",
-            Target::General,
-        )))
+        .chain([
+            SearchItem::new(
+                "sys-general",
+                "General Preferences",
+                "Settings",
+                "Set your preferred language and reduce motion.",
+                &[
+                    "system preferences",
+                    "language",
+                    "locale",
+                    "i18n",
+                    "accessibility",
+                    "transitions",
+                    "animations",
+                ],
+                "sys-general",
+                Target::General,
+            ),
+            SearchItem::new(
+                "story-preferences",
+                "Story preferences",
+                "Story & Dating Sim",
+                "Adjust branching choices, intimacy changes and game mode.",
+                &[
+                    "dating sim preferences",
+                    "choice weights",
+                    "lightning rounds",
+                ],
+                "story-preferences",
+                Target::StoryPreferences,
+            ),
+        ])
         .chain(
             StagePage::ALL
                 .into_iter()
@@ -664,6 +689,7 @@ enum AboutPage {
 pub(crate) struct Settings {
     search: TextEdit,
     search_open: bool,
+    reveal_language: bool,
     suppress_focus: bool,
     last_focus: String,
     focus_return: String,
@@ -671,6 +697,7 @@ pub(crate) struct Settings {
     selected: Option<&'static str>,
     scroll: f32,
     index: SearchIndex,
+    provider_categories: Option<HashMap<String, ProviderCategory>>,
     stage_route: Option<StageRoute>,
     profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
@@ -684,6 +711,7 @@ impl Default for Settings {
         Self {
             search: TextEdit::default(),
             search_open: false,
+            reveal_language: false,
             suppress_focus: false,
             last_focus: "settings-back".into(),
             focus_return: "settings-back".into(),
@@ -691,6 +719,7 @@ impl Default for Settings {
             selected: None,
             scroll: 0.0,
             index: SearchIndex { items: Vec::new() },
+            provider_categories: None,
             stage_route: None,
             profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
@@ -702,8 +731,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn set_search(&mut self, query: &str) {
+        self.search.replace_text(query);
+        self.search_open = true;
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn search_ready(&self) -> bool {
+        self.search_open
+            && self.stage_route.is_none()
+            && !self.search.text.trim().is_empty()
+            && self
+                .index
+                .search(&self.search.text)
+                .first()
+                .is_some_and(|item| matches!(item.target, Target::Screen(Screen::Story)))
+    }
+
     fn dismiss_search(&mut self) {
         self.search_open = false;
+        self.reveal_language = false;
         self.search.focused = false;
         self.suppress_focus = false;
         self.search.replace_text("");
@@ -805,20 +853,22 @@ pub(crate) fn refresh(s: &mut State) {
         return;
     }
     let providers = crate::providers::accounts(s);
+    let need_categories = !providers.is_empty() && s.settings.provider_categories.is_none();
     let mut entries = Vec::with_capacity(
-        s.cards.len() + DESTINATIONS.len() + 1 + StagePage::ALL.len() + providers.len(),
+        s.cards.len() + DESTINATIONS.len() + 2 + StagePage::ALL.len() + providers.len(),
     );
     for card in &s.cards {
         // Identifiers are carried as typed values, never interpolated into a URL and reparsed.
+        let (title, help) = if card.name.trim().is_empty() {
+            ("Unnamed Character", "Edit the Unnamed Character card.")
+        } else {
+            (card.name.as_str(), "Edit this character card.")
+        };
         entries.push(SearchItem::new(
             &format!("card-{}", card.id),
-            if card.name.trim().is_empty() {
-                "Unnamed Character"
-            } else {
-                &card.name
-            },
+            title,
             "Character Cards",
-            "Edit this character card.",
+            help,
             &[&card.id],
             &format!("card:{}", card.id),
             Target::Card(card.id.clone()),
@@ -831,19 +881,36 @@ pub(crate) fn refresh(s: &mut State) {
             .label
             .as_deref()
             .filter(|label| !label.trim().is_empty())
-            .unwrap_or(&provider.kind);
-        let id = format!("prov-{}:{}", provider.id, instance);
+            .unwrap_or(&provider.id);
+        // The account's kind is a protocol, not its task. Only use the compiled
+        // registry for categories, never endpoint strings or opaque config.
+        let (category, task) = match s
+            .settings
+            .provider_categories
+            .as_ref()
+            .and_then(|map| map.get(&provider.id))
+        {
+            Some(ProviderCategory::Chat) => ("Providers (Chat)", "conversation"),
+            Some(ProviderCategory::Speech) => ("Providers (Speech)", "synthesis"),
+            Some(ProviderCategory::Transcription) => ("Providers (Hearing)", "transcription"),
+            None => ("Providers", ""),
+        };
+        let mut help = String::from("Edit this provider account.");
+        if title != provider.id.as_str() {
+            help.push(' ');
+            help.push_str(&provider.id);
+        }
+        if !provider.model.is_empty() {
+            help.push_str(" · ");
+            help.push_str(&provider.model);
+        }
         entries.push(SearchItem::new(
-            &id,
+            &format!("prov-{}:{instance}", provider.id),
             title,
-            "Providers",
-            "Edit this provider account.",
-            &[&provider.id, &provider.kind, &provider.model],
-            &format!(
-                "provider:{}:{}",
-                provider.id.len(),
-                [&provider.id, instance].concat()
-            ),
+            category,
+            &help,
+            &[&provider.id, &provider.kind, &provider.model, task],
+            &format!("provider:{}:{}{instance}", provider.id.len(), provider.id),
             Target::Provider {
                 id: provider.id.clone(),
                 instance: instance.into(),
@@ -851,6 +918,25 @@ pub(crate) fn refresh(s: &mut State) {
         ));
     }
     s.settings.index = SearchIndex::new(entries);
+    if need_categories && s.interactive() {
+        // The registry is immutable and profile-independent. Load it once, only
+        // for saved accounts. A late result enriches the *current* account list.
+        s.settings.provider_categories = Some(HashMap::new());
+        s.task(
+            |handle| async move {
+                handle
+                    .provider_definitions()
+                    .await
+                    .map(|rows| rows.into_iter().map(|row| (row.id, row.category)).collect())
+            },
+            |s, result| {
+                s.settings.provider_categories = result.ok();
+                if s.settings.provider_categories.is_some() {
+                    refresh(s);
+                }
+            },
+        );
+    }
 }
 
 /// Reuse the shell's authoritative read rather than racing it with a second theme load.
@@ -942,12 +1028,17 @@ fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
     };
     s.settings.dismiss_search();
     match target {
+        Target::Screen(Screen::Story) => {
+            s.navigate(Screen::Story);
+            crate::story::open_scene(s);
+        }
+        Target::StoryPreferences => {
+            s.navigate(Screen::Story);
+            crate::story::open_preferences(s);
+        }
         Target::Screen(screen) => s.navigate(screen),
         Target::Stage(page) => open_stage(s, page),
-        Target::General => {
-            tx.scroll_into_view("general-preferences");
-            tx.focus("general-language", true);
-        }
+        Target::General => s.settings.reveal_language = true,
         Target::Card(id) => {
             s.navigate(Screen::Cards);
             crate::library::edit_card(s, id);
@@ -993,13 +1084,17 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.screen == Screen::Settings
         && s.settings.stage_route.is_none()
-        && event.is_command('k')
+        && (event.is_command('k') || event.is_command('f'))
         && !tx.key_repeat()
-        && !s.settings.general.language.focused
+        && !s.settings.search.is_composing()
+        && (!tx.text_focused() || tx.focused() == Some("settings-search"))
     {
-        s.settings.focus_return = s.settings.last_focus.clone();
-        s.settings.search_open = true;
-        s.settings.search.replace_text("");
+        if !s.settings.search_open {
+            s.settings.focus_return.clone_from(&s.settings.last_focus);
+            s.settings.search_open = true;
+        }
+        let query = &mut s.settings.search;
+        query.set_selection(0, query.text.len());
         tx.focus("settings-search", true);
         return true;
     }
@@ -1042,13 +1137,13 @@ fn header(s: &State, title: &str) -> El {
         .center_y()
         .gap(16.0)
         .child(
-            theme::tx_button(&s.theme, "settings-back", "Back", go_back).on_focus_change(
-                |s: &mut State, focused, _| {
+            theme::tx_button(&s.theme, "settings-back", "Back", go_back)
+                .tab_index(i32::from(s.settings.search_open))
+                .on_focus_change(|s: &mut State, focused, _| {
                     if focused && s.screen == Screen::Settings && s.settings.stage_route.is_none() {
                         s.settings.last_focus = "settings-back".into();
                     }
-                },
-            ),
+                }),
         )
         .child(
             theme::title(&s.theme, title)
@@ -1155,6 +1250,14 @@ fn general_preferences(s: &State) -> El {
     let enabled = s.ready() && editor.baseline.is_some() && !editor.saving;
     let mut body = col()
         .key("general-preferences")
+        // Search results replace the scroll view containing the language field.
+        // Resolve both targets on the returning view, not the results tree.
+        .on_mount(|s: &mut State, tx| {
+            if std::mem::take(&mut s.settings.reveal_language) {
+                tx.scroll_center_in_instant("settings-scroll", "general-language");
+                tx.focus("general-language", true);
+            }
+        })
         .w_full()
         .padding(16.0)
         .gap(12.0)
@@ -1214,6 +1317,9 @@ fn hub(s: &State, wide: bool) -> El {
     let t = &s.theme;
     let search = text_input(&s.settings.search, t.kit.ty.ui)
         .key("settings-search")
+        // Back, the field and results share document order ahead of Clear.
+        // A single Tab reaches the first hit without trapping Shift+Tab.
+        .tab_index(i32::from(s.settings.search_open))
         .label("Search settings")
         .placeholder("Search settings…", t.muted)
         .single_line()
@@ -1238,7 +1344,7 @@ fn hub(s: &State, wide: bool) -> El {
             if focused {
                 if s.settings.suppress_focus {
                     s.settings.suppress_focus = false;
-                } else {
+                } else if !s.settings.search_open {
                     s.settings.focus_return.clone_from(&s.settings.last_focus);
                     s.settings.search_open = true;
                 }
@@ -1248,6 +1354,7 @@ fn hub(s: &State, wide: bool) -> El {
             if matches!(event.key, Key::Enter)
                 && !event.mods.shift
                 && !tx.key_repeat()
+                && tx.focused() == Some("settings-search")
                 && s.settings.search_open
             {
                 first_result(s, tx);
@@ -1258,17 +1365,15 @@ fn hub(s: &State, wide: bool) -> El {
         });
     let mut search_row = row().w_full().center_y().gap(8.0).child(search);
     if !s.settings.search.text.is_empty() {
-        search_row = search_row.child(theme::tx_button(
-            t,
-            "settings-search-clear",
-            "Clear search",
-            |s, tx| {
+        search_row = search_row.child(
+            theme::tx_button(t, "settings-search-clear", "Clear search", |s, tx| {
                 s.settings.search.replace_text("");
                 s.settings.search_open = true;
                 tx.scroll_to_instant("settings-results-scroll", 0.0, 0.0);
                 tx.focus("settings-search", false);
-            },
-        ));
+            })
+            .tab_always(true),
+        );
     }
     let mut content = col().w_full().gap(16.0);
     if s.settings.search_open {
@@ -1292,15 +1397,19 @@ fn hub(s: &State, wide: bool) -> El {
             let target = item.target.clone();
             let screen = target.icon_screen();
             let help = format!("{} · {}", item.category, item.description);
-            content = content.child(route_row(
-                t,
-                &format!("settings-search-result-{}", item.id),
-                &item.title,
-                &help,
-                screen,
-                false,
-                move |s, tx| pick(s, tx, target.clone(), "settings-search".into()),
-            ));
+            content = content.child(
+                route_row(
+                    t,
+                    &format!("settings-search-result-{}", item.id),
+                    &item.title,
+                    &help,
+                    screen,
+                    false,
+                    move |s, tx| pick(s, tx, target.clone(), "settings-search".into()),
+                )
+                .tab_index(1)
+                .tab_always(true),
+            );
         }
     } else {
         let columns = || {

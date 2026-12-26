@@ -8,8 +8,9 @@ use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::{ProfilePaths, Runtime as Companion};
 use rune::rune_json::Value;
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -316,4 +317,791 @@ fn failed_provider_reply_keeps_user_row_and_acceptance_text_in_recall() {
     assert!(rows.iter().all(|row| row.role != "assistant"));
     assert_eq!(field_value(&rt.accessibility_json(), "composer"), "");
     let _ = text_in(&rt.accessibility_json(), "boom");
+}
+
+// Exercise the mounted transcript rather than asking the Markdown parser what it
+// would render. A code card owns a text child, sometimes inside a language group.
+#[derive(Debug, PartialEq)]
+enum Block<'a> {
+    Prose(&'a str),
+    Code(&'a str),
+}
+use Block::{Code, Prose};
+
+fn under(child: &ElementInfo, parent: &ElementInfo) -> bool {
+    child
+        .path
+        .strip_prefix(&parent.path)
+        .is_some_and(|p| p.starts_with('/'))
+}
+
+fn content(rt: &Runtime<State>, id: &str) -> Vec<ElementInfo> {
+    let nodes = rt.elements();
+    let key = format!("message-{id}");
+    let row = nodes
+        .iter()
+        .find(|e| !e.exiting && e.key.as_ref() == Some(&key))
+        .unwrap();
+    let body = nodes
+        .iter()
+        .find(|e| !e.exiting && under(e, row) && e.key.as_deref() == Some("message-content"))
+        .unwrap();
+    let prefix = format!("{}/", body.path);
+    nodes
+        .into_iter()
+        .filter(|e| !e.exiting && !e.flying && e.path.starts_with(&prefix))
+        .collect()
+}
+
+fn blocks(nodes: &[ElementInfo]) -> Vec<Block<'_>> {
+    let mut code = None;
+    let mut out = Vec::new();
+    for node in nodes {
+        if node.role == "code" {
+            code = Some(node);
+        }
+        if let Some(text) = node.text.as_deref().filter(|s| !s.is_empty()) {
+            assert!(!node.text_cut, "transcript text was elided");
+            out.push(if code.is_some_and(|parent| under(node, parent)) {
+                Code(text)
+            } else {
+                Prose(text)
+            });
+        }
+    }
+    out
+}
+
+fn assert_visible(nodes: &[ElementInfo], expected: &[Block<'_>]) {
+    assert_eq!(blocks(nodes), expected);
+    for node in nodes
+        .iter()
+        .filter(|e| e.text.as_ref().is_some_and(|s| !s.is_empty()))
+    {
+        assert!(
+            node.visible[2] > 0.0 && node.visible[3] > 0.0 && node.opacity > 0.0,
+            "not visible: {:?}",
+            node.text
+        );
+    }
+}
+
+// Rune's layout inserts bidi isolates around some runs (even within a single
+// paragraph). Selection excludes only the toolkit's uncopied bytes; stripping
+// Unicode controls from ElementInfo.text would also erase authored characters.
+fn assert_prose_tail(rt: &mut Runtime<State>, id: &str, before: &[Block<'_>], expected: &str) {
+    let body = content(rt, id);
+    let shown = blocks(&body);
+    let Some((Prose(_), prefix)) = shown.split_last() else {
+        panic!("missing final prose block");
+    };
+    assert!(prefix == before, "the preceding transcript blocks changed");
+    let tail = body
+        .iter()
+        .rev()
+        .find(|node| node.text.as_ref().is_some_and(|s| !s.is_empty()))
+        .unwrap();
+    assert!(tail.visible[2] > 0.0 && tail.visible[3] > 0.0 && tail.opacity > 0.0);
+    rt.update(|_, tx| tx.select_text(&tail.path, 0..tail.text.as_ref().unwrap().len()));
+    rt.frame(DT);
+    assert_eq!(rt.selected_text().as_deref(), Some(expected));
+}
+
+fn assert_bold(rt: &mut Runtime<State>, id: &str, expected: &str) {
+    let frame = rt.frame_snapshot(0.0).snapshot;
+    let nodes = rt.elements();
+    let key = format!("message-{id}");
+    let row = nodes
+        .iter()
+        .find(|e| !e.exiting && e.key.as_ref() == Some(&key))
+        .unwrap();
+    // ElementInfo.text_style is the base paragraph style, not the resolved spans.
+    let mut bold = String::new();
+    for command in &frame.commands {
+        if let PaintCommand::Text(run) = command
+            && let Some(index) = run.element_index
+            && under(&nodes[index], row)
+            && nodes[index].text.as_deref() == Some(expected)
+            && run.style.weight >= 600.0
+            && run.color.a > 0.0
+        {
+            bold.push_str(&run.display[run.bytes.clone()]);
+        }
+    }
+    assert_eq!(bold, expected);
+}
+
+fn select_and_copy(rt: &mut Runtime<State>, key: &str, expected: &str) {
+    // The composer keeps focus through Send. Give the selection the keyboard
+    // just as a press in the transcript does, before the platform Copy chord.
+    rt.update(|_, tx| {
+        tx.blur();
+        tx.select_all_text(key);
+    });
+    rt.frame(DT);
+    assert_eq!(rt.selected_text().as_deref(), Some(expected));
+    rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(DT);
+    let write = rt.take_copy_request().expect("copy selected words");
+    assert_eq!(write.content().text(), expected);
+    assert!(write.content().html().is_none());
+}
+
+fn chunks(source: &str, size: usize) -> Vec<&str> {
+    source
+        .as_bytes()
+        .chunks(size)
+        .map(|b| std::str::from_utf8(b).unwrap())
+        .collect()
+}
+
+fn replay(
+    chunks: &[&str],
+    live_tail: &str,
+    finish: Result<ChatChunk, LlmError>,
+    inspect: impl FnOnce(&mut Runtime<State>, &str),
+) {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session) =
+        fixture(ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((1000.0, 1050.0), 1.0);
+    rt.click("composer");
+    type_text(&mut rt, "Show me");
+    rt.click("send");
+    let mut raw = String::new();
+    for chunk in chunks {
+        inputs[0].send(Ok(ChatChunk::text(*chunk))).unwrap();
+        raw.push_str(chunk);
+        wait_for(&mut rt, |tree| {
+            node(tree, "stop").is_some()
+                && executor
+                    .block_on(handle.turn(&session))
+                    .unwrap()
+                    .is_some_and(|turn| turn.text == raw && turn.outcome.is_none())
+        });
+    }
+    let id = executor
+        .block_on(handle.turn(&session))
+        .unwrap()
+        .unwrap()
+        .message_id;
+    let row = format!("message-{id}");
+    wait_for(&mut rt, |tree| {
+        node(tree, &row).is_some_and(|n| text_in(n, live_tail))
+    });
+    assert!(
+        rt.find("generated-surface-0").is_none(),
+        "live JSON is not a surface"
+    );
+    let failed = finish.is_err();
+    inputs[0].send(finish).unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "send").is_some()
+            && node(tree, &row).is_some()
+            && node(tree, "chat-reply-error").is_some() == failed
+    });
+    rt.settle_all();
+    rt.frame(DT);
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(history.iter().find(|r| r.id == id).unwrap().content, raw);
+    inspect(&mut rt, &id);
+}
+
+#[test]
+fn assistant_emphasis_paints_bold_but_selection_copies_just_the_word() {
+    replay(
+        &["**bold**"],
+        "bold",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(&content(rt, id), &[Prose("bold")]);
+            assert_bold(rt, id, "bold");
+            select_and_copy(rt, &format!("message-{id}"), "bold");
+            rt.click(&format!("chat-copy-{id}"));
+            assert_eq!(rt.take_copy_request().as_deref(), Some("**bold**"));
+        },
+    );
+}
+
+const SURFACE: &str = concat!(
+    "<|ACTOR|>\n**Bold intro**\n```json\n",
+    r#"{"version":"v0.9","createSurface":{"surfaceId":"md-card","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}"#,
+    "\n```\n```json\n",
+    r#"{"version":"v0.9","updateComponents":{"surfaceId":"md-card","components":[{"id":"root","component":"Text","text":"Marker widget"}]}}"#,
+    "\n```\n"
+);
+
+#[test]
+fn actor_stream_keeps_bold_intro_and_only_mounts_the_widget_on_success() {
+    replay(
+        &chunks(SURFACE, 37),
+        "Marker widget",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            let body = content(rt, id);
+            assert_visible(&body, &[Prose("Bold intro"), Prose("Marker widget")]);
+            assert_eq!(
+                body.iter()
+                    .filter(|e| e.key.as_deref() == Some("generated-surface-0"))
+                    .count(),
+                1
+            );
+            assert_bold(rt, id, "Bold intro");
+            select_and_copy(rt, "surface-prose-0", "Bold intro");
+            rt.click(&format!("chat-copy-{id}"));
+            assert_eq!(
+                rt.take_copy_request().as_deref(),
+                SURFACE.strip_prefix("<|ACTOR|>")
+            );
+        },
+    );
+    replay(
+        &chunks(SURFACE, 37),
+        "Marker widget",
+        Err(LlmError::Provider("failed".into())),
+        |rt, id| {
+            assert_surface_fallback(rt, id, SURFACE);
+        },
+    );
+}
+
+fn assert_surface_fallback(rt: &mut Runtime<State>, id: &str, raw: &str) {
+    let body = content(rt, id);
+    assert!(
+        !body
+            .iter()
+            .any(|e| e.key.as_deref() == Some("generated-surface-0")
+                || matches!(e.role, "link" | "image"))
+    );
+    let mut json = raw.lines().filter(|line| line.starts_with('{'));
+    assert_visible(
+        &body,
+        &[
+            Prose("Bold intro"),
+            Code(json.next().unwrap()),
+            Code(json.next().unwrap()),
+        ],
+    );
+    rt.click(&format!("chat-copy-{id}"));
+    assert_eq!(
+        rt.take_copy_request().as_deref(),
+        raw.strip_prefix("<|ACTOR|>")
+    );
+}
+
+#[test]
+fn unsupported_generated_image_keeps_both_fenced_messages_as_readable_code() {
+    let raw = SURFACE.replace(
+        r#""Text","text":"Marker widget""#,
+        r#""Image","url":"https://example.invalid/private""#,
+    );
+    replay(
+        &[&raw],
+        "example.invalid/private",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_surface_fallback(rt, id, &raw);
+        },
+    );
+}
+
+#[test]
+fn incomplete_json_and_replayed_unclosed_fences_keep_the_tail_in_prose() {
+    replay(
+        &[
+            "before\n",
+            "```json\n{\"version\":\"v0.9\",",
+            "\"createSurface\": nope}",
+            "\nafter",
+        ],
+        "after",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert!(rt.find("generated-surface-0").is_none());
+            assert_visible(
+                &content(rt, id),
+                &[
+                    Prose("before"),
+                    Prose("{\"version\":\"v0.9\",\"createSurface\": nope}\nafter"),
+                ],
+            );
+        },
+    );
+    replay(
+        &chunks("before\n```json\n{\"a\":1}\nafter", 7),
+        "after",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(
+                &content(rt, id),
+                &[Prose("before"), Prose("{\"a\":1}\nafter")],
+            );
+        },
+    );
+}
+
+#[test]
+fn streamed_tildes_split_backticks_and_indented_closers_end_before_prose() {
+    let tilde =
+        "Here is the payload:\n~~~dart\nfinal answer = 42;\nprint(answer);\n~~~\nand that is all.";
+    replay(
+        &chunks(tilde, 41),
+        "and that is all.",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(
+                &content(rt, id),
+                &[
+                    Prose("Here is the payload:"),
+                    Code("final answer = 42;\nprint(answer);"),
+                    Prose("and that is all."),
+                ],
+            );
+            select_and_copy(
+                rt,
+                &format!("message-{id}"),
+                "Here is the payload:\n\nfinal answer = 42;\nprint(answer);\n\nand that is all.",
+            );
+        },
+    );
+    replay(
+        &["before\n``", "`\npython\nprint(1)\n``", "`\ndone"],
+        "done",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(
+                &content(rt, id),
+                &[Prose("before"), Code("python\nprint(1)"), Prose("done")],
+            );
+        },
+    );
+    replay(
+        &chunks("```dart\n  let x = 1;\n ```\nafter", 5),
+        "after",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(&content(rt, id), &[Code("  let x = 1;"), Prose("after")]);
+        },
+    );
+}
+
+#[test]
+fn source_copy_and_reply_drop_act_but_never_add_a_fence() {
+    let raw = "Hello<|ACT|>, world\n```python\nprint(1)\ncopied trail";
+    replay(
+        &[raw],
+        "copied trail",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_visible(
+                &content(rt, id),
+                &[Prose("Hello, world"), Prose("print(1)\ncopied trail")],
+            );
+            rt.click(&format!("chat-copy-{id}"));
+            assert_eq!(
+                rt.take_copy_request().as_deref(),
+                Some("Hello, world\n```python\nprint(1)\ncopied trail")
+            );
+            rt.click(&format!("reply-{id}"));
+            assert_eq!(
+                field_value(&rt.accessibility_json(), "composer"),
+                "> Hello, world\n> ```python\n> print(1)\n> copied trail\n\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn unfinished_emphasis_is_styled_while_live_but_fully_readable_on_failure() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session) =
+        fixture(ChatSendMode::Enter, Some(provider));
+    rt.click("composer");
+    type_text(&mut rt, "Wait");
+    rt.click("send");
+    inputs[0].send(Ok(ChatChunk::text("**Partial"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "stop").is_some() && text_in(tree, "Partial")
+    });
+    let turn = executor.block_on(handle.turn(&session)).unwrap().unwrap();
+    let id = &turn.message_id;
+    rt.settle_all();
+    rt.frame(DT);
+    assert_visible(&content(&rt, id), &[Prose("Partial")]);
+    assert_bold(&mut rt, id, "Partial");
+    rt.click(&format!("chat-copy-{id}"));
+    assert_eq!(rt.take_copy_request().as_deref(), Some("**Partial"));
+    inputs[0]
+        .send(Err(LlmError::Provider("interrupted".into())))
+        .unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-reply-error").is_some());
+    rt.settle_all();
+    rt.frame(DT);
+    assert_prose_tail(&mut rt, id, &[], "**Partial");
+}
+
+// Import through the same revisioned profile operation as Data Management. The
+// user row is not passed through composer trimming or assistant marker cleanup.
+fn user_history(raw: &str) -> Runtime<State> {
+    let size = (1000.0, 900.0);
+    let mut rt = anima_app::test_app("floating", size)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut session = executor.block_on(handle.active_session()).unwrap().unwrap();
+    session.updated_at = i64::MAX - 1;
+    let jsonl = format!(
+        "{}\n{}\n",
+        serde_json::json!({"type":"session", "session":session}),
+        serde_json::json!({"type":"message", "message":{
+            "id":"imported", "session_id":session.id, "role":"user", "content":raw,
+            "created_at":session.created_at, "metadata":{}
+        }})
+    );
+    executor
+        .block_on(handle.import_session(jsonl.into_bytes()))
+        .unwrap();
+    wait_for(&mut rt, |tree| node(tree, "message-imported").is_some());
+    rt.update(|_, tx| tx.scroll_into_view("chat-copy-imported"));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(DT);
+    rt
+}
+
+fn copy_imported(rt: &mut Runtime<State>, raw: &str) {
+    rt.click("chat-copy-imported");
+    assert!(
+        rt.take_copy_request().as_deref() == Some(raw),
+        "Copy source altered the imported message"
+    );
+}
+
+#[test]
+fn history_keeps_invalid_info_and_each_repaired_tail_outside_code() {
+    for (raw, expected) in [
+        (
+            "see this\n```python\nprint(1)\nand thats it",
+            vec![Prose("see this"), Prose("print(1)\nand thats it")],
+        ),
+        (
+            "``` foo`bar\nnot a fence\n````\ntrailing secret prose",
+            vec![
+                Prose("``` foo`bar\nnot a fence"),
+                Prose("trailing secret prose"),
+            ],
+        ),
+        (
+            "before\r\n```python\r\nprint(1)\r\nafter crlf",
+            vec![Prose("before"), Prose("print(1)\nafter crlf")],
+        ),
+        (
+            "before\r\n```python\r\nprint(1)\r\nafter",
+            vec![Prose("before"), Prose("print(1)\nafter")],
+        ),
+        (
+            "A\n```one\nb\n```two\nfinal tail visible",
+            vec![Prose("A"), Prose("b"), Prose("final tail visible")],
+        ),
+        (
+            "```dart\n  let x = 1;\n ```\nafter",
+            vec![Code("  let x = 1;"), Prose("after")],
+        ),
+    ] {
+        let mut rt = user_history(raw);
+        assert_visible(&content(&rt, "imported"), &expected);
+        copy_imported(&mut rt, raw);
+    }
+}
+
+#[test]
+fn quoted_history_preserves_the_body_and_only_a_long_enough_fence_closes_code() {
+    for (raw, expected) in [
+        (
+            "> ```js\n> code\n> after quoted prose",
+            vec![Prose("code\nafter quoted prose")],
+        ),
+        ("> ```js\n> code\n> after", vec![Prose("code\nafter")]),
+        (
+            "> ````js\n> ```\n> code\n> ````\n> after",
+            vec![Code("```\ncode"), Prose("after")],
+        ),
+    ] {
+        let rt = user_history(raw);
+        let body = content(&rt, "imported");
+        assert_visible(&body, &expected);
+        let quote = body.iter().find(|node| node.role == "blockquote").unwrap();
+        assert!(
+            body.iter()
+                .filter(|e| e.text.is_some())
+                .all(|e| under(e, quote))
+        );
+    }
+}
+
+#[test]
+fn reply_quotes_literal_user_markers_crlf_and_the_final_empty_line() {
+    let raw = "> ```rs\r\n> hi <|ACTOR|>\r\nplain\r\n";
+    let mut rt = user_history(raw);
+    let body = content(&rt, "imported");
+    assert_visible(&body, &[Prose("hi <|ACTOR|>\nplain")]);
+    copy_imported(&mut rt, raw);
+    rt.click("reply-imported");
+    assert_eq!(
+        field_value(&rt.accessibility_json(), "composer"),
+        "> > ```rs\r\n> > hi <|ACTOR|>\r\n> plain\r\n> \n\n"
+    );
+}
+
+#[test]
+fn untrusted_markup_is_selectable_without_launching_or_acting_on_a_swipe() {
+    let raw = concat!(
+        "[Select this sentence](https://example.invalid/page)\n\n",
+        "![Orion illustration](https://example.invalid/orion.png)\n\n",
+        "Replace <name> with [local](file:///private).\n\n- [ ] Read only"
+    );
+    let mut rt = user_history(raw);
+    let frame = rt.frame_snapshot(0.0).snapshot;
+    let nodes = rt.elements();
+    let row = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some("message-imported"))
+        .unwrap();
+    for command in frame.commands {
+        match command {
+            PaintCommand::Text(run) if run.element_index.is_some_and(|i| under(&nodes[i], row)) => {
+                assert!(run.link_url.is_none());
+            }
+            PaintCommand::Image {
+                element_index: Some(i),
+                ..
+            } if under(&nodes[i], row) => {
+                panic!("Markdown images should be alt text only");
+            }
+            _ => {}
+        }
+    }
+    let body = content(&rt, "imported");
+    assert!(!body.iter().any(|e| matches!(e.role, "link" | "button")));
+    assert!(body.iter().any(|e| e.role == "checkbox" && !e.focusable));
+    assert!(
+        body.iter()
+            .any(|e| e.text.as_deref() == Some("Orion illustration") && e.visible[3] > 0.0)
+    );
+    assert!(
+        body.iter()
+            .any(|e| e.text.as_deref() == Some("Replace <name> with local."))
+    );
+    let label = body
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Select this sentence"))
+        .unwrap();
+    let [x, y, _, h] = label.rect;
+    let y = y + h / 2.0;
+    rt.pointer_move(x + 110.0, y);
+    rt.pointer_down(x + 110.0, y);
+    rt.pointer_move(x + 1.0, y);
+    rt.frame(DT);
+    rt.pointer_up(x + 1.0, y);
+    rt.frame(DT);
+    assert!(rt.selected_text().is_some_and(|s| s.contains("this")));
+    assert!(rt.find("chat-reply-preview").is_none());
+    assert!(field_value(&rt.accessibility_json(), "composer").is_empty());
+    rt.pointer_move(x + 8.0, y);
+    rt.pointer_down(x + 8.0, y);
+    rt.pointer_up(x + 8.0, y);
+    rt.frame(DT);
+    assert!(rt.take_url_requests().is_empty());
+    copy_imported(&mut rt, raw);
+}
+
+#[test]
+fn interleaved_quoted_fences_preserve_every_body_at_its_depth() {
+    let mut raw = String::new();
+    let mut expected = String::new();
+    for i in 0..100 {
+        let quote = "> ".repeat(i % 5 + 1);
+        let marker = if i % 2 == 0 { "```" } else { "~~~" };
+        writeln!(raw, "{quote}{marker}lang{i}\n{quote} body {i}").unwrap();
+        writeln!(
+            expected,
+            "{quote}{marker}lang{i}\n{quote}{marker}\n{quote} body {i}"
+        )
+        .unwrap();
+    }
+    let raw = raw.trim_end();
+    let start = Instant::now();
+    let preview = anima_runtime::display::balance_chat_code_fences(raw);
+    eprintln!(
+        "chat_interleaved_fence_balance_us={}",
+        start.elapsed().as_micros()
+    );
+    assert_eq!(preview, expected.trim_end());
+    let rt = user_history(raw);
+    let body = content(&rt, "imported");
+    let mut words = body
+        .iter()
+        .filter(|e| e.text.as_deref().is_some_and(|s| !s.is_empty()));
+    for i in 0..100 {
+        let word = words.next().unwrap();
+        assert_eq!(word.text.as_ref().unwrap().trim(), format!("body {i}"));
+        assert_eq!(
+            body.iter()
+                .filter(|p| p.role == "blockquote" && under(word, p))
+                .count(),
+            i % 5 + 1
+        );
+    }
+    assert!(words.next().is_none());
+}
+
+const CUT: &str = "… (truncated)";
+
+fn assert_truncated(rt: &mut Runtime<State>, raw: &str, prefix: &str) {
+    assert_prose_tail(rt, "imported", &[Prose(prefix)], CUT);
+    copy_imported(rt, raw);
+}
+
+#[test]
+fn history_preserves_all_two_thousand_lines_and_marks_only_the_extra_tail() {
+    let lines = (1..2000)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for ending in ["", "\n"] {
+        let raw = format!("```dart\n{lines}{ending}");
+        let mut rt = user_history(&raw);
+        assert!(
+            blocks(&content(&rt, "imported")) == [Prose(&lines)],
+            "an in-budget line was lost or marked truncated"
+        );
+        copy_imported(&mut rt, &raw);
+    }
+    let raw = format!(
+        "```dart\r\n{}\r\ntail sentinel",
+        lines.replace('\n', "\r\n")
+    );
+    assert_truncated(&mut user_history(&raw), &raw, &lines);
+}
+
+#[test]
+fn after_the_repair_limit_the_last_code_body_and_tail_are_still_readable() {
+    let mut raw = String::new();
+    for i in 0..257 {
+        writeln!(raw, "```lang{i}\nbody {i}").unwrap();
+    }
+    raw.push_str("tail after 257");
+    let mut rt = user_history(&raw);
+    let body = content(&rt, "imported");
+    let mut shown = blocks(&body).into_iter();
+    for i in 0..256 {
+        assert_eq!(shown.next(), Some(Prose(&format!("body {i}"))));
+    }
+    assert_eq!(shown.next(), Some(Code("body 256\ntail after 257")));
+    assert!(shown.next().is_none());
+    assert!(
+        body.iter()
+            .any(|e| e.text.as_deref() == Some("body 256\ntail after 257") && e.visible[3] > 0.0)
+    );
+    copy_imported(&mut rt, &raw);
+}
+
+#[test]
+fn narrow_transcript_keeps_the_header_and_message_action_labels_in_view() {
+    let size = (390.0, 844.0);
+    let mut rt = anima_app::test_app("chat-markdown", size)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    wait_for(&mut rt, |tree| {
+        node(tree, "message-preview-markdown").is_some()
+    });
+    rt.settle_all();
+    rt.frame(DT);
+    let elements = rt.elements();
+    let find = |key: &str| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    let header = find("chat-header");
+    let title = elements
+        .iter()
+        .find(|e| under(e, header) && e.role == "heading")
+        .unwrap();
+    assert_eq!(title.text.as_deref(), Some("Observatory"));
+    assert!(!title.text_cut && title.visible[2] > 0.0);
+    for (parent, keys) in [
+        (
+            "chat-header",
+            &["chat-fold", "chat-mute", "chat-style", "chat-providers"][..],
+        ),
+        (
+            "message-preview-markdown",
+            &[
+                "reply-preview-markdown",
+                "chat-copy-preview-markdown",
+                "chat-fork-preview-markdown",
+            ][..],
+        ),
+    ] {
+        let panel = find(parent);
+        let [x, _, width, _] = panel.rect;
+        for key in keys {
+            let button = find(key);
+            let [bx, _, bw, bh] = button.rect;
+            assert!(
+                bx >= x - 0.5 && bx + bw <= x + width + 0.5,
+                "{key} overflows {parent}"
+            );
+            assert!(
+                bw >= 48.0
+                    && bh >= 48.0
+                    && button.visible[2] >= bw - 0.5
+                    && button.visible[3] >= bh - 0.5,
+                "clipped target {key}"
+            );
+            let label = elements
+                .iter()
+                .find(|e| under(e, button) && e.text.is_some() && e.text == button.label)
+                .unwrap();
+            assert!(
+                !label.text_cut
+                    && label.visible[2] >= label.rect[2] - 0.5
+                    && label.visible[3] >= label.rect[3] - 0.5,
+                "clipped label {key}"
+            );
+        }
+    }
+    rt.click("chat-copy-preview-markdown");
+    assert!(
+        rt.take_copy_request()
+            .is_some_and(|text| text.starts_with("**Night sky**"))
+    );
+    rt.click("chat-providers");
+    assert_eq!(rt.state.screen, anima_app::Screen::Providers);
+}
+
+#[test]
+fn oversized_fenced_and_scalar_boundary_previews_cut_only_whole_characters() {
+    const CAP: usize = 256 * 1024;
+    let padding = "x".repeat(257 * 1024);
+    let raw = format!("```dart\r\n{padding}\r\ntail sentinel");
+    assert_truncated(
+        &mut user_history(&raw),
+        &raw,
+        &padding[..CAP - "```dart\n".len()],
+    );
+    let prefix = &padding[..CAP - 1];
+    let raw = format!("{prefix}\u{1f600}tail sentinel");
+    assert_truncated(&mut user_history(&raw), &raw, prefix);
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import 'package:anima_control/features/stickers/sticker_placement.dart';
+import 'package:anima_control/legacy/stickers/sticker_placement.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

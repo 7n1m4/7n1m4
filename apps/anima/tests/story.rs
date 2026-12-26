@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anima_app::{State, test_app, test_app_with_runtime};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::event_log::{AiriSystemEvent, EventCategory};
 use anima_core::memory::JournalKind;
 use anima_core::settings::{CardsSettings, DatingSimSettings};
@@ -172,9 +172,18 @@ impl Fixture {
     }
 
     fn app(&mut self) -> Runtime<State> {
+        self.open("story", SIZE)
+    }
+
+    fn open(&mut self, screen: &str, size: (f32, f32)) -> Runtime<State> {
+        if screen == "stage" {
+            self.executor
+                .block_on(self.handle.skip_onboarding())
+                .unwrap();
+        }
         let _entered = self.executor.enter();
-        let mut ui = test_app_with_runtime("story", SIZE, self.runtime.take().unwrap())
-            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        let mut ui = test_app_with_runtime(screen, size, self.runtime.take().unwrap())
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
         ui.frame(0.0);
         ui
     }
@@ -252,6 +261,50 @@ fn fill(ui: &mut Runtime<State>, key: &str, old: &str, new: &str) {
     ui.frame(DT);
 }
 
+fn enter_story(ui: &mut Runtime<State>) {
+    assert_eq!(ui.state.screen, Screen::Stage);
+    ui.click("stage-more");
+    ui.click("stage-settings");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    ui.update(|_, tx| tx.scroll_into_view("settings-route-area-story"));
+    ui.frame(DT);
+    ui.click("settings-route-area-story");
+    assert_eq!(ui.state.screen, Screen::Story);
+}
+
+fn return_to_stage(ui: &mut Runtime<State>) {
+    ui.click("back");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    assert!(ui.find("settings-route-area-story").is_some());
+    assert!(ui.find("story-tab-scene").is_none());
+    ui.click("settings-back");
+    assert_eq!(ui.state.screen, Screen::Stage);
+    assert!(ui.find("stage-more").is_some());
+}
+
+fn queue_press(ui: &mut Runtime<State>, label: &str) {
+    let [x, y, w, h] = ui.find_by_role("button", label).unwrap().rect;
+    let (x, y) = (x + w / 2., y + h / 2.);
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.pointer_up(x, y);
+}
+
+fn narrative_context(request: &ChatRequest) -> &str {
+    request
+        .messages
+        .iter()
+        .find_map(|message| {
+            message
+                .content
+                .strip_prefix("Here is the conversation history so far:\n")?
+                .strip_suffix(
+                    "\n\nGenerate 4 options for what the User could say next and the subtitle.",
+                )
+        })
+        .expect("the provider must receive the narrative context")
+}
+
 fn finish(input: &Input, subtitle: &str, choices: &[&str]) {
     input
         .send(Ok(ChatChunk::text(
@@ -281,6 +334,341 @@ fn default_story_is_honestly_empty_and_an_empty_profile_offers_character_selecti
     assert!(node(&tree, "story-loading").is_none());
     assert!(node(&tree, "story-choice-0").is_none());
     assert!(node(&tree, "story-begin").is_none());
+}
+
+#[test]
+fn stage_story_shows_loading_then_the_active_scene_and_returns_without_generation() {
+    let (provider, _inputs) = ControlledProvider::new(0);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(
+        &fixture.first,
+        &["Opening line"],
+        "Opening line",
+        &["Approach", "Wait"],
+    );
+    fixture.seed(
+        &fixture.second,
+        &["Another character’s line"],
+        "",
+        &["A different action"],
+    );
+    let mut ui = fixture.open("stage", SIZE);
+    enter_story(&mut ui);
+    // The entry press paints before the next frame can apply the async profile read.
+    let loading = ui.accessibility_json();
+    assert!(node(&loading, "story-loading").is_some());
+    assert!(named(&loading, "Loading your saved story…"));
+    assert!(!named(&loading, "Opening line"));
+    assert!(node(&loading, "story-empty").is_none());
+    assert!(node(&loading, "story-choice-0").is_none());
+    let tree = wait_for(&mut ui, |tree| named(tree, "Approach"));
+    assert_eq!(count_named(&tree, "Opening line"), 1);
+    assert!(named(&tree, "Wait"));
+    assert!(!named(&tree, "Another character’s line"));
+    assert!(node(&tree, "story-loading").is_none());
+    return_to_stage(&mut ui);
+    assert_eq!(fixture.stored(&fixture.first), before);
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stage_story_distinguishes_empty_progress_from_a_failed_read_and_refreshes_after_repair() {
+    let (provider, _inputs) = ControlledProvider::new(0);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let mut ui = fixture.open("stage", SIZE);
+    enter_story(&mut ui);
+    let empty = wait_for(&mut ui, |tree| node(tree, "story-premise").is_some());
+    assert!(named(&empty, "No story transcript yet."));
+    assert!(named(
+        &empty,
+        "Write a premise below to begin a scene with your saved provider."
+    ));
+    for key in ["story-choice-0", "story-loading", "story-load-error"] {
+        assert!(node(&empty, key).is_none());
+    }
+    return_to_stage(&mut ui);
+
+    let saved = fixture.seed(&fixture.first, &["Recovered opening"], "", &["Continue"]);
+    let db = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            r#"ALTER TABLE dating_sim_state RENAME TO saved_progress;
+            CREATE VIEW dating_sim_state AS SELECT key, value FROM "token=abc123";"#,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    enter_story(&mut ui);
+    let failed = wait_for(&mut ui, |tree| node(tree, "story-load-error").is_some());
+    assert!(named(&failed, "No story transcript yet."));
+    for key in [
+        "story-loading",
+        "story-premise",
+        "story-begin",
+        "story-choice-0",
+        "story-generation-error",
+    ] {
+        assert!(node(&failed, key).is_none());
+    }
+    let visible = format!("{failed:?}");
+    for private in [
+        "token=abc123",
+        "no such table",
+        "dating_sim_state",
+        "Recovered opening",
+    ] {
+        assert!(!visible.contains(private));
+    }
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "DROP VIEW dating_sim_state; ALTER TABLE saved_progress RENAME TO dating_sim_state;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    ui.click("story-refresh");
+    let restored = wait_for(&mut ui, |tree| named(tree, "Recovered opening"));
+    assert!(named(&restored, "Continue"));
+    assert!(node(&restored, "story-load-error").is_none());
+    assert_eq!(fixture.stored(&fixture.first), saved);
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn failed_character_discovery_offers_explicit_cards_without_requiring_active_card_settings() {
+    let mut fixture = Fixture::new(None, true);
+    let rooftop = "Evening breeze crosses the rooftop.";
+    fixture.seed(&fixture.first, &[rooftop], "", &["Offer her a warm drink"]);
+    fixture.seed(
+        &fixture.second,
+        &["Explicit greeting."],
+        "Explicit greeting.",
+        &["Reply"],
+    );
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, rooftop));
+    // Damage only the stage selector after the shell has loaded the real library.
+    let db = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    anima_store::SettingsRepo::new(db)
+        .set("settings/cards", &json!({"activeCardId":42}))
+        .unwrap();
+    ui.click("story-refresh");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-character-error").is_some()
+    });
+    assert!(named(&tree, "Select a character card to begin."));
+    assert!(node(&tree, "story-choose-character").is_some());
+    assert!(node(&tree, "story-load-error").is_none());
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(!named(&tree, rooftop));
+
+    ui.click(&format!("story-character-{}", fixture.second));
+    let explicit = wait_for(&mut ui, |tree| named(tree, "Reply"));
+    assert_eq!(count_named(&explicit, "Explicit greeting."), 1);
+    assert!(node(&explicit, "story-character-error").is_none());
+    ui.click(&format!("story-character-{}", fixture.first));
+    let hana = wait_for(&mut ui, |tree| named(tree, rooftop));
+    assert!(!named(&hana, "Explicit greeting."));
+    assert!(named(&hana, "Offer her a warm drink"));
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.settings::<CardsSettings>())
+            .is_err()
+    );
+}
+
+#[test]
+fn hana_drink_choice_preserves_the_rooftop_with_and_without_a_saved_subtitle() {
+    let rooftop = "Evening breeze crosses the rooftop.";
+    let skyline = "Hana looks toward the skyline.";
+    let drink = "Offer her a warm drink";
+    let balcony = "Sunlight catches the edge of the balcony.";
+    let next = ["Smile warmly", "Ask about the view"];
+    for subtitle in [None, Some(skyline)] {
+        let (provider, inputs) = ControlledProvider::new(1);
+        let mut fixture = Fixture::new(Some(provider.clone()), true);
+        fixture.select_provider();
+        let mut raw = json!({"characterId": fixture.first, "universeId":"univ-tokyo",
+            "mood":0.65, "intimacy":0.4, "transcript":[rooftop],
+            "choices":[drink, "Ask about her day"]});
+        if let Some(line) = subtitle {
+            raw["subtitle"] = json!(line);
+        }
+        DatingSimStateRepo::new(Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap())
+            .set(&fixture.first, &raw.to_string())
+            .unwrap();
+        let mut ui = fixture.open("story", (390., 844.));
+        let tree = wait_for(&mut ui, |tree| named(tree, drink));
+        assert_eq!(count_named(&tree, rooftop), 1);
+        assert_eq!(count_named(&tree, skyline), usize::from(subtitle.is_some()));
+        assert!(named(&tree, "Ask about her day"));
+        assert!(node(&tree, "story-generation-error").is_none());
+        assert!(provider.requests.lock().unwrap().is_empty());
+        let mut history = vec![rooftop];
+        history.extend(subtitle);
+        history.push(drink);
+        ui.click_by_role("button", drink);
+        wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(narrative_context(&requests[0]), history.join("\n"));
+            // The prompt presents one decimal; this must not round the stored metrics.
+            assert!(
+                requests[0]
+                    .messages
+                    .iter()
+                    .any(|m| m.content.contains("Current mood: 0.7\n")
+                        && m.content.contains("Current intimacy: 0.4\n"))
+            );
+        }
+        finish(&inputs[0], balcony, &next);
+        let scene = wait_for(&mut ui, |tree| named(tree, next[1]));
+        assert_eq!(count_named(&scene, balcony), 1);
+        assert!(named(&scene, next[0]));
+        assert!(ui.find_by_role("button", drink).is_err());
+        assert!(!named(&scene, "Ask about her day"));
+        history.push(balcony);
+        let saved = fixture.stored(&fixture.first);
+        assert_eq!(saved.character_id, fixture.first);
+        assert_eq!(saved.universe_id.as_deref(), Some("univ-tokyo"));
+        assert_eq!((saved.mood, saved.intimacy), (Some(0.65), Some(0.4)));
+        assert_eq!(saved.transcript, history);
+        assert_eq!(saved.subtitle, balcony);
+        assert_eq!(saved.choices, next);
+        assert_eq!(saved.revision, 1);
+    }
+}
+
+#[test]
+fn go_keeps_only_a_valid_universe_in_the_committed_character_document() {
+    for (raw_id, expected) in [
+        (Some(json!("uni-9")), Some("uni-9")),
+        (None, None),
+        (Some(json!("")), None),
+        (Some(json!(42)), None),
+    ] {
+        let (provider, inputs) = ControlledProvider::new(1);
+        let mut fixture = Fixture::new(Some(provider.clone()), true);
+        fixture.select_provider();
+        let repo = DatingSimStateRepo::new(
+            Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap(),
+        );
+        let mut raw = json!({"characterId":fixture.first, "transcript":["Open"], "choices":["Go"]});
+        if let Some(id) = raw_id {
+            raw["universeId"] = id;
+        }
+        if expected.is_some() {
+            raw["subtitle"] = json!("Open");
+        }
+        repo.set(&fixture.first, &raw.to_string()).unwrap();
+        assert_eq!(
+            fixture.stored(&fixture.first).universe_id.as_deref(),
+            expected
+        );
+        let mut ui = fixture.app();
+        wait_for(&mut ui, |tree| named(tree, "Go"));
+        ui.click("story-choice-0");
+        wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+        assert_eq!(
+            narrative_context(&provider.requests.lock().unwrap()[0]),
+            "Open\nGo"
+        );
+        finish(&inputs[0], "Arrived", &["Look around"]);
+        wait_for(&mut ui, |tree| named(tree, "Look around"));
+        let saved: serde_json::Value =
+            serde_json::from_str(&repo.get(&fixture.first).unwrap().unwrap()).unwrap();
+        assert_eq!(saved["characterId"], fixture.first);
+        assert_eq!(
+            saved.get("universeId"),
+            expected.map(serde_json::Value::from).as_ref()
+        );
+        assert_eq!(saved["transcript"], json!(["Open", "Go", "Arrived"]));
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_wrapped_phone_choice_submits_the_whole_action_with_only_the_recent_utf8_history() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let choice = "Take the longer path to the bridge and listen for the sound of the river.";
+    let mut saved = fixture.stored(&fixture.first);
+    let revision = saved.revision;
+    saved.transcript = (0..50)
+        .map(|i| format!("turn-{i}-{}", "夜".repeat(70)))
+        .collect();
+    saved.choices.push(choice.into());
+    fixture
+        .executor
+        .block_on(fixture.handle.save_story(saved, revision))
+        .unwrap();
+    let mut ui = fixture.open("story", (320., 720.));
+    wait_for(&mut ui, |tree| node(tree, "story-loading").is_none());
+    ui.update(|_, tx| tx.scroll_into_view("story-choice-0"));
+    ui.frame(DT);
+    ui.focus_by_role("button", choice);
+    let [x, _, width, height] = ui.find_by_role("button", choice).unwrap().rect;
+    assert!(
+        x >= 0. && x + width <= 320. && height > 48.,
+        "the full choice must wrap on a phone"
+    );
+    ui.key(KeyEvent::from(Key::Enter));
+    ui.frame(DT);
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    let [_, y, _, height] = ui.find_by_role("button", "Cancel").unwrap().rect;
+    assert!(
+        y >= 0. && y + height <= 720.,
+        "a pending choice must be cancellable without scrolling back"
+    );
+    {
+        let requests = provider.requests.lock().unwrap();
+        let context = narrative_context(&requests[0]);
+        assert!(context.len() <= 8192);
+        assert!(!context.contains("turn-0-"));
+        assert!(context.contains("turn-49-"));
+        assert!(context.ends_with(choice));
+    }
+    finish(&inputs[0], "The bridge", &["Cross"]);
+    wait_for(&mut ui, |tree| named(tree, "Cross"));
+    let after = fixture.stored(&fixture.first);
+    assert!(after.transcript[0].starts_with("turn-0-"));
+    assert_eq!(after.transcript[50..], [choice, "The bridge"]);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn two_offered_choices_pressed_before_one_frame_generate_and_commit_only_the_first_turn() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(&fixture.first, &["Open"], "", &["Go", "Wait"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Go") && named(tree, "Wait"));
+    // click() frames between presses. Queue both against the original offered buttons.
+    queue_press(&mut ui, "Go");
+    queue_press(&mut ui, "Wait");
+    ui.frame(DT);
+    let pending = wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    assert!(node(&pending, "story-generating").is_some());
+    assert!(node(&pending, "story-choice-0").is_none());
+    assert!(node(&pending, "story-choice-1").is_none());
+    assert_eq!(
+        narrative_context(&provider.requests.lock().unwrap()[0]),
+        "Open\nGo"
+    );
+    assert_eq!(fixture.stored(&fixture.first), before);
+    finish(&inputs[0], "We leave", &["Walk on"]);
+    let scene = wait_for(&mut ui, |tree| named(tree, "Walk on"));
+    assert!(!named(&scene, "Wait"));
+    let after = fixture.stored(&fixture.first);
+    assert_eq!(after.transcript, ["Open", "Go", "We leave"]);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -364,7 +752,7 @@ fn two_real_choice_turns_preserve_metrics_universe_order_and_only_one_pending_su
     let (provider, inputs) = ControlledProvider::new(2);
     let mut fixture = Fixture::new(Some(provider.clone()), true);
     fixture.select_provider();
-    fixture.seed(
+    let initial = fixture.seed(
         &fixture.first,
         &["Opening line"],
         "Opening line",
@@ -384,6 +772,9 @@ fn two_real_choice_turns_preserve_metrics_universe_order_and_only_one_pending_su
     {
         let requests = provider.requests.lock().unwrap();
         let request = &requests[0];
+        let context = narrative_context(request);
+        assert_eq!(context, "Opening line\nApproach");
+        assert!(context.len() <= 8192);
         assert!(
             request
                 .messages
@@ -399,10 +790,16 @@ fn two_real_choice_turns_preserve_metrics_universe_order_and_only_one_pending_su
         );
     }
     finish(&inputs[0], "Next scene", &["Stay", "Leave"]);
-    wait_for(&mut ui, |tree| {
+    let scene = wait_for(&mut ui, |tree| {
         named(tree, "Stay") && node(tree, "story-generating").is_none()
     });
+    assert!(named(&scene, "Leave"));
+    assert_eq!(count_named(&scene, "Next scene"), 1);
     let saved = fixture.stored(&fixture.first);
+    assert_eq!(saved.character_id, fixture.first);
+    assert_eq!(saved.revision, initial.revision + 1);
+    assert_eq!(saved.subtitle, "Next scene");
+    assert_eq!(saved.choices, ["Stay", "Leave"]);
     assert_eq!(saved.transcript, ["Opening line", "Approach", "Next scene"]);
     assert_eq!((saved.mood, saved.intimacy), (Some(30.0), Some(42.5)));
     assert_eq!(saved.universe_id.as_deref(), Some("univ-tokyo"));
@@ -470,6 +867,149 @@ fn failed_narrative_clears_progress_hides_choices_and_keeps_the_saved_scene_for_
     assert_eq!(
         fixture.stored(&fixture.first).transcript,
         ["Opening line", "Approach", "Recovered scene"]
+    );
+}
+
+#[test]
+fn a_newer_saved_scene_supersedes_a_held_choice_without_retry_or_provider_redirect() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    fixture.seed(&fixture.first, &["Old scene"], "", &["Old choice"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Old choice"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    let newer = fixture.seed(&fixture.first, &["Newer scene"], "", &["Newer choice"]);
+    finish(&inputs[0], "Rejected scene", &["Rejected choice"]);
+    let tree = wait_for(&mut ui, |tree| named(tree, "Newer choice"));
+    assert!(named(&tree, "Newer scene"));
+    assert!(!named(&tree, "Old scene"));
+    assert!(!named(&tree, "Rejected scene"));
+    for key in ["story-retry", "story-provider-setup", "story-generating"] {
+        assert!(node(&tree, key).is_none());
+    }
+    assert_eq!(fixture.stored(&fixture.first), newer);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_rejected_local_write_does_not_offer_provider_setup_or_display_an_unsaved_scene() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(&fixture.first, &["Opening"], "", &["Go"]);
+    let db = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_story BEFORE UPDATE ON dating_sim_state
+            BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Go"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    finish(&inputs[0], "Unsaved scene", &["Invented choice"]);
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-generation-error").is_some()
+    });
+    assert!(named(
+        &tree,
+        "The turn couldn’t be saved. Refresh your saved story before trying again."
+    ));
+    assert!(!named(&tree, "Unsaved scene"));
+    assert!(!named(&tree, "Scene saved."));
+    assert!(node(&tree, "story-choice-0").is_none());
+    assert!(node(&tree, "story-retry").is_none());
+    assert!(node(&tree, "story-provider-setup").is_none());
+    assert_eq!(fixture.stored(&fixture.first), before);
+    ui.click("story-refresh");
+    wait_for(&mut ui, |tree| named(tree, "Go"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cancelling_a_choice_and_leaving_a_second_one_return_to_the_saved_options() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(&fixture.first, &["Opening"], "", &["Go", "Wait"]);
+    let mut ui = fixture.open("stage", SIZE);
+    enter_story(&mut ui);
+    wait_for(&mut ui, |tree| named(tree, "Go"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    ui.click("story-cancel");
+    let scene = wait_for(&mut ui, |tree| inputs[0].is_closed() && named(tree, "Wait"));
+    assert!(node(&scene, "story-status").is_none());
+    assert!(node(&scene, "story-generating").is_none());
+    ui.click("story-choice-1");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    assert_eq!(
+        narrative_context(&provider.requests.lock().unwrap()[1]),
+        "Opening\nWait"
+    );
+    return_to_stage(&mut ui);
+    enter_story(&mut ui);
+    let restored = wait_for(&mut ui, |tree| inputs[1].is_closed() && named(tree, "Go"));
+    assert!(named(&restored, "Wait"));
+    assert!(node(&restored, "story-status").is_none());
+    assert!(node(&restored, "story-generating").is_none());
+    assert_eq!(fixture.stored(&fixture.first), before);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_live_stage_switch_cancels_the_automatic_story_but_not_an_explicit_pick() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let first = fixture.seed(&fixture.first, &["Hana opening"], "", &["Ask Hana"]);
+    let second = fixture.seed(&fixture.second, &["Ren opening"], "", &["Ask Ren"]);
+    let mut ui = fixture.app();
+    let set_stage = |id: String| {
+        fixture
+            .executor
+            .block_on(
+                fixture
+                    .handle
+                    .update::<CardsSettings>(move |s| s.active_card_id = id),
+            )
+            .unwrap();
+    };
+    wait_for(&mut ui, |tree| named(tree, "Ask Hana"));
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    set_stage(fixture.second.clone());
+    let tree = wait_for(&mut ui, |tree| {
+        inputs[0].is_closed() && named(tree, "Ask Ren")
+    });
+    assert!(!named(&tree, "Hana opening"));
+    // Pin Ren in the same frame as a competing change to the automatic owner.
+    ui.click("story-choice-0");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    queue_press(&mut ui, "Ren");
+    set_stage(fixture.first.clone());
+    ui.frame(DT);
+    finish(&inputs[1], "Ren replies", &["Thank Ren"]);
+    wait_for(&mut ui, |tree| named(tree, "Thank Ren"));
+    ui.click("story-refresh");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Thank Ren"));
+    assert!(!named(&tree, "Ask Hana"));
+    assert_eq!(fixture.stored(&fixture.first), first);
+    let saved = fixture.stored(&fixture.second);
+    assert_eq!(saved.revision, second.revision + 1);
+    assert_eq!(saved.transcript, ["Ren opening", "Ask Ren", "Ren replies"]);
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.settings::<CardsSettings>())
+            .unwrap()
+            .active_card_id,
+        fixture.first
     );
 }
 
@@ -613,6 +1153,9 @@ fn malformed_legacy_state_is_empty_and_bare_strings_are_displayed_without_becomi
         } else {
             assert!(node(&tree, "story-empty").is_some());
             assert!(!named(&tree, "a"));
+            let unreadable = raw != r#""""#;
+            assert_eq!(node(&tree, "story-load-error").is_some(), unreadable);
+            assert_eq!(node(&tree, "story-begin").is_none(), unreadable);
         }
         assert!(node(&tree, "story-choice-0").is_none());
         assert!(
@@ -659,6 +1202,61 @@ fn a_premise_requires_explicit_submission_and_cancel_never_invents_a_scene() {
     assert!(!named(&tree, "Unwanted scene"));
     assert!(node(&tree, "story-choice-0").is_none());
     assert_eq!(fixture.stored(&fixture.first), before);
+}
+
+#[test]
+fn an_oversize_utf8_premise_must_be_edited_and_retry_never_sends_the_previous_draft() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-premise").is_some());
+    ui.click("story-premise");
+    let oversized = "界".repeat(2731);
+    ui.key(KeyEvent::from(Key::Text(oversized.clone())));
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert_eq!(value_of(&tree, "story-premise"), oversized);
+    assert!(node(&tree, "story-premise-limit").is_some());
+    assert!(
+        node(&tree, "story-begin")
+            .unwrap()
+            .get("states")
+            .and_then(Value::as_array)
+            .is_some_and(|states| states
+                .iter()
+                .any(|state| state.as_str() == Some("disabled")))
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
+    ui.key(KeyEvent::from(Key::End));
+    ui.key(KeyEvent::from(Key::Backspace));
+    ui.frame(DT);
+    assert!(node(&ui.accessibility_json(), "story-premise-limit").is_none());
+    ui.click("story-begin");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        narrative_context(&provider.requests.lock().unwrap()[0]),
+        "界".repeat(2730)
+    );
+    inputs[0]
+        .send(Err(LlmError::Provider("refused".into())))
+        .unwrap();
+    wait_for(&mut ui, |tree| node(tree, "story-retry").is_some());
+    fill(&mut ui, "story-premise", "", "!");
+    assert!(node(&ui.accessibility_json(), "story-retry").is_none());
+    ui.click("story-begin");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    let revised = format!("{}!", "界".repeat(2730));
+    assert_eq!(
+        narrative_context(&provider.requests.lock().unwrap()[1]),
+        revised
+    );
+    finish(&inputs[1], "Revised scene", &["Stay"]);
+    wait_for(&mut ui, |tree| named(tree, "Stay"));
+    assert_eq!(
+        fixture.stored(&fixture.first).transcript,
+        [revised.as_str(), "Revised scene"]
+    );
 }
 
 #[test]

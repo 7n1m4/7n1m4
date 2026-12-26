@@ -10,7 +10,7 @@
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/stage/model_stage_state.dart';
 import 'package:anima_control/features/stage/stage_atmosphere.dart';
-import 'package:anima_control/features/stage/stage_caption_overlay.dart';
+import 'package:anima_control/legacy/captions/stage_caption_overlay.dart';
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/features/stage/stage_screen.dart';
