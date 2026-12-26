@@ -11,7 +11,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
-import 'daemon_vault_ports.dart' show VaultFilePorts, vaultFilePorts;
+import 'daemon_vault_ports.dart'
+    show VaultFilePorts, saveSessionJsonl, vaultFilePorts;
 
 class DataScreen extends StatefulWidget {
   const DataScreen({super.key, required this.client});
@@ -100,30 +101,18 @@ class _DataScreenState extends State<DataScreen> {
       _error = null;
       _status = null;
     });
-    try {
-      final jsonl = await widget.client.sessionsExport(id);
-      if (!mounted) return;
-      if (jsonl.trim().isEmpty) {
-        setState(() => _error = 'Session $id exported no data; nothing was saved.');
-        return;
-      }
-      final title = (session['title'] as String?) ?? id;
-      final saved = await _files.saveJsonl(
-        'airi-session-${_safeFileName(title)}.jsonl',
-        utf8.encode(jsonl),
-      );
-      if (!mounted) return;
-      final status = saved == null
-          ? 'Export cancelled: session $id was not saved.'
-          : 'Exported session $id to ${saved.path.isEmpty ? saved : saved.path}';
-      setState(() => _status = status);
-    } on DaemonClientException catch (e) {
-      _fail(e.message);
-    } catch (e) {
-      _fail('Could not save the export: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    final result = await saveSessionJsonl(
+      widget.client,
+      id,
+      isMounted: () => mounted,
+      dataTitle: () => session['title'] as String?,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (result.status != null) _status = result.status;
+      if (result.error != null) _error = result.error;
+      _busy = false;
+    });
   }
 
   Future<void> _importSession() async {
@@ -195,11 +184,6 @@ class _DataScreenState extends State<DataScreen> {
 
   void _fail(String message) {
     if (mounted) setState(() => _error = message);
-  }
-
-  static String _safeFileName(String value) {
-    final cleaned = value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
-    return cleaned.isEmpty ? 'session' : cleaned;
   }
 
   void _toggleArchiveDomain(String domain, bool? selected) {

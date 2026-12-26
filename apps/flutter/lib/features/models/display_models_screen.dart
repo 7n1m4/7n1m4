@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/models/model_formats.dart';
 import 'model_customizer_screen.dart';
 
 /// Bundled client presets. The daemon catalog wins on id conflict (R-019);
@@ -47,14 +48,6 @@ const List<DisplayModelDescriptor> _localPresets = <DisplayModelDescriptor>[
   ),
 ];
 
-const List<String> _filterGroups = <String>[
-  'all',
-  'vrm',
-  'live2d',
-  'spine',
-  'mmd',
-];
-
 /// Picker over the daemon display-model catalog (`display-model.list`) plus
 /// the bundled client presets. Merge precedence is R-019: daemon ids win,
 /// presets fill gaps. Selecting a model persists only its id into the
@@ -76,7 +69,7 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
   List<DisplayModelDescriptor> _daemonModels = const <DisplayModelDescriptor>[];
   Set<String> _daemonIds = const <String>{};
   String? _selectedId;
-  String _filter = 'all';
+  ModelFormatGroup? _filter;
   String _query = '';
   int _generation = 0;
   bool _busy = false;
@@ -95,28 +88,6 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
   void dispose() {
     _search.dispose();
     super.dispose();
-  }
-
-  /// Daemon rows in daemon order, then presets whose ids the daemon did not
-  /// claim (R-019 merge precedence).
-  List<DisplayModelDescriptor> get _merged => <DisplayModelDescriptor>[
-    ..._daemonModels,
-    for (final preset in _localPresets)
-      if (!_daemonIds.contains(preset.id)) preset,
-  ];
-
-  List<DisplayModelDescriptor> get _visible {
-    final query = _query.trim().toLowerCase();
-    return _merged
-        .where((model) {
-          if (_filter != 'all' && _formatGroup(model.format) != _filter) {
-            return false;
-          }
-          if (query.isEmpty) return true;
-          return model.name.toLowerCase().contains(query) ||
-              model.id.toLowerCase().contains(query);
-        })
-        .toList(growable: false);
   }
 
   Future<void> _load() async {
@@ -200,34 +171,58 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
     }
   }
 
-  static String _formatGroup(String format) {
-    final wire = format.toLowerCase();
-    if (wire.startsWith('vrm')) return 'vrm';
-    if (wire.contains('live2d')) return 'live2d';
-    if (wire.contains('spine')) return 'spine';
-    if (wire.contains('pmx') || wire.contains('pmd')) return 'mmd';
-    return wire;
+  /// Daemon rows in daemon order, then presets whose ids the daemon did not
+  /// claim (R-019 merge precedence), even when a filter hides the daemon row.
+  Iterable<Widget> _modelTiles(BuildContext context) sync* {
+    final query = _query.trim().toLowerCase();
+    final presets = _localPresets.where((p) => !_daemonIds.contains(p.id));
+    var matched = false;
+    for (final model in _daemonModels.followedBy(presets)) {
+      final group = ModelFormatGroup.fromWire(model.format);
+      if (_filter != null && group != _filter) continue;
+      if (query.isNotEmpty &&
+          !model.name.toLowerCase().contains(query) &&
+          !model.id.toLowerCase().contains(query)) {
+        continue;
+      }
+      matched = true;
+      final selected = model.id == _selectedId;
+      yield ListTile(
+        key: ValueKey<String>('display-model-${model.id}'),
+        leading: Icon(group?.icon ?? Icons.category_outlined),
+        title: Text(model.name),
+        subtitle: Text(
+          '${group?.label ?? model.format} · '
+          '${_daemonIds.contains(model.id) ? model.source : 'Client preset'}',
+        ),
+        selected: selected,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (selected) const Icon(Icons.check),
+            IconButton(
+              key: ValueKey<String>('display-model-customize-${model.id}'),
+              icon: const Icon(Icons.tune_outlined),
+              tooltip: 'Customize model',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => ModelCustomizerScreen(
+                    client: widget.client,
+                    modelId: model.id,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        onTap: _busy ? null : () => _select(model),
+      );
+    }
+    if (!matched) yield const ListTile(title: Text('No display models match.'));
   }
-
-  static String _formatLabel(String format) => switch (_formatGroup(format)) {
-    'vrm' => 'VRM',
-    'live2d' => 'Live2D',
-    'spine' => 'Spine',
-    'mmd' => 'MMD',
-    _ => format,
-  };
-
-  static IconData _formatIcon(String format) => switch (_formatGroup(format)) {
-    'vrm' => Icons.view_in_ar_outlined,
-    'live2d' => Icons.face_outlined,
-    'spine' => Icons.animation_outlined,
-    'mmd' => Icons.music_note_outlined,
-    _ => Icons.category_outlined,
-  };
 
   @override
   Widget build(BuildContext context) {
-    final visible = _visible;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Display Models'),
@@ -260,19 +255,10 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
                   onChanged: (value) => setState(() => _query = value),
                 ),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: <Widget>[
-                    for (final group in _filterGroups)
-                      ChoiceChip(
-                        key: ValueKey<String>('display-filter-$group'),
-                        label: Text(
-                          group == 'all' ? 'All' : _formatLabel(group),
-                        ),
-                        selected: _filter == group,
-                        onSelected: (_) => setState(() => _filter = group),
-                      ),
-                  ],
+                modelFormatFilters(
+                  explore: false,
+                  selected: _filter,
+                  onSelected: (group) => setState(() => _filter = group),
                 ),
                 if (_daemonNote != null) ...<Widget>[
                   const SizedBox(height: 8),
@@ -302,42 +288,7 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
                     ),
                   ),
                 const SizedBox(height: 8),
-                if (visible.isEmpty)
-                  const ListTile(title: Text('No display models match.'))
-                else
-                  for (final model in visible)
-                    ListTile(
-                      key: ValueKey<String>('display-model-${model.id}'),
-                      leading: Icon(_formatIcon(model.format)),
-                      title: Text(model.name),
-                      subtitle: Text(
-                        '${_formatLabel(model.format)} · '
-                        '${_daemonIds.contains(model.id) ? model.source : 'Client preset'}',
-                      ),
-                      selected: model.id == _selectedId,
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          if (model.id == _selectedId) const Icon(Icons.check),
-                          IconButton(
-                            key: ValueKey<String>(
-                              'display-model-customize-${model.id}',
-                            ),
-                            icon: const Icon(Icons.tune_outlined),
-                            tooltip: 'Customize model',
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => ModelCustomizerScreen(
-                                  client: widget.client,
-                                  modelId: model.id,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      onTap: _busy ? null : () => _select(model),
-                    ),
+                ..._modelTiles(context),
               ],
             ),
     );

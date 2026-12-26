@@ -1,10 +1,22 @@
 ---
 title: Proactivity & Idle Behaviors
-description: Learn how Anima senses your environment, decides when to speak spontaneously, and how to configure autonomous heartbeats.
+description: Distinguish saved check-in preferences from a temporary screen preview in Rune.
 ---
 
 # Proactivity & Idle Behaviors
 
-Anima's autonomous Proactivity Engine (the periodic heartbeat loop, environmental telemetry, and `NO_REPLY` decision) is daemon-owned: proactivity settings and awareness live in `crates/anima-daemon` / `crates/anima-core` (the deleted `packages/nan0-runtime` heartbeat engine is a behaviour reference in git history only), and the Flutter client renders the resulting state.
+In Rune companion setup, use **Proactivity** to choose check-ins, a preferred
+interval and quiet hours. The summary describes your choices. Saving them does
+not start background check-ins, turn on the microphone or grant screen access.
 
-See `docs/design-daemon-gateway.md` and `docs/feature-parity-checklist.md` for the live proactivity contract and parity status; the former `packages/nan0-runtime/src/heartbeat/README.md` was deleted with that package.
+**Screen interest** and your preferred delivery style are separate preferences.
+Quiet means no spoken or text notification. It does not turn on silent monitoring.
+
+To try [screen awareness](./vision#try-screen-awareness-in-the-rune-preview) on
+a supported Linux Wayland desktop, review access on the **Screen** step first.
+**Allow listing** can share titles from all windows, even after you select one.
+Filtering stays on this device. **Start** begins a temporary app-name preview,
+not a background check-in. **Pause** ends access. Resuming requires fresh consent.
+
+The Flutter release has its own heartbeat and presence behavior. Its settings
+do not grant permission for a Rune preview.

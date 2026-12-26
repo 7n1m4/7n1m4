@@ -312,7 +312,7 @@ fn expectations(s: &State) -> El {
             theme::hint(
                 t,
                 &format!(
-                    "{summary} No background check-ins or screen capture run in this version."
+                    "{summary} No background check-ins or screen capture start at launch. Temporary access is never saved."
                 ),
             )
             .key("setup-expectation-summary")
@@ -445,10 +445,47 @@ fn external_analysis(s: &State) -> El {
 
 fn screen(s: &State) -> El {
     let t = &s.theme;
-    let mut body = page(s, "Screen awareness")
-        .child(theme::hint(t, "Setup will remember your preference, but screen capture stays off. This version has no screen observer. Future capture would require a separate opt-in and device permission."))
-        .child(theme::hint(t, "Anima cannot select a display or app, or filter out private windows. If you attach a screenshot in chat, remove passwords and banking details first."))
-        .child(toggle(s, "setup-screen-enabled", "Screen interest", "screenWatcherEnabled"))
+    let mut body = page(s, "Screen awareness");
+    if awareness_active(s) {
+        body = body.child(awareness::view(s));
+    } else if active(s, Step::Screen) {
+        if s.screen_profile_failed() {
+            body = body
+                .child(
+                    theme::hint(
+                        t,
+                        "Screen access is off. Retry the profile refresh to review access.",
+                    )
+                    .key("setup-screen-profile-error")
+                    .role("alert")
+                    .color(t.danger),
+                )
+                .child(theme::button(
+                    t,
+                    "setup-screen-profile-retry",
+                    "Retry profile refresh",
+                    |s| {
+                        if active(s, Step::Screen) && s.screen_profile_failed() {
+                            s.refresh();
+                        }
+                    },
+                ));
+        } else {
+            body = body.child(
+                theme::hint(t, "Refreshing your profile. Screen access is off.")
+                    .key("setup-screen-profile-loading")
+                    .role("status"),
+            );
+        }
+    }
+    body = body
+        .child(theme::title(t, "Saved preferences only"))
+        .child(guided(
+            s,
+            "setup-screen-enabled",
+            toggle(s, "setup-screen-enabled", "Screen interest", "screenWatcherEnabled"),
+            "Saving your interest never grants screen access. Changing preferences or leaving this step ends temporary access.",
+        ))
         .child(expectations(s));
     if s.setup.enabled("proactivity") {
         body = body.child(theme::button(
@@ -469,12 +506,13 @@ fn screen(s: &State) -> El {
         .child(guided(s, "setup-screen-bubble", choice(s, "setup-screen-bubble", "Text bubbles only", "screenWatcherMode", "bubble-only"), "Show text without a spoken reaction."))
         .child(guided(s, "setup-screen-voice", choice(s, "setup-screen-voice", "Voice only", "screenWatcherMode", "voice-only"), "Speak without showing a bubble."))
         .child(guided(s, "setup-screen-both", choice(s, "setup-screen-both", "Voice and bubbles", "screenWatcherMode", "voice-and-bubble"), "Pair a spoken reaction with a text bubble."))
-        .child(guided(s, "setup-screen-muted", choice(s, "setup-screen-muted", "Quiet", "screenWatcherMode", "muted"), "No spoken reaction or text notification."))
+        .child(guided(s, "setup-screen-muted", choice(s, "setup-screen-muted", "Quiet", "screenWatcherMode", "muted"), "No spoken reaction or text notification. Quiet controls delivery, not screen permission."))
         .child(theme::title(t, "Analysis preference"))
         .child(theme::hint(t, "This choice is saved on the card. It does not install a model, collect background images or turn on analysis."))
-        .child(guided(s, "setup-screen-ocr", choice(s, "setup-screen-ocr", "Lightweight OCR", "screenWatcherTier", "lightweight"), "Read text only. Text recognition needs fewer resources than a vision model."))
-        .child(guided(s, "setup-screen-moondream", choice(s, "setup-screen-moondream", "Moondream VLM", "screenWatcherTier", "moondream"), "A vision model for pictures and text. Roughly 2 GB of video memory is neither required for this download nor a guarantee that these weights will fit. Anima can download the weights but cannot run Moondream or watch your screen."))
-        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "An external service could receive images and may require an API key. This choice does not share any screen content."));
+        .child(theme::hint(t, "If you attach a screenshot in chat, remove passwords and banking details first."))
+        .child(guided(s, "setup-screen-ocr", choice(s, "setup-screen-ocr", "Lightweight OCR", "screenWatcherTier", "lightweight"), "Read text only, on this device. Text recognition needs fewer resources than a vision model."))
+        .child(guided(s, "setup-screen-moondream", choice(s, "setup-screen-moondream", "Moondream VLM", "screenWatcherTier", "moondream"), "A vision model for on-device analysis of pictures and text. Roughly 2 GB of video memory is neither required for this download nor a guarantee that these weights will fit. Anima can download the weights but cannot run Moondream. The download grants no screen access."))
+        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "A vision service may process images off this device and may require an API key. This choice does not share any screen content."));
     if s.setup_completed {
         return body;
     }

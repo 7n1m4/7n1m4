@@ -14,6 +14,7 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
 | Local inference and managed downloads | `settings/local_inference.rs`, `onboarding/downloads.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs`, `downloads.rs`, `downloads/` |
 | Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
+| [Temporary screen awareness](../.agents/skills/airi-proactivity-sensory-telemetry/SKILL.md) | `onboarding/awareness.rs`, `shell.rs` (visibility and shutdown) | `awareness.rs`, `awareness/policy.rs`, `awareness/wayland.rs` (local Wayland window metadata, not pixels or keyboard focus) |
 | Chat shortcuts, send, drafts, streaming, provider recovery | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs`, `chat/provider_hint.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs` |
 | Conversation selection, fork and JSONL export | `library.rs`, `chat/mod.rs`, `data.rs` | `sessions.rs`, `transfer.rs`, `chat.rs` |
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
@@ -328,7 +329,7 @@ These are serialized inside the AIRI card (`extensions.airi`) and travel with th
 | **Generation** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.generation` (maxTokens, temperature, topP, contextWidth, compaction) |
 | **Acting** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.acting` (modelExpressionPrompt, speechExpressionPrompt, idleAnimations) |
 | **Heartbeats / Proactivity** | RETIRED — `packages/stage-ui/src/stores/proactivity.ts` (web-death C3); live: daemon heartbeat handling + `crates/anima-core/src/cards.rs` heartbeat config | `extensions.airi.heartbeats` (interval, prompt, schedule) |
-| **Screen Watching** | RETIRED — `packages/stage-ui/src/stores/modules/screen-watcher.ts` (web-death C3); no live home | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags; see `docs/design-attention-ecology-screen-watching.md`) |
+| **Screen Watching** | RETIRED — `packages/stage-ui/src/stores/modules/screen-watcher.ts` (web-death C3); no persistent watcher in Rune; the separate Screen setup preview requires fresh consent | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags; see `docs/design-attention-ecology-screen-watching.md`) |
 | **Short-Term Memory** | RETIRED — `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3); live: daemon `stmm.*` + `crates/anima-core/src/memory/short_term.rs` | `extensions.airi.shortTermMemory` (windowSize, tokenBudgetPerDay) |
 
 ### Standalone Modules

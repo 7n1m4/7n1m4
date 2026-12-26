@@ -1150,6 +1150,48 @@ fn hearing_review_follows_the_selected_family_even_after_skipping_the_step() {
 }
 
 #[test]
+fn rejected_screen_navigation_retires_listing_consent_but_keeps_preferences() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"screen", "modules":{"screen":true,"proactivity":true},
+            "screenWatcherEnabled":true, "screenWatcherMode":"muted"
+        }),
+    );
+    w.wait("setup-awareness-review");
+    assert!(w.ui.find("setup-awareness-list").is_none());
+    w.press("setup-screen-voice");
+    // Open the disclosure only. Never grant access to the host compositor.
+    w.press("setup-awareness-review");
+    w.wait("setup-awareness-list");
+    w.db.execute_batch(
+        "CREATE TRIGGER reject_screen BEFORE INSERT ON setup_writes
+         BEGIN SELECT RAISE(ABORT, 'reject screen step'); END;",
+    )
+    .unwrap();
+    w.press("setup-next");
+    w.wait("setup-error");
+    w.wait("setup-awareness-review");
+    let failed = w.ui.accessibility_json();
+    assert!(node(&failed, "setup-awareness-list").is_none());
+    assert!(state(&failed, "setup-screen-voice", "checked"));
+    assert_eq!(w.section(SETUP)[DRAFT]["screenWatcherMode"], "muted");
+
+    w.db.execute_batch("DROP TRIGGER reject_screen").unwrap();
+    w.press("setup-awareness-review");
+    w.wait("setup-awareness-list");
+    w.press("setup-next");
+    w.saved_step("proactivity", 1);
+    assert_eq!(w.section(SETUP)[DRAFT]["screenWatcherMode"], "voice-only");
+    w.press("setup-back");
+    w.saved_step("screen", 2);
+    w.wait("setup-awareness-review");
+    let returned = w.ui.accessibility_json();
+    assert!(node(&returned, "setup-awareness-list").is_none());
+    assert!(state(&returned, "setup-screen-voice", "checked"));
+}
+
+#[test]
 fn changing_only_the_reviewed_analysis_method_requires_another_launch_without_granting_capture() {
     let mut w = Wizard::open(
         SIZE,

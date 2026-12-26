@@ -126,6 +126,16 @@ pub(super) fn open(paths: ProfilePaths, scene: &str) -> Runtime {
     Runtime::open(paths).unwrap()
 }
 
+fn awareness_action(scene: &str) -> Option<&'static str> {
+    match scene.strip_suffix("-phone").unwrap_or(scene) {
+        "onboarding-screen-consent" => Some("setup-awareness-list"),
+        "onboarding-screen-sources" => Some("setup-awareness-source-0"),
+        "onboarding-screen-active" => Some("setup-awareness-pause"),
+        "onboarding-screen-paused" => Some("setup-awareness-resume"),
+        _ => None,
+    }
+}
+
 pub(super) fn model_action(scene: &str) -> Option<(&'static str, &'static str)> {
     Some(match scene {
         "onboarding-hearing" | "onboarding-hearing-phone" => {
@@ -139,7 +149,7 @@ pub(super) fn model_action(scene: &str) -> Option<(&'static str, &'static str)> 
         "local-inference" | "local-inference-phone" => {
             ("settings-stage-scroll", "model-whisper-review")
         }
-        _ => return None,
+        _ => return awareness_action(scene).map(|action| ("setup-scroll", action)),
     })
 }
 
@@ -155,6 +165,7 @@ pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
         | "onboarding-hearing-review"
         | "onboarding-hearing-recovery" => Some("hearing"),
         "onboarding-analysis" | "onboarding-analysis-phone" => Some("screen"),
+        _ if awareness_action(scene).is_some() => Some("screen"),
         "onboarding-speech" => Some("speech"),
         "onboarding-tools" | "onboarding-tools-check" => Some("tools"),
         "onboarding-vision" => Some("vision"),
@@ -209,6 +220,7 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
     if let Some(step) = setup_step(scene).filter(|step| *step != "welcome") {
         let quiet = scene == "onboarding-review";
         let quick = scene == "onboarding-quick-review";
+        let awareness = awareness_action(scene).is_some();
         h.update::<OnboardingSettings>(move |s| {
             let archetype = if quiet {
                 "quiet"
@@ -244,7 +256,13 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
                 }
                 "screen" => {
                     draft["modules"]["screen"] = json!(true);
-                    draft["screenWatcherTier"] = json!("moondream");
+                    if awareness {
+                        draft["modules"]["proactivity"] = json!(true);
+                        draft["screenWatcherEnabled"] = json!(false);
+                        draft["heartbeatsEnabled"] = json!(false);
+                    } else {
+                        draft["screenWatcherTier"] = json!("moondream");
+                    }
                 }
                 "speech" => {
                     draft["ttsProvider"] = json!("kokoro-local");

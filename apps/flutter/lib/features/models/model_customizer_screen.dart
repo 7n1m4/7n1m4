@@ -33,6 +33,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../legacy/models/model_formats.dart';
 
 const String _kSection = 'stage-model';
 
@@ -106,7 +107,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
   Map<String, dynamic> _section = const <String, dynamic>{};
   List<dynamic> _catalog = <dynamic>[];
   int _rowIndex = -1;
-  String _format = '';
+  ModelFormatGroup? _format;
 
   bool _loaded = false;
   bool _busy = false;
@@ -190,7 +191,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
   void _parse(Map<String, dynamic> section) {
     _rowIndex = -1;
     _shapeError = null;
-    _format = '';
+    _format = null;
     final rawCatalog = section['catalog'];
     if (rawCatalog == null) {
       _catalog = <dynamic>[];
@@ -212,7 +213,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     if (_rowIndex < 0) return;
     final row = _catalog[_rowIndex] as Map<String, dynamic>;
     final format = row['format'];
-    _format = format is String ? format : '';
+    if (format is String) _format = ModelFormatGroup.fromWire(format);
     if (!_validCapabilityRows(row['expressionCapabilities']) ||
         !_validCapabilityRows(row['motionCapabilities']) ||
         !_validOutfits(row['outfits']) ||
@@ -286,36 +287,13 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
       ? _catalog[_rowIndex] as Map<String, dynamic>
       : null;
 
-  static String _formatGroup(String format) {
-    final wire = format.toLowerCase();
-    if (wire.startsWith('vrm')) return 'vrm';
-    if (wire.contains('live2d')) return 'live2d';
-    if (wire.contains('spine')) return 'spine';
-    if (wire.contains('pmx') || wire.contains('pmd')) return 'mmd';
-    return wire;
-  }
-
-  bool get _knownFormat =>
-      const <String>{'vrm', 'live2d', 'spine', 'mmd'}.contains(
-        _formatGroup(_format),
-      );
-
-  List<Map<String, dynamic>> _capabilityRows(String field) {
+  // _parse validates these lists and the working copy normalizes every map.
+  // Keep a view of the editable rows rather than copying them for each tab.
+  List<Map<String, dynamic>> _rows(String field) {
     final rows = _row?[field];
-    if (rows is! List) return const <Map<String, dynamic>>[];
-    return <Map<String, dynamic>>[
-      for (final row in rows)
-        if (row is Map<String, dynamic>) row,
-    ];
-  }
-
-  List<Map<String, dynamic>> _outfitRows() {
-    final rows = _row?['outfits'];
-    if (rows is! List) return const <Map<String, dynamic>>[];
-    return <Map<String, dynamic>>[
-      for (final row in rows)
-        if (row is Map<String, dynamic>) row,
-    ];
+    return rows is List
+        ? rows.cast<Map<String, dynamic>>()
+        : const <Map<String, dynamic>>[];
   }
 
   List<String> _vfxKeywords(String key) {
@@ -335,19 +313,6 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
 
   static bool _capUsable(Map<String, dynamic> row) =>
       row['usable'] is bool ? row['usable'] as bool : true;
-
-  List<String> get _tabs {
-    final group = _formatGroup(_format);
-    return <String>[
-      'expressions',
-      if (_capabilityRows('motionCapabilities').isNotEmpty) 'motions',
-      if (group == 'vrm') 'outfits',
-      if (group == 'vrm' || group == 'mmd') 'vfx',
-    ];
-  }
-
-  String get _effectiveTab =>
-      _tabs.contains(_tab) ? _tab : 'expressions';
 
   // -------------------------------------------------------------------------
   // Persist: mutate the working catalog, write the whole section, revert
@@ -390,7 +355,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     }
   }
 
-  Future<void> _toggleUsable(String field, Map<String, dynamic> row) async {
+  Future<void> _toggleUsable(Map<String, dynamic> row) async {
     final next = !_capUsable(row);
     await _mutate(() => row['usable'] = next);
   }
@@ -409,7 +374,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     if (field == null || key == null) return;
     final label = _renameController.text.trim();
     Map<String, dynamic>? target;
-    for (final row in _capabilityRows(field)) {
+    for (final row in _rows(field)) {
       if (_capKey(row) == key) target = row;
     }
     setState(() {
@@ -435,7 +400,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
         if (part.trim().isNotEmpty) part.trim(),
     ];
     if (name.isEmpty || meshes.isEmpty || _busy) return;
-    if (_outfitRows().length >= _kMaxOutfitSlots) {
+    if (_rows('outfits').length >= _kMaxOutfitSlots) {
       setState(() => _error = 'Maximum 8 outfit slots reached.');
       return;
     }
@@ -564,7 +529,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
         ),
       );
     }
-    if (_row == null || !_knownFormat) {
+    if (_row == null || _format == null) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(16),
@@ -589,7 +554,25 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
         ),
       );
     }
-    final tab = _effectiveTab;
+    final expressions = _rows('expressionCapabilities');
+    final motions = _rows('motionCapabilities');
+    final outfits = _rows('outfits');
+    final usableExpressions = expressions.where(_capUsable).length;
+    final usableMotions = motions.where(_capUsable).length;
+    ButtonSegment<String> segment(String id, String label) =>
+        ButtonSegment<String>(value: id, label: Text(label));
+    final tabs = <ButtonSegment<String>>[
+      segment('expressions', 'Emotions ($usableExpressions/${expressions.length})'),
+      if (motions.isNotEmpty)
+        segment('motions', 'Motions ($usableMotions/${motions.length})'),
+      if (_format == ModelFormatGroup.vrm)
+        segment('outfits', 'Outfits (${outfits.length})'),
+      if (_format == ModelFormatGroup.vrm || _format == ModelFormatGroup.mmd)
+        segment('vfx', 'VFX & Auras (4)'),
+    ];
+    final tab = tabs.any((item) => item.value == _tab) ? _tab : 'expressions';
+    final rows = tab == 'expressions' ? expressions : motions;
+    final usable = tab == 'expressions' ? usableExpressions : usableMotions;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -598,10 +581,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
           SegmentedButton<String>(
             key: const Key('model-customizer-tabs'),
             showSelectedIcon: false,
-            segments: <ButtonSegment<String>>[
-              for (final id in _tabs)
-                ButtonSegment<String>(value: id, label: Text(_tabLabel(id))),
-            ],
+            segments: tabs,
             selected: <String>{tab},
             onSelectionChanged: _busy
                 ? null
@@ -628,12 +608,12 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
             ),
           if (tab == 'expressions' || tab == 'motions') ...<Widget>[
             const SizedBox(height: 12),
-            _buildFilters(tab),
+            _buildFilters(usable, rows.length),
             const SizedBox(height: 8),
-            _buildCapabilityList(tab),
+            _buildCapabilityList(tab, rows),
           ] else if (tab == 'outfits') ...<Widget>[
             const SizedBox(height: 12),
-            _buildOutfits(),
+            _buildOutfits(outfits),
           ] else if (tab == 'vfx') ...<Widget>[
             const SizedBox(height: 12),
             _buildVfx(),
@@ -643,32 +623,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     );
   }
 
-  String _tabLabel(String id) => switch (id) {
-    'expressions' => _capabilityTabLabel(
-      'Emotions',
-      _capabilityRows('expressionCapabilities'),
-    ),
-    'motions' => _capabilityTabLabel(
-      'Motions',
-      _capabilityRows('motionCapabilities'),
-    ),
-    'outfits' => 'Outfits (${_outfitRows().length})',
-    _ => 'VFX & Auras (4)',
-  };
-
-  static String _capabilityTabLabel(
-    String name,
-    List<Map<String, dynamic>> rows,
-  ) {
-    final usable = rows.where(_capUsable).length;
-    return '$name ($usable/${rows.length})';
-  }
-
-  Widget _buildFilters(String tab) {
-    final rows = _capabilityRows(
-      tab == 'expressions' ? 'expressionCapabilities' : 'motionCapabilities',
-    );
-    final usableCount = rows.where(_capUsable).length;
+  Widget _buildFilters(int usableCount, int total) {
     return Wrap(
       spacing: 8,
       children: <Widget>[
@@ -682,7 +637,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
         ),
         ChoiceChip(
           key: const Key('cap-filter-all'),
-          label: Text('All (${rows.length})'),
+          label: Text('All ($total)'),
           selected: !_usableOnly,
           onSelected: _busy
               ? null
@@ -700,40 +655,29 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     );
   }
 
-  List<Map<String, dynamic>> _visibleCapabilities(String field) {
-    var rows = _capabilityRows(field);
-    if (_usableOnly) rows = rows.where(_capUsable).toList(growable: false);
-    if (_renamedOnly) {
-      rows = rows
-          .where((row) => _capLabel(row) != _capKey(row))
-          .toList(growable: false);
-    }
-    return rows;
-  }
-
-  Widget _buildCapabilityList(String tab) {
+  Widget _buildCapabilityList(String tab, List<Map<String, dynamic>> rows) {
     final field = tab == 'expressions'
         ? 'expressionCapabilities'
         : 'motionCapabilities';
-    final rows = _visibleCapabilities(field);
-    if (rows.isEmpty) {
+    final visible = <Widget>[
+      for (final row in rows)
+        if ((!_usableOnly || _capUsable(row)) &&
+            (!_renamedOnly || _capLabel(row) != _capKey(row)))
+          _buildCapabilityRow(field, row),
+    ];
+    if (visible.isEmpty) {
       return Text(
-        tab == 'expressions'
-            ? 'No expressions match filters'
-            : 'No motions match filters',
+        'No $tab match filters',
         key: Key('cap-empty-$tab'),
         textAlign: TextAlign.center,
       );
     }
-    return Column(
-      children: <Widget>[
-        for (final row in rows) _buildCapabilityRow(field, row),
-      ],
-    );
+    return Column(children: visible);
   }
 
   Widget _buildCapabilityRow(String field, Map<String, dynamic> row) {
     final key = _capKey(row);
+    final usable = _capUsable(row);
     final editing = _editingField == field && _editingKey == key;
     return ListTile(
       key: ValueKey<String>('cap-$field-$key'),
@@ -776,15 +720,11 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
             ),
             IconButton(
               key: ValueKey<String>('cap-usable-$field-$key'),
-              icon: Icon(
-                _capUsable(row)
-                    ? Icons.check_circle
-                    : Icons.cancel_outlined,
-              ),
-              tooltip: _capUsable(row)
+              icon: Icon(usable ? Icons.check_circle : Icons.cancel_outlined),
+              tooltip: usable
                   ? 'Usable (tap to disable)'
                   : 'Disabled (tap to enable)',
-              onPressed: _busy ? null : () => _toggleUsable(field, row),
+              onPressed: _busy ? null : () => _toggleUsable(row),
             ),
           ],
         ],
@@ -792,8 +732,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     );
   }
 
-  Widget _buildOutfits() {
-    final outfits = _outfitRows();
+  Widget _buildOutfits(List<Map<String, dynamic>> outfits) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[

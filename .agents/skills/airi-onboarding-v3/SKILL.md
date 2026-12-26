@@ -77,8 +77,14 @@ historical comparison material, not a client to invoke.
   verification, cancellation and retry. Check the engine separately. Use in-app
   microphone controls, not lock keys. On the analysis step, downloading Moondream
   is not a capture grant or evidence of working inference.
-- Interest in screen awareness isn’t a capture grant. Check `onboarding/tools.rs`
-  for saved account and server status. Enabled servers are not running tools.
+- Screen interest is a preference, not permission. Follow `onboarding/awareness.rs`
+  and [sensory consent](../airi-proactivity-sensory-telemetry/SKILL.md). **Allow listing**
+  can share metadata including titles for all Wayland windows, even after the
+  user picks a source. Only **Start** begins the temporary app-label preview.
+  Pause, leaving the step or a reported hide ends access. Returning to setup
+  must not restore a listing, selection or active label, even after a failed save.
+- Check `onboarding/tools.rs` for saved account and server status. Enabled
+  servers are not running tools.
   A discovered count describes the current running sessions only. Refreshing
   setup must not start a server, discover tools or authorize their execution.
   Testing listening or playing a sample is a separate action on the relevant

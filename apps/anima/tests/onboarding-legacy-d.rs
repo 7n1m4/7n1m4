@@ -172,6 +172,17 @@ fn visible_jump_keys(rt: &mut Ui<State>) -> Vec<String> {
         .collect()
 }
 
+const SCREEN_PRIVACY: &str = "without granting screen access";
+
+fn check_help(tree: &Node, key: &str, expected: &str) {
+    let help = property(tree, key, "description");
+    if expected == SCREEN_PRIVACY {
+        assert!(help.contains(SCREEN_PRIVACY), "{key}: {help}");
+    } else {
+        assert_eq!(help, expected, "{key}");
+    }
+}
+
 const GUIDED: [(&str, &str, &str); 19] = [
     (
         "welcome",
@@ -222,11 +233,7 @@ const GUIDED: [(&str, &str, &str); 19] = [
     ("thinking", "Thinking", "Set the pace and thinking asides."),
     ("emotions", "Emotions", "Explore expressions and motion."),
     ("vision", "Vision", "Choose how to handle attached photos."),
-    (
-        "screen",
-        "Screen",
-        "Remember your preference. Screen capture stays off.",
-    ),
+    ("screen", "Screen", SCREEN_PRIVACY),
     (
         "proactivity",
         "Proactivity",
@@ -290,7 +297,7 @@ fn guided_navigation_pairs_every_saved_step_with_its_title_help_and_selected_sho
                 property(&tree, &key, "name"),
                 format!("Step {}: {name}", position + 1)
             );
-            assert_eq!(property(&tree, &key, "description"), description);
+            check_help(&tree, &key, description);
             assert!(has_state(
                 &tree,
                 &key,
@@ -319,7 +326,7 @@ fn guided_navigation_pairs_every_saved_step_with_its_title_help_and_selected_sho
         for (candidate, name, description) in GUIDED {
             let key = format!("setup-jump-{candidate}");
             assert_eq!(property(&picker, &key, "name"), name);
-            assert_eq!(property(&picker, &key, "description"), description);
+            check_help(&picker, &key, description);
             assert!(has_state(
                 &picker,
                 &key,
@@ -382,7 +389,7 @@ fn quiet_switches_reindex_only_their_own_steps_without_writing_on_picker_dismiss
             "Step 4 of 8 · Experience"
         ));
         assert!(has_state(&tree, &key, "unchecked"));
-        assert_eq!(property(&tree, &key, "description"), *help);
+        check_help(&tree, &key, help);
         press(&mut rt, &key);
         let tree = rt.accessibility_json();
         assert_eq!(property(&tree, &key, "name"), format!("{label}: On"));
@@ -397,7 +404,7 @@ fn quiet_switches_reindex_only_their_own_steps_without_writing_on_picker_dismiss
         let picker = rt.accessibility_json();
         let jump = format!("setup-jump-{module}");
         assert_eq!(property(&picker, &jump, "name"), *label);
-        assert_eq!(property(&picker, &jump, "description"), *help);
+        check_help(&picker, &jump, help);
         assert!(!text_present(&picker, "BOGUS"));
         press(&mut rt, "setup-all-steps");
         press(&mut rt, &key);

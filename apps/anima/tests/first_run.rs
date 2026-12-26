@@ -1122,8 +1122,11 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
     }})).unwrap();
     let mut ui = open(&root);
     setup(&mut ui, "setup-heartbeats");
+    let initial = ui.accessibility_json();
+    shows(&initial, "setup-heartbeats", "Check-ins: Off");
+    state(&initial, "setup-heartbeats", "unchecked");
     shows(
-        &ui.accessibility_json(),
+        &initial,
         "setup-expectations",
         "On demand only. You start conversations.",
     );
@@ -1135,6 +1138,8 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
     );
     choose(&mut ui, "setup-check-in-minutes-15");
     let periodic = ui.accessibility_json();
+    shows(&periodic, "setup-heartbeats", "Check-ins: On");
+    state(&periodic, "setup-heartbeats", "checked");
     shows(&periodic, "setup-expectations", "Periodic check-ins only");
     shows(
         &periodic,
@@ -1143,13 +1148,19 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
     );
     choose(&mut ui, "setup-heartbeats");
     press(&mut ui, "setup-edit-screen");
-    setup(&mut ui, "setup-screen-enabled");
+    setup(&mut ui, "setup-awareness-review");
     let off = ui.accessibility_json();
+    shows(&off, "setup-screen-enabled", "Screen interest: Off");
+    state(&off, "setup-screen-enabled", "unchecked");
     shows(&off, "setup-expectations", "On demand only");
     assert!(!has_text(node(&off, "setup-expectations"), "Commentary:"));
     choose(&mut ui, "setup-screen-enabled");
     choose(&mut ui, "setup-screen-interval-5000");
     let screen = ui.accessibility_json();
+    shows(&screen, "setup-screen-enabled", "Screen interest: On");
+    state(&screen, "setup-screen-enabled", "checked");
+    shows(&screen, "setup-awareness-review", "Review access");
+    assert!(!present(&ui, "setup-awareness-list"));
     shows(
         &screen,
         "setup-step-screen",
@@ -1194,14 +1205,18 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
         "setup-expectations",
         "Quiet awareness: no spoken or visible comments",
     );
-    for (mode, summary) in [
-        ("both", "voice and text bubbles"),
-        ("bubble", "text bubbles only"),
-        ("voice", "voice only"),
+    for (mode, label, summary) in [
+        ("both", "Voice and bubbles", "voice and text bubbles"),
+        ("bubble", "Text bubbles only", "text bubbles only"),
+        ("voice", "Voice only", "voice only"),
     ] {
-        choose(&mut ui, &format!("setup-screen-{mode}"));
+        let key = format!("setup-screen-{mode}");
+        choose(&mut ui, &key);
+        let selected = ui.accessibility_json();
+        shows(&selected, &key, label);
+        state(&selected, &key, "checked");
         shows(
-            &ui.accessibility_json(),
+            &selected,
             "setup-expectations",
             &format!("Commentary: {summary}."),
         );
@@ -1259,6 +1274,8 @@ fn screen_and_check_in_summaries_follow_choices_without_granting_capture() {
         "setup-expectations",
         "No background check-ins or screen capture",
     );
+    shows(&review, "setup-expectations", "access is never saved");
+    assert!(!present(&ui, "setup-awareness-review"));
     press(&mut ui, "setup-launch");
     until(&mut ui, |ui| present(ui, "stage-chat"));
     let card = starter(&ui);
@@ -1544,7 +1561,7 @@ fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
         ("thinking", "does not run a speed test or save this number"),
         ("emotions", "ACTOR marker identifies the character"),
         ("vision", "Chat currently uses the conversation model"),
-        ("screen", "This version has no screen observer"),
+        ("screen", "never grants screen access"),
         ("proactivity", "does not run automatic check-ins"),
         ("artistry", "image generation is disabled"),
         ("memory", "Review or delete entries in Memory"),

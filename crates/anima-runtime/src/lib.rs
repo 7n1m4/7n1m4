@@ -7,6 +7,7 @@
 //! legacy gateway remains a separate consumer while the migration is in flight;
 //! this crate deliberately does not implement a local transport or dispatcher.
 
+pub mod awareness;
 pub mod cards;
 pub mod chat;
 pub mod composer;
@@ -151,6 +152,7 @@ impl RuntimeOwner {
         }
         // Fence even a transfer that has finished syncing but has not published.
         services.downloads.stop();
+        services.awareness.stop();
         life.closing = true;
         drop(life);
         services.turns.cancel_all();
@@ -236,6 +238,7 @@ impl Runtime {
             paths,
             login,
             downloads: downloads::Downloads::default(),
+            awareness: awareness::Sessions::default(),
             #[cfg(feature = "whisper-local")]
             handle: RuntimeHandle {
                 owner: Arc::downgrade(&owner),
@@ -285,6 +288,7 @@ impl Runtime {
             if let Err(error) = services.drafts.flush() {
                 services.turns.reopen_admission();
                 services.story.reopen();
+                services.awareness.reopen();
                 let interrupted = services.downloads.reopen();
                 owner.lifecycle().closing = false;
                 let handle = RuntimeHandle {
@@ -446,6 +450,7 @@ pub(crate) struct Services {
     pub(crate) paths: ProfilePaths,
     pub(crate) login: login::LoginRegistration,
     downloads: downloads::Downloads,
+    awareness: awareness::Sessions,
     // A lazy native loader must acquire its own counted read on its worker.
     #[cfg(feature = "whisper-local")]
     pub(crate) handle: RuntimeHandle,

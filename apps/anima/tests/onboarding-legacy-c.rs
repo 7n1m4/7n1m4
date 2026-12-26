@@ -419,22 +419,16 @@ fn screen_step_labels_delivery_modes_and_requires_separate_activation() {
     jump(&mut rt, "experience");
     press(&mut rt, "setup-module-screen");
     jump(&mut rt, "screen");
+    wait_for(&mut rt, "setup-awareness-review");
     let tree = rt.accessibility_json();
-    assert!(text_present(&tree, "remember your preference"));
-    assert!(text_present(&tree, "screen capture stays off"));
+    named(&tree, "setup-awareness-review", "Review access");
+    assert!(node(&tree, "setup-awareness-list").is_none());
     assert!(text_present(&tree, "Text bubbles only"));
     assert!(text_present(&tree, "Voice and bubbles"));
     assert!(text_present(&tree, "Quiet"));
-    // This switch is introduced by the page, not a separate help row.
     let interest = node(&tree, "setup-screen-enabled").unwrap();
-    assert!(
-        interest
-            .get("description")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-    );
     let was_on = interest.get("name").and_then(Value::as_str) == Some("Screen interest: On");
-    named(
+    guided(
         &tree,
         "setup-screen-enabled",
         if was_on {
@@ -442,8 +436,11 @@ fn screen_step_labels_delivery_modes_and_requires_separate_activation() {
         } else {
             "Screen interest: Off"
         },
+        "never grants screen access",
     );
     checked(&tree, "setup-screen-enabled", was_on);
+    press(&mut rt, "setup-awareness-review");
+    wait_for(&mut rt, "setup-awareness-list");
     press(&mut rt, "setup-screen-enabled");
     rt.frame(DT);
     let toggled = rt.accessibility_json();
@@ -457,7 +454,8 @@ fn screen_step_labels_delivery_modes_and_requires_separate_activation() {
         },
     );
     checked(&toggled, "setup-screen-enabled", !was_on);
-    assert!(text_present(&toggled, "screen capture stays off"));
+    named(&toggled, "setup-awareness-review", "Review access");
+    assert!(node(&toggled, "setup-awareness-list").is_none());
     let executor = tokio::runtime::Runtime::new().unwrap();
     for (suffix, label, help, mode) in [
         (
@@ -485,12 +483,11 @@ fn screen_step_labels_delivery_modes_and_requires_separate_activation() {
         jump(&mut rt, "finale");
         assert_eq!(saved(&executor, &rt)["screenWatcherMode"], mode);
         jump(&mut rt, "screen");
+        wait_for(&mut rt, "setup-awareness-review");
         let restored = rt.accessibility_json();
         checked(&restored, &key, true);
-        assert!(text_present(
-            &restored,
-            "This version has no screen observer"
-        ));
+        named(&restored, "setup-awareness-review", "Review access");
+        assert!(node(&restored, "setup-awareness-list").is_none());
     }
 }
 
@@ -792,7 +789,7 @@ fn module_toggle_prunes_and_restores_its_real_step() {
         ),
         ("emotions", "Emotions: On", "Explore expressions and motion"),
         ("vision", "Vision: On", "handle attached photos"),
-        ("screen", "Screen: Off", "Screen capture stays off"),
+        ("screen", "Screen: Off", "without granting screen access"),
         (
             "proactivity",
             "Proactivity: Off",

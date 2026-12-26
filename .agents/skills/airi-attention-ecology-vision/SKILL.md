@@ -3,7 +3,7 @@ name: airi-attention-ecology-vision
 description: >-
   Trace explicit image attachments from Rune through anima-runtime and shared
   vision types. Diagnose image limits, provider selection and caption failure;
-  distinguish chat vision from unavailable screen capture and AT-SPI focus.
+  distinguish chat vision from opt-in Wayland metadata and legacy AT-SPI focus.
 ---
 
 # Image sharing and screen privacy
@@ -20,7 +20,8 @@ Start at `apps/anima/src/chat/mod.rs::pick_images` for a photo or `apps/anima/sr
 ## Do not conflate the other paths
 
 - Standalone description uses `VisionDescribeRequest::validate`: one nonempty image up to 384 KiB, prompt up to 2 KiB. Core uses no tools, a 30-second default timeout (120-second cap) and a 4 KiB caption cap. `crates/anima-daemon/src/gateway.rs` resolves the legacy `vision.describe` request from stored configuration, not caller credentials. There is no corresponding standalone Rune action or runtime method; do not recreate that gateway.
-- `card_preferences` in runtime onboarding keeps `screen_watching.enabled` and `enable_vlm` off. No native background screen observer or continuous OCR pipeline exists. An image attachment, witness preference, imported card or chosen model is never ambient capture permission.
+- `card_preferences` in runtime onboarding keeps `screen_watching.enabled` and `enable_vlm` off. An attachment, saved preference, imported card or downloaded model is not permission to observe the desktop.
+- The separate Screen setup preview starts with **Review access**. **Allow listing** can expose metadata for all Wayland windows, including titles, while listing, choosing, waiting and previewing. Selection narrows the result, not the permission. **Start** shows a recognized app label only for matching compositor activity, not keyboard focus. Titles are filtered locally, not shown or saved. There are no pixels, OCR, image provider calls or background observation after the step. Pause ends access.
 - Legacy focus metadata in `crates/anima-daemon/src/screen.rs` is app/title only. Keep unresolved or excluded apps out of both events and digests. A separate on-demand subtree in `crates/anima-a11y/src/digest.rs` skips protected and password-like subtrees, redacts lines and defaults to 200 nodes, depth 8, 500 characters per line and 4,000 total. Never persist a digest or probe the user's desktop for verification.
 
 Coordinator checks with isolated fixtures:

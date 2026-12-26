@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../chat/chat_screen.dart';
-import '../data/daemon_vault_ports.dart' show VaultFilePorts, vaultFilePorts;
+import '../data/daemon_vault_ports.dart' show saveSessionJsonl;
 
 final DateFormat _sessionDateFormat = DateFormat('MMM d, yyyy HH:mm');
 
@@ -60,7 +58,6 @@ class _SessionsBody extends StatefulWidget {
 class _SessionsScreenState extends State<_SessionsBody> {
   final TextEditingController _importController = TextEditingController();
   final TextEditingController _filterController = TextEditingController();
-  VaultFilePorts get _files => vaultFilePorts;
   CoreStatus? _core;
   Map<String, dynamic>? _vault;
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
@@ -145,43 +142,36 @@ class _SessionsScreenState extends State<_SessionsBody> {
     }
   }
 
-  Future<void> _export(String id) async {
+  Future<void> _runAction<T>(
+    Future<T> Function() request,
+    void Function(T result) apply, {
+    bool Function(T result)? shouldRefresh,
+  }) async {
     setState(() {
       _busy = true;
       _error = null;
       _status = null;
     });
     try {
-      final jsonl = await widget.client.sessionsExport(id);
+      final result = await request();
       if (!mounted) return;
-      if (jsonl.trim().isEmpty) {
-        setState(
-          () => _error = 'Session $id exported no data; nothing was saved.',
-        );
-        return;
-      }
-      final saved = await _files.saveJsonl(
-        'anima-session-${_safeFileName(id)}.jsonl',
-        utf8.encode(jsonl),
-      );
-      if (!mounted) return;
-      final status = saved == null
-          ? 'Export cancelled: session $id was not saved.'
-          : 'Exported session $id to ${saved.path.isEmpty ? saved : saved.path}';
-      setState(() => _status = status);
+      setState(() => apply(result));
+      if (shouldRefresh?.call(result) ?? true) await _load();
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
-    } catch (e) {
-      if (mounted) setState(() => _error = 'Could not save the export: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  static String _safeFileName(String value) {
-    final cleaned = value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
-    return cleaned.isEmpty ? 'session' : cleaned;
-  }
+  Future<void> _export(String id) => _runAction(
+    () => saveSessionJsonl(widget.client, id, isMounted: () => mounted),
+    (result) {
+      if (result.status != null) _status = result.status;
+      if (result.error != null) _error = result.error;
+    },
+    shouldRefresh: (_) => false,
+  );
 
   Future<void> _delete(String id) async {
     final confirmed = await showDialog<bool>(
@@ -205,82 +195,28 @@ class _SessionsScreenState extends State<_SessionsBody> {
     );
     if (!mounted || confirmed != true) return;
 
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
+    await _runAction(() => widget.client.sessionsDelete(id), (deleted) {
+      // Remove stale rows even if the subsequent refresh fails.
+      _sessions.removeWhere((session) => session['id'] == id);
+      _status = deleted ? 'Deleted session $id' : 'Session $id was already gone';
     });
-    try {
-      final deleted = await widget.client.sessionsDelete(id);
-      if (!mounted) return;
-      // A missing session reports `false`; that is still success, so the row
-      // goes away either way instead of leaving a stale entry on screen.
-      setState(() {
-        _sessions.removeWhere((session) => session['id'] == id);
-        _status = deleted
-            ? 'Deleted session $id'
-            : 'Session $id was already gone';
-      });
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
-  Future<void> _fork(String id) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final newId = await widget.client.sessionsFork(id);
-      if (!mounted) return;
-      setState(() => _status = 'Forked session $id into $newId');
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _fork(String id) => _runAction(
+    () => widget.client.sessionsFork(id),
+    (newId) => _status = 'Forked session $id into $newId',
+  );
 
-  Future<void> _activate(String id) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final activeId = await widget.client.sessionsActivate(id);
-      if (!mounted) return;
-      setState(() => _status = 'Activated session $activeId');
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _activate(String id) => _runAction(
+    () => widget.client.sessionsActivate(id),
+    (activeId) => _status = 'Activated session $activeId',
+    shouldRefresh: (_) => false,
+  );
 
-  Future<void> _autoTitle(String id) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final title = await widget.client.autoTitle(id);
-      if (!mounted) return;
-      setState(() => _status = 'Auto-titled session $id: $title');
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _autoTitle(String id) => _runAction(
+    () => widget.client.autoTitle(id),
+    (title) => _status = 'Auto-titled session $id: $title',
+  );
 
   Future<void> _setUniverse(String id) async {
     final controller = TextEditingController();
@@ -307,50 +243,25 @@ class _SessionsScreenState extends State<_SessionsBody> {
     );
     if (!mounted || universeId == null) return;
 
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final applied = await widget.client.sessionsUniverseSet(id, universeId.trim());
-      if (!mounted) return;
-      setState(() => _status = 'Set universe for $id: $applied');
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await _runAction(
+      () => widget.client.sessionsUniverseSet(id, universeId.trim()),
+      (applied) => _status = 'Set universe for $id: $applied',
+    );
   }
 
   Future<void> _import() async {
     final jsonl = _importController.text;
     if (jsonl.trim().isEmpty) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final result = await widget.client.sessionsImport(jsonl);
-      final status = result.status;
-      final revision = result.revision?.toString() ?? '?';
-      if (status == 'applied') {
-        if (mounted) {
-          setState(() => _status = 'Imported snapshot (revision $revision)');
-        }
-        if (mounted) await _load();
-      } else if (mounted) {
-        setState(
-          () => _status = 'Snapshot not applied ($status, revision $revision)',
-        );
-      }
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await _runAction(
+      () => widget.client.sessionsImport(jsonl),
+      (result) {
+        final revision = result.revision?.toString() ?? '?';
+        _status = result.status == 'applied'
+            ? 'Imported snapshot (revision $revision)'
+            : 'Snapshot not applied (${result.status}, revision $revision)';
+      },
+      shouldRefresh: (result) => result.status == 'applied',
+    );
   }
 
   String get _query => _filterController.text.trim().toLowerCase();

@@ -75,8 +75,16 @@ enum FirstRun {
     RecoverWrite,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScreenProfile {
+    Current,
+    Refreshing,
+    Failed,
+}
+
 type OpenedProfile = (Runtime, broadcast::Receiver<AppEvent>, Snapshot);
 
+const PROFILE_NOTICE: &str = "Could not refresh the profile. Your last view is still here.";
 const PREFERENCE_NOTICE: &str = "Some preferences could not be loaded. Open Settings to retry.";
 const COLOR_INTERVAL_MS: i64 = 1000;
 
@@ -359,6 +367,7 @@ pub struct State {
     stack: Vec<Screen>,
     refresh_busy: bool,
     refresh_again: Reload,
+    screen_profile: ScreenProfile,
     draining_preferences: settings::PreferenceSaves,
     task_epoch: u64,
     first_run: FirstRun,
@@ -448,6 +457,7 @@ impl State {
             stack: Vec::new(),
             refresh_busy: false,
             refresh_again: Reload::default(),
+            screen_profile: ScreenProfile::Current,
             draining_preferences: Default::default(),
             task_epoch: 0,
             first_run: FirstRun::Inactive,
@@ -950,6 +960,7 @@ impl State {
         let mut inference_editor = false;
         let mut render_editor = false;
         let mut setup_profile = false;
+        let mut setup_changed = false;
         let mut setup_tools = false;
         let mut audio = false;
         let mut selection = false;
@@ -997,8 +1008,8 @@ impl State {
                     meter = Some(0.);
                 }
                 AppEvent::Core(CoreEvent::SettingsChanged { key }) => {
-                    requested.profile |=
-                        matches!(key.as_str(), CardsSettings::KEY | OnboardingSettings::KEY);
+                    setup_changed |= key == OnboardingSettings::KEY;
+                    requested.profile |= setup_changed || key == CardsSettings::KEY;
                     requested.general |= key == GeneralSettings::KEY;
                     requested.theme |= key == ThemeSettings::KEY;
                     profile_editor |=
@@ -1160,7 +1171,9 @@ impl State {
             settings::refresh_editor(self);
         }
         requested.stage = actor && requested.profile;
-        if requested.pending() {
+        if setup_changed || resync {
+            self.reload_setup(requested);
+        } else if requested.pending() {
             self.reload(requested);
         }
         if !requested.profile
@@ -1229,7 +1242,24 @@ impl State {
         settings::refresh_editor(self);
         chat::provider_hint::invalidate(self);
         chat::refresh(self);
-        self.reload(Reload::ALL);
+        self.reload_setup(Reload::ALL);
+    }
+
+    // A replacement may queue behind an older snapshot or a save. Retire consent
+    // now and wait for the authoritative profile, not a superseded receipt. An
+    // ordinary conversation invalidation also reads the profile but isn't a reset.
+    fn reload_setup(&mut self, requested: Reload) {
+        onboarding::interrupt_screen(self);
+        self.screen_profile = ScreenProfile::Refreshing;
+        self.reload(requested);
+    }
+
+    pub(crate) fn screen_profile_pending(&self) -> bool {
+        self.screen_profile != ScreenProfile::Current
+    }
+
+    pub(crate) fn screen_profile_failed(&self) -> bool {
+        self.screen_profile == ScreenProfile::Failed
     }
 
     pub(crate) fn retry_general(&mut self) {
@@ -1335,12 +1365,13 @@ impl State {
     }
 
     fn profile_failed(&mut self, refresh_stage: bool) {
+        onboarding::interrupt_screen(self);
+        self.screen_profile = ScreenProfile::Failed;
         if self.first_run == FirstRun::Refreshing {
             self.first_run = FirstRun::RetryRead;
         } else {
             self.cancel_pending_speech();
-            self.notice =
-                Some("Could not refresh the profile. Your last view is still here.".into());
+            self.notice = Some(PROFILE_NOTICE.into());
             if refresh_stage {
                 stage::refresh(self);
             }
@@ -1398,6 +1429,10 @@ impl State {
     }
 
     fn apply_profile(&mut self, snapshot: ProfileSnapshot, refresh_stage: bool) {
+        self.screen_profile = ScreenProfile::Current;
+        if self.notice.as_deref() == Some(PROFILE_NOTICE) {
+            self.notice = None;
+        }
         let initial = snapshot.startup.is_some();
         let previous_card = std::mem::replace(&mut self.card_id, snapshot.card);
         library::apply_snapshot(self, &snapshot.cards, &snapshot.sessions);
@@ -2061,7 +2096,7 @@ impl State {
             return;
         }
         if visible {
-            self.reload(Reload {
+            self.reload_setup(Reload {
                 stage: true,
                 ..Reload::ALL
             });
@@ -2142,8 +2177,7 @@ impl State {
         if self.phase != Phase::Ready && self.phase != Phase::RetryClose {
             return false;
         }
-        // A failed save can keep Voice open, but never keep Live, capture or
-        // microphone consent alive across the user's request to quit.
+        // A failed save can keep an editor open, never its microphone or screen access.
         voice::stop(self);
         if self.screen == Screen::Onboarding {
             onboarding::interrupt(self);
@@ -2298,6 +2332,11 @@ impl State {
     }
 
     #[cfg(feature = "ui-test")]
+    pub(crate) fn is_fixture(&self) -> bool {
+        self.scene.is_some()
+    }
+
+    #[cfg(feature = "ui-test")]
     pub(super) fn fixture(
         &mut self,
         scene: &str,
@@ -2345,7 +2384,8 @@ impl State {
         if matches!(
             scene,
             "onboarding-hearing-phone" | "onboarding-analysis-phone" | "local-inference-phone"
-        ) {
+        ) || (scene.starts_with("onboarding-screen-") && scene.ends_with("-phone"))
+        {
             self.mobile = true;
         }
         if let Some(page) = Self::scene_page(scene) {
@@ -2400,6 +2440,7 @@ impl State {
             "onboarding-tools-check" | "onboarding-vessel-library" => {
                 onboarding::preview_step(self, scene);
             }
+            name if name.starts_with("onboarding-screen-") => onboarding::preview_step(self, name),
             _ => {}
         }
     }
@@ -2457,7 +2498,11 @@ impl State {
                         downloads::failed(self, ModelId::Whisper)
                     }
                     "hearing" => downloads::settled(self, ModelId::Whisper),
-                    "screen" => downloads::settled(self, ModelId::Moondream),
+                    "screen"
+                        if matches!(scene, "onboarding-analysis" | "onboarding-analysis-phone") =>
+                    {
+                        downloads::settled(self, ModelId::Moondream)
+                    }
                     _ => true,
                 };
         }
@@ -2793,6 +2838,99 @@ mod tests {
         relay.abort();
         let _ = ui.state.executor.block_on(relay);
         until(ui, |s| !s.refresh_busy && !s.refresh_again.pending());
+    }
+
+    fn active_screen_preview() -> rune::Runtime<State> {
+        let size = (900., 1100.);
+        let mut ui = crate::test_app("onboarding-screen-active", size)
+            .headless_runtime(size, rune::Env::new(true, 1.));
+        pause_delivery(&mut ui);
+        assert!(ui.find("setup-awareness-active").is_some());
+        ui
+    }
+
+    fn expect_fresh_screen_review(ui: &mut rune::Runtime<State>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(1. / 60.);
+            assert!(ui.find("setup-awareness-active").is_none());
+            assert!(ui.find("setup-awareness-list").is_none());
+            if ui.find("setup-awareness-review").is_some() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn hidden_or_reloaded_setup_never_restores_screen_consent() {
+        let mut ui = active_screen_preview();
+        ui.update(|s, _| s.apply_events(vec![AppEvent::SessionsChanged]));
+        until(&mut ui, |s| !s.refresh_busy);
+        assert!(ui.find("setup-awareness-active").is_some());
+        ui.set_live_visible(false);
+        ui.frame(0.);
+        ui.set_live_visible(true);
+        expect_fresh_screen_review(&mut ui);
+
+        // Hold a genuine successful read while the setup owner changes. It must
+        // neither keep the old session alive nor admit another on a failed read.
+        let mut ui = active_screen_preview();
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let rows = anima_store::SettingsRepo::new(
+            anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+        );
+        let h = ui.state.runtime_handle().unwrap();
+        let saved = ui
+            .state
+            .executor
+            .block_on(h.settings::<OnboardingSettings>())
+            .unwrap();
+        ui.state.refresh_again = Reload::ALL;
+        let request = ui.state.take_reload().unwrap();
+        let prior = ui
+            .state
+            .executor
+            .block_on(Snapshot::load(&h, request, false));
+        rows.set(
+            OnboardingSettings::KEY,
+            &serde_json::json!({"onboarding/v3-completed": []}),
+        )
+        .unwrap();
+        ui.update(|s, _| s.apply_events(vec![changed(OnboardingSettings::KEY)]));
+        ui.frame(0.);
+        assert!(ui.find("setup-screen-profile-loading").is_some());
+        assert!(ui.find("setup-awareness-active").is_none());
+        ui.update(|s, _| s.finish_reload(request, prior));
+        until(&mut ui, |s| !s.refresh_busy);
+        assert!(ui.find("setup-screen-profile-error").is_some());
+        assert!(ui.find("setup-awareness-review").is_none());
+        rows.set(OnboardingSettings::KEY, &saved).unwrap();
+        ui.update(|_, tx| {
+            tx.scroll_center_in_instant("setup-scroll", "setup-screen-profile-retry")
+        });
+        ui.frame(0.);
+        ui.click("setup-screen-profile-retry");
+        expect_fresh_screen_review(&mut ui);
+        assert!(ui.find("app-notice").is_none());
+    }
+
+    #[test]
+    fn quit_retires_screen_consent_even_if_the_editor_stays_open() {
+        let mut ui = active_screen_preview();
+        let paths = ProfilePaths::preview(ui.state.temp.as_ref().unwrap().path()).unwrap();
+        let blocked = paths.support.join("composer_drafts.json");
+        std::fs::create_dir(&blocked).unwrap();
+        ui.update(|s, _| chat::dictated(s, "Unsent words".into()));
+        ui.request_quit(rune::QuitReason::User);
+        until(&mut ui, |s| s.phase == Phase::RetryClose);
+        std::fs::remove_dir(blocked).unwrap();
+        ui.click("keep-editing");
+        expect_fresh_screen_review(&mut ui);
+        assert_eq!(chat::persist(&ui.state).unwrap().1, "Unsent words");
+        ui.request_quit(rune::QuitReason::User);
+        until(&mut ui, |s| s.phase == Phase::Closed);
     }
 
     #[test]

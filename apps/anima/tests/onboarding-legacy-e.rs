@@ -462,6 +462,7 @@ mod analysis {
         let mut ui = open(&paths);
         press(&mut ui, "setup-screen-external");
         shows(&mut ui, "setup-screen-external-guide", "API key");
+        shows(&mut ui, "setup-screen-external-guide", "off this device");
         shows(
             &mut ui,
             "setup-screen-external-status",
@@ -470,6 +471,7 @@ mod analysis {
         press(&mut ui, "setup-screen-ocr");
         shows(&mut ui, "setup-screen-ocr", "Lightweight OCR");
         shows(&mut ui, "setup-screen-ocr-guide", "Read text only");
+        shows(&mut ui, "setup-screen-ocr-guide", "on this device");
         shows(
             &mut ui,
             "setup-analysis-preference",
@@ -567,8 +569,11 @@ mod analysis {
         shows(
             &mut ui,
             "setup-screen-moondream-guide",
-            "cannot run Moondream or watch your screen",
+            "cannot run Moondream",
         );
+        shows(&mut ui, "setup-screen-moondream-guide", "no screen access");
+        shows(&mut ui, "setup-awareness-review", "Review access");
+        assert!(ui.find("setup-awareness-list").is_none());
 
         press(&mut ui, "setup-all-steps");
         press(&mut ui, "setup-jump-finale");

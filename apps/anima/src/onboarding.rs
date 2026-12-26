@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::theme::Selected;
 use crate::{Screen, State, theme};
 
+mod awareness;
 pub(crate) mod downloads;
 mod pages;
 
@@ -139,7 +140,7 @@ const STEPS: [StepInfo; 19] = [
         Step::Screen,
         "screen",
         "Screen",
-        "Remember your preference. Screen capture stays off.",
+        "Save preferences without granting screen access.",
         Some("screen"),
     ),
     (
@@ -235,6 +236,7 @@ pub struct Setup {
     // A preview must never retire the receipt for a durable setup write.
     preview_generation: u64,
     account: pages::guidance::Preview,
+    awareness: awareness::Preview,
     downloads: downloads::Panels,
     hearing: pages::hearing::Preview,
     speech: pages::speech::Preview,
@@ -306,6 +308,7 @@ impl Setup {
             generation: 0,
             preview_generation: 0,
             account: Default::default(),
+            awareness: Default::default(),
             downloads: Default::default(),
             hearing: Default::default(),
             speech: Default::default(),
@@ -347,6 +350,9 @@ impl Setup {
             && match scene {
                 "onboarding-vessel-library" => self.vessel.capture_ready(),
                 "onboarding-tools-check" => self.tools.capture_ready(),
+                name if name.starts_with("onboarding-screen-") => {
+                    self.awareness.capture_ready(name)
+                }
                 _ => true,
             }
     }
@@ -369,7 +375,11 @@ impl Setup {
             Step::Hearing => self.hearing.invalidate(leaving),
             Step::Speech => self.speech.invalidate(leaving),
             Step::Vessel | Step::Finale => self.vessel.invalidate(leaving),
-            Step::Tools | Step::Vision | Step::Screen => self.tools.invalidate(leaving),
+            Step::Tools | Step::Vision => self.tools.invalidate(leaving),
+            Step::Screen => {
+                self.awareness.invalidate(leaving);
+                self.tools.invalidate(leaving);
+            }
             _ => {}
         }
     }
@@ -494,6 +504,7 @@ pub(crate) fn preview_step(s: &mut State, scene: &str) {
         "onboarding-vessel-library" => pages::vessel::browse(s),
         "onboarding-tools-check" => pages::tools::inspect(s, Step::Tools),
         "onboarding-hearing-review" => downloads::review_whisper(s),
+        name if name.starts_with("onboarding-screen-") => awareness::preview(s, name),
         _ => {}
     }
 }
@@ -515,6 +526,18 @@ fn current_step(s: &State, step: Step) -> bool {
 
 fn active(s: &State, step: Step) -> bool {
     !s.window_hidden() && current_step(s, step)
+}
+
+// A shell profile reload can outlive the wizard's own read. Neither a draft
+// preference nor a previous review of access can stand in for a fresh grant.
+fn awareness_active(s: &State) -> bool {
+    active(s, Step::Screen) && !s.screen_profile_pending()
+}
+
+pub(crate) fn interrupt_screen(s: &mut State) {
+    if active(s, Step::Screen) {
+        interrupt(s);
+    }
 }
 
 /// End any step-local work or consent without discarding edits or canceling a save.

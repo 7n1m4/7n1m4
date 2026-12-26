@@ -41,6 +41,19 @@ exclusive) in the onboarding draft. Applying a pacing suggestion records
 `pacingPreset`, not a timing log. These are choices for launch, not an
 immediate edit of the active theme or character.
 
+### Temporary screen access
+
+The Screen step can save interest, delivery and analysis preferences. Neither a
+saved draft nor a card grants access. The source choice, permission, active app
+label and exclusion keywords for the preview are not written to the profile.
+
+On supported Linux Wayland desktops, **Allow listing** can expose display details
+and metadata for **all windows**, including their titles. This continues while
+choosing, waiting and previewing. The selected source limits what is shown,
+not what the compositor shares. Anima uses titles transiently for local filtering;
+it does not display, log or save them. No screen images, model or network service
+are involved. Pause ends the session rather than storing permission for later.
+
 ### Native Settings and model choices
 
 - `settings/chat` stores two shortcuts and the stream idle timeout in milliseconds. Only Suggest can be disabled. Rune treats the old integer `30000` as `600000` without rewriting a read. An explicit save persists the effective value; `30000.0` is invalid. Zero disables the idle deadline.

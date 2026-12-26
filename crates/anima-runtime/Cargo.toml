@@ -49,6 +49,12 @@ uuid = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "net", "time"] }
+# Keep the pure-Rust backend without the optional protocol logging feature.
+wayland-client = { version = "=0.31.15", default-features = false }
+wayland-protocols-wlr = { version = "=0.3.12", default-features = false, features = ["client"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Wdk_System_Registry",

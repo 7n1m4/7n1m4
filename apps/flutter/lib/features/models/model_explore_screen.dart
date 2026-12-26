@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../legacy/models/model_formats.dart';
 import '../../ui/launch_url.dart';
 
 /// One community spotlight entry, mirrored from `SPOTLIGHT_MODELS` in
@@ -22,7 +23,7 @@ class _SpotlightEntry {
 
   final String id;
   final String name;
-  final String format;
+  final ModelFormatGroup format;
   final String formatLabel;
   final String downloadUrl;
   final String sourceSiteName;
@@ -33,7 +34,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'vroid-you-canaria',
     name: 'You Canaria',
-    format: 'vrm',
+    format: ModelFormatGroup.vrm,
     formatLabel: 'VRM (3D)',
     downloadUrl: 'https://hub.vroid.com/en/characters/8296139918079963140/models/768260972038234419',
     sourceSiteName: 'VRoid Hub',
@@ -42,7 +43,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'vroid-sunna',
     name: 'SUNNA (Tea Break)',
-    format: 'vrm',
+    format: ModelFormatGroup.vrm,
     formatLabel: 'VRM (3D)',
     downloadUrl: 'https://hub.vroid.com/en/characters/9068578537763345614/models/5954634722265640249',
     sourceSiteName: 'VRoid Hub',
@@ -51,7 +52,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'kofi-dg-sheli',
     name: 'Sheli (Snow Leopard)',
-    format: 'live2d',
+    format: ModelFormatGroup.live2d,
     formatLabel: 'Live2D (.model3.json)',
     downloadUrl: 'https://ko-fi.com/s/d38a69fa43',
     sourceSiteName: 'DG Studio (Ko-fi)',
@@ -60,7 +61,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'itch-garnet',
     name: 'Garnet',
-    format: 'live2d',
+    format: ModelFormatGroup.live2d,
     formatLabel: 'Live2D (.model3.json)',
     downloadUrl: 'https://salmon-snake.itch.io/garnet-live2d-a-free-model',
     sourceSiteName: 'itch.io',
@@ -69,7 +70,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'steam-nikke-c491',
     name: 'NIKKE Auto c491',
-    format: 'spine',
+    format: ModelFormatGroup.spine,
     formatLabel: 'Spine (.lpk)',
     downloadUrl:
         'https://steamcommunity.com/sharedfiles/filedetails/?id=3259384997',
@@ -79,7 +80,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'steam-nikke-sora',
     name: '[NIKKE] Sora Spring Flight (Alt)',
-    format: 'spine',
+    format: ModelFormatGroup.spine,
     formatLabel: 'Spine (.lpk)',
     downloadUrl:
         'https://steamcommunity.com/sharedfiles/filedetails/?id=3714446785',
@@ -90,7 +91,7 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'hololive-gura',
     name: 'Gawr Gura',
-    format: 'mmd',
+    format: ModelFormatGroup.mmd,
     formatLabel: 'MMD (.pmx)',
     downloadUrl: 'https://drive.google.com/file/d/19W5SARdBDbsqe3ViERk3SRhtIHHpmTBq/view?usp=drive_link',
     sourceSiteName: 'VChaVCha',
@@ -99,20 +100,12 @@ const List<_SpotlightEntry> _spotlightModels = <_SpotlightEntry>[
   _SpotlightEntry(
     id: 'hololive-baelz',
     name: 'Hakos Baelz',
-    format: 'mmd',
+    format: ModelFormatGroup.mmd,
     formatLabel: 'MMD (.pmx)',
     downloadUrl: 'https://3d.nicovideo.jp/works/td94990',
     sourceSiteName: 'NicoNico 3D / VChaVCha',
     description: 'Hololive English -Council- 3D model.',
   ),
-];
-
-const List<String> _filterFormats = <String>[
-  'all',
-  'vrm',
-  'live2d',
-  'spine',
-  'mmd',
 ];
 
 /// Discover community avatars, mirroring the Vue
@@ -132,12 +125,8 @@ class ModelExploreScreen extends StatefulWidget {
 }
 
 class _ModelExploreScreenState extends State<ModelExploreScreen> {
-  String _filter = 'all';
+  ModelFormatGroup? _filter;
   String? _status;
-
-  List<_SpotlightEntry> get _visible => _spotlightModels
-      .where((entry) => _filter == 'all' || entry.format == _filter)
-      .toList(growable: false);
 
   Future<void> _open(_SpotlightEntry entry) async {
     final url = Uri.tryParse(entry.downloadUrl);
@@ -161,17 +150,11 @@ class _ModelExploreScreenState extends State<ModelExploreScreen> {
     );
   }
 
-  static String _filterLabel(String format) => switch (format) {
-    'vrm' => 'VRM (3D)',
-    'live2d' => 'Live2D (2D)',
-    'spine' => 'Spine (2D)',
-    'mmd' => 'MMD',
-    _ => 'All Formats',
-  };
-
   @override
   Widget build(BuildContext context) {
-    final visible = _visible;
+    final visible = _filter == null
+        ? _spotlightModels
+        : _spotlightModels.where((entry) => entry.format == _filter);
     return Scaffold(
       appBar: AppBar(title: const Text('Discover Avatars')),
       body: ListView(
@@ -183,17 +166,10 @@ class _ModelExploreScreenState extends State<ModelExploreScreen> {
             'their source download page in your browser.',
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            children: <Widget>[
-              for (final format in _filterFormats)
-                ChoiceChip(
-                  key: ValueKey<String>('explore-filter-$format'),
-                  label: Text(_filterLabel(format)),
-                  selected: _filter == format,
-                  onSelected: (_) => setState(() => _filter = format),
-                ),
-            ],
+          modelFormatFilters(
+            explore: true,
+            selected: _filter,
+            onSelected: (group) => setState(() => _filter = group),
           ),
           if (_status != null)
             Padding(
