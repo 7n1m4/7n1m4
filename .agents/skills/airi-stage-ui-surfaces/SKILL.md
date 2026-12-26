@@ -21,8 +21,9 @@ listener, wire event, Flutter renderer or plugin fallback belongs in this path.
 | Durable scenes | [`crates/anima-runtime/src/scenes.rs`](../../../crates/anima-runtime/src/scenes.rs) | Built-ins, local image/tint entries and global/card selection |
 | Typed settings | [`crates/anima-runtime/src/settings.rs`](../../../crates/anima-runtime/src/settings.rs) | Control strip, stage model, placement, captions and renderer options |
 
-`Stage::backdrop` paints background, model/portrait, VFX aura and non-emotion
-cue status. A missing model is `stage-no-model`; a selected broken model is
+`Stage::backdrop` paints background, model/portrait, VFX aura and cue status.
+An aura can accompany an Emotion as well as VFX; Motion remains a status cue.
+A missing model is `stage-no-model`; a selected broken model is
 `stage-model-error`; a real native frame is `stage-model-frame`. Never replace a
 selected failure with a fabricated character or gradient.
 
@@ -38,8 +39,9 @@ selected failure with a fabricated character or gradient.
   generation, performs blocking decode/native preparation off the Rune frame,
   and rejects superseded results.
 - Navigation to Stage or Chat resumes the renderer. Other screens, window
-  invisibility, explicit hidden state and reduced motion pause cadence and
-  clear transient cue/mouth effects while retaining selected card and scene.
+  invisibility and explicit hidden state pause cadence. Reduced motion keeps a
+  mapped aura static instead of animating it, while retaining selected card and
+  scene; non-reduced motion can animate the aura.
 - `character_visible` is true only for actual mounted native pixels or a loaded
   portrait, with no errors, while Stage/Chat is visible and unpaused. Loading
   and placeholders do not count as a character.
@@ -70,10 +72,12 @@ contracts.
 
 `Stage::accept_cue` rejects wrong actors, empty tags, non-finite intensity and
 paused/hidden state, then maps a usable catalog label to its raw key. Emotion
-reaches the native worker; Motion remains a status label and VFX can add an
-aura. Cue expiry is generation-fenced. The worker owns native handles and
-recycles only the latest complete frame. Late loads are disposed and cannot
-mount after a newer selection or clear.
+can reach the native worker and may carry a saved mood aura; Motion remains a
+status label and VFX can add an aura. A later cue replaces the prior effect;
+expiry is keyed to the current Rune deadline, and an emotion aura remains when
+its playable morph is absent. The worker owns native handles and recycles only
+the latest complete frame. Late loads are disposed and cannot mount after a
+newer selection or clear.
 
 Preserve native and model licenses. Live2D remains unavailable without the
 user-fetched Cubism Core. Do not bundle, download, mirror or infer proprietary
