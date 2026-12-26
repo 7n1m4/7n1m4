@@ -7,6 +7,7 @@
 
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
@@ -115,6 +116,38 @@ class _DataScreenState extends State<DataScreen> {
     });
   }
 
+  Future<List<int>?> _readImportBytes(
+    PlatformFile picked, {
+    required bool archive,
+  }) async {
+    final limit = archive ? _maxArchiveBytes : _maxImportBytes;
+    final size = (archive ? picked.lengthSync() : null) ?? await picked.length();
+    if (!mounted) return null;
+    if (size == null) {
+      _fail(archive
+          ? 'Could not check ${picked.name} size; nothing was imported.'
+          : 'Could not check ${picked.name}; nothing was imported.');
+      return null;
+    }
+    // Reject an oversized selection before reading, then check the actual
+    // bytes in case the picker length was stale. Only ZIP rejects empty reads.
+    if (size != 0 && size <= limit) {
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return null;
+      if (archive && bytes.isEmpty) {
+        _fail('${picked.name} is empty; nothing was imported.');
+        return null;
+      }
+      if (bytes.length <= limit) return bytes;
+    } else if (size == 0) {
+      _fail('${picked.name} is empty; nothing was imported.');
+      return null;
+    }
+    final label = archive ? 'byte limit' : 'byte import limit';
+    _fail('${picked.name} exceeds the $limit $label; nothing was imported.');
+    return null;
+  }
+
   Future<void> _importSession() async {
     setState(() {
       _error = null;
@@ -127,31 +160,8 @@ class _DataScreenState extends State<DataScreen> {
     }
     setState(() => _busy = true);
     try {
-      // Check the picker's reported length before the read: a corrupt or
-      // malicious file must not be pulled into memory just to be rejected.
-      final size = await picked.length();
-      if (!mounted) return;
-      if (size == null) {
-        _fail('Could not check ${picked.name}; nothing was imported.');
-        return;
-      }
-      if (size == 0) {
-        _fail('${picked.name} is empty; nothing was imported.');
-        return;
-      }
-      if (size > _maxImportBytes) {
-        _fail('${picked.name} exceeds the $_maxImportBytes byte import limit; '
-            'nothing was imported.');
-        return;
-      }
-      final bytes = await picked.readAsBytes();
-      if (!mounted) return;
-      // Re-check after reading: the picker length may have been stale.
-      if (bytes.length > _maxImportBytes) {
-        _fail('${picked.name} exceeds the $_maxImportBytes byte import limit; '
-            'nothing was imported.');
-        return;
-      }
+      final bytes = await _readImportBytes(picked, archive: false);
+      if (!mounted || bytes == null) return;
       final result = await widget.client.sessionsImport(
         utf8.decode(bytes, allowMalformed: false),
       );
@@ -285,29 +295,8 @@ class _DataScreenState extends State<DataScreen> {
       _status = null;
     });
     try {
-      final size = picked.lengthSync() ?? await picked.length();
-      if (size == null) {
-        _fail('Could not check ${picked.name} size; nothing was imported.');
-        return;
-      }
-      if (size == 0) {
-        _fail('${picked.name} is empty; nothing was imported.');
-        return;
-      }
-      if (size > _maxArchiveBytes) {
-        _fail('${picked.name} exceeds the $_maxArchiveBytes byte limit; nothing was imported.');
-        return;
-      }
-      final bytes = await picked.readAsBytes();
-      if (!mounted) return;
-      if (bytes.isEmpty) {
-        _fail('${picked.name} is empty; nothing was imported.');
-        return;
-      }
-      if (bytes.length > _maxArchiveBytes) {
-        _fail('${picked.name} exceeds the $_maxArchiveBytes byte limit; nothing was imported.');
-        return;
-      }
+      final bytes = await _readImportBytes(picked, archive: true);
+      if (!mounted || bytes == null) return;
       // Encode only after both local size checks. No provider field is ever
       // added to this payload; the daemon rejects secret-bearing archives.
       final encoded = base64.encode(bytes);

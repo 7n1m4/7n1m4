@@ -151,6 +151,11 @@ fn data_page_shows_local_session_and_memory_totals_without_provider_details() {
     }).unwrap();
     drop(db);
     let runtime = Runtime::open(paths).unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let h = runtime.handle();
+    executor
+        .block_on(h.create_card("Rose", r#"{"name":"Rose"}"#.into()))
+        .unwrap();
     let size = (960., 1200.);
     let mut ui = anima_app::test_app_with_runtime("data", size, runtime)
         .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
@@ -191,6 +196,46 @@ fn data_page_shows_local_session_and_memory_totals_without_provider_details() {
             "storage totals must not include private row content"
         );
     }
+    assert!(!tree.contains("data-domain-providers"));
+    for domain in ["characters", "chats", "memory"] {
+        assert!(tree.contains(&format!("data-domain-{domain}")));
+    }
+    press_export(&mut ui, "data-export-vault");
+    wait_for(&mut ui, "data-cancel-read");
+    assert_eq!(
+        ui.file_dialog().unwrap().1.file_name.as_deref(),
+        Some("airi-vault-archive.zip")
+    );
+    let destination = FileHandle::from_bytes("vault.zip", Vec::new());
+    ui.resolve_file_dialog_handle(Some(destination.clone()))
+        .unwrap();
+    let saved = wait_for(&mut ui, "The document was saved.");
+    assert!(!saved.contains("data-error"));
+    let bytes = destination.read_bytes().unwrap();
+    for private in ["private-provider", "private-marker", "Private account"] {
+        assert!(
+            !bytes
+                .windows(private.len())
+                .any(|chunk| chunk == private.as_bytes())
+        );
+    }
+    let inspection = executor.block_on(h.inspect_vault(bytes)).unwrap();
+    let report = inspection.report();
+    assert!(!report.includes_secrets);
+    assert_eq!((report.session_count, report.message_count), (3, 15));
+    assert!(
+        report
+            .domains
+            .iter()
+            .any(|row| row["id"] == "characters" && row["entries"] == 1)
+    );
+    assert!(
+        report
+            .domains
+            .iter()
+            .any(|row| row["id"] == "memory/journal_entries.json" && row["entries"] == 7)
+    );
+    assert!(!report.domains.iter().any(|row| row["id"] == "providers"));
 }
 
 fn wait_for(ui: &mut rune::Runtime<State>, marker: &str) -> String {
@@ -441,6 +486,109 @@ fn first_session() -> (tempfile::TempDir, rune::Runtime<State>, Vec<u8>) {
         .block_on(runtime.handle().import_session(bytes.clone()))
         .unwrap();
     (root, export_page(runtime), bytes)
+}
+
+#[test]
+fn cancelled_import_pickers_name_the_document_without_review_or_changes() {
+    let (_root, mut ui, original) = first_session();
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (button, kind) in [
+        ("data-import-session", "Session"),
+        ("data-import-vault", "Archive"),
+    ] {
+        ui.click(button);
+        wait_for(&mut ui, "data-cancel-read");
+        ui.resolve_file_dialog_handle(None).unwrap();
+        let tree = wait_for(
+            &mut ui,
+            &format!("{kind} import cancelled. No file was selected."),
+        );
+        assert!(tree.contains("First session"));
+        assert!(!tree.contains("data-error") && !tree.contains("data-import-review"));
+        assert!(!tree.contains("data-busy") && !tree.contains("Imported "));
+        assert_eq!(executor.block_on(h.export_session("s1")).unwrap(), original);
+    }
+
+    // A host reply after explicit cancellation no longer owns the receipt.
+    ui.click("data-import-session");
+    wait_for(&mut ui, "data-cancel-read");
+    ui.click("data-cancel-read");
+    wait_for(&mut ui, "Cancelled; nothing was changed.");
+    ui.resolve_file_dialog_handle(None).unwrap();
+    ui.frame(1. / 60.);
+    assert_eq!(
+        ui.state.data.feedback(),
+        Some("Cancelled; nothing was changed.")
+    );
+}
+
+#[test]
+fn retry_after_cancelled_export_reads_fresh_revision() {
+    let (_root, mut ui, _) = first_session();
+    let h = ui.state.runtime_handle().unwrap();
+    let suggestion = "anima-session-s1.jsonl";
+    choose_export(&mut ui, "s1", suggestion);
+    ui.resolve_file_dialog_handle(None).unwrap();
+    let cancelled = wait_for(&mut ui, "Export cancelled: session s1 was not saved.");
+    assert!(!cancelled.contains("Exported session"));
+
+    choose_export(&mut ui, "s1", suggestion);
+    let revised = session_snapshot("s1", "First session", "m1", 8, "revised while choosing");
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(h.import_session(revised.clone()))
+        .unwrap();
+    let target = gated_save("saved.jsonl");
+    target.release.send(true).unwrap();
+    ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+    let tree = wait_for(&mut ui, "Exported session s1 to saved.jsonl.");
+    assert!(!tree.contains("data-error") && !tree.contains("Export cancelled"));
+    assert_eq!(target.opens.try_iter().count(), 1);
+    assert_eq!(target.output.read_bytes().unwrap(), revised);
+}
+
+#[test]
+fn vault_export_cancellation_and_failed_retries_do_not_report_a_backup() {
+    let (_root, mut ui, _) = first_session();
+    let h = ui.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    press_export(&mut ui, "data-export-vault");
+    wait_for(&mut ui, "data-cancel-read");
+    ui.resolve_file_dialog_handle(None).unwrap();
+    let tree = wait_for(&mut ui, "Archive export cancelled. No backup was saved.");
+    assert!(!tree.contains("Exported ") && !tree.contains("data-error"));
+
+    // Collection must fail before a provider can truncate an existing destination.
+    executor
+        .block_on(h.import_session(snapshot(7, &"x".repeat(VAULT_MAX_BYTES))))
+        .unwrap();
+    press_export(&mut ui, "data-export-vault");
+    wait_for(&mut ui, "data-cancel-read");
+    let target = gated_save("vault.zip");
+    target.release.send(true).unwrap();
+    ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+    let tree = wait_for(&mut ui, "780288 byte transfer limit");
+    assert!(tree.contains("data-error"));
+    assert!(!tree.contains("Exported ") && !tree.contains("data-status"));
+    assert!(target.opens.try_recv().is_err());
+    assert_eq!(target.output.read_bytes().unwrap(), b"original");
+
+    // A small enough replacement can reach a writer which then refuses the save.
+    executor
+        .block_on(h.import_session(snapshot(8, "private archive content")))
+        .unwrap();
+    press_export(&mut ui, "data-export-vault");
+    wait_for(&mut ui, "data-cancel-read");
+    let target = gated_save("vault.zip");
+    target.release.send(false).unwrap();
+    ui.resolve_file_dialog_handle(Some(target.handle)).unwrap();
+    let tree = wait_for(&mut ui, "The document may be incomplete");
+    assert!(tree.contains("data-error"));
+    assert!(!tree.contains("Exported ") && !tree.contains("data-status"));
+    assert!(!tree.contains("private archive content") && !tree.contains("private provider detail"));
+    assert_eq!(target.opens.try_iter().count(), 1);
+    assert_eq!(target.output.read_bytes().unwrap(), b"original");
 }
 
 #[test]
@@ -899,38 +1047,120 @@ async fn advertised_limits_reject_before_open_and_actual_reads_stop_at_limit_plu
     }
 }
 
-#[tokio::test]
-async fn empty_unsupported_partial_and_failed_reads_offer_no_import() {
+#[test]
+fn empty_unsupported_partial_and_failed_reads_offer_no_import() {
     let (_root, runtime) = profile();
-    let mut data = Data::default();
-    for (name, bytes, advertised, fail_after_prefix) in [
-        ("backup.jsonl", Vec::new(), Some(0), false),
-        ("backup.txt", snapshot(7, "hello"), None, false),
-        ("backup.jsonl", snapshot(7, "hello"), Some(100_000), false),
-        ("backup.jsonl", snapshot(7, "hello"), None, true),
+    let h = runtime.handle();
+    let mut ui = export_page(runtime);
+    let empty = "empty; nothing was imported";
+    let too_large = "780288 byte import limit";
+    let other_format = vault::zip_stored(&[(
+        "manifest.json",
+        br#"{"format":"some-other-format","version":1,"includes_secrets":false,"domains":[]}"#,
+    )])
+    .unwrap();
+    for (name, bytes, advertised, fail_after_prefix, expected, expected_opens) in [
+        ("backup.jsonl", Vec::new(), Some(0), false, empty, 0),
+        (
+            "backup.jsonl",
+            snapshot(7, "hello"),
+            Some(0),
+            false,
+            empty,
+            0,
+        ),
+        (
+            "backup.txt",
+            snapshot(7, "hello"),
+            None,
+            false,
+            "Choose a JSONL",
+            0,
+        ),
+        (
+            "backup.jsonl",
+            snapshot(7, "hello"),
+            Some(100_000),
+            false,
+            "only partly read",
+            1,
+        ),
+        (
+            "backup.jsonl",
+            snapshot(7, "hello"),
+            None,
+            true,
+            "Could not read",
+            1,
+        ),
+        (
+            "backup.jsonl",
+            vec![0xff, 0xfe, 0x41],
+            None,
+            false,
+            "not valid UTF-8",
+            1,
+        ),
+        ("vault.zip", b"abc".to_vec(), Some(0), false, empty, 0),
+        (
+            "vault.zip",
+            b"abc".to_vec(),
+            Some(780289),
+            false,
+            too_large,
+            0,
+        ),
+        ("vault.zip", Vec::new(), Some(5), false, empty, 1),
+        (
+            "vault.zip",
+            vec![0; VAULT_MAX_BYTES + 1],
+            Some(10),
+            false,
+            too_large,
+            1,
+        ),
+        (
+            "vault.zip",
+            other_format,
+            None,
+            false,
+            "Choose an airi-vault version 1 ZIP",
+            1,
+        ),
     ] {
-        let operation = data.begin_import().unwrap();
+        let opens = Arc::new(AtomicUsize::new(0));
         let file = FileHandle::from_provider(
             name,
             Document {
                 bytes,
                 advertised,
-                opens: Arc::default(),
+                opens: opens.clone(),
                 reads: Arc::default(),
                 fail_after_prefix,
                 cancel: None,
             },
         );
-        let result =
-            prepare_import(&runtime.handle(), file, DocumentKind::Session, &operation).await;
-        assert!(data.finish_import(&operation, result));
-        assert!(data.confirm_import().is_none());
-        let error = data.error().expect("a safe actionable failure");
-        assert!(!error.contains("private document-provider diagnostic"));
-        assert!(!error.contains("hello"));
+        ui.click(if name == "vault.zip" {
+            "data-import-vault"
+        } else {
+            "data-import-session"
+        });
+        wait_for(&mut ui, "data-cancel-read");
+        ui.resolve_file_dialog_handle(Some(file)).unwrap();
+        let tree = wait_for(&mut ui, "data-error");
+        assert!(tree.contains(expected), "missing {expected} for {name}");
+        assert_eq!(opens.load(Ordering::SeqCst), expected_opens);
+        assert!(!tree.contains("private document-provider diagnostic") && !tree.contains("hello"));
+        assert!(!tree.contains("data-status") && !tree.contains("data-confirm-import"));
+        assert!(ui.state.data.confirm_import().is_none());
     }
-    assert!(runtime.handle().sessions().await.unwrap().is_empty());
-    runtime.shutdown().await.unwrap();
+    assert!(
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(h.sessions())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

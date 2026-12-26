@@ -877,8 +877,9 @@ fn renamed_filter_spans_tabs_and_blank_and_missing_labels_fall_back_to_raw_keys(
     let mut p = Panel::new(section.clone());
     assert!(!p.visible("Fcl_ALL_Angry"));
     p.press("model-all");
-    assert!(p.visible("Fcl_ALL_Angry"));
+    assert!(p.visible("Fcl_ALL_Angry") && !p.state("model-use-2", "checked"));
     p.press("model-usable");
+    assert!(!p.visible("Fcl_ALL_Angry") && p.visible("Calm"));
     p.press("model-renamed");
     assert!(p.visible("Happy Joy") && !p.visible("Calm"));
     p.press("model-rename-0");
@@ -1057,18 +1058,57 @@ fn empty_malformed_and_ambiguous_catalogs_never_write_and_reload_recovers_withou
         assert!(p.has("model-customizer-empty") && !p.has("model-customizer-error"));
         assert_eq!(p.raw(), (empty, 0));
     }
-    let mut broken = catalog();
-    broken["catalog"][0]["expressionCapabilities"] = json!([{"rawKey":"Joy"},{"rawKey":123}]);
+    for (field, value) in [
+        (
+            "expressionCapabilities",
+            json!([{"rawKey":"Joy"},{"rawKey":123}]),
+        ),
+        (
+            "expressionCapabilities",
+            json!([{"rawKey":"Joy","label":7}]),
+        ),
+        ("expressionCapabilities", json!([42])),
+        (
+            "expressionCapabilities",
+            json!([{"rawKey":"Joy","usable":"yes"}]),
+        ),
+        ("expressionCapabilities", json!("nope")),
+        ("motionCapabilities", json!(42)),
+        ("outfits", json!([{"defaultEnabled":"yes"}])),
+        ("outfits", json!([{"icon":7}])),
+        ("outfits", json!([{"id":7,"name":"Casual"}])),
+        ("outfits", json!([{"meshes":[1]}])),
+        ("outfits", json!([{"meshes":"Body"}])),
+        ("outfits", json!([{"name":7}])),
+        ("outfits", json!(["x"])),
+        ("outfits", json!([{"tag":7}])),
+        ("outfits", json!("nope")),
+        ("vfxMappings", json!({"fire":[1]})),
+        ("vfxMappings", json!({"fire":"rage"})),
+        ("vfxMappings", json!(["rage"])),
+    ] {
+        let mut broken = catalog();
+        broken["catalog"][0][field] = value;
+        p.replace_section(broken.clone());
+        p.reload();
+        assert!(
+            p.has("model-customizer-error") && p.visible("stored mappings are malformed"),
+            "{field}: {}",
+            broken["catalog"][0][field]
+        );
+        assert!(!p.has("model-customizer-tabs") && !p.has("model-use-0"));
+        assert!(!p.has("model-stage-default") && !p.visible("private.vrm"));
+        assert_eq!(p.raw(), (broken, 0));
+    }
     for invalid in [
         json!({"catalog":"secret=hunter2"}),
-        broken,
         json!({"modelId":"a","catalog":[entry("a","vrm"),entry("a","vrm")]}),
     ] {
         p.replace_section(invalid.clone());
         p.reload();
-        assert!(
-            p.has("model-customizer-error") && !p.has("model-emotions") && !p.visible("hunter2")
-        );
+        assert!(p.has("model-customizer-error") && p.visible("model catalog is malformed"));
+        assert!(!p.has("model-customizer-tabs") && !p.has("model-emotions"));
+        assert!(!p.has("model-stage-default") && !p.visible("hunter2"));
         assert_eq!(p.raw(), (invalid, 0));
     }
     p.db.execute(
@@ -1088,15 +1128,53 @@ fn empty_malformed_and_ambiguous_catalogs_never_write_and_reload_recovers_withou
         )
         .unwrap();
     assert_eq!(stored, "{secret=hunter2");
-    p.replace_section(catalog());
-    p.reload();
-    assert!(p.visible("Happy") && !p.has("model-customizer-error"));
     let mut newer = catalog();
-    newer["catalog"][0]["expressionCapabilities"][0]["label"] = json!("New");
+    newer["catalog"][0]["expressionCapabilities"] = json!([{"rawKey":"Joy","label":"Happy Joy"}]);
     p.replace_section(newer.clone());
     p.reload();
-    assert!(p.visible("New") && !p.visible("Happy"));
+    assert!(p.visible("Happy Joy") && p.state("model-use-0", "checked"));
+    assert!(!p.has("model-customizer-error"));
+    newer["catalog"][0]["expressionCapabilities"] = json!([{"rawKey":"New"}]);
+    p.replace_section(newer.clone());
+    p.reload();
+    assert!(p.visible("Raw key: New") && !p.visible("Joy") && !p.visible("Happy"));
     assert_eq!(p.raw(), (newer, 0));
+}
+
+#[test]
+fn rejected_joy_toggle_keeps_the_usable_expression_visible_until_retry_succeeds() {
+    let mut section = catalog();
+    section["sectionExtra"] = json!("keep-section");
+    section["catalog"][0]["rowExtra"] = json!("keep-row");
+    section["catalog"][0]["expressionCapabilities"][0] =
+        json!({"rawKey":"Joy","label":"Joy","usable":true,"capExtra":"keep-cap"});
+    let mut p = Panel::new(section.clone());
+    for (reject, message) in [
+        ("ABORT,'secret=hunter2'", "not saved"),
+        ("IGNORE", "changed or was removed"),
+    ] {
+        // Reject only the intended edit. A wrong target or value would commit.
+        p.db.execute_batch(&format!(
+            "CREATE TRIGGER reject_joy BEFORE UPDATE ON settings
+             WHEN NEW.key='settings/stage-model'
+              AND json_extract(NEW.value, '$.catalog[0].expressionCapabilities[0].rawKey')='Joy'
+              AND json_type(NEW.value, '$.catalog[0].expressionCapabilities[0].usable')='false'
+             BEGIN SELECT RAISE({reject}); END;"
+        ))
+        .unwrap();
+        p.press("model-use-0");
+        p.settle();
+        assert!(p.has("model-customizer-error") && p.visible(message) && !p.visible("hunter2"));
+        assert!(!p.has("model-customizer-saved") && !p.visible("Angry"));
+        assert!(p.visible("Raw key: Joy") && p.state("model-use-0", "checked"));
+        assert_eq!(p.raw(), (section.clone(), 0));
+        p.db.execute_batch("DROP TRIGGER reject_joy").unwrap();
+        p.reload();
+    }
+    p.save("model-use-0");
+    section["catalog"][0]["expressionCapabilities"][0]["usable"] = json!(false);
+    assert!(!p.visible("Raw key: Joy") && p.visible("Emotions (0/2)"));
+    assert_eq!(p.raw().0, section);
 }
 
 #[test]
@@ -1133,6 +1211,23 @@ fn refused_saves_keep_committed_counts_and_drafts_and_a_changed_or_removed_row_c
     assert!(p.has("model-customizer-empty") && !p.visible("Bravo"));
 }
 
+fn assert_party_added(p: &Panel, slot: &Value, meshes: [&str; 2]) {
+    assert_eq!(slot["name"], "Party");
+    assert_eq!(slot["tag"], "formal");
+    assert_eq!(slot["meshes"], json!(meshes));
+    assert_eq!(slot["defaultEnabled"], true);
+    assert_eq!(slot["icon"], "i-solar:t-shirt-bold-duotone");
+    assert!(slot["id"].as_str().unwrap().starts_with("outfit-"));
+    assert!(p.visible("Party"));
+    for key in [
+        "model-outfit-name",
+        "model-outfit-tag",
+        "model-outfit-meshes",
+    ] {
+        assert_eq!(p.field(key), "");
+    }
+}
+
 #[test]
 fn outfit_defaults_delete_confirmation_and_trimmed_mesh_additions_persist_independently() {
     let mut section = catalog();
@@ -1148,23 +1243,11 @@ fn outfit_defaults_delete_confirmation_and_trimmed_mesh_additions_persist_indepe
     p.input("model-outfit-tag", " formal ");
     p.input("model-outfit-meshes", " Body_1, , Hair, ");
     p.save("model-outfit-add");
-    for key in [
-        "model-outfit-name",
-        "model-outfit-tag",
-        "model-outfit-meshes",
-    ] {
-        assert_eq!(p.field(key), "");
-    }
     let stored = p.raw().0;
     let slots = &stored["catalog"][0]["outfits"];
     assert_eq!(slots[0], casual);
     let mut party = slots[1].clone();
-    assert_eq!(party["name"], "Party");
-    assert_eq!(party["tag"], "formal");
-    assert_eq!(party["meshes"], json!(["Body_1", "Hair"]));
-    assert_eq!(party["defaultEnabled"], true);
-    assert_eq!(party["icon"], "i-solar:t-shirt-bold-duotone");
-    assert!(party["id"].as_str().unwrap().starts_with("outfit-"));
+    assert_party_added(&p, &party, ["Body_1", "Hair"]);
     p.save("model-outfit-default-1");
     party["defaultEnabled"] = json!(false);
     p.press("model-outfit-delete-0");
@@ -1198,17 +1281,23 @@ fn absent_outfits_reject_partial_inputs_and_eight_slots_keep_the_ninth_draft_unw
     let mut section = catalog();
     let mut p = Panel::new(section.clone());
     p.press("model-outfits");
-    assert!(p.has("model-no-outfits"));
-    p.input("model-outfit-name", "Party");
-    p.press("model-outfit-add");
-    p.wait("model-customizer-error");
-    assert_eq!(p.raw(), (section.clone(), 0));
+    assert!(p.has("model-no-outfits") && p.visible("No outfit slots yet."));
+    for (name, meshes) in [("", ""), ("Party", ""), ("", "Body")] {
+        p.input("model-outfit-name", name);
+        p.input("model-outfit-meshes", meshes);
+        p.press("model-outfit-add");
+        p.wait("model-customizer-error");
+        assert!(p.visible("Enter an outfit name and at least one mesh"));
+        assert_eq!(p.raw(), (section.clone(), 0));
+    }
+    p.input("model-outfit-name", " Party ");
+    p.input("model-outfit-tag", " formal ");
     p.input("model-outfit-meshes", "Body, , Hat,");
     p.save("model-outfit-add");
-    assert_eq!(
-        p.raw().0["catalog"][0]["outfits"][0]["meshes"],
-        json!(["Body", "Hat"])
-    );
+    let saved = p.raw().0;
+    let slots = saved["catalog"][0]["outfits"].as_array().unwrap();
+    assert_eq!(slots.len(), 1);
+    assert_party_added(&p, &slots[0], ["Body", "Hat"]);
     let mut slots = vec![json!({"meshes":["A","B"]})];
     slots.extend((1..8).map(|i| json!({"id":format!("o{i}"),"name":format!("Outfit {i}")})));
     section["catalog"][0]["outfits"] = json!(slots);
@@ -1282,9 +1371,15 @@ fn absent_and_sparse_effect_maps_are_distinct_and_only_successful_binds_clear_th
     p.replace_section(section.clone());
     p.reload();
     p.press("model-vfx");
+    assert!(p.visible("Fire Boost") && !p.visible("Remove rage"));
     assert!(!p.visible("Remove angry") && p.visible("Remove zappy"));
     p.input("model-input-magic", "Spark");
     p.save("model-bind-magic");
+    assert!(p.visible("Remove spark from Magic Boost"));
+    assert_eq!(
+        p.raw().0["catalog"][0]["vfxMappings"],
+        json!({"electric":["zappy"],"magic":["spark"]})
+    );
     p.input("model-input-verdant", "bloom");
     p.enter();
     p.wait("model-customizer-saved");
@@ -1299,11 +1394,25 @@ fn absent_and_sparse_effect_maps_are_distinct_and_only_successful_binds_clear_th
     p.press("model-vfx");
     p.press("model-bind-fire");
     p.wait("model-customizer-error");
+    assert_eq!(p.raw(), (section.clone(), 0));
     p.input("model-input-fire", " RAGE ");
     p.press("model-bind-fire");
     p.wait("model-customizer-error");
+    assert!(p.visible("Remove rage from Fire Boost"));
     assert_eq!(p.field("model-input-fire"), " RAGE ");
     assert_eq!(p.raw(), (section, 0));
+    p.input("model-input-fire", "Blaze");
+    p.save("model-bind-fire");
+    assert_eq!(p.field("model-input-fire"), "");
+    assert_eq!(
+        p.raw().0["catalog"][0]["vfxMappings"]["fire"],
+        json!(["rage", "blaze"])
+    );
+    p.save("model-keyword-fire-1");
+    assert_eq!(
+        p.raw().0["catalog"][0]["vfxMappings"]["fire"],
+        json!(["rage"])
+    );
     p.input("model-input-fire", "Inferno");
     p.save("model-bind-fire");
     assert_eq!(
@@ -1337,6 +1446,9 @@ fn format_specific_tabs_follow_the_typed_stage_schema_without_writes() {
         p.reload();
         assert!(p.has("model-emotions"));
         assert_eq!(p.has("model-outfits"), outfits, "{format}");
+        if outfits {
+            assert!(p.visible("Outfits (1)"));
+        }
         assert_eq!(p.has("model-vfx"), effects, "{format}");
         if effects {
             assert!(p.visible("VFX & Auras (4)"));
@@ -1358,12 +1470,34 @@ fn format_specific_tabs_follow_the_typed_stage_schema_without_writes() {
 
 #[test]
 fn an_admitted_save_disables_repeat_actions_and_its_late_completion_cannot_reopen_the_panel() {
-    let mut p = Panel::new(catalog());
-    p.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut expected = catalog();
+    expected["catalog"][0]["expressionCapabilities"][0]["rawKey"] = json!("Joy");
+    let mut p = Panel::new(expected.clone());
+    p.db.execute_batch(
+        "CREATE TABLE model_writes(id INTEGER PRIMARY KEY);
+         CREATE TRIGGER record_model_write AFTER UPDATE ON settings
+         WHEN NEW.key='settings/stage-model'
+         BEGIN INSERT INTO model_writes VALUES(NULL); END;
+         BEGIN IMMEDIATE;",
+    )
+    .unwrap();
     p.press("model-use-0");
     p.wait("model-customizer-busy");
     assert!(p.state("model-use-0", "disabled") && p.state("model-customizer-reload", "disabled"));
-    assert!(p.visible("Emotions (1/2)"));
+    assert!(p.visible("Emotions (1/2)") && p.visible("Raw key: Joy"));
+    // Disabled controls cannot take focus. Enter could activate a different action.
+    for key in ["model-use-0", "model-customizer-reload"] {
+        p.ui.update(move |_, tx| {
+            tx.instant();
+            tx.scroll_into_view(key);
+        });
+        p.ui.frame(FRAME);
+        let (x, y) = p.ui.find(key).unwrap();
+        p.ui.pointer_down(x, y);
+        p.ui.pointer_up(x, y);
+        p.ui.frame(FRAME);
+        assert!(p.has("model-customizer-busy") && p.visible("Raw key: Joy"));
+    }
     p.press("settings-back");
     p.wait("settings-route-stage-models");
     assert!(!p.has("model-customizer"));
@@ -1372,10 +1506,12 @@ fn an_admitted_save_disables_repeat_actions_and_its_late_completion_cannot_reope
     assert!(!p.has("model-use-0") && p.state("model-customizer-reload", "disabled"));
     p.db.execute_batch("COMMIT").unwrap();
     p.settle();
-    assert_eq!(
-        p.raw().0["catalog"][0]["expressionCapabilities"][0]["usable"],
-        false
-    );
+    let writes: i64 =
+        p.db.query_row("SELECT count(*) FROM model_writes", [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(writes, 1);
+    expected["catalog"][0]["expressionCapabilities"][0]["usable"] = json!(false);
+    assert_eq!(p.raw().0, expected);
     assert!(!p.has("model-customizer-saved") && !p.has("model-customizer-error"));
     assert!(p.visible("Emotions (0/2)"));
 }

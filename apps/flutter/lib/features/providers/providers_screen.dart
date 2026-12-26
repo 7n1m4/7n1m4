@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 import 'package:material_ui/material_ui.dart';
-import 'package:intl/intl.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../connection/connection_error.dart';
 import '../../ui/loading_placeholder.dart';
+import '../../legacy/timestamps.dart';
 import 'providers_engine.dart';
 import '../speech/speech_engine_status.dart';
-
-final DateFormat _providerUpdatedFormat = DateFormat('MMM d, yyyy HH:mm');
 
 /// Secret-shaped config keys that must never reach the widget tree, even if
 /// a buggy daemon echoed them. The daemon already redacts; this is the
@@ -67,7 +65,7 @@ class _ProviderRow {
     model: (json['model'] ?? '').toString(),
     baseUrl: (json['baseUrl'] ?? json['base_url'] ?? '').toString(),
     enabled: json['enabled'] == true,
-    updatedAt: _providerUpdated(json['updatedAt'] ?? json['updated_at']),
+    updatedAt: parseWireTimestamp(json['updatedAt'] ?? json['updated_at']),
     instanceId: (json['instanceId'] ?? json['instance_id'] ?? '').toString(),
     label: (json['label'] ?? '').toString(),
     isPrimary: json['isPrimary'] == true || json['is_primary'] == true,
@@ -85,20 +83,6 @@ class _ProviderRow {
   final String instanceId;
   final String label;
   final bool isPrimary;
-}
-
-DateTime? _providerUpdated(Object? value) {
-  if (value is! num) return null;
-  // toInt() throws on NaN/Infinity, which can arrive from a malformed wire
-  // reply; reject those before converting.
-  if (value is double && !value.isFinite) return null;
-  final milliseconds = value.toInt();
-  if (milliseconds <= 0) return null;
-  try {
-    return DateTime.fromMillisecondsSinceEpoch(milliseconds);
-  } catch (_) {
-    return null;
-  }
 }
 
 class _ModelFavorite {
@@ -1744,7 +1728,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               '${row.kind} · ${row.model}'
                               '${row.baseUrl.isEmpty ? '' : ' · ${row.baseUrl}'}'
                               ' · ${row.enabled ? 'enabled' : 'disabled'}'
-                              '${row.updatedAt == null ? '' : ' · updated ${_providerUpdatedFormat.format(row.updatedAt!)}'}',
+                              '${row.updatedAt == null ? '' : ' · updated ${formatWireTimestamp(row.updatedAt!)}'}',
                             ),
                           ),
                           if (row.instanceId.isNotEmpty ||

@@ -117,7 +117,7 @@ The coordinator alone formats, builds, runs tests and accepts changes. Use the s
 
 ## 11. Peer-led execution
 
-One coordinator organizes the work. **Up to 50 `task` lane leads** for genuinely independent work. Leads are equal engineering peers. Each lead may delegate to **up to 20 `smol` workers only**. These are ceilings, not quotas. Before scaling, check capacity, publish the extra disjoint assignments and keep existing ownership intact. Respect lower host/provider limits. No recursive delegation below workers. Where the host restricts dispatch, the coordinator launches the lead's requested workers on their behalf and counts them against that lane, not a second pool.
+One coordinator organizes the work. Use **up to 10 `task` lane leads by default**, with an override of **up to 50 leads** for genuinely independent work. Leads are equal engineering peers. Each lead may delegate to **up to 20 `smol` workers only**, with **200 workers total** across all lanes. These are ceilings, not quotas. Before scaling, check capacity, publish the extra disjoint assignments and keep existing ownership intact. Respect lower host/provider limits. No recursive delegation below workers. Where the host restricts dispatch, the coordinator launches the lead's requested workers on their behalf and counts them against that lane, not a second pool.
 
 ### Roles and ownership
 
@@ -159,7 +159,7 @@ The ownership matrix doubles as the shared board. **One card represents one obse
 | Verify | The coordinator batches the released work, formats and runs scoped checks. A failure reopens the same card with the exact failure and returns it to its owner, not to a second concurrent writer. |
 | Done | The coordinator records matching evidence and reconciles the card against the ledger. A report, vote, timeout or planned test cannot substitute for a result. Missing required platform evidence stays blocked. |
 
-Prefer helping an existing card over creating a duplicate. Leads negotiate sequencing and dependencies directly, share evidence asynchronously and may propose a split or mutual handoff. The coordinator records agreed moves and prevents overlap; routine work does not queue for central sign-off. Keep unblocked cards moving during discussion. Expand from ten to twenty leads only when the board contains independent **Ready** work that cannot fit in current lanes.
+Prefer helping an existing card over creating a duplicate. Leads negotiate sequencing and dependencies directly, share evidence asynchronously and may propose a split or mutual handoff. The coordinator records agreed moves and prevents overlap; routine work does not queue for central sign-off. Keep unblocked cards moving during discussion. Expand beyond the default only when capacity permits and independent **Ready** work cannot fit in current lanes. Never exceed the 50-lead ceiling.
 
 ### Horizontal decisions and voting
 

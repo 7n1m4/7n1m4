@@ -527,7 +527,10 @@ impl Data {
             self.error = None;
             self.feedback = Some(match self.choosing_export.take() {
                 Some(ExportSource::Session(id)) => session_export_cancelled(&id),
-                _ => "Cancelled; nothing was changed.".into(),
+                Some(ExportSource::Vault(_)) => {
+                    "Archive export cancelled. No backup was saved.".into()
+                }
+                None => "Cancelled; nothing was changed.".into(),
             });
         }
     }
@@ -613,7 +616,13 @@ fn pick_import(s: &mut State, tx: &mut Tx, kind: DocumentKind) {
             return;
         }
         match answer {
-            Ok(None) => s.data.cancel(),
+            Ok(None) => {
+                let message = match kind {
+                    DocumentKind::Session => "Session import cancelled. No file was selected.",
+                    DocumentKind::Vault => "Archive import cancelled. No file was selected.",
+                };
+                s.data.finish_work(Ok(message.into()));
+            }
             Err(_) => {
                 s.data.finish_import(&operation, Err(DocumentError::Read));
             }
@@ -1069,6 +1078,113 @@ mod tests {
             .unwrap();
         visible(ui, "data-confirm-import");
         ui.click("data-confirm-import");
+    }
+
+    #[test]
+    fn archive_byte_labels_show_only_reported_domains() {
+        let size = (960., 1200.);
+        let mut ui = crate::test_app("data", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+        visible(&mut ui, "Vault available");
+        for (characters, chats, memory, expected) in [
+            (128, 256, None, [Some("128 B"), Some("256 B"), None]),
+            (
+                1536,
+                1048576,
+                Some(0),
+                [Some("1.5 KB"), Some("1 MB"), Some("0 B")],
+            ),
+        ] {
+            ui.update(move |s, _| {
+                let domains = &mut s.data.overview.as_mut().unwrap().stats.domains;
+                domains.clear();
+                for (id, bytes) in [
+                    ("chats", Some(chats)),
+                    ("providers", Some(999)),
+                    ("characters", Some(characters)),
+                    ("memory", memory),
+                ] {
+                    if let Some(bytes) = bytes {
+                        domains.push(vault::DomainStats {
+                            id: id.into(),
+                            count: 1,
+                            bytes,
+                        });
+                    }
+                }
+            });
+            ui.frame(1. / 60.);
+            let elements = ui.elements();
+            for (id, amount) in ["characters", "chats", "memory"].into_iter().zip(expected) {
+                let key = format!("data-bytes-{id}");
+                let shown = elements.iter().find(|el| el.key.as_deref() == Some(&key));
+                assert_eq!(shown.and_then(|el| el.text.as_deref()), amount, "{id}");
+            }
+            assert!(ui.find("data-domain-memory").is_some());
+            assert!(ui.find("data-domain-providers").is_none());
+            assert!(ui.find("data-bytes-providers").is_none());
+        }
+    }
+
+    #[test]
+    fn failed_session_import_recovers_even_when_vault_totals_are_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let database = paths.data.join("airi.sqlite");
+        let runtime = Runtime::open(paths).unwrap();
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let h = runtime.handle();
+        executor
+            .block_on(h.import_session(document("existing", "first", 7, "keep")))
+            .unwrap();
+        let size = (960., 1200.);
+        let mut ui = crate::test_app_with_runtime("data", size, runtime)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+        let tree = visible(&mut ui, "Chat sessions: 1");
+        assert!(tree.contains("first") && tree.contains("data-bytes-chats"));
+
+        // Reject one message after its session insert, and independently break only the
+        // auxiliary storage read. Neither error may hide a later committed conversation.
+        let db = anima_store::Database::open(&database).unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "create trigger deny_message before insert on messages when new.session_id = 'denied'
+                 begin select raise(abort, 'private refusal'); end;
+                 alter table memory_embeddings rename to unavailable_embeddings;",
+            )?;
+            Ok(())
+        }).unwrap();
+        import(
+            &mut ui,
+            document("denied", "Rejected title", 8, "private payload"),
+        );
+        let failed = visible(&mut ui, "no session was changed");
+        assert!(failed.contains("data-error") && failed.contains("first"));
+        assert!(!failed.contains("data-status") && !failed.contains("Imported session"));
+        assert!(!failed.contains("private refusal") && !failed.contains("private payload"));
+        assert_eq!(executor.block_on(h.sessions()).unwrap().len(), 1);
+
+        import(
+            &mut ui,
+            document("incoming", "Newly restored", 9, "restored turn"),
+        );
+        visible(&mut ui, "Vault unavailable");
+        let tree = visible(&mut ui, "Newly restored");
+        assert!(tree.contains("first") && tree.contains("Vault unavailable"));
+        assert!(tree.contains("Imported session (revision 9)"));
+        assert!(!tree.contains("data-error") && !tree.contains("data-bytes-"));
+        assert_eq!(
+            executor.block_on(h.history("incoming")).unwrap()[0].content,
+            "restored turn"
+        );
+        db.with_connection(|conn| {
+            conn.execute_batch("alter table unavailable_embeddings rename to memory_embeddings;")?;
+            Ok(())
+        })
+        .unwrap();
+        ui.click("data-refresh");
+        let tree = visible(&mut ui, "Chat sessions: 2");
+        assert!(tree.contains("data-bytes-chats") && !tree.contains("Vault unavailable"));
     }
 
     #[test]
