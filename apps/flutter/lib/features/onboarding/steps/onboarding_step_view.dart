@@ -3,8 +3,8 @@
 //
 // Every step is the same shape in the shared locale: a label, a subtitle, a
 // title, a description, an optional companion greeting, and zero or more
-// controls. Rather than hand-write 18 near-identical widgets, this file
-// declares the 18 steps as data ([onboardingStepSpecs]) and renders whichever
+// controls. Rather than hand-write near-identical widgets, this file declares
+// the steps as data ([onboardingStepSpecs]) and renders whichever
 // one the host asks for. A control writes straight into the in-memory
 // [OnboardingDraft]; nothing here touches the daemon.
 
@@ -96,7 +96,7 @@ final class OnboardingStepSpec {
   final List<OnboardingControl> controls;
 }
 
-/// The 18 steps, in canonical order, with their copy and controls.
+/// The steps, in canonical order, with their copy and controls.
 final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
   OnboardingStepSpec(
     id: OnboardingStepId.welcome,
@@ -602,8 +602,8 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
   ),
 ];
 
-/// The generic step renderer: looks up [spec] by id and renders it.
-class OnboardingStepView extends StatelessWidget implements OnboardingStep {
+/// Renders the step selected by the host and edits its in-memory draft.
+class OnboardingStepView extends StatelessWidget {
   const OnboardingStepView({
     super.key,
     required this.spec,
@@ -614,26 +614,12 @@ class OnboardingStepView extends StatelessWidget implements OnboardingStep {
   });
 
   final OnboardingStepSpec spec;
-  @override
   final OnboardingDraft draft;
-  @override
   final VoidCallback onNext;
-  @override
   final VoidCallback? onPrevious;
 
   /// The finale is committing the starter card.
   final bool busy;
-
-  @override
-  OnboardingStepDef get step => OnboardingStepDef(
-    id: spec.id,
-    label: onboardingStepLabel(
-      onboardingStepDefs.firstWhere((def) => def.id == spec.id),
-    ),
-    subtitle: onboardingStepSubtitle(
-      onboardingStepDefs.firstWhere((def) => def.id == spec.id),
-    ),
-  );
 
   @override
   Widget build(BuildContext context) {

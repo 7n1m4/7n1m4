@@ -5,8 +5,10 @@
 //! - [`WhisperLocalClient`] implements the whole-blob [`SttClient`] trait
 //!   (`id() = "whisper-local"`); audio is fed to the model as f32 samples
 //!   converted from s16 PCM at 16 kHz.
-//! - The model file (`.bin` / ggml format) is **never committed**. On first
-//!   use, [`ensure_model`] downloads the default model — `ggml-base.en.bin`
+//! - [`WhisperLocalClient::from_verified_bytes`] uses only its caller's checked
+//!   buffer. It never looks up a path, accepts a model override or downloads.
+//! - The model file (`.bin` / ggml format) is **never committed**. For the
+//!   default file client, [`ensure_model`] downloads `ggml-base.en.bin`
 //!   (~148 MB, English-only) — from the ggerganov/whisper.cpp Hugging Face
 //!   repo into the platform data dir (`<data_dir>/airi-slint/models/`).
 //!   `base.en` is the chosen default because it is the smallest model with
@@ -272,23 +274,64 @@ pub fn s16_to_f32(samples: &[i16]) -> Vec<f32> {
 // Client
 // ---------------------------------------------------------------------------
 
-/// On-device whole-blob transcription via whisper.cpp. The model is loaded
-/// lazily and reused while requests select the same resolved model path.
+/// On-device whole-blob transcription via whisper.cpp. The native context is
+/// loaded lazily and reused while requests select the same model.
 pub struct WhisperLocalClient {
-    /// Explicit model path; `None` → `AIRI_QT_WHISPER_MODEL` → data-dir cache.
-    model_path: Option<PathBuf>,
+    model: ModelSource,
     language: Option<String>,
     translate: bool,
+}
+
+enum ModelSource {
+    File(FileModel),
+    Verified(Arc<VerifiedModel<WhisperContext>>),
+}
+
+struct FileModel {
+    path: Option<PathBuf>,
     ctx: Mutex<Option<(PathBuf, Arc<WhisperContext>)>>,
+}
+
+struct VerifiedModel<T> {
+    read: Box<dyn Fn() -> Result<Vec<u8>, SttError> + Send + Sync>,
+    ctx: Mutex<Option<Arc<T>>>,
+}
+
+impl<T> VerifiedModel<T> {
+    fn load_context(
+        &self,
+        initialize: impl FnOnce(&[u8]) -> Result<T, SttError>,
+    ) -> Result<Arc<T>, SttError> {
+        let mut guard = self
+            .ctx
+            .lock()
+            .map_err(|_| SttError::Config("whisper context mutex poisoned".into()))?;
+        if let Some(ctx) = &*guard {
+            return Ok(Arc::clone(ctx));
+        }
+        // Never reopen a checked path. Only the native context survives this
+        // call, and a failed read or initialization remains retryable.
+        let bytes = (self.read)()?;
+        let ctx = Arc::new(initialize(&bytes)?);
+        *guard = Some(Arc::clone(&ctx));
+        Ok(ctx)
+    }
 }
 
 impl std::fmt::Debug for WhisperLocalClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (path, loaded) = match &self.model {
+            ModelSource::File(model) => (
+                model.path.as_deref(),
+                model.ctx.lock().is_ok_and(|g| g.is_some()),
+            ),
+            ModelSource::Verified(model) => (None, model.ctx.lock().is_ok_and(|g| g.is_some())),
+        };
         f.debug_struct("WhisperLocalClient")
-            .field("model_path", &self.model_path)
+            .field("model_path", &path)
             .field("language", &self.language)
             .field("translate", &self.translate)
-            .field("model_loaded", &self.ctx.lock().is_ok_and(|g| g.is_some()))
+            .field("model_loaded", &loaded)
             .finish_non_exhaustive()
     }
 }
@@ -299,10 +342,32 @@ impl WhisperLocalClient {
     #[must_use]
     pub fn new(model_path: Option<PathBuf>) -> Self {
         Self {
-            model_path,
+            model: ModelSource::File(FileModel {
+                path: model_path,
+                ctx: Mutex::new(None),
+            }),
             language: None,
             translate: false,
-            ctx: Mutex::new(None),
+        }
+    }
+
+    /// Bind this client to a single model, with no path or download fallback.
+    ///
+    /// `read` runs on a blocking worker on first use (and after a failed load).
+    /// It must bound the read and verify the exact length and digest of the
+    /// returned bytes, or return a safe error. Requests cannot override this
+    /// source. The buffer is released immediately after native initialization.
+    #[must_use]
+    pub fn from_verified_bytes(
+        read: impl Fn() -> Result<Vec<u8>, SttError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            model: ModelSource::Verified(Arc::new(VerifiedModel {
+                read: Box::new(read),
+                ctx: Mutex::new(None),
+            })),
+            language: None,
+            translate: false,
         }
     }
 
@@ -321,6 +386,24 @@ impl WhisperLocalClient {
                 .or_else(|| self.language.clone()),
             translate: self.translate,
             ..WhisperRunConfig::default()
+        }
+    }
+}
+
+impl FileModel {
+    async fn resolve(&self, requested: Option<&str>) -> Result<PathBuf, SttError> {
+        let explicit = requested.map(Path::new).or(self.path.as_deref());
+        let path = resolve_model_path(explicit).map_err(|err| SttError::Config(err.to_string()))?;
+        if path.exists() {
+            Ok(path)
+        } else if explicit.is_some() {
+            Err(SttError::Config(format!(
+                "whisper model not found at {path:?} (env override or explicit path is used verbatim; nothing is downloaded)"
+            )))
+        } else {
+            ensure_model()
+                .await
+                .map_err(|err| SttError::Config(err.to_string()))
         }
     }
 
@@ -362,31 +445,10 @@ impl SttClient for WhisperLocalClient {
     async fn transcribe_pcm(&self, req: SttRequest) -> Result<String, SttError> {
         check_request(&req)?;
 
-        // Resolve + ensure the model before entering the blocking section.
-        let requested = req.model.as_deref().map(PathBuf::from);
-        let explicit = requested.or_else(|| self.model_path.clone());
-        let path = match resolve_model_path(explicit.as_deref()) {
-            Ok(path) => path,
-            Err(err) => return Err(SttError::Config(err.to_string())),
-        };
-        let path = if path.exists() {
-            path
-        } else if explicit.is_some() {
-            return Err(SttError::Config(format!(
-                "whisper model not found at {path:?} (env override or explicit path is used verbatim; nothing is downloaded)"
-            )));
-        } else {
-            ensure_model()
-                .await
-                .map_err(|err| SttError::Config(err.to_string()))?
-        };
-
         let config = self.run_config(req.language.as_deref());
-        let samples = s16_to_f32(&req.pcm_s16le);
-        let ctx = self.load_context(&path)?;
-
-        // whisper.cpp is CPU-bound and synchronous; keep it off the async workers.
-        tokio::task::spawn_blocking(move || {
+        let run = move |ctx: Arc<WhisperContext>| -> Result<String, SttError> {
+            let samples = s16_to_f32(&req.pcm_s16le);
+            drop(req.pcm_s16le);
             let mut state = ctx
                 .create_state()
                 .map_err(|err| SttError::Protocol(format!("whisper create_state failed: {err}")))?;
@@ -405,9 +467,37 @@ impl SttClient for WhisperLocalClient {
                 }
             }
             Ok(text.trim().to_string())
-        })
-        .await
-        .map_err(|err| SttError::Protocol(format!("whisper worker panicked: {err}")))?
+        };
+        let worker = match &self.model {
+            ModelSource::File(model) => {
+                let path = model.resolve(req.model.as_deref()).await?;
+                let ctx = model.load_context(&path)?;
+                tokio::task::spawn_blocking(move || run(ctx))
+            }
+            ModelSource::Verified(model) => {
+                if req.model.is_some() {
+                    return Err(SttError::Config(
+                        "cannot override a verified whisper model".into(),
+                    ));
+                }
+                let model = Arc::clone(model);
+                tokio::task::spawn_blocking(move || {
+                    let ctx = model.load_context(|bytes| {
+                        WhisperContext::new_from_buffer_with_params(
+                            bytes,
+                            WhisperContextParameters::default(),
+                        )
+                        .map_err(|_| {
+                            SttError::Config("failed to load verified whisper model".into())
+                        })
+                    })?;
+                    run(ctx)
+                })
+            }
+        };
+        worker
+            .await
+            .map_err(|err| SttError::Protocol(format!("whisper worker panicked: {err}")))?
     }
 }
 
@@ -703,10 +793,8 @@ mod tdd_w040_tests {
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
         let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "airi-whisper-tdd-{}-{tag}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("airi-whisper-tdd-{}-{tag}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -728,17 +816,27 @@ mod tdd_w040_tests {
         for _ in 0..100 {
             std::env::set_var(WHISPER_MODEL_ENV, value);
             let resolved = resolve_model_path(None).unwrap();
-            if std::env::var_os(WHISPER_MODEL_ENV).map(|v| v == value).unwrap_or(false) {
+            if std::env::var_os(WHISPER_MODEL_ENV)
+                .map(|v| v == value)
+                .unwrap_or(false)
+            {
                 return resolved;
             }
         }
         panic!("{WHISPER_MODEL_ENV} kept changing under parallel tests");
     }
 
+    fn file_model(client: &WhisperLocalClient) -> &FileModel {
+        let ModelSource::File(model) = &client.model else {
+            panic!("expected file model");
+        };
+        model
+    }
+
     fn poisoned_client() -> WhisperLocalClient {
         let client = WhisperLocalClient::new(None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = client.ctx.lock().unwrap();
+            let _guard = file_model(&client).ctx.lock().unwrap();
             panic!("poison whisper ctx mutex for test");
         }));
         assert!(result.is_err());
@@ -941,7 +1039,9 @@ mod tdd_w040_tests {
     #[test]
     fn load_context_on_poisoned_mutex_is_config_error() {
         let client = poisoned_client();
-        let err = client.load_context(Path::new("anything.bin")).unwrap_err();
+        let err = file_model(&client)
+            .load_context(Path::new("anything.bin"))
+            .unwrap_err();
         assert!(matches!(&err, SttError::Config(msg) if msg.contains("poisoned")));
     }
 
@@ -952,14 +1052,10 @@ mod tdd_w040_tests {
         let mut cache: Option<(PathBuf, Arc<i32>)> = None;
         let seen: Arc<std::sync::Mutex<Option<PathBuf>>> = Arc::new(std::sync::Mutex::new(None));
         let seen2 = Arc::clone(&seen);
-        let err = context_for_path(
-            &mut cache,
-            Path::new("some/dir/model.bin"),
-            |path| {
-                *seen2.lock().unwrap() = Some(path.to_path_buf());
-                Err(SttError::Config("load failed".into()))
-            },
-        )
+        let err = context_for_path(&mut cache, Path::new("some/dir/model.bin"), |path| {
+            *seen2.lock().unwrap() = Some(path.to_path_buf());
+            Err(SttError::Config("load failed".into()))
+        })
         .unwrap_err();
         assert!(matches!(&err, SttError::Config(m) if m == "load failed"));
         assert_eq!(
@@ -1014,15 +1110,18 @@ mod tdd_w040_tests {
 
     #[test]
     fn whisper_model_error_display_carries_details() {
-        assert!(WhisperModelError::NoDataDir.to_string().contains("data dir"));
-        let disabled =
-            WhisperModelError::DownloadDisabled(PathBuf::from("/tmp/m.bin")).to_string();
+        assert!(WhisperModelError::NoDataDir
+            .to_string()
+            .contains("data dir"));
+        let disabled = WhisperModelError::DownloadDisabled(PathBuf::from("/tmp/m.bin")).to_string();
         assert!(disabled.contains("/tmp/m.bin"), "got {disabled}");
         assert!(
             disabled.contains("AIRI_QT_WHISPER_SKIP_DOWNLOAD"),
             "got {disabled}"
         );
-        assert!(WhisperModelError::ModelTooSmall(7).to_string().contains("7 bytes"));
+        assert!(WhisperModelError::ModelTooSmall(7)
+            .to_string()
+            .contains("7 bytes"));
         assert!(WhisperModelError::Load("bad header".into())
             .to_string()
             .contains("bad header"));
@@ -1032,16 +1131,72 @@ mod tdd_w040_tests {
             source: make_io(),
         }
         .to_string();
-        assert!(create.contains("/tmp/c.bin") && create.contains("boom"), "got {create}");
+        assert!(
+            create.contains("/tmp/c.bin") && create.contains("boom"),
+            "got {create}"
+        );
         let write = WhisperModelError::WriteModel {
             path: PathBuf::from("/tmp/w.bin"),
             source: make_io(),
         }
         .to_string();
-        assert!(write.contains("/tmp/w.bin") && write.contains("boom"), "got {write}");
+        assert!(
+            write.contains("/tmp/w.bin") && write.contains("boom"),
+            "got {write}"
+        );
     }
 
     // -- transcribe_pcm precedence (offline, no real model) ------------------
+
+    #[test]
+    fn verified_context_uses_checked_snapshot_despite_replacement_and_retries_failed_read() {
+        let dir = unique_temp_dir("verified-snapshot");
+        let path = dir.join("weights.bin");
+        let source = path.clone();
+        let model = VerifiedModel {
+            read: Box::new(move || {
+                let bytes = std::fs::read(&source)?;
+                // Race immediately after the supplier has accepted this file.
+                std::fs::remove_file(&source)?;
+                std::fs::write(&source, b"replaced")?;
+                Ok(bytes)
+            }),
+            ctx: Mutex::new(None),
+        };
+        let err = model
+            .load_context(|_| panic!("initialized missing weights"))
+            .unwrap_err();
+        assert!(matches!(err, SttError::Io(err) if err.kind() == std::io::ErrorKind::NotFound));
+        std::fs::write(&path, b"original").unwrap();
+        let ctx = model
+            .load_context(|bytes| {
+                assert_eq!(std::fs::read(&path).unwrap(), b"replaced");
+                Ok(sha2::Sha256::digest(bytes))
+            })
+            .unwrap();
+        assert_eq!(*ctx, sha2::Sha256::digest(b"original"));
+        let reused = model
+            .load_context(|_| panic!("reloaded changed weights"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&ctx, &reused));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn verified_transcription_rejects_path_override_and_never_falls_back_after_refusal() {
+        let client = WhisperLocalClient::from_verified_bytes(|| {
+            Err(SttError::Config("weights changed".into()))
+        });
+        let mut request = req(vec![0; 16], crate::SAMPLE_RATE_HZ);
+        request.model = Some("private-override.bin".into());
+        let err = client.transcribe_pcm(request.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, SttError::Config(msg) if msg.contains("cannot override") && !msg.contains("private-override"))
+        );
+        request.model = None;
+        let err = client.transcribe_pcm(request).await.unwrap_err();
+        assert!(matches!(err, SttError::Config(msg) if msg == "weights changed"));
+    }
 
     #[tokio::test]
     async fn transcribe_wrong_rate_fails_before_model_resolution() {
@@ -1077,9 +1232,8 @@ mod tdd_w040_tests {
         let dir = unique_temp_dir("req-garbage");
         let req_model = dir.join("req-model.bin");
         std::fs::write(&req_model, b"garbage-not-a-ggml-model").unwrap();
-        let client = WhisperLocalClient::new(Some(PathBuf::from(
-            "/definitely/missing/client-model.bin",
-        )));
+        let client =
+            WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/client-model.bin")));
         let mut r = req(vec![0; 1600], crate::SAMPLE_RATE_HZ);
         r.model = Some(req_model.to_string_lossy().into_owned());
         let err = client.transcribe_pcm(r).await.unwrap_err();

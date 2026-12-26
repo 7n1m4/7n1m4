@@ -1,30 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Shared plumbing for the V3 first-run steps: the step contract plus the small
-// primitives (page frame, heading, section card, toggle row, choice chip, text
-// field, footer) the generic step view composes.
+// Shared controls and layout for the V3 first-run steps.
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:material_ui/material_ui.dart';
 
-import '../draft_store.dart';
 import '../onboarding_strings.dart';
-import '../step_defs.dart';
-
-/// What a step needs from the host: the draft, the step definition, and the
-/// navigation callbacks.
-abstract interface class OnboardingStep {
-  /// The step this widget renders.
-  OnboardingStepDef get step;
-
-  /// The editable draft, owned by the host.
-  OnboardingDraft get draft;
-
-  /// Advance to the next visible step.
-  VoidCallback get onNext;
-
-  /// Go back to the previous visible step; `null` on the first step.
-  VoidCallback? get onPrevious;
-}
 
 /// The frame every step renders inside: a scrolling column with a centered
 /// [child] constrained to [maxWidth].

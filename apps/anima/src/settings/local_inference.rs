@@ -4,12 +4,15 @@
 
 use std::str::FromStr;
 
-use anima_core::settings::{ConsciousnessSettings, LocalLlmSettings};
+use anima_core::settings::{ConsciousnessSettings, HearingSettings, LocalLlmSettings};
+use anima_runtime::downloads::ModelId;
+use anima_runtime::engines::MANAGED_WHISPER_MODEL;
 use anima_runtime::settings::SettingsError;
 use anima_runtime::settings::local_inference::{ChatChoice, LOCAL_LLM_AVAILABLE, valid_model_path};
 use rune::{El, TextEdit, col};
 
 use super::StagePage;
+use crate::onboarding::downloads;
 use crate::{Screen, State, theme};
 
 const FAILED_AWAY: &str = "Could not save your changes. Open Local inference to retry.";
@@ -124,10 +127,22 @@ impl<T: PartialEq, const N: usize> Form<T, N> {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum WhisperAction {
+    #[default]
+    Idle,
+    Checking,
+    Saving,
+    Unverified,
+    Failed,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     local: Form<LocalLlmSettings, 5>,
     chat: Form<ChatChoice, 3>,
+    hearing: Option<HearingSettings>,
+    whisper: WhisperAction,
     model_owner: String,
     request: u64,
     reading: bool,
@@ -155,13 +170,23 @@ impl Editor {
         self.chat.changed();
     }
 
+    fn busy(&self) -> bool {
+        self.saving.is_some()
+            || matches!(
+                self.whisper,
+                WhisperAction::Checking | WhisperAction::Saving
+            )
+    }
+
     fn can_open_providers(&self) -> bool {
-        self.saving.is_none() && !self.local.edited && !self.chat.edited
+        !self.busy() && !self.local.edited && !self.chat.edited
     }
 }
 
 pub(super) fn saving(s: &State) -> bool {
-    s.settings.local_inference.saving.is_some()
+    // Drain the verification receipt too: Quit can otherwise retire its task
+    // epoch and leave a recovered editor permanently checking the selection.
+    s.settings.local_inference.busy()
 }
 
 pub(super) fn save_failed(s: &State) -> bool {
@@ -169,16 +194,13 @@ pub(super) fn save_failed(s: &State) -> bool {
     // A retry in flight is drained by Quit. Its sibling still needs recovery.
     (editor.saving != Some(Section::Local) && editor.local.status == Status::Failed)
         || (editor.saving != Some(Section::Chat) && editor.chat.status == Status::Failed)
+        || editor.whisper == WhisperAction::Failed
 }
 
 #[cfg(feature = "ui-test")]
 pub(super) fn ready(s: &State) -> bool {
     let editor = &s.settings.local_inference;
-    !editor.away
-        && !editor.reading
-        && editor.saving.is_none()
-        && editor.local.ready()
-        && editor.chat.ready()
+    !editor.away && !editor.reading && !editor.busy() && editor.local.ready() && editor.chat.ready()
 }
 
 pub(super) fn open(s: &mut State) {
@@ -190,7 +212,15 @@ pub(super) fn open(s: &mut State) {
 }
 
 pub(super) fn leave(s: &mut State) {
+    downloads::leave(s);
     let editor = &mut s.settings.local_inference;
+    editor.hearing = None;
+    if !matches!(
+        editor.whisper,
+        WhisperAction::Saving | WhisperAction::Failed
+    ) {
+        editor.whisper = WhisperAction::Idle;
+    }
     editor.away = true;
     editor.request = editor.request.wrapping_add(1);
     editor.reading = false;
@@ -218,13 +248,20 @@ pub(super) fn refresh(s: &mut State) {
     editor.request = editor.request.wrapping_add(1);
     let request = editor.request;
     s.task(
-        |handle| async move { tokio::join!(handle.local_inference(), handle.chat_choice()) },
-        move |s, (local, chat)| {
+        |handle| async move {
+            tokio::join!(
+                handle.local_inference(),
+                handle.chat_choice(),
+                handle.settings::<HearingSettings>()
+            )
+        },
+        move |s, (local, chat, hearing)| {
             let editor = &mut s.settings.local_inference;
             if editor.request != request {
                 return;
             }
             editor.reading = false;
+            editor.hearing = hearing.ok();
             editor.local.load(local, |options| {
                 [
                     options.model_path.clone(),
@@ -291,7 +328,7 @@ fn options(
 
 fn save_local(s: &mut State) {
     let editor = &mut s.settings.local_inference;
-    if editor.saving.is_some() || !editor.local.can_save() {
+    if editor.busy() || !editor.local.can_save() {
         return;
     }
     let expected = editor.local.baseline.as_ref().expect("loaded options");
@@ -312,7 +349,7 @@ fn save_local(s: &mut State) {
 
 fn save_chat(s: &mut State) {
     let editor = &mut s.settings.local_inference;
-    if editor.saving.is_some() || !editor.chat.can_save() {
+    if editor.busy() || !editor.chat.can_save() {
         return;
     }
     let [provider, model, custom] = &editor.chat.fields;
@@ -341,7 +378,11 @@ fn finish(s: &mut State, visit: u64, result: Result<(), SettingsError>) {
         Section::Local => editor.local.finish(result.is_ok(), announce),
         Section::Chat => editor.chat.finish(result.is_ok(), announce),
     }
-    if !editor.away {
+    after_save(s);
+}
+
+fn after_save(s: &mut State) {
+    if !s.settings.local_inference.away {
         refresh(s);
     } else if save_failed(s)
         && s.interactive()
@@ -353,7 +394,7 @@ fn finish(s: &mut State, visit: u64, result: Result<(), SettingsError>) {
 
 fn discard(s: &mut State, section: Section) {
     let editor = &mut s.settings.local_inference;
-    if editor.saving.is_some() {
+    if editor.busy() {
         return;
     }
     match section {
@@ -376,7 +417,7 @@ fn form<T: PartialEq, const N: usize>(
 ) -> El {
     let t = &s.theme;
     let editor = &s.settings.local_inference;
-    let busy = editor.saving.is_some();
+    let busy = editor.busy();
     let local = section == Section::Local;
     let prefix = if local { "local-llm" } else { "chat-choice" };
     let mut body = col().w_full().gap(10.0);
@@ -482,15 +523,206 @@ fn form<T: PartialEq, const N: usize>(
     )
 }
 
+fn local_hearing(hearing: &HearingSettings) -> bool {
+    hearing
+        .active_provider
+        .split(':')
+        .next()
+        .is_some_and(|family| family.trim() == "whisper-local")
+}
+
+fn managed_selected(hearing: &HearingSettings) -> bool {
+    (local_hearing(hearing) || hearing.active_provider.trim().is_empty())
+        && hearing.active_model.trim() == MANAGED_WHISPER_MODEL
+}
+
+async fn save_whisper_choice(
+    handle: anima_runtime::RuntimeHandle,
+    reviewed: HearingSettings,
+) -> Result<HearingSettings, SettingsError> {
+    let expected = (
+        reviewed.active_provider,
+        reviewed.active_model,
+        reviewed.active_custom_model,
+    );
+    handle
+        .update_hearing(Some(expected), |hearing| {
+            if !local_hearing(hearing) {
+                hearing.active_provider = "whisper-local".into();
+            }
+            hearing.active_model = MANAGED_WHISPER_MODEL.into();
+            hearing.active_custom_model.clear();
+        })
+        .await
+}
+
+fn choose_whisper(s: &mut State, request: u64, identity: u64) {
+    let id = ModelId::Whisper;
+    let editor = &s.settings.local_inference;
+    if !downloads::in_settings(s)
+        || editor.request != request
+        || editor.reading
+        || editor.busy()
+        || editor.hearing.as_ref().is_none_or(managed_selected)
+        || downloads::identity(s, id) != identity
+        || !downloads::ready(s, id)
+    {
+        return;
+    }
+    let Some(revision) = downloads::revision(s, id) else {
+        return;
+    };
+    s.settings.local_inference.whisper = WhisperAction::Checking;
+    s.task(
+        move |handle| async move { handle.verify_model(id, revision).await },
+        move |s, result| {
+            // Back, a new reading of the saved route or a replacement file
+            // retires consent before the settings write has been admitted.
+            let editor = &s.settings.local_inference;
+            if editor.request != request || editor.whisper != WhisperAction::Checking {
+                return;
+            }
+            if !downloads::in_settings(s) {
+                s.settings.local_inference.whisper = WhisperAction::Idle;
+                return;
+            }
+            if result.is_err()
+                || downloads::identity(s, id) != identity
+                || downloads::revision(s, id) != Some(revision)
+                || !downloads::ready(s, id)
+            {
+                s.settings.local_inference.whisper = WhisperAction::Unverified;
+                refresh(s);
+                return;
+            }
+            let editor = &mut s.settings.local_inference;
+            let saved = editor.hearing.take().expect("checked hearing route");
+            editor.whisper = WhisperAction::Saving;
+            s.task(
+                move |handle| save_whisper_choice(handle, saved),
+                |s, result| {
+                    s.settings.local_inference.whisper = if result.is_ok() {
+                        WhisperAction::Idle
+                    } else {
+                        WhisperAction::Failed
+                    };
+                    after_save(s);
+                },
+            );
+        },
+    );
+}
+
+fn whisper_selection(s: &State) -> El {
+    let editor = &s.settings.local_inference;
+    let t = &s.theme;
+    let id = ModelId::Whisper;
+    let mut body = col().w_full().gap(8.0);
+    if !cfg!(feature = "whisper-local") {
+        body = body.child(theme::hint(t, "This build cannot transcribe with Whisper. You can still download and select the file."));
+    }
+    let alert = match editor.whisper {
+        WhisperAction::Checking => {
+            return body.child(theme::hint(t, "Verifying Whisper…").role("status"));
+        }
+        WhisperAction::Saving => {
+            return body.child(theme::hint(t, "Saving listening model…").role("status"));
+        }
+        WhisperAction::Failed => {
+            Some("Could not save the listening model. Review the current selection and retry.")
+        }
+        WhisperAction::Unverified => {
+            Some("Whisper could not be verified. Your listening model was not changed.")
+        }
+        WhisperAction::Idle => None,
+    };
+    if let Some(alert) = alert {
+        body = body.child(
+            theme::hint(t, alert)
+                .key("model-whisper-use-error")
+                .role("alert")
+                .color(t.danger),
+        );
+        if editor.whisper == WhisperAction::Failed {
+            body = body.child(theme::button(
+                t,
+                "model-whisper-dismiss",
+                "Keep current listening model",
+                |s| {
+                    s.settings.local_inference.whisper = WhisperAction::Idle;
+                },
+            ));
+        }
+    }
+    let Some(hearing) = &editor.hearing else {
+        return if editor.reading {
+            body.child(theme::hint(t, "Reading listening settings…").role("status"))
+        } else {
+            body.child(
+                theme::button(
+                    t,
+                    "model-hearing-retry",
+                    "Retry reading listening settings",
+                    refresh,
+                )
+                .disabled(editor.busy()),
+            )
+        };
+    };
+    if managed_selected(hearing) {
+        let text = if downloads::ready(s, id) {
+            "Downloaded Whisper selected for hearing."
+        } else {
+            "Downloaded Whisper is selected. Hearing needs a verified file and the local engine."
+        };
+        return body.child(
+            theme::hint(t, text)
+                .key("model-whisper-selected")
+                .role("status"),
+        );
+    }
+    if !downloads::ready(s, id) {
+        return body;
+    }
+    let identity = downloads::identity(s, id);
+    let request = editor.request;
+    body.child(theme::hint(
+        t,
+        "This selects local Whisper for listening. It changes your model choice, not your files.",
+    ))
+    .child(
+        col()
+            .key(format!("whisper-use-{identity}-{request}"))
+            .w_full()
+            .child(
+                theme::primary(
+                    t,
+                    "model-whisper-use",
+                    "Use Whisper for hearing",
+                    move |s| {
+                        choose_whisper(s, request, identity);
+                    },
+                )
+                .disabled(editor.busy() || editor.reading),
+            ),
+    )
+}
+
 pub(super) fn view(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.settings.local_inference;
     let availability = if LOCAL_LLM_AVAILABLE {
         "This build supports llama.cpp. To use GGUF, choose a saved llama-cpp-local account. Saving these settings does not check or load the file."
     } else {
-        "Local inference is unavailable in this build. You can still save model settings."
+        "GGUF chat: Local inference is unavailable in this build. You can still save model settings."
     };
     col().key("local-inference-editor").w_full().gap(12.0)
+        .child(theme::title(t, "Model downloads"))
+        .child(theme::hint(t, "Downloading does not change your listening model. To use your own Whisper file, enter its path in Voice under Listening."))
+        .child(downloads::view(s, ModelId::Whisper))
+        .child(whisper_selection(s))
+        .child(theme::hint(t, "Moondream is a file download only. It does not enable visual analysis or screen capture."))
+        .child(downloads::view(s, ModelId::Moondream))
         .child(theme::title(t, "Local model"))
         .child(theme::hint(t, availability).key("local-llm-availability").role("status"))
         .child(theme::hint(t, "Enter an absolute .gguf file path. AIRI_QT_LLAMA_MODEL takes precedence when set. Saving here does not switch chat accounts."))
@@ -514,4 +746,46 @@ pub(super) fn view(s: &State) -> El {
             ("chat-choice-model", "Model ID", |s| &mut s.settings.local_inference.chat.fields[1]),
             ("chat-choice-custom", "Custom model (optional)", |s| &mut s.settings.local_inference.chat.fields[2]),
         ]))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn verified_whisper_choice_rejects_replaced_routes_and_preserves_latest_listening_controls() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
+    let profile = anima_runtime::Runtime::open(paths).unwrap();
+    let handle = profile.handle();
+    let old = handle
+        .update::<HearingSettings>(|h| {
+            h.active_provider = "openai-audio-transcription:old".into();
+            h.active_model = "cloud".into();
+        })
+        .await
+        .unwrap();
+    let reviewed = handle
+        .update::<HearingSettings>(|h| {
+            h.active_provider = "whisper-local:work:studio".into();
+            h.active_model = "custom".into();
+            h.active_custom_model = "/private/manual.bin".into();
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        save_whisper_choice(handle.clone(), old).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(
+        handle.settings::<HearingSettings>().await.unwrap(),
+        reviewed
+    );
+    handle
+        .update_hearing(None, |h| h.auto_send_delay = 834)
+        .await
+        .unwrap();
+    let saved = save_whisper_choice(handle, reviewed).await.unwrap();
+    assert_eq!(saved.active_provider, "whisper-local:work:studio");
+    assert_eq!(saved.active_model, MANAGED_WHISPER_MODEL);
+    assert!(saved.active_custom_model.is_empty());
+    assert_eq!(saved.auto_send_delay, 834);
+    profile.shutdown().await.unwrap();
 }

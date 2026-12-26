@@ -380,6 +380,8 @@ pub struct State {
     temp: Option<tempfile::TempDir>,
     #[cfg(feature = "ui-test")]
     scene: Option<String>,
+    #[cfg(feature = "ui-test")]
+    scene_reveal: Option<(&'static str, &'static str)>,
 }
 
 impl Drop for State {
@@ -467,6 +469,8 @@ impl State {
             temp: None,
             #[cfg(feature = "ui-test")]
             scene: None,
+            #[cfg(feature = "ui-test")]
+            scene_reveal: None,
         }
     }
 
@@ -487,10 +491,9 @@ impl State {
         let launch = self.launch.clone();
         self.executor.spawn(async move {
             let opened = async {
-                let profile =
-                    tokio::task::spawn_blocking(move || Runtime::open(location.resolve()?))
-                        .await
-                        .map_err(|_| OpenError::Storage)??;
+                let profile = tokio::task::spawn_blocking(move || location.open())
+                    .await
+                    .map_err(|_| OpenError::Storage)??;
                 let h = profile.handle();
                 let mut events = h.subscribe();
                 launch.subscribed();
@@ -2080,6 +2083,8 @@ impl State {
         } else {
             if self.screen == Screen::Onboarding {
                 onboarding::suspend(self);
+            } else if self.settings.editing(settings::StagePage::LocalInference) {
+                onboarding::downloads::leave(self);
             }
             settings::flush(self);
             voice::stop(self);
@@ -2113,6 +2118,8 @@ impl State {
             self.primary_closed = true;
             if self.screen == Screen::Onboarding {
                 onboarding::interrupt(self);
+            } else if self.settings.editing(settings::StagePage::LocalInference) {
+                onboarding::downloads::leave(self);
             }
             settings::flush(self);
             // AppHandle::hide queues a primary-only request. A detached chat
@@ -2294,6 +2301,7 @@ impl State {
     pub(super) fn fixture(
         &mut self,
         scene: &str,
+        capture: bool,
         temp: Option<tempfile::TempDir>,
         profile: Runtime,
         snapshot: Snapshot,
@@ -2303,6 +2311,9 @@ impl State {
         self.attach(profile, events);
         self.apply(snapshot, false);
         self.present_scene(scene);
+        if capture || scene == "onboarding-hearing-review" {
+            self.scene_reveal = crate::stage_fixtures::model_action(scene);
+        }
     }
     #[cfg(feature = "ui-test")]
     fn scene_page(scene: &str) -> Option<settings::StagePage> {
@@ -2319,7 +2330,7 @@ impl State {
             "signal-settings" => Some(StagePage::Signals),
             "vision-settings" => Some(StagePage::Vision),
             "chat-preferences" => Some(StagePage::ChatPreferences),
-            "local-inference" => Some(StagePage::LocalInference),
+            "local-inference" | "local-inference-phone" => Some(StagePage::LocalInference),
             "render-options" => Some(StagePage::RenderOptions),
             _ => None,
         }
@@ -2331,6 +2342,12 @@ impl State {
             return;
         }
         self.scene = Some(scene.to_owned());
+        if matches!(
+            scene,
+            "onboarding-hearing-phone" | "onboarding-analysis-phone" | "local-inference-phone"
+        ) {
+            self.mobile = true;
+        }
         if let Some(page) = Self::scene_page(scene) {
             stage::seed(self, scene);
             settings::open_stage(self, page);
@@ -2344,7 +2361,7 @@ impl State {
                 self.mobile = true;
                 Screen::Chat
             }
-            "settings" | "settings-search" => Screen::Settings,
+            "settings" | "settings-search" | "login" | "login-conflict" => Screen::Settings,
             "providers" | "provider-accounts" => Screen::Providers,
             name if crate::stage_fixtures::setup_step(name).is_some() => Screen::Onboarding,
             "about" | "about-notices" | "local-health" => Screen::About,
@@ -2377,6 +2394,7 @@ impl State {
             "about-notices" => settings::open_notices(self),
             "local-health" => settings::check_health(self),
             "settings-search" => self.settings.set_search("dating sim"),
+            "login" | "login-conflict" => self.settings.reveal_login(),
             "voice-devices" => voice::open_devices(self),
             "discord" => integrations::show_discord(self),
             "onboarding-tools-check" | "onboarding-vessel-library" => {
@@ -2388,6 +2406,41 @@ impl State {
 
     #[cfg(feature = "ui-test")]
     pub(crate) fn studio_ready(&self, scene: &str) -> bool {
+        self.scene_reveal.is_none()
+            && self.scene_loaded(scene)
+            && (scene != "onboarding-hearing-review"
+                || onboarding::downloads::reviewing(
+                    self,
+                    anima_runtime::downloads::ModelId::Whisper,
+                ))
+    }
+
+    // Resolve the scroll request against the real action after the cache read.
+    // Ordinary view tests and interactive launches retain their own scroll position.
+    #[cfg(feature = "ui-test")]
+    fn reveal_scene(&mut self, tx: &mut Tx) -> bool {
+        let Some((scroll, action)) = self.scene_reveal else {
+            return false;
+        };
+        let Some(scene) = self
+            .scene
+            .as_deref()
+            .filter(|scene| self.scene_loaded(scene))
+        else {
+            return false;
+        };
+        if scene == "onboarding-hearing-review" {
+            onboarding::preview_step(self, "onboarding-hearing-review");
+        }
+        self.scene_reveal = None;
+        tx.scroll_center_in_instant(scroll, action);
+        true
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn scene_loaded(&self, scene: &str) -> bool {
+        use anima_runtime::downloads::ModelId;
+        use onboarding::downloads;
         if self.scene.as_deref() != Some(scene)
             || !self.interactive()
             || self.window_hidden()
@@ -2398,7 +2451,15 @@ impl State {
         if let Some(step) = crate::stage_fixtures::setup_step(scene) {
             return self.screen == Screen::Onboarding
                 && self.first_run == FirstRun::Required
-                && self.setup.capture_ready(step, scene);
+                && self.setup.capture_ready(step, scene)
+                && match step {
+                    "hearing" if scene == "onboarding-hearing-recovery" => {
+                        downloads::failed(self, ModelId::Whisper)
+                    }
+                    "hearing" => downloads::settled(self, ModelId::Whisper),
+                    "screen" => downloads::settled(self, ModelId::Moondream),
+                    _ => true,
+                };
         }
         match scene {
             "providers"
@@ -2408,6 +2469,15 @@ impl State {
             | "provider-hint"
             | "provider-hint-phone" => crate::scene::selection_ready(self, scene),
             "settings-search" => self.screen == Screen::Settings && self.settings.search_ready(),
+            "login" | "login-conflict" => {
+                self.screen == Screen::Settings
+                    && self.settings.login_ready(scene == "login-conflict")
+            }
+            "local-inference" | "local-inference-phone" => {
+                settings::studio_ready(self, settings::StagePage::LocalInference)
+                    && downloads::settled(self, ModelId::Whisper)
+                    && downloads::settled(self, ModelId::Moondream)
+            }
             "story-rooftop" => self.screen == Screen::Story && self.story.capture_ready(),
             "chat-markdown" => self.screen == Screen::Chat && chat::markdown_ready(self),
             "caption-stage" => stage::capture_ready(self, scene) && stage::captions::showing(self),
@@ -2446,6 +2516,10 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         | s.advance_window();
     if s.screen == Screen::Integrations {
         changed |= integrations::poll(s);
+    }
+    #[cfg(feature = "ui-test")]
+    {
+        changed |= s.reveal_scene(tx);
     }
     changed | (!s.primary_closed && s.poll_color(tx))
 }
@@ -3407,6 +3481,49 @@ mod tests {
             assert_page(&ui, "settings-page", "appearance-page");
             assert_eq!(ui.clock(), start);
         }
+    }
+
+    #[test]
+    fn stale_cancel_rejection_survives_keep_editing() {
+        use anima_runtime::downloads::{DownloadState, ModelId, ModelSnapshot};
+
+        let size = (600., 920.);
+        let mut ui =
+            crate::test_app("local-inference", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| s.studio_ready("local-inference"));
+        // A delayed progress observation belongs to no current transfer. The
+        // real runtime can only reject Cancel; it never admits a download.
+        ui.update(|s, tx| {
+            s.preview_model_snapshot(ModelSnapshot {
+                id: ModelId::Whisper,
+                revision: u64::MAX,
+                verified: false,
+                state: DownloadState::Downloading { received: 1 },
+            });
+            tx.scroll_center_in_instant("settings-stage-scroll", "model-whisper-cancel");
+        });
+        ui.frame(0.);
+        ui.click("model-whisper-cancel");
+        // The release has run, but no frame has delivered its worker receipt.
+        // Run the same recovery boundary as a failed quit, retiring editor reads.
+        ui.state.keep_editing();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(1. / 60.);
+            if ui.elements().iter().any(|el| {
+                !el.exiting
+                    && el.key.as_deref() == Some("model-whisper-error")
+                    && el
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("The download changed."))
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
+            std::thread::yield_now();
+        }
+        assert!(ui.find("model-whisper-cancel").is_some());
     }
 
     #[test]

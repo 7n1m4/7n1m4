@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app_with_runtime};
 use anima_core::settings::{
-    AudioDeviceSettings, ChatProviderSettings, ConsciousnessSettings, LocalLlmSettings,
-    SettingsSection,
+    AudioDeviceSettings, ChatProviderSettings, ConsciousnessSettings, HearingSettings,
+    LocalLlmSettings, SettingsSection,
 };
+use anima_runtime::downloads::{DownloadState, ModelId, ModelSnapshot};
+use anima_runtime::engines::MANAGED_WHISPER_MODEL;
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::local_inference::LOCAL_LLM_AVAILABLE;
 use anima_runtime::{ProfilePaths, Runtime as Profile};
@@ -170,7 +172,10 @@ impl Page {
     }
 
     fn press(&mut self, key: &str) {
-        self.ui.update(|_, tx| tx.scroll_into_view(key));
+        self.ui.update(|_, tx| {
+            tx.instant();
+            tx.scroll_into_view(key);
+        });
         self.ui.frame(DT);
         self.ui.click(key);
         self.ui.frame(DT);
@@ -196,6 +201,7 @@ impl Page {
 
     fn replace(&mut self, key: &str, text: &str) {
         self.ui.update(|_, tx| {
+            tx.instant();
             tx.scroll_into_view(key);
             tx.focus(key, true);
         });
@@ -218,6 +224,26 @@ impl Page {
         assert_eq!(field(&self.ui.accessibility_json(), key), text);
     }
 
+    fn revisit_hearing(&mut self, route: Json) {
+        self.press("settings-back");
+        self.wait_for("settings-route-local-inference");
+        seed(&self.db, HearingSettings::KEY, route);
+        self.press("settings-route-local-inference");
+        self.wait_for("chat-choice-model");
+    }
+
+    fn verified_whisper_receipt(&mut self, revision: u64) {
+        self.ui.update(|state, _| {
+            state.preview_model_snapshot(ModelSnapshot {
+                id: ModelId::Whisper,
+                revision,
+                verified: true,
+                state: DownloadState::Idle,
+            });
+        });
+        self.ui.frame(DT);
+    }
+
     fn invalid(&mut self, message: &str) {
         self.press("local-llm-save");
         let tree = self.wait_for("local-llm-validation");
@@ -227,6 +253,92 @@ impl Page {
         assert!(node(&tree, "local-llm-saved").is_none());
         self.persisted(LOCAL, 0);
     }
+}
+
+#[test]
+fn held_use_cannot_adopt_a_replacement_whisper_or_overwrite_a_manual_choice() {
+    let mut page = Page::new(options());
+    let local = page._root.path().join(format!("{PRIVATE}.bin"));
+    std::fs::write(&local, b"my file").unwrap();
+    let hearing = json!({
+        "activeProvider":"whisper-local:studio", "activeModel":"custom",
+        "activeCustomModel":local, "unknown":"keep"
+    });
+    page.revisit_hearing(hearing.clone());
+    page.verified_whisper_receipt(10_000);
+    let key = "model-whisper-use";
+    let available = page.wait_for(key);
+    assert!(
+        available
+            .to_string()
+            .contains("Moondream is a file download only.")
+    );
+    assert!(
+        available
+            .to_string()
+            .contains("does not enable visual analysis or screen capture")
+    );
+    assert!(node(&available, "model-whisper-selected").is_none());
+    assert_eq!(page.persisted(HearingSettings::KEY, 1), hearing);
+    page.ui.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view(key);
+    });
+    page.ui.frame(DT);
+    let (x, y) = page.ui.find(key).unwrap();
+    page.ui.pointer_move(x, y);
+    page.ui.pointer_down(x, y);
+    page.ui.frame(DT);
+    assert!(page.ui.pressing());
+    page.verified_whisper_receipt(10_001);
+    assert_eq!(page.ui.find(key), Some((x, y)));
+    page.ui.pointer_up(x, y);
+    page.ui.frame(DT);
+    let released = page.ui.accessibility_json();
+    assert!(node(&released, key).is_some());
+    assert!(node(&released, "model-whisper-use-error").is_none());
+    // A deliberate activation tries the real typed verification. The UI-only
+    // receipt has no corresponding file or revision in this isolated runtime.
+    page.press(key);
+    let rejected = page.wait_for("model-whisper-use-error");
+    assert!(
+        rejected
+            .to_string()
+            .contains("listening model was not changed")
+    );
+    assert!(node(&rejected, "model-whisper-selected").is_none());
+    assert_eq!(page.persisted(HearingSettings::KEY, 1), hearing);
+    assert_eq!(std::fs::read(local).unwrap(), b"my file");
+    assert_eq!(page.persisted(LOCAL, 0), options());
+}
+
+#[test]
+fn saved_whisper_selection_is_not_proof_of_an_installed_file_or_an_engine() {
+    let mut page = Page::new(options());
+    let hearing = json!({"activeProvider":"whisper-local", "activeModel":MANAGED_WHISPER_MODEL});
+    page.revisit_hearing(hearing.clone());
+    let missing = page.wait_for("model-whisper-selected");
+    assert!(
+        missing
+            .to_string()
+            .contains("Hearing needs a verified file")
+    );
+    assert!(!missing.to_string().contains(MANAGED_WHISPER_MODEL));
+    page.verified_whisper_receipt(10_000);
+    let verified = page.wait_for("model-whisper-selected");
+    assert!(
+        verified
+            .to_string()
+            .contains("Downloaded Whisper selected for hearing.")
+    );
+    assert_eq!(
+        verified
+            .to_string()
+            .contains("This build cannot transcribe with Whisper."),
+        !cfg!(feature = "whisper-local")
+    );
+    assert!(node(&verified, "model-whisper-use").is_none());
+    assert_eq!(page.persisted(HearingSettings::KEY, 1), hearing);
 }
 
 #[test]

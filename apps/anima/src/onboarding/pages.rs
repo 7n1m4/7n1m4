@@ -344,7 +344,7 @@ fn expectations(s: &State) -> El {
         let analysis = match draft["screenWatcherTier"].as_str().map(str::trim) {
             Some("lightweight") => "Analysis preference: on-device text recognition (OCR).",
             Some("moondream") => {
-                "Analysis preference: on-device Moondream. Setup does not install or run this model."
+                "Analysis preference: on-device Moondream. This choice does not install or run the model."
             }
             Some("external") => {
                 "Analysis preference: external vision model. No images are sent by this preference."
@@ -354,6 +354,93 @@ fn expectations(s: &State) -> El {
         body = body.child(theme::hint(t, analysis).key("setup-analysis-preference"));
     }
     body
+}
+
+// Resolve the explicit Vision preference locally, never the conversation
+// fallback. The account check does not contact a provider or send images.
+fn read_image_account(s: &mut State, generation: u64) {
+    use anima_runtime::provider_tools::ProviderToolsError;
+    use tools::Preview;
+
+    if !active(s, Step::Screen)
+        || s.setup.preview_generation != generation
+        || matches!(s.setup.tools, Preview::Checking)
+    {
+        return;
+    }
+    let selected = s.setup.fields[10].text.trim().to_owned();
+    s.setup.tools = Preview::Checking;
+    s.task(
+        move |runtime| async move {
+            let message = match runtime.prepare_chat_connection(&selected).await {
+                Ok(_) => {
+                    "Vision preference: saved account enabled. Connection and image support not tested."
+                }
+                Err(ProviderToolsError::MissingAccount) => {
+                    "Unconfigured. No saved account matches the provider chosen in Vision."
+                }
+                Err(ProviderToolsError::Disabled) => {
+                    "The account chosen in Vision is disabled. Check Provider settings."
+                }
+                Err(ProviderToolsError::InvalidConfiguration | ProviderToolsError::UnknownProvider) => {
+                    "Unconfigured. Check the Vision provider ID and saved credentials in Provider settings."
+                }
+                Err(ProviderToolsError::Unavailable) => {
+                    "Account checks are unavailable for this provider. Image support is unknown."
+                }
+                Err(_) => return Preview::Failed("Could not read the saved Vision account.".into()),
+            };
+            Preview::Checked(message.into())
+        },
+        move |s, result| {
+            if active(s, Step::Screen) && s.setup.preview_generation == generation {
+                s.setup.tools = result;
+            }
+        },
+    );
+}
+
+fn external_analysis(s: &State) -> El {
+    use tools::Preview;
+
+    let t = &s.theme;
+    let status = |text: &str| {
+        theme::hint(t, text)
+            .key("setup-screen-external-status")
+            .role("status")
+            .wrap_anywhere()
+    };
+    if !s.setup.enabled("vision") {
+        return status(
+            "Unconfigured in setup. Include Vision in Experience to choose an image provider.",
+        );
+    }
+    let generation = s.setup.preview_generation;
+    let mut body = col()
+        .key(format!("setup-screen-account-{generation}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0);
+    body = if s.setup.fields[10].text.trim().is_empty() {
+        body.child(status("Unconfigured. Choose an image provider in Vision."))
+    } else {
+        match &s.setup.tools {
+            Preview::Idle => body
+                .on_mount(move |s: &mut State, _| read_image_account(s, generation))
+                .child(status("Reading saved Vision account…")),
+            Preview::Checking => body.child(status("Reading saved Vision account…")),
+            Preview::Checked(message) => body.child(status(message)),
+            Preview::Failed(message) => body.child(status(message)).child(theme::button(
+                t,
+                "setup-screen-account-retry",
+                "Retry account check",
+                move |s| read_image_account(s, generation),
+            )),
+        }
+    };
+    body.child(theme::button(t, "setup-edit-vision", "Edit Vision", |s| {
+        perform(s, Action::Go(Step::Vision));
+    }))
 }
 
 fn screen(s: &State) -> El {
@@ -371,7 +458,7 @@ fn screen(s: &State) -> El {
             |s| perform(s, Action::Go(Step::Proactivity)),
         ));
     }
-    body.child(intervals(
+    body = body.child(intervals(
         s,
         "setup-screen-interval",
         "Preferred screen interval (ms)",
@@ -386,8 +473,26 @@ fn screen(s: &State) -> El {
         .child(theme::title(t, "Analysis preference"))
         .child(theme::hint(t, "This choice is saved on the card. It does not install a model, collect background images or turn on analysis."))
         .child(guided(s, "setup-screen-ocr", choice(s, "setup-screen-ocr", "Lightweight OCR", "screenWatcherTier", "lightweight"), "Read text only. Text recognition needs fewer resources than a vision model."))
-        .child(guided(s, "setup-screen-moondream", choice(s, "setup-screen-moondream", "Moondream VLM", "screenWatcherTier", "moondream"), "Interpret pictures as well as text on the device. Roughly 2 GB of video memory is a planning estimate, not a check of this device."))
-        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "An external service could receive images and may require an API key. This choice does not share any screen content."))
+        .child(guided(s, "setup-screen-moondream", choice(s, "setup-screen-moondream", "Moondream VLM", "screenWatcherTier", "moondream"), "A vision model for pictures and text. Roughly 2 GB of video memory is neither required for this download nor a guarantee that these weights will fit. Anima can download the weights but cannot run Moondream or watch your screen."))
+        .child(guided(s, "setup-screen-external", choice(s, "setup-screen-external", "External vision model", "screenWatcherTier", "external"), "An external service could receive images and may require an API key. This choice does not share any screen content."));
+    if s.setup_completed {
+        return body;
+    }
+    match s.setup.draft["screenWatcherTier"].as_str().map(str::trim) {
+        Some("external") if active(s, Step::Screen) => body.child(external_analysis(s)),
+        Some("moondream") => body
+            .child(downloads::view(
+                s,
+                anima_runtime::downloads::ModelId::Moondream,
+            ))
+            .child(guided(
+                s,
+                "setup-analysis-later",
+                theme::button(t, "setup-analysis-later", "Adjust later", next),
+                "Keep this preference and continue. Setup Later saves your draft and exits setup instead.",
+            )),
+        _ => body,
+    }
 }
 
 fn proactivity(s: &State) -> El {
@@ -440,7 +545,7 @@ fn hearing_review(s: &State) -> El {
     };
     let detail = match engine {
         "whisper-local" if cfg!(feature = "whisper-local") => {
-            "Offline transcription needs a local GGML model file. Setup does not download it."
+            "Offline transcription needs a local GGML model file. Setup does not download it automatically."
         }
         "whisper-local" => {
             "This build does not include Whisper. Offline transcription needs a build with Whisper support and a local GGML model file."

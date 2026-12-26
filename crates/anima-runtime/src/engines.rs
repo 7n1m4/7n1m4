@@ -13,12 +13,17 @@ use anima_stt::{SttClient, SttRequest};
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
+use crate::downloads::{self, ModelId, ModelInfo};
 use crate::onboarding::{SetupHearing, SetupSpeech, SETUP_SPEECH_SAMPLE};
 use crate::voice::{
     apply_ust, caption_text, is_virtual_provider, saved_speech, selected_profile, Pcm, UstOptions,
     VoiceError, VoiceRoute,
 };
-use crate::{RuntimeError, RuntimeHandle, Services};
+use crate::{ProfilePaths, RuntimeError, RuntimeHandle, Services};
+
+/// A profile-relative choice, never an absolute path or a remote model ID.
+/// Only an explicit selection writes this value, not completing a download.
+pub const MANAGED_WHISPER_MODEL: &str = "file:anima-managed/whisper";
 
 /// Maximum encoded clip size, retaining the former media-import limit.
 pub const MAX_MEDIA_BYTES: usize = 50 * 1024 * 1024;
@@ -122,6 +127,9 @@ pub(crate) struct Identity {
 #[derive(Clone, PartialEq, Eq)]
 enum NativeSpec {
     Whisper(PathBuf),
+    // Never reuse a path-based client for a managed selection, even when
+    // the user previously entered the same filename manually.
+    ManagedWhisper,
     Kokoro {
         model: PathBuf,
         voices: PathBuf,
@@ -161,15 +169,23 @@ impl Engines {
             .clear();
     }
 
-    fn prepare(&self, identity: &Identity, spec: NativeSpec) -> Result<NativeClient, VoiceError> {
-        let mut clients = self.native.lock().map_err(|_| VoiceError::Failed)?;
+    fn prepare(
+        services: &Services,
+        identity: &Identity,
+        spec: NativeSpec,
+    ) -> Result<NativeClient, VoiceError> {
+        let mut clients = services
+            .engines
+            .native
+            .lock()
+            .map_err(|_| VoiceError::Failed)?;
         if let Some(cached) = clients.get(identity).filter(|cached| cached.spec == spec) {
             return Ok(cached.client.clone());
         }
         // Constructors are lazy; native inference never runs under this lock.
         // A failed replacement leaves the previous client owned, but is never
         // used as a fallback for the rejected configuration.
-        let client = build_native(&spec)?;
+        let client = build_native(services, &spec)?;
         clients.insert(
             identity.clone(),
             CachedNative {
@@ -467,7 +483,7 @@ impl Identity {
             None => account(services, &self.family, Some(&self.instance), true)?,
         };
         let spec = native_spec(services, &account)?;
-        services.engines.prepare(&account.identity, spec)?;
+        Engines::prepare(services, &account.identity, spec)?;
         Ok(true)
     }
 
@@ -776,7 +792,7 @@ fn engine_plan(services: &Services, settings: SpeechSettings) -> Result<Synthesi
     }
     let client = if family == "kokoro-local" {
         let spec = kokoro_spec(services, &account, &settings.active_model, &settings.voice)?;
-        match services.engines.prepare(&account.identity, spec)? {
+        match Engines::prepare(services, &account.identity, spec)? {
             NativeClient::Speech(client) => client,
             NativeClient::Hearing(_) => return Err(VoiceError::Unavailable),
         }
@@ -824,6 +840,9 @@ fn cloud_stt(
         Some(model) => Some(model),
         None => text_field(config, &["model"])?,
     };
+    if model == Some(MANAGED_WHISPER_MODEL) {
+        return Err(VoiceError::Unavailable);
+    }
     Ok(CloudStt {
         base_url: base_url.trim_end_matches('/').into(),
         api_key: key_field(config)?,
@@ -897,12 +916,12 @@ impl TranscriptionPlan {
     fn prepare(self, services: &Services) -> Result<Transcription, VoiceError> {
         let (client, model): (Arc<dyn SttClient>, _) = match self.source {
             TranscriptionSource::Whisper(identity, spec) => {
-                let NativeClient::Hearing(client) = services.engines.prepare(&identity, spec)?
+                let NativeClient::Hearing(client) = Engines::prepare(services, &identity, spec)?
                 else {
                     return Err(VoiceError::Unavailable);
                 };
-                // The checked path is pinned in the client. A request hint
-                // could re-enter Whisper's default model-download path.
+                // The client owns its verified loader or explicit path. A request
+                // hint must not redirect it to Whisper's default download path.
                 (client, None)
             }
             TranscriptionSource::Cloud(selected) => (
@@ -989,13 +1008,38 @@ fn whisper_spec(
     if !cfg!(feature = "whisper-local") {
         return Err(VoiceError::Unavailable);
     }
+    whisper_source(
+        &services.paths,
+        &account.config,
+        hint,
+        ModelId::Whisper.info(),
+    )
+}
+
+fn whisper_source(
+    paths: &ProfilePaths,
+    config: &Map<String, Value>,
+    hint: Option<&str>,
+    managed: &ModelInfo,
+) -> Result<NativeSpec, VoiceError> {
+    if hint == Some(MANAGED_WHISPER_MODEL) {
+        // Check every preparation, including a warm client. A missing, removed
+        // or changed managed file must never fall through to a different model.
+        downloads::verify_file(paths, managed).map_err(|_| VoiceError::Unavailable)?;
+        return Ok(NativeSpec::ManagedWhisper);
+    }
     let model = chosen_path(
         hint,
-        &account.config,
+        config,
         &["model_path", "modelPath", "model"],
         "AIRI_QT_WHISPER_MODEL",
-        Some(services.paths.cache.join("models/ggml-base.en.bin")),
+        Some(paths.cache.join("models/ggml-base.en.bin")),
     )?;
+    // An account default or environment variable cannot opt into a managed
+    // model, nor reinterpret the reserved selector as a relative filename.
+    if model == Path::new(MANAGED_WHISPER_MODEL) {
+        return Err(VoiceError::Unavailable);
+    }
     present_file(&model)?;
     Ok(NativeSpec::Whisper(model))
 }
@@ -1102,8 +1146,30 @@ fn optional_espeak(config: &Map<String, Value>) -> Result<Option<PathBuf>, Voice
     Ok(path)
 }
 
-fn build_native(spec: &NativeSpec) -> Result<NativeClient, VoiceError> {
+fn build_native(services: &Services, spec: &NativeSpec) -> Result<NativeClient, VoiceError> {
     match spec {
+        NativeSpec::ManagedWhisper => {
+            #[cfg(feature = "whisper-local")]
+            {
+                // A blocking lazy load can outlive its request. Admit that read
+                // separately and retain no strong reference in the cached client.
+                let handle = services.handle.clone();
+                let client = anima_stt::WhisperLocalClient::from_verified_bytes(move || {
+                    let permit = handle.acquire().map_err(|_| {
+                        anima_stt::SttError::Config("Whisper profile closed".into())
+                    })?;
+                    downloads::verified_whisper_bytes(&permit.paths).map_err(|_| {
+                        anima_stt::SttError::Config("Whisper model verification failed".into())
+                    })
+                });
+                Ok(NativeClient::Hearing(Arc::new(client)))
+            }
+            #[cfg(not(feature = "whisper-local"))]
+            {
+                let _ = services;
+                Err(VoiceError::Unavailable)
+            }
+        }
         NativeSpec::Whisper(model) => {
             #[cfg(feature = "whisper-local")]
             {
@@ -1366,6 +1432,93 @@ mod tests {
             decode_limited(&bytes, &limited).unwrap().samples,
             [-1.0, 0.0, 0.5]
         );
+    }
+
+    #[tokio::test]
+    async fn managed_whisper_reopens_offline_and_never_falls_back_after_tampering() {
+        use downloads::FIXTURE;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let runtime = crate::Runtime::open(paths.clone()).unwrap();
+        let local = root.path().join("own-model.bin");
+        std::fs::write(&local, b"manual").unwrap();
+        let config = json!({"modelPath": local});
+        let config = config.as_object().unwrap();
+        let file = paths
+            .managed_model_path(ModelId::Whisper)
+            .with_file_name("fixture.bin");
+        let directory = file.parent().unwrap();
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(&file, b"abc").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Both managed directories must be private even on hosts with umask 0002.
+            for dir in directory.ancestors().take(2) {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let handle = runtime.handle();
+        let manual = local.to_string_lossy().into_owned();
+        let saved = handle
+            .update::<HearingSettings>(move |settings| {
+                settings.active_provider = "whisper-local".into();
+                settings.active_model = manual;
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            whisper_source(&paths, config, hearing_model(&saved).unwrap(), &FIXTURE),
+            Ok(NativeSpec::Whisper(path)) if path == local
+        ));
+        handle
+            .update_hearing(
+                Some((
+                    saved.active_provider,
+                    saved.active_model,
+                    saved.active_custom_model,
+                )),
+                |settings| settings.active_model = MANAGED_WHISPER_MODEL.into(),
+            )
+            .await
+            .unwrap();
+        runtime.shutdown().await.unwrap();
+
+        let reopened = crate::Runtime::open(paths.clone()).unwrap();
+        let saved = reopened
+            .handle()
+            .settings::<HearingSettings>()
+            .await
+            .unwrap();
+        let resolve = || whisper_source(&paths, config, hearing_model(&saved)?, &FIXTURE);
+        assert!(matches!(resolve(), Ok(NativeSpec::ManagedWhisper)));
+        std::fs::write(&file, b"abd").unwrap();
+        assert!(matches!(resolve(), Err(VoiceError::Unavailable)));
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(resolve(), Err(VoiceError::Unavailable)));
+        assert!(matches!(
+            whisper_source(&paths, config, None, &FIXTURE),
+            Ok(NativeSpec::Whisper(path)) if path == local
+        ));
+        assert_eq!(std::fs::read(local).unwrap(), b"manual");
+        reopened.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn cloud_transcription_cannot_receive_a_managed_whisper_selector() {
+        let row = json!({"baseUrl":"https://example.invalid/v1", "model":MANAGED_WHISPER_MODEL});
+        for hint in [None, Some(MANAGED_WHISPER_MODEL)] {
+            assert!(matches!(
+                cloud_stt(
+                    "openai-compatible-audio-transcription",
+                    row.as_object().unwrap(),
+                    hint
+                ),
+                Err(VoiceError::Unavailable)
+            ));
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use anima_core::settings::{
     UserProfileSettings,
 };
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+use anima_runtime::downloads::{DownloadState, ModelId, ModelSnapshot};
 use anima_runtime::{ProfilePaths, Runtime as Profile};
 use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value;
@@ -525,6 +526,238 @@ fn module_controls_change_real_step_navigation_and_screen_is_independent() {
     assert!(node(&steps, "setup-jump-proactivity").is_none());
     press(&mut rt, "setup-jump-screen");
     wait_for(&mut rt, "setup-screen-enabled");
+}
+
+fn whisper_receipt(rt: &mut Runtime<State>, revision: u64, state: DownloadState) {
+    rt.update(move |s, _| {
+        s.preview_model_snapshot(ModelSnapshot {
+            id: ModelId::Whisper,
+            revision,
+            verified: false,
+            state,
+        });
+    });
+    rt.frame(DT);
+}
+
+#[test]
+fn stale_download_consent_cannot_start_a_replacement_transfer() {
+    let mut rt = test_app("onboarding-hearing", SIZE)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, "model-whisper-review");
+    press(&mut rt, "model-whisper-review");
+    wait_for(&mut rt, "model-whisper-start");
+    let tree = rt.accessibility_json();
+    let panel = node(&tree, "model-whisper").unwrap();
+    let info = ModelId::Whisper.info();
+    assert!(text_present(panel, info.source));
+    assert!(text_present(panel, info.license));
+    assert!(text_present(panel, &format!("{} bytes", info.bytes)));
+    assert!(text_present(panel, "does not start the engine"));
+    assert!(node(panel, "model-whisper-cancel").is_none());
+
+    // A replacement can look identical to the reviewed, missing file after
+    // an intervening transfer and removal. Consent belongs to one revision.
+    whisper_receipt(&mut rt, u64::MAX, DownloadState::Idle);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "model-whisper-review").is_some());
+    assert!(node(&tree, "model-whisper-start").is_none());
+    assert!(node(&tree, "model-whisper-verified").is_none());
+    assert!(node(&tree, "model-whisper-cancel").is_none());
+}
+
+#[test]
+fn confirmed_start_reports_an_offline_admission_rejection_and_allows_review_again() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let blocked = paths.cache.join("managed-models");
+    let profile = Profile::open(paths).unwrap();
+    // Two independent barriers before transport: the managed directory is a
+    // regular file for this profile's whole lifetime, and the reviewed revision
+    // cannot match the real store. Never give Start a usable download target.
+    std::fs::write(&blocked, b"occupied").unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor
+        .block_on(profile.handle().update::<OnboardingSettings>(|settings| {
+            settings.draft["currentStep"] = "hearing".into();
+            settings.draft["modules"]["hearing"] = true.into();
+            settings.draft["sttProvider"] = "whisper-local".into();
+        }))
+        .unwrap();
+    let mut rt = test_app_with_runtime("onboarding", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, "model-whisper-retry");
+    whisper_receipt(&mut rt, u64::MAX, DownloadState::Idle);
+    press(&mut rt, "model-whisper-review");
+    wait_for(&mut rt, "model-whisper-start");
+    assert!(node(&rt.accessibility_json(), "model-whisper-error").is_none());
+    press(&mut rt, "model-whisper-start");
+    wait_for(&mut rt, "model-whisper-error");
+    let tree = rt.accessibility_json();
+    assert!(text_present(
+        node(&tree, "model-whisper-error").unwrap(),
+        "The download changed. Check its current status before trying again."
+    ));
+    assert!(node(&tree, "model-whisper-start").is_none());
+    assert!(node(&tree, "model-whisper-verified").is_none());
+    assert!(node(&tree, "model-whisper-cancel").is_none());
+    assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
+    press(&mut rt, "model-whisper-review");
+    wait_for(&mut rt, "model-whisper-decline");
+    press(&mut rt, "model-whisper-decline");
+    wait_for(&mut rt, "model-whisper-review");
+    assert!(node(&rt.accessibility_json(), "model-whisper-start").is_none());
+}
+
+#[test]
+fn held_cancel_stays_with_one_transfer_across_progress_and_replacement() {
+    let mut rt = test_app("onboarding-hearing", SIZE)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, "model-whisper-review");
+    let bytes = ModelId::Whisper.info().bytes;
+    let downloading = |received| DownloadState::Downloading { received };
+    let cancel = "model-whisper-cancel";
+    whisper_receipt(&mut rt, u64::MAX - 1, downloading(bytes / 4));
+    rt.update(move |_, tx| tx.scroll_into_view(cancel));
+    rt.frame(DT);
+    let (x, y) = rt.find(cancel).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    whisper_receipt(&mut rt, u64::MAX, downloading(bytes / 4));
+    assert_eq!(rt.find(cancel), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(rt.find(cancel).is_some());
+    assert!(node(&rt.accessibility_json(), "model-whisper-error").is_none());
+
+    // A byte update to this same attempt must *not* retire a deliberate press.
+    // Its cancel reaches the real runtime, which has no such active attempt.
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    whisper_receipt(&mut rt, u64::MAX, downloading(bytes / 2 + 1));
+    assert!(text_present(&rt.accessibility_json(), "Downloading · 50%"));
+    rt.pointer_up(x, y);
+    wait_for(&mut rt, "model-whisper-error");
+    assert!(text_present(
+        &rt.accessibility_json(),
+        "The download changed."
+    ));
+    assert!(!text_present(
+        &rt.accessibility_json(),
+        "Download cancelled."
+    ));
+    whisper_receipt(&mut rt, u64::MAX, downloading(bytes));
+    let tree = rt.accessibility_json();
+    assert!(text_present(&tree, "Verifying the file…"));
+    assert!(node(&tree, "model-whisper-verified").is_none());
+}
+
+#[test]
+fn corrupt_model_recovery_needs_fresh_consent_after_leaving() {
+    let mut rt = test_app("onboarding-hearing-recovery", SIZE)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, "model-whisper-retry");
+    let tree = rt.accessibility_json();
+    assert!(text_present(
+        node(&tree, "model-whisper-error").unwrap(),
+        "Verification failed. The file size or checksum didn’t match."
+    ));
+    assert!(node(&tree, "model-whisper-verified").is_none());
+    press(&mut rt, "model-whisper-retry");
+    wait_for(&mut rt, "model-whisper-start");
+    press(&mut rt, "setup-all-steps");
+    wait_for(&mut rt, "setup-picker");
+    press(&mut rt, "setup-all-steps");
+    wait_for(&mut rt, "model-whisper-retry");
+    let tree = rt.accessibility_json();
+    assert!(text_present(&tree, "Retry the download."));
+    assert!(node(&tree, "model-whisper-start").is_none());
+    assert!(node(&tree, "model-whisper-cancel").is_none());
+}
+
+#[test]
+fn reopening_hearing_refreshes_the_unedited_account_without_inheriting_private_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    // Preserve the distinction between an implicit local default and a saved
+    // explicit provider or model, including an intentional empty string.
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    SettingsRepo::new(db)
+        .set(
+            "settings/onboarding",
+            &serde_json::json!({"onboarding/v3-draft": {
+                "currentStep": "hearing", "modules": {"hearing": true}
+            }}),
+        )
+        .unwrap();
+    let profile = Profile::open(paths).unwrap();
+    let handle = profile.handle();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut rt = test_app_with_runtime("onboarding", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, "setup-stt-selected");
+    assert!(text_present(
+        node(&rt.accessibility_json(), "setup-stt-selected").unwrap(),
+        "Local Whisper (local configuration)"
+    ));
+    let reopen = |rt: &mut Runtime<State>, provider: &'static str| {
+        rt.update(|s, _| s.navigate(Screen::Settings));
+        rt.frame(DT);
+        executor
+            .block_on(handle.update::<HearingSettings>(move |hearing| {
+                hearing.active_provider = provider.into();
+                hearing.active_model = "/private/saved-model.ggml".into();
+            }))
+            .unwrap();
+        rt.update(|s, _| s.navigate(Screen::Onboarding));
+        wait_for(rt, "setup-stt-selected");
+        let tree = rt.accessibility_json();
+        assert!(text_present(
+            node(&tree, "setup-stt-selected").unwrap(),
+            "Local Whisper (saved account)"
+        ));
+        assert!(!text_present(&tree, "private-instance"));
+        assert!(!text_present(&tree, "saved-model.ggml"));
+    };
+    reopen(&mut rt, "whisper-local:private-instance");
+    replace_text(&mut rt, "setup-stt-model", "my-choice.ggml");
+    reopen(&mut rt, "whisper-local");
+    assert!(text_present(
+        node(&rt.accessibility_json(), "setup-stt-model").unwrap(),
+        "my-choice.ggml"
+    ));
+    jump(&mut rt, "finale");
+    let saved = executor
+        .block_on(handle.settings::<OnboardingSettings>())
+        .unwrap();
+    assert_eq!(saved.draft["sttProvider"], "whisper-local:private-instance");
+    assert_eq!(saved.draft["sttModel"], "my-choice.ggml");
+    // After the save there are no dirty fields to protect. The persisted pair
+    // must still win over the ordinary local default when setup is reopened.
+    jump(&mut rt, "hearing");
+    reopen(&mut rt, "whisper-local");
+    assert!(text_present(
+        node(&rt.accessibility_json(), "setup-stt-model").unwrap(),
+        "my-choice.ggml"
+    ));
+    jump(&mut rt, "finale");
+    press(&mut rt, "setup-launch");
+    wait_for(&mut rt, "stage-chat");
+    let hearing = executor
+        .block_on(handle.settings::<HearingSettings>())
+        .unwrap();
+    assert_eq!(hearing.active_provider, "whisper-local:private-instance");
+    assert_eq!(hearing.active_model, "my-choice.ggml");
 }
 
 #[test]

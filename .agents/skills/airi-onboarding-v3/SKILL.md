@@ -72,9 +72,11 @@ historical comparison material, not a client to invoke.
   above that range. Nothing times a request or contacts a provider. The
   saved `pacingPreset` maps `deep` to `deep_cot`, `snappy` to itself and
   other presets to balanced. Thinking gates `acting.pacing.enabled`.
-- The hearing step explains the selected processing location. Use explicit
-  in-app microphone controls, not lock keys. A file or engine requirement is
-  not download progress. A changed screen analysis choice needs fresh review.
+- The hearing step explains processing location. Keep local files and the optional
+  managed Whisper choice distinct. Follow `onboarding/downloads.rs` for file
+  verification, cancellation and retry. Check the engine separately. Use in-app
+  microphone controls, not lock keys. On the analysis step, downloading Moondream
+  is not a capture grant or evidence of working inference.
 - Interest in screen awareness isn’t a capture grant. Check `onboarding/tools.rs`
   for saved account and server status. Enabled servers are not running tools.
   A discovered count describes the current running sessions only. Refreshing

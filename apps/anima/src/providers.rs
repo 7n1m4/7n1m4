@@ -2326,6 +2326,9 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     ));
                 }
             }
+            if editor.id.text == "whisper-local" {
+                body = body.child(theme::hint(t, "Choose a Whisper download in Settings → Local inference, or enter your own file path in Voice → Listening. Preparing this engine never downloads a model.").key("provider-whisper-downloads"));
+            }
             if editor.engine_loading {
                 body = body.child(
                     theme::hint(t, "Reading or updating the provider engine…")

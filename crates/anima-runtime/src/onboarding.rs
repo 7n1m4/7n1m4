@@ -73,6 +73,7 @@ pub struct StarterReview {
     cloud: bool,
     reasoning: String,
     hearing_provider: Option<String>,
+    hearing_model: Option<String>,
     speech_provider: Option<String>,
     modules: [bool; 9],
     check_ins: Option<f64>,
@@ -95,6 +96,7 @@ impl StarterReview {
             cloud: draft["architecture"] == "cloud",
             reasoning: reasoning.to_owned(),
             hearing_provider: draft["sttProvider"].as_str().map(str::to_owned),
+            hearing_model: draft["sttModel"].as_str().map(str::to_owned),
             speech_provider: draft["ttsProvider"].as_str().map(str::to_owned),
             modules: Self::modules(draft),
             check_ins: Self::check_ins(draft),
@@ -154,7 +156,7 @@ impl StarterReview {
         })
     }
 
-    fn matches(&self, draft: &Value, starter: &Starter, name: &str) -> bool {
+    fn matches(&self, draft: &Value, authored: &Value, starter: &Starter, name: &str) -> bool {
         let current = Starter::selected(draft["personaCardId"].as_str().unwrap_or_default());
         current.id == starter.id
             && draft["companionName"].as_str().unwrap_or_default().trim() == name.trim()
@@ -163,6 +165,7 @@ impl StarterReview {
             && self.cloud == (draft["architecture"] == "cloud")
             && self.reasoning == draft["llmProvider"].as_str().unwrap_or_default()
             && self.hearing_provider.as_deref() == draft["sttProvider"].as_str()
+            && self.hearing_model.as_deref() == authored["sttModel"].as_str()
             && self.speech_provider.as_deref() == draft["ttsProvider"].as_str()
             && self.modules == Self::modules(draft)
             && self.check_ins == Self::check_ins(draft)
@@ -202,11 +205,22 @@ impl crate::RuntimeHandle {
         &self,
     ) -> Result<OnboardingSettings, crate::settings::SettingsError> {
         self.read(|services| {
+            use crate::settings::{section_for_setup, SettingsError};
+
             let store = services.core.settings();
             let (mut setup, stored) =
-                load_onboarding(&store).map_err(|_| crate::settings::SettingsError::Storage)?;
+                load_onboarding(&store).map_err(|_| SettingsError::Storage)?;
             crate::settings::project_onboarding(&mut setup, &stored);
             let authored = &stored["onboarding/v3-draft"];
+            if !setup.completed && implicit_hearing_provider(&setup.draft, authored) {
+                // A malformed optional selector must not block startup or a
+                // repair in Voice. Launch still validates the original row.
+                match section_for_setup::<HearingSettings>(&store) {
+                    Ok(saved) => selection::inherit_local_account(&mut setup.draft, saved.as_ref()),
+                    Err(SettingsError::Invalid) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let missing = |key: &str| !authored[key].is_string();
             if ["userName", "userDescription", "userPrompt"]
                 .into_iter()
@@ -214,9 +228,9 @@ impl crate::RuntimeHandle {
             {
                 // A malformed profile can still be repaired in Settings. A
                 // failed read must not offer defaults over potentially valid text.
-                let profile = match crate::settings::profile_for_setup(&store) {
+                let profile = match section_for_setup::<UserProfileSettings>(&store) {
                     Ok(Some(profile)) => profile,
-                    Ok(None) | Err(crate::settings::SettingsError::Invalid) => return Ok(setup),
+                    Ok(None) | Err(SettingsError::Invalid) => return Ok(setup),
                     Err(error) => return Err(error),
                 };
                 for (key, text) in [
@@ -296,7 +310,17 @@ impl crate::RuntimeHandle {
                 };
             }
 
-            if review.is_some_and(|review| !review.matches(&onboarding.draft, starter, &name)) {
+            let authored = &authored["onboarding/v3-draft"];
+            let saved_hearing = if draft_text(&onboarding.draft, "sttProvider").is_some() {
+                crate::settings::saved_section::<HearingSettings>(&store)
+                    .map_err(|_| OnboardingError::Store)?
+            } else {
+                None
+            };
+            if implicit_hearing_provider(&onboarding.draft, authored) {
+                selection::inherit_local_account(&mut onboarding.draft, saved_hearing.as_ref());
+            }
+            if review.is_some_and(|review| !review.matches(&onboarding.draft, authored, starter, &name)) {
                 return Err(OnboardingError::ReviewChanged);
             }
             let name = if name.trim().is_empty() {
@@ -307,7 +331,6 @@ impl crate::RuntimeHandle {
             // A resumed Quick Start can skip Profile entirely. Use the same
             // person for the greeting as for chat, without authoring a new
             // setup preference or treating an explicitly blank name as absent.
-            let authored = &authored["onboarding/v3-draft"];
             if !authored["userName"].is_string() {
                 if let Some(profile) = crate::settings::saved_section::<UserProfileSettings>(&store)
                     .map_err(|_| OnboardingError::Store)?
@@ -341,7 +364,7 @@ impl crate::RuntimeHandle {
                 json!({"activeProvider": &provider, "activeModel": model, "activeCustomModel": ""}),
                 &mut sections,
             )?;
-            stage_preferences(&store, draft, authored, starter, &mut sections)?;
+            stage_preferences(&store, draft, authored, starter, saved_hearing.as_ref(), &mut sections)?;
             stage::<OnboardingSettings>(
                 &store,
                 json!({"onboarding/v3-completed": true, "onboarding/v3-skipped": false}),
@@ -452,6 +475,12 @@ fn draft_text<'a>(draft: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+fn implicit_hearing_provider(draft: &Value, authored: &Value) -> bool {
+    draft["sttProvider"] == "whisper-local"
+        && draft_text(authored, "sttProvider").is_none()
+        && draft_text(authored, "hearingProvider").is_none()
+}
+
 fn selected_vessel<'a>(
     services: &crate::Services,
     draft: &'a Value,
@@ -492,6 +521,7 @@ fn stage_preferences(
     draft: &Value,
     authored: &Value,
     starter: &Starter,
+    saved_hearing: Option<&HearingSettings>,
     sections: &mut Vec<(&'static str, String)>,
 ) -> Result<(), OnboardingError> {
     // Preserve absent profile choices and intentional empty bio/prompt values.
@@ -602,25 +632,17 @@ fn stage_preferences(
     if !speech.is_empty() {
         stage::<SpeechSettings>(store, Value::Object(speech), sections)?;
     }
-    let hearing_provider = draft_text(draft, "sttProvider");
-    let mut hearing = serde_json::Map::new();
-    let hearing_model = draft_text(authored, "sttModel");
-    if let Some(provider) = hearing_provider {
-        hearing.insert("activeProvider".into(), json!(provider));
-        let model = selection::hearing_choice(provider, hearing_model.unwrap_or_default())?;
-        // A custom model may be a local path. It belongs to the previous
-        // account and model, not a newly selected transcription service.
-        if crate::settings::saved_section::<HearingSettings>(store)
-            .map_err(|_| OnboardingError::Store)?
-            .map_or(Ok(false), |saved| {
-                selection::reset_custom_model(&saved, provider, model)
-            })?
+    if let Some(provider) = draft_text(draft, "sttProvider") {
+        if let Some((model, reset)) =
+            selection::hearing_choice(provider, authored["sttModel"].as_str(), saved_hearing)?
         {
-            hearing.insert("activeCustomModel".into(), json!(""));
+            let mut hearing = json!({"activeProvider": provider, "activeModel": model});
+            if reset {
+                hearing["activeCustomModel"] = json!("");
+            }
+            stage::<HearingSettings>(store, hearing, sections)?;
         }
-        hearing.insert("activeModel".into(), json!(model));
-        stage::<HearingSettings>(store, Value::Object(hearing), sections)?;
-    } else if hearing_model.is_some() {
+    } else if draft_text(authored, "sttModel").is_some() {
         return Err(OnboardingError::InvalidHearing);
     }
     Ok(())

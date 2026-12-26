@@ -408,6 +408,7 @@ impl crate::RuntimeHandle {
 
     /// Load general preferences for the shell, separating a malformed optional
     /// section from an unavailable profile. Neither failure writes defaults.
+    /// The legacy autostart flag is not desktop state; use [`Self::login_state`].
     pub async fn general_for_display(&self) -> Result<GeneralSettings, SettingsError> {
         self.read(|services| {
             let fields = display_fields::<GeneralSettings>(&services.core.settings())?;
@@ -750,13 +751,17 @@ fn display_fields<S: PublicSection>(
     })
 }
 
-pub(crate) fn profile_for_setup(
+// Setup may ignore malformed optional display data, never storage failures.
+// Keep the normal save path strict and scrub options before handing them out.
+pub(crate) fn section_for_setup<S: PublicSection>(
     store: &SettingsStore,
-) -> Result<Option<UserProfileSettings>, SettingsError> {
-    display_fields::<UserProfileSettings>(store)?
-        .map(decode_section)
-        .transpose()
-        .map_err(|_| SettingsError::Invalid)
+) -> Result<Option<S>, SettingsError> {
+    let Some(fields) = display_fields::<S>(store)? else {
+        return Ok(None);
+    };
+    let mut section = decode_section::<S>(fields).map_err(|_| SettingsError::Invalid)?;
+    section.project();
+    Ok(Some(section))
 }
 
 fn editable_strip<S: PublicSection>(store: &SettingsStore) -> Result<S, SettingsError> {
@@ -1043,7 +1048,8 @@ pub(crate) fn merged_section<S: PublicSection>(
     // either side of a mirrored selection, without blocking read-only consumers.
     if matches!(
         S::KEY,
-        ChatSettings::KEY
+        GeneralSettings::KEY
+            | ChatSettings::KEY
             | AudioDeviceSettings::KEY
             | ChatProviderSettings::KEY
             | ConsciousnessSettings::KEY

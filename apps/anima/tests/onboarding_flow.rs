@@ -3,7 +3,11 @@
 #![cfg(feature = "ui-test")]
 
 use anima_app::{State, test_app_with_runtime};
-use anima_runtime::{ProfilePaths, Runtime};
+use anima_runtime::{
+    ProfilePaths, Runtime,
+    downloads::{DownloadError, DownloadState, ModelId, ModelSnapshot},
+    engines::MANAGED_WHISPER_MODEL,
+};
 use anima_store::{Database, SettingsRepo};
 use rune::rune_json::Value as Node;
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime as Ui};
@@ -1132,7 +1136,7 @@ fn hearing_review_follows_the_selected_family_even_after_skipping_the_step() {
     assert!(local.contains("setup skipped. Local Whisper is still selected"));
     assert!(local.contains("local GGML model file"));
     assert!(local.contains(if cfg!(feature = "whisper-local") {
-        "Setup does not download it"
+        "Setup does not download it automatically."
     } else {
         "This build does not include Whisper"
     }));
@@ -1221,6 +1225,219 @@ fn changing_only_the_reviewed_analysis_method_requires_another_launch_without_gr
     assert_eq!(screen["deliveryMode"], "tts_only");
     assert_eq!(screen["enabled"], false);
     assert_eq!(screen["enableVlm"], false);
+}
+
+#[test]
+fn hearing_download_recovery_preserves_the_local_file_and_never_verifies_listening() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"hearing", "modules":{"hearing":true}, "sttProvider":" ", "sttModel":""}),
+    );
+    let shows = |w: &Wizard, key: &str, expected: &str| {
+        let tree = w.ui.accessibility_json();
+        let item = node(&tree, key).unwrap_or_else(|| panic!("missing {key}"));
+        assert!(item.to_string().contains(expected), "{key}: {item}");
+    };
+    shows(
+        &w,
+        "setup-stt-unavailable",
+        "No engine selected. Choose a transcription engine to test.",
+    );
+    assert!(w.ui.find("setup-stt-check").is_none());
+    assert!(w.ui.find("model-whisper-review").is_none());
+    w.press("setup-stt-local");
+    w.wait("model-whisper-review");
+    shows(
+        &w,
+        "setup-stt-model-guide",
+        "No model selected here. Leave blank for the configured model",
+    );
+    shows(
+        &w,
+        "setup-stt-cache-guide",
+        "Optional download for offline use",
+    );
+    shows(&w, "model-whisper-status", "Not downloaded.");
+    assert!(w.ui.find("model-whisper-use").is_none());
+    w.press("model-whisper-review");
+    shows(
+        &w,
+        "setup-step-hearing",
+        "Downloading a file does not start the engine or change your selection.",
+    );
+    assert!(w.ui.find("model-whisper-start").is_some());
+    w.press("model-whisper-decline");
+    assert!(w.ui.find("model-whisper-start").is_none());
+    let path = w._directory.path().join("missing.ggml");
+    let path = path.to_str().unwrap();
+    w.replace("setup-stt-model", path);
+    w.press("setup-stt-check");
+    w.wait("setup-mic-error");
+    if cfg!(feature = "whisper-local") {
+        shows(
+            &w,
+            "setup-mic-error",
+            "Whisper model unavailable. Check your GGML file path",
+        );
+    } else {
+        shows(
+            &w,
+            "setup-stt-no-whisper",
+            "Downloading a model won’t install the engine.",
+        );
+        shows(
+            &w,
+            "setup-mic-error",
+            "Local Whisper is not included in this build.",
+        );
+    }
+    // Exercise the actual panel with ordered worker receipts. Do not start a
+    // network transfer, load a model or request access to a device.
+    let mut revision = 10_000;
+    let mut receipt = |w: &mut Wizard, state: DownloadState, verified| {
+        revision += 1;
+        w.ui.update(|s, _| {
+            s.preview_model_snapshot(ModelSnapshot {
+                id: ModelId::Whisper,
+                revision,
+                verified,
+                state,
+            });
+        });
+        w.ui.frame(DT);
+    };
+    let halfway = DownloadState::Downloading {
+        received: ModelId::Whisper.info().bytes.div_ceil(2),
+    };
+    receipt(&mut w, halfway, false);
+    shows(&w, "model-whisper-status", "Downloading · 50%");
+    shows(&w, "model-whisper-cancel", "Cancel download");
+    assert!(!w.element("model-whisper-cancel").disabled);
+    assert!(w.ui.find("model-whisper-use").is_none());
+    receipt(&mut w, DownloadState::Cancelled, false);
+    shows(&w, "model-whisper-status", "Download cancelled.");
+    shows(&w, "model-whisper-retry", "Retry download");
+    assert!(w.ui.find("model-whisper-cancel").is_none());
+    w.press("model-whisper-retry");
+    assert!(w.ui.find("model-whisper-start").is_some());
+    w.press("model-whisper-decline");
+    for (error, message) in [
+        (
+            DownloadError::Memory,
+            "Not enough memory. Close other apps, then retry.",
+        ),
+        (
+            DownloadError::Network,
+            "Download interrupted. Check your connection, then retry.",
+        ),
+        (
+            DownloadError::Integrity,
+            "Verification failed. The file size or checksum didn’t match. Retry the download.",
+        ),
+    ] {
+        receipt(&mut w, DownloadState::Failed(error), false);
+        shows(&w, "model-whisper-error", message);
+        assert!(w.ui.find("model-whisper-use").is_none());
+        assert!(w.ui.find("setup-mic-consent").is_none());
+        w.press("model-whisper-retry");
+        assert!(w.ui.find("model-whisper-start").is_some());
+        w.press("model-whisper-decline");
+        shows(&w, "model-whisper-error", message);
+    }
+    receipt(&mut w, halfway, false);
+    receipt(&mut w, DownloadState::Idle, true);
+    shows(
+        &w,
+        "model-whisper-verified",
+        "Download complete. File verified.",
+    );
+    shows(&w, "model-whisper-review", "Download again");
+    shows(&w, "model-whisper-use", "Replace with download");
+    shows(
+        &w,
+        "setup-stt-model-guide",
+        "Your GGML file path takes priority",
+    );
+    assert!(w.ui.find("setup-stt-managed").is_none());
+    assert!(w.ui.find("setup-mic-verified").is_none());
+    assert!(w.ui.find("setup-mic-consent").is_none());
+    w.press("model-whisper-review");
+    assert!(w.ui.find("model-whisper-start").is_some());
+    assert!(w.ui.find("model-whisper-use").is_none());
+    w.press("model-whisper-decline");
+    // The real runtime rechecks the file on Use. This empty profile has no
+    // matching file, so even a once-verified receipt cannot replace our path.
+    w.press("model-whisper-use");
+    w.wait("setup-stt-use-error");
+    shows(
+        &w,
+        "setup-stt-use-error",
+        "Your model choice hasn’t changed.",
+    );
+    assert!(w.ui.find("setup-mic-consent").is_none());
+    assert_eq!(w.count("SELECT count(*) FROM setup_writes"), 0);
+    w.jump("finale");
+    assert_eq!(w.section(SETUP)[DRAFT]["sttModel"], path);
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    assert_eq!(w.section("settings/hearing")["activeModel"], path);
+}
+
+#[test]
+fn managed_whisper_draft_launches_as_a_preference_not_a_microphone_grant() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({"currentStep":"hearing", "modules":{"hearing":true}, "sttProvider":"whisper-local", "sttModel":MANAGED_WHISPER_MODEL}),
+    );
+    assert!(w.ui.find("setup-stt-managed").is_some());
+    assert!(w.ui.find("setup-mic-verified").is_none());
+    assert!(
+        !w.ui
+            .accessibility_json()
+            .to_string()
+            .contains(MANAGED_WHISPER_MODEL)
+    );
+    w.jump("finale");
+    assert_eq!(w.section(SETUP)[DRAFT]["sttModel"], MANAGED_WHISPER_MODEL);
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let settings = w.section("settings/hearing");
+    assert_eq!(settings["activeProvider"], "whisper-local");
+    assert_eq!(settings["activeModel"], MANAGED_WHISPER_MODEL);
+    assert_eq!(w.count("SELECT count(*) FROM settings WHERE key='settings/audio-device' AND json_extract(value,'$.inputEnabled')=1"), 0);
+}
+
+#[test]
+fn manual_and_cloud_choices_replace_managed_whisper_without_leaking_its_marker() {
+    for local in [true, false] {
+        let mut w = Wizard::open(
+            SIZE,
+            json!({"currentStep":"hearing", "modules":{"hearing":true}, "sttProvider":"whisper-local", "sttModel":MANAGED_WHISPER_MODEL}),
+        );
+        if local {
+            w.press("setup-stt-manual");
+            w.replace("setup-stt-model", "mine.ggml");
+        } else {
+            w.press("setup-stt-openai");
+            assert!(w.ui.find("model-whisper-review").is_none());
+        }
+        assert!(w.ui.find("setup-stt-managed").is_none());
+        w.jump("finale");
+        let expected = if local { "mine.ggml" } else { "" };
+        assert_eq!(w.section(SETUP)[DRAFT]["sttModel"], expected);
+        w.press("setup-launch");
+        w.wait("stage-chat");
+        let hearing = w.section("settings/hearing");
+        assert_eq!(
+            hearing["activeProvider"],
+            if local {
+                "whisper-local"
+            } else {
+                "openai-audio-transcription"
+            }
+        );
+        assert_eq!(hearing["activeModel"], expected);
+    }
 }
 
 #[test]

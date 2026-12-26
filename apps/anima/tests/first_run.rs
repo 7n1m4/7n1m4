@@ -9,6 +9,7 @@ use anima_core::settings::{
     CardsSettings, ChatProviderSettings, ChatSettings, ControlStripSettings, GeneralSettings,
     OnboardingSettings, SettingsSection, StageModelSettings, ThemeSettings, UserProfileSettings,
 };
+use anima_runtime::downloads::{DownloadState, ModelId, ModelSnapshot};
 use anima_runtime::settings::{ChatWindowPlacement, ChatWindowSettings};
 use anima_runtime::{ProfilePaths, Runtime as Profile};
 use anima_store::{Database, SettingsRepo};
@@ -104,12 +105,16 @@ fn stage(ui: &mut Runtime<State>) {
     assert!(!present(ui, "opening-profile") && !present(ui, "profile-error"));
 }
 
-fn press(ui: &mut Runtime<State>, key: &str) {
+fn reveal(ui: &mut Runtime<State>, key: &str) {
     ui.update(|_, tx| {
         tx.instant();
         tx.scroll_into_view(key);
     });
     ui.frame(DT);
+}
+
+fn press(ui: &mut Runtime<State>, key: &str) {
+    reveal(ui, key);
     ui.click(key);
 }
 
@@ -1441,6 +1446,47 @@ fn rejected_profile_save_unblocks_setup_and_rereads_without_an_invalidation() {
     assert_eq!(user.description, "Other saved bio.");
     assert_eq!(user.prompt, "Original visual description.");
 }
+
+#[test]
+fn finishing_the_whisper_cache_check_keeps_continue_in_reach() {
+    let (root, paths) = profile();
+    settings(&paths)
+        .set(
+            OnboardingSettings::KEY,
+            &json!({"onboarding/v3-draft": {
+                "currentStep":"hearing", "sttProvider":"whisper-local",
+                "modules":{"hearing":true, "speech":true}
+            }}),
+        )
+        .unwrap();
+    let mut ui = open(&root);
+    setup(&mut ui, "model-whisper-review");
+    // Deliver the empty-cache result precisely between revealing Continue and
+    // clicking it, without racing the initial observer or scrolling a second time.
+    let receipt = |ui: &mut Runtime<State>, state| {
+        ui.update(move |s, _| {
+            s.preview_model_snapshot(ModelSnapshot {
+                id: ModelId::Whisper,
+                revision: u64::MAX,
+                verified: false,
+                state,
+            });
+        });
+        ui.frame(DT);
+    };
+    receipt(&mut ui, DownloadState::Checking);
+    state(
+        &ui.accessibility_json(),
+        "model-whisper-checking",
+        "disabled",
+    );
+    reveal(&mut ui, "setup-next");
+    receipt(&mut ui, DownloadState::Idle);
+    assert!(present(&ui, "model-whisper-review"));
+    ui.click("setup-next");
+    setup(&mut ui, "setup-step-speech");
+}
+
 #[test]
 fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
     fn clean_text(tree: &Node) {

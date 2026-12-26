@@ -5,8 +5,9 @@ use anima_core::settings::{
     ChatProviderSettings, ConsciousnessSettings, HearingSettings, OnboardingSettings,
     SettingsSection, SpeechSettings, StageModelSettings,
 };
+use anima_runtime::engines::MANAGED_WHISPER_MODEL;
 use anima_runtime::models::{ModelAvailability, ModelImport, MODEL_ASSET_PREFIX};
-use anima_runtime::onboarding::pacing_preset_for_ttft;
+use anima_runtime::onboarding::{pacing_preset_for_ttft, OnboardingError};
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
 use serde_json::{json, Value};
@@ -353,6 +354,87 @@ async fn changing_accounts_clears_stale_local_selectors_but_not_the_new_accounts
         assert!(hearing.active_custom_model.is_empty());
         runtime.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn explicit_hearing_resets_and_account_switches_do_not_resurrect_private_files() {
+    for (edit, provider, model) in [
+        (json!({"sttModel":""}), "whisper-local:work", ""),
+        (
+            json!({"sttModel":"onnx-community/whisper-tiny"}),
+            "whisper-local:work",
+            "",
+        ),
+        (
+            json!({"sttModel":" /private/new.bin "}),
+            "whisper-local:work",
+            "/private/new.bin",
+        ),
+        (json!({"sttProvider":"whisper-local"}), "whisper-local", ""),
+        (
+            json!({"hearingProvider":"whisper-local:*"}),
+            "whisper-local:*",
+            "",
+        ),
+        (
+            json!({"sttProvider":"openai-audio-transcription:work"}),
+            "openai-audio-transcription:work",
+            "",
+        ),
+    ] {
+        let (_directory, runtime) = setup(
+            json!({}),
+            &[],
+            &[(
+                HearingSettings::KEY,
+                json!({"activeProvider":"whisper-local:work", "activeModel":"custom",
+                       "activeCustomModel":"/private/old.bin", "autoSendEnabled":false}),
+            )],
+        );
+        let handle = runtime.handle();
+        handle
+            .save_onboarding_draft(edit.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        let route = handle.voice_route().unwrap();
+        handle.commit_starter("default", "").await.unwrap();
+        assert!(route.input_changed());
+        let hearing = handle.settings::<HearingSettings>().await.unwrap();
+        assert_eq!(hearing.active_provider, provider);
+        assert_eq!(hearing.active_model, model);
+        assert!(hearing.active_custom_model.is_empty());
+        assert!(!hearing.auto_send_enabled);
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_managed_whisper_marker_cannot_become_a_cloud_model_on_launch() {
+    let (_directory, runtime) = setup(
+        json!({"sttProvider":"openai-audio-transcription:work", "sttModel":MANAGED_WHISPER_MODEL}),
+        &[],
+        &[(
+            HearingSettings::KEY,
+            json!({"activeProvider":"whisper-local", "activeModel":"/private/old.bin"}),
+        )],
+    );
+    let handle = runtime.handle();
+    let before = handle.settings::<HearingSettings>().await.unwrap();
+    let route = handle.voice_route().unwrap();
+    assert!(matches!(
+        handle.commit_starter("default", "").await,
+        Err(OnboardingError::InvalidHearing)
+    ));
+    assert!(!route.input_changed());
+    assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), before);
+    assert!(
+        !handle
+            .settings::<OnboardingSettings>()
+            .await
+            .unwrap()
+            .completed
+    );
+    runtime.shutdown().await.unwrap();
 }
 
 // Restoring and saving the wizard must not turn a substring of an account

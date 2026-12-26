@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::theme::Selected;
 use crate::{Screen, State, theme};
 
+pub(crate) mod downloads;
 mod pages;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +235,7 @@ pub struct Setup {
     // A preview must never retire the receipt for a durable setup write.
     preview_generation: u64,
     account: pages::guidance::Preview,
+    downloads: downloads::Panels,
     hearing: pages::hearing::Preview,
     speech: pages::speech::Preview,
     vessel: pages::vessel::Preview,
@@ -244,11 +246,11 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         let mut draft = OnboardingSettings::default().draft;
-        // Like a fresh runtime projection, a placeholder follows the selected starter.
-        draft
-            .as_object_mut()
-            .expect("factory draft")
-            .remove("ttsVoiceId");
+        // Factory hints aren't authored choices: follow the starter voice and
+        // preserve any existing local transcription model until explicitly edited.
+        let fields = draft.as_object_mut().expect("factory draft");
+        fields.remove("ttsVoiceId");
+        fields.remove("sttModel");
         Self::from_draft(draft)
     }
 }
@@ -304,6 +306,7 @@ impl Setup {
             generation: 0,
             preview_generation: 0,
             account: Default::default(),
+            downloads: Default::default(),
             hearing: Default::default(),
             speech: Default::default(),
             vessel: Default::default(),
@@ -360,12 +363,13 @@ impl Setup {
 
     fn invalidate_preview(&mut self, leaving: bool) {
         self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.downloads.dismiss();
         match self.step {
             Step::Consciousness => self.account.invalidate(leaving),
             Step::Hearing => self.hearing.invalidate(leaving),
             Step::Speech => self.speech.invalidate(leaving),
             Step::Vessel | Step::Finale => self.vessel.invalidate(leaving),
-            Step::Tools | Step::Vision => self.tools.invalidate(leaving),
+            Step::Tools | Step::Vision | Step::Screen => self.tools.invalidate(leaving),
             _ => {}
         }
     }
@@ -379,6 +383,16 @@ impl Setup {
     fn mark(&mut self, edit: Edit) {
         // Even a second edit to an already-dirty field retires its earlier test.
         self.invalidate_preview(false);
+        // An untouched local default follows Voice. An explicit file, managed
+        // selection or clear belongs to the account shown when it was edited,
+        // even if Voice changes before the draft is saved or reopened.
+        if edit == Edit::Field(9)
+            && self.draft["sttProvider"].as_str().is_some_and(|provider| {
+                anima_runtime::onboarding::hearing_engine(provider) == "whisper-local"
+            })
+        {
+            self.remember(Edit::Choice("sttProvider"));
+        }
         if edit == Edit::Field(4) {
             // A catalog pick supplies its own revision *after* changing the ID.
             // A manual ID, a fixed starter or no body cannot inherit that proof.
@@ -479,6 +493,7 @@ pub(crate) fn preview_step(s: &mut State, scene: &str) {
     match scene {
         "onboarding-vessel-library" => pages::vessel::browse(s),
         "onboarding-tools-check" => pages::tools::inspect(s, Step::Tools),
+        "onboarding-hearing-review" => downloads::review_whisper(s),
         _ => {}
     }
 }
@@ -544,7 +559,10 @@ pub(crate) fn restore(s: &mut State, draft: Value) {
     interrupt(s);
     let generation = s.setup.generation.wrapping_add(1);
     let preview_generation = s.setup.preview_generation;
+    // Transfers belong to the open profile, not one version of the setup draft.
+    let downloads = std::mem::take(&mut s.setup.downloads);
     s.setup = Setup::from_draft(draft);
+    s.setup.downloads = downloads;
     s.setup.generation = generation;
     s.setup.preview_generation = preview_generation;
 }
@@ -591,6 +609,13 @@ pub(crate) fn refresh_profile(s: &mut State) {
                     s.setup.fields[index].replace_text(text);
                 }
                 s.setup.draft[key] = setup.draft[key].take();
+            }
+            // An unedited local provider can now resolve to a different saved
+            // account. Refresh the selection, never copy its private model path.
+            if !s.setup.edits.contains(&Edit::Choice("sttProvider"))
+                && !s.setup.edits.contains(&Edit::Field(9))
+            {
+                s.setup.draft["sttProvider"] = setup.draft["sttProvider"].take();
             }
             s.setup.profile = ProfileRead::Current;
         },
@@ -724,6 +749,10 @@ fn perform(s: &mut State, action: Action) {
         // The settings layer can normalize an authored legacy name or biography.
         let refresh = s.setup.profile == ProfileRead::AfterWrite
             || s.setup.edits.iter().any(|edit| matches!(edit, Edit::Field(0..=2)));
+        if s.setup.edits.contains(&Edit::Field(9)) {
+            // An explicit clear must stay distinct from an inherited model on revisit.
+            s.setup.draft["sttModel"] = json!(s.setup.fields[9].text);
+        }
         s.setup.edits.clear();
         if s.interactive() && matches!(action, Action::Launch | Action::Skip) {
             // Keep actions disabled until the shell has the committed identity.
@@ -891,6 +920,11 @@ fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'stati
     let step = s.setup.step;
     let press = move |s: &mut State| {
         if active(s, step) {
+            if field == "sttProvider" && selected {
+                // Re-selecting a displayed default must not replace an inherited account.
+                s.setup.invalidate_preview(false);
+                return;
+            }
             if s.setup.draft[field] != value {
                 match field {
                     "sttProvider" => {
@@ -1034,6 +1068,7 @@ fn progress(s: &State) -> El {
     let (_, _, label, help, _) = *s.setup.step.info();
     let heading = format!("Step {} of {total} · {label}", index + 1);
     let mut progress = col()
+        .key("setup-progress-group")
         .w_full()
         .gap(8.0)
         .child(
@@ -1043,7 +1078,11 @@ fn progress(s: &State) -> El {
         )
         .child(theme::hint(t, help).key("setup-subtitle"));
     if !s.setup.busy() && !s.setup.all_steps {
-        let mut nearby = row().w_full().flex_wrap().gap(4.0);
+        let mut nearby = row()
+            .key("setup-nearby-steps")
+            .w_full()
+            .flex_wrap()
+            .gap(4.0);
         let start = index.saturating_sub(2).min(total.saturating_sub(5));
         for (position, step) in s.setup.path().enumerate().skip(start).take(5) {
             nearby = nearby.child(shortcut(s, step, Some(position + 1)));
@@ -1051,7 +1090,7 @@ fn progress(s: &State) -> El {
         progress = progress.child(nearby);
     }
     if !s.setup.busy() {
-        let mut actions = row().w_full().flex_wrap().gap(8.0);
+        let mut actions = row().key("setup-navigation").w_full().flex_wrap().gap(8.0);
         if index > 0 && !s.setup.all_steps {
             actions = actions.child(
                 theme::button(t, "setup-previous-step", "‹", |s| {
@@ -1237,7 +1276,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .disabled(true),
         );
     } else if !refreshing && s.ready() && !s.setup.all_steps {
-        let mut footer = row().w_full().flex_wrap().gap(8.0);
+        let mut footer = row().key("setup-footer").w_full().flex_wrap().gap(8.0);
         if s.setup.step != Step::Welcome || s.can_leave_setup() {
             footer = footer.child(theme::button(t, "setup-back", "Back", |s| {
                 if !back(s) && s.can_leave_setup() {

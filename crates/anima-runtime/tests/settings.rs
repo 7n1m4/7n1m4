@@ -7,6 +7,9 @@ use anima_core::settings::{
     UserProfileSettings, VisionSettings,
 };
 use anima_core::CoreEvent;
+#[cfg(target_os = "linux")]
+use anima_runtime::login::LoginRegistration;
+use anima_runtime::login::{LoginError, LoginState};
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::{
     ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
@@ -1130,6 +1133,258 @@ async fn ambiguous_button_removal_cannot_reassign_a_siblings_hidden_metadata() {
     assert!(matches!(result, Err(SettingsError::Invalid)));
     runtime.shutdown().await.unwrap();
     assert_eq!(stored(&paths, ControlStripSettings::KEY), source);
+}
+
+#[tokio::test]
+async fn general_edits_preserve_legacy_choices_and_refuse_to_round_opaque_identifiers() {
+    let original = r#"{"language":"fr","autostart":true,"remoteSyncEnabled":true,"websocketSecureEnabled":true,"future":{"id":18446744073709551617}}"#;
+    let (_directory, paths) = seeded_profile(&[(GeneralSettings::KEY, original, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    assert_eq!(handle.general_for_display().await.unwrap().language, "fr");
+    assert_eq!(handle.login_state().await.unwrap(), LoginState::Unavailable);
+    for enabled in [true, false] {
+        assert!(matches!(
+            handle.set_login_enabled(enabled).await,
+            Err(LoginError::Unavailable)
+        ));
+    }
+    let edit = |general: &mut GeneralSettings| general.disable_transitions = false;
+    assert!(matches!(
+        handle.update(edit).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, GeneralSettings::KEY).as_deref(), Some(original));
+    handle
+        .update::<ThemeSettings>(|theme| theme.dark = false)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+
+    let exact = original.replace("18446744073709551617", "18446744073709551615");
+    seed(&paths, GeneralSettings::KEY, &exact, 2);
+    handle.update(edit).await.unwrap();
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    let row = stored(&paths, GeneralSettings::KEY);
+    assert_eq!(row["disableTransitions"], false);
+    assert_eq!(row["language"], "fr");
+    assert_eq!(row["future"]["id"], u64::MAX);
+    for key in ["autostart", "remoteSyncEnabled", "websocketSecureEnabled"] {
+        assert_eq!(row[key], true);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+async fn open_registered(paths: &ProfilePaths, config: &std::path::Path) -> Runtime {
+    let paths = paths.clone();
+    let config = config.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let login = LoginRegistration::isolated(paths.data.parent().unwrap(), &config);
+        Runtime::open_with_login(paths, login)
+    })
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn login_registration_survives_restart_without_following_general() {
+    use std::os::unix::fs::MetadataExt;
+    let general = r#"{"language":"fr","autostart":true,"future":{"id":18446744073709551615}}"#;
+    let (_root, paths) = seeded_profile(&[(GeneralSettings::KEY, general, 1)]);
+    let root = paths.data.parent().unwrap();
+    let config = root.join("login-config");
+    let entry = config.join("autostart/anima-rune.desktop");
+    let runtime = open_registered(&paths, &config).await;
+    let handle = runtime.handle();
+    assert_eq!(handle.login_state().await.unwrap(), LoginState::Disabled);
+    assert_eq!(
+        handle.set_login_enabled(false).await.unwrap(),
+        LoginState::Disabled
+    );
+    handle
+        .update::<GeneralSettings>(|general| general.language = "ja".into())
+        .await
+        .unwrap();
+    let saved = raw(&paths, GeneralSettings::KEY).unwrap();
+    assert_eq!(stored(&paths, GeneralSettings::KEY)["autostart"], true);
+    assert!(!config.exists());
+
+    assert_eq!(
+        handle.set_login_enabled(true).await.unwrap(),
+        LoginState::Enabled
+    );
+    let file = std::fs::metadata(&entry).unwrap();
+    assert_eq!(file.mode() & 0o777, 0o600);
+    let content = std::fs::read_to_string(&entry).unwrap();
+    let exec = content
+        .lines()
+        .find(|line| line.starts_with("Exec="))
+        .unwrap();
+    assert!(exec.contains("\" --profile \""));
+    assert!(exec.ends_with(&format!(
+        "/{}\"",
+        root.file_name().unwrap().to_str().unwrap()
+    )));
+    assert_eq!(
+        handle.set_login_enabled(true).await.unwrap(),
+        LoginState::Enabled
+    );
+    assert_eq!(std::fs::metadata(&entry).unwrap().ino(), file.ino());
+    runtime.shutdown().await.unwrap();
+    assert!(matches!(
+        handle.set_login_enabled(false).await,
+        Err(LoginError::Runtime(anima_runtime::RuntimeError::Closed))
+    ));
+
+    let reopened = open_registered(&paths, &config).await;
+    let handle = reopened.handle();
+    assert_eq!(handle.login_state().await.unwrap(), LoginState::Enabled);
+    assert_eq!(
+        handle.set_login_enabled(false).await.unwrap(),
+        LoginState::Disabled
+    );
+    assert!(!entry.exists());
+    assert_eq!(
+        handle.set_login_enabled(false).await.unwrap(),
+        LoginState::Disabled
+    );
+    reopened.shutdown().await.unwrap();
+    let disabled = open_registered(&paths, &config).await;
+    assert_eq!(
+        disabled.handle().login_state().await.unwrap(),
+        LoginState::Disabled
+    );
+    assert_eq!(raw(&paths, GeneralSettings::KEY).unwrap(), saved);
+    disabled.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn login_conflicts_never_overwrite_or_remove_the_other_entry() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    async fn conflict(handle: &anima_runtime::RuntimeHandle) {
+        assert_eq!(handle.login_state().await.unwrap(), LoginState::Conflict);
+        for enabled in [false, true] {
+            assert!(matches!(
+                handle.set_login_enabled(enabled).await,
+                Err(LoginError::Conflict)
+            ));
+        }
+    }
+    let (_root, paths) = profile();
+    let root = paths.data.parent().unwrap();
+    // The isolated config must be inside both profiles. The two runtimes
+    // share only the desktop entry, never their databases or profile locks.
+    let alternate = root.join("alternate");
+    let other_paths = ProfilePaths::preview(&alternate).unwrap();
+    let config = alternate.join("login-config");
+    let entry = config.join("autostart/anima-rune.desktop");
+    let runtime = open_registered(&paths, &config).await;
+    let handle = runtime.handle();
+    handle.set_login_enabled(true).await.unwrap();
+    let managed = fs::read_to_string(&entry).unwrap();
+    let other_runtime = open_registered(&other_paths, &config).await;
+    conflict(&other_runtime.handle()).await;
+    assert_eq!(handle.login_state().await.unwrap(), LoginState::Enabled);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), managed);
+    other_runtime.shutdown().await.unwrap();
+    for foreign in [
+        managed.replace(" --profile \"/", " --profile \"/other/"),
+        managed.replace("Exec=\"/", "Exec=\"/other/"),
+        format!("{managed}Hidden=true\n"),
+        format!("[Desktop Entry]\nName={POISON}\n"),
+    ] {
+        fs::write(&entry, &foreign).unwrap();
+        conflict(&handle).await;
+        assert_eq!(fs::read_to_string(&entry).unwrap(), foreign);
+    }
+    fs::write(&entry, &managed).unwrap();
+    let other = root.join("other-entry");
+    fs::rename(&entry, &other).unwrap();
+    symlink(&other, &entry).unwrap();
+    conflict(&handle).await;
+    assert_eq!(fs::read_link(&entry).unwrap(), other);
+    fs::remove_file(&entry).unwrap();
+    fs::hard_link(&other, &entry).unwrap();
+    conflict(&handle).await;
+    assert_eq!(fs::read_to_string(&entry).unwrap(), managed);
+    fs::remove_file(&entry).unwrap();
+    assert_eq!(handle.login_state().await.unwrap(), LoginState::Disabled);
+    fs::rename(&other, &entry).unwrap();
+    let relocated = root.join("unrelated");
+    fs::rename(&config, &relocated).unwrap();
+    symlink(&relocated, &config).unwrap();
+    conflict(&handle).await;
+    assert_eq!(fs::read_to_string(&entry).unwrap(), managed);
+    runtime.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn login_filesystem_failure_does_not_change_the_reported_choice() {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let general = r#"{"autostart":false,"future":{"id":18446744073709551617}}"#;
+    let (_root, paths) = seeded_profile(&[(GeneralSettings::KEY, general, 1)]);
+    let config = paths.data.parent().unwrap().join("login-config");
+    let dir = config.join("autostart");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    let runtime = open_registered(&paths, &config).await;
+    let handle = runtime.handle();
+    for (enabled, before, after) in [
+        (true, LoginState::Disabled, LoginState::Enabled),
+        (false, LoginState::Enabled, LoginState::Disabled),
+    ] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(matches!(
+            handle.set_login_enabled(enabled).await,
+            Err(LoginError::Failed)
+        ));
+        assert_eq!(handle.login_state().await.unwrap(), before);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(handle.set_login_enabled(enabled).await.unwrap(), after);
+        assert_eq!(raw(&paths, GeneralSettings::KEY).as_deref(), Some(general));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn login_authority_cannot_move_to_another_open_profile_or_escape_its_fixture() {
+    let (_root, paths) = profile();
+    let (_other, other_paths) = profile();
+    let root = paths.data.parent().unwrap();
+    let other = other_paths.data.parent().unwrap();
+    let outside = other.join("login-config");
+    for login in [
+        LoginRegistration::isolated(other, &outside),
+        LoginRegistration::isolated(root, &outside),
+        LoginRegistration::isolated(root, &root.join("child/../login-config")),
+    ] {
+        let paths = paths.clone();
+        let runtime = tokio::task::spawn_blocking(move || Runtime::open_with_login(paths, login))
+            .await
+            .unwrap()
+            .unwrap();
+        let handle = runtime.handle();
+        assert_eq!(handle.login_state().await.unwrap(), LoginState::Unavailable);
+        assert!(matches!(
+            handle.set_login_enabled(true).await,
+            Err(LoginError::Unavailable)
+        ));
+        runtime.shutdown().await.unwrap();
+    }
+    assert!(!outside.exists());
+    assert!(!root.join("login-config").exists());
 }
 
 #[tokio::test]

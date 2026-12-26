@@ -121,8 +121,10 @@ impl StagePage {
             Self::LocalInference => entry(
                 "local-inference",
                 "Local inference",
-                "Save GGUF options and choose a saved chat account.",
+                "Choose a chat account, save GGUF options and manage model downloads for local transcription and vision.",
                 &[
+                    "Whisper",
+                    "Moondream",
                     "local engine",
                     "local LLM",
                     "llama.cpp",
@@ -402,6 +404,13 @@ pub(super) const SHORTCUTS: &[Destination] = &[
         description: "Turn off animated transitions and keep the palette still.",
         keywords: &["animations", "reduced motion"],
         target: Target::ReduceMotion,
+    },
+    Destination {
+        id: "sys-login",
+        title: "Launch at login",
+        description: "Manage desktop startup for this profile.",
+        keywords: &["autostart", "start at login", "sign in"],
+        target: Target::Login,
     },
     Destination {
         id: "story-preferences",

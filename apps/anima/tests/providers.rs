@@ -2106,6 +2106,42 @@ fn on_device_speech_details_report_actual_availability_and_only_public_voice_met
 }
 
 #[test]
+fn whisper_details_keep_downloads_separate_from_preparation_and_backend_availability() {
+    let mut rt = app();
+    let handle = rt.state.runtime_handle().unwrap();
+    run(handle.save_provider(ProviderEdit {
+        id: "whisper-local".into(),
+        instance_id: "studio".into(),
+        enabled: true,
+        ..Default::default()
+    }))
+    .unwrap();
+    refresh(&mut rt);
+    click(&mut rt, "provider-edit-whisper-local:studio");
+    click(&mut rt, "provider-advanced");
+    pump_until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "provider-engine-refresh").is_some()
+    });
+    let tree = rt.accessibility_json();
+    let hint = node(&tree, "provider-whisper-downloads")
+        .unwrap()
+        .to_string();
+    assert!(hint.contains("Settings → Local inference"));
+    assert!(hint.contains("Voice → Listening"));
+    assert!(!run(handle.engine_prepared("whisper-local", "studio")).unwrap());
+    assert!(node(&tree, "provider-engine-dispose").is_none());
+    if cfg!(feature = "whisper-local") {
+        assert!(node(&tree, "provider-engine-prepare").is_some());
+    } else {
+        assert!(
+            tree.to_string()
+                .contains("This build does not include the local engine.")
+        );
+        assert!(node(&tree, "provider-engine-prepare").is_none());
+    }
+}
+
+#[test]
 fn stale_advanced_refresh_cannot_present_a_replacement_accounts_engine_or_credentials() {
     let (directory, mut rt) = injected_app(vec![]);
     seed(&mut rt, "work", "Work", "old", None);

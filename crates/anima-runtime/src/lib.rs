@@ -12,11 +12,13 @@ pub mod chat;
 pub mod composer;
 pub mod device;
 pub mod display;
+pub mod downloads;
 pub mod drafts;
 pub mod engines;
 pub mod events;
 pub mod integrations;
 pub mod live;
+pub mod login;
 pub mod memory;
 pub mod models;
 pub mod onboarding;
@@ -147,6 +149,8 @@ impl RuntimeOwner {
         if life.closing {
             return Err(RuntimeError::Closed);
         }
+        // Fence even a transfer that has finished syncing but has not published.
+        services.downloads.stop();
         life.closing = true;
         drop(life);
         services.turns.cancel_all();
@@ -189,6 +193,23 @@ impl Runtime {
         paths: ProfilePaths,
         providers: std::collections::HashMap<String, Arc<dyn anima_llm::ChatProvider>>,
     ) -> Result<Self, OpenError> {
+        Self::open_services(paths, providers, login::LoginRegistration::default())
+    }
+
+    /// Open a profile with launch-at-login support supplied by the native host.
+    /// Opening the profile does not register it for launch or change OS settings.
+    pub fn open_with_login(
+        paths: ProfilePaths,
+        login: login::LoginRegistration,
+    ) -> Result<Self, OpenError> {
+        Self::open_services(paths, std::collections::HashMap::new(), login)
+    }
+
+    fn open_services(
+        paths: ProfilePaths,
+        providers: std::collections::HashMap<String, Arc<dyn anima_llm::ChatProvider>>,
+        login: login::LoginRegistration,
+    ) -> Result<Self, OpenError> {
         // Unified builds can include two rustls providers. Outbound clients
         // need one process default; preserve the host's choice or a racing install.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -206,9 +227,19 @@ impl Runtime {
             registry.extend(providers);
         }
         let (events, _) = broadcast::channel(256);
-        let services = Arc::new(Services {
+        let owner = Arc::new(RuntimeOwner {
+            lifecycle: Mutex::new(Lifecycle::default()),
+            idle: Condvar::new(),
+        });
+        owner.lifecycle().services = Some(Arc::new(Services {
             core,
             paths,
+            login,
+            downloads: downloads::Downloads::default(),
+            #[cfg(feature = "whisper-local")]
+            handle: RuntimeHandle {
+                owner: Arc::downgrade(&owner),
+            },
             drafts,
             scenes: Mutex::new(scenes),
             sticker_clock: Default::default(),
@@ -223,16 +254,8 @@ impl Runtime {
             event_log: EventLogService::new(),
             write_gate: Mutex::new(()),
             _guard: guard,
-        });
-        Ok(Self {
-            owner: Arc::new(RuntimeOwner {
-                lifecycle: Mutex::new(Lifecycle {
-                    services: Some(services),
-                    ..Lifecycle::default()
-                }),
-                idle: Condvar::new(),
-            }),
-        })
+        }));
+        Ok(Self { owner })
     }
 
     /// Obtain a cloneable typed reference to the same profile-owned services.
@@ -262,7 +285,12 @@ impl Runtime {
             if let Err(error) = services.drafts.flush() {
                 services.turns.reopen_admission();
                 services.story.reopen();
+                let interrupted = services.downloads.reopen();
                 owner.lifecycle().closing = false;
+                let handle = RuntimeHandle {
+                    owner: Arc::downgrade(&owner),
+                };
+                downloads::resume_checks(&handle, interrupted);
                 return Err(error);
             }
             if let Some(task) = owner.lifecycle().core_events.take() {
@@ -416,6 +444,11 @@ impl Drop for OperationPermit {
 pub(crate) struct Services {
     pub(crate) core: anima_core::AppCore,
     pub(crate) paths: ProfilePaths,
+    pub(crate) login: login::LoginRegistration,
+    downloads: downloads::Downloads,
+    // A lazy native loader must acquire its own counted read on its worker.
+    #[cfg(feature = "whisper-local")]
+    pub(crate) handle: RuntimeHandle,
     pub(crate) drafts: drafts::DraftStore,
     pub(crate) scenes: Mutex<scenes::SceneLibrary>,
     sticker_clock: Mutex<stickers::StickerClock>,

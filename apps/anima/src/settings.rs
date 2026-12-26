@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use anima_core::settings::GeneralSettings;
+use anima_runtime::login::{LoginError, LoginState};
 use anima_runtime::provider_tools::ProviderCategory;
 use regex::Regex;
 use rune::{
@@ -63,6 +64,7 @@ enum Target {
     Stage(StagePage),
     General,
     ReduceMotion,
+    Login,
     StoryPreferences,
     ExternalTools,
     Voice(crate::voice::Panel),
@@ -146,7 +148,8 @@ impl Target {
             )
             | Self::Stage(StagePage::Vision | StagePage::Profile)
             | Self::General
-            | Self::ReduceMotion => Area::System,
+            | Self::ReduceMotion
+            | Self::Login => Area::System,
             Self::Screen(Screen::Stage)
             | Self::Stage(StagePage::Controls | StagePage::Captions) => Area::Stage,
         }
@@ -159,7 +162,9 @@ impl Target {
             Self::Stage(StagePage::Signals) => Screen::Memory,
             Self::Stage(StagePage::ChatPreferences) => Screen::Chat,
             Self::Stage(StagePage::LocalInference) => Screen::Providers,
-            Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion => Screen::Settings,
+            Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion | Self::Login => {
+                Screen::Settings
+            }
             Self::Stage(_) => Screen::Stage,
             Self::StoryPreferences => Screen::Story,
             Self::ExternalTools => Screen::Integrations,
@@ -419,6 +424,34 @@ enum RuntimeStatus {
     Recovering,
 }
 
+// Registration belongs to the current desktop, not to the editable General
+// snapshot. Loading or saving a profile must never apply a legacy preference.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum LoginPhase {
+    #[default]
+    Checking,
+    Changing,
+    Known(LoginState),
+    Failed,
+}
+
+#[derive(Default)]
+struct LoginEditor {
+    phase: LoginPhase,
+    request: u64,
+    change_failed: bool,
+}
+
+impl LoginEditor {
+    fn focus_key(&self) -> &'static str {
+        match self.phase {
+            LoginPhase::Known(LoginState::Enabled | LoginState::Disabled) => "general-login",
+            LoginPhase::Known(LoginState::Conflict) | LoginPhase::Failed => "general-login-retry",
+            _ => "general-login-status",
+        }
+    }
+}
+
 pub(crate) struct Settings {
     search: TextEdit,
     search_open: bool,
@@ -447,6 +480,7 @@ pub(crate) struct Settings {
     health: health::Editor,
     profile_editor: profile::ProfileEditor,
     general: GeneralEditor,
+    login: LoginEditor,
     theme: ThemeEditor,
     about: AboutPage,
     build: BuildInfo,
@@ -482,6 +516,7 @@ impl Default for Settings {
             health: health::Editor::default(),
             profile_editor: profile::ProfileEditor::default(),
             general: GeneralEditor::default(),
+            login: LoginEditor::default(),
             theme: ThemeEditor::default(),
             about: AboutPage::Overview,
             build: BuildInfo::compiled(),
@@ -518,12 +553,29 @@ impl Settings {
             self.area = None;
             self.scroll = 0.0;
         }
-        self.selected = Some(if key == "general-reduce-motion" {
-            "sys-reduce-motion"
-        } else {
-            "sys-general"
+        self.selected = Some(match key {
+            "general-reduce-motion" => "sys-reduce-motion",
+            "general-login" => "sys-login",
+            _ => "sys-general",
         });
         self.reveal_general = Some(key);
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn reveal_login(&mut self) {
+        self.reveal_preferences("general-login");
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub(crate) fn login_ready(&self, conflict: bool) -> bool {
+        let expected = if !cfg!(target_os = "linux") {
+            LoginState::Unavailable
+        } else if conflict {
+            LoginState::Conflict
+        } else {
+            LoginState::Disabled
+        };
+        self.login.phase == LoginPhase::Known(expected)
     }
 
     fn returning_to_tools(&self) -> bool {
@@ -651,20 +703,24 @@ pub(crate) fn discard_tool_return(s: &mut State) {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PreferenceSaves {
     general: bool,
+    login: bool,
     appearance: bool,
 }
 
 impl PreferenceSaves {
     pub(crate) fn interrupt(&mut self, pending: Self) {
         self.general |= pending.general;
+        self.login |= pending.login;
         self.appearance |= pending.appearance;
     }
 
-    // Both writes can fail during one Quit. A visit consumes only the warning
-    // the user can actually see, not the other editor's interruption.
+    // A visit consumes only the interruptions on the page being presented.
     pub(crate) fn presented(&mut self, target: Screen) {
         match target {
-            Screen::Settings => self.general = false,
+            Screen::Settings => {
+                self.general = false;
+                self.login = false;
+            }
             Screen::Appearance => self.appearance = false,
             _ => {}
         }
@@ -674,6 +730,7 @@ impl PreferenceSaves {
 pub(crate) fn preference_saves(s: &State) -> PreferenceSaves {
     PreferenceSaves {
         general: s.settings.general.saving,
+        login: s.settings.login.phase == LoginPhase::Changing,
         appearance: s.settings.theme.saving,
     }
 }
@@ -685,7 +742,9 @@ pub(crate) fn saving_preferences(s: &State) -> bool {
 
 /// A validation warning, failed read or older rejection must not redirect Quit.
 pub(crate) fn failed_preference(s: &State, interrupted: PreferenceSaves) -> Option<Screen> {
-    if interrupted.general && s.settings.general.error == Some(GeneralError::SaveFailed) {
+    if (interrupted.general && s.settings.general.error == Some(GeneralError::SaveFailed))
+        || (interrupted.login && s.settings.login.change_failed)
+    {
         Some(Screen::Settings)
     } else if interrupted.appearance && s.settings.theme.save_failed() {
         Some(Screen::Appearance)
@@ -698,7 +757,12 @@ pub(crate) fn recover_preference(s: &mut State, target: Screen) {
     if target == Screen::Settings {
         s.settings.return_key = None;
         leave(s);
-        s.settings.reveal_preferences("general-save");
+        let key = if s.settings.login.change_failed {
+            "general-login"
+        } else {
+            "general-save"
+        };
+        s.settings.reveal_preferences(key);
     }
 }
 
@@ -710,6 +774,7 @@ pub(crate) fn saving_profile(s: &State) -> bool {
 /// Drain every editor, not just the currently visible one.
 pub(crate) fn committing(s: &State) -> bool {
     saving_preferences(s)
+        || s.settings.login.phase == LoginPhase::Changing
         || saving_profile(s)
         || display::saving(s)
         || emotions::saving(s)
@@ -1174,29 +1239,169 @@ fn route_row(
         )
 }
 
+fn request_login(s: &mut State, change: Option<bool>) {
+    if !s.interactive() || s.screen != Screen::Settings || s.settings.stage_route.is_some() {
+        return;
+    }
+    let login = &mut s.settings.login;
+    if login.phase == LoginPhase::Changing {
+        return;
+    }
+    login.phase = match change {
+        None => LoginPhase::Checking,
+        Some(enable) => {
+            let current = if enable {
+                LoginState::Disabled
+            } else {
+                LoginState::Enabled
+            };
+            if login.phase != LoginPhase::Known(current) {
+                return;
+            }
+            login.change_failed = false;
+            LoginPhase::Changing
+        }
+    };
+    login.request = login.request.wrapping_add(1);
+    let request = login.request;
+    s.task_with_tx(
+        move |handle| async move {
+            if let Some(enabled) = change {
+                match handle.set_login_enabled(enabled).await {
+                    Ok(state) => return (Ok(state), false),
+                    // A failed write doesn't tell us whether the entry changed.
+                    Err(_) => return (handle.login_state().await, true),
+                }
+            }
+            (handle.login_state().await, false)
+        },
+        move |s, (result, failed), tx| {
+            let login = &mut s.settings.login;
+            if login.request != request {
+                return;
+            }
+            login.phase = match result {
+                Ok(state) => LoginPhase::Known(state),
+                Err(LoginError::Unavailable) => LoginPhase::Known(LoginState::Unavailable),
+                Err(LoginError::Conflict) => LoginPhase::Known(LoginState::Conflict),
+                Err(LoginError::Failed | LoginError::Runtime(_)) => LoginPhase::Failed,
+            };
+            if change.is_some() {
+                login.change_failed = failed;
+            }
+            let key = login.focus_key();
+            let visible = s.interactive()
+                && s.screen == Screen::Settings
+                && s.settings.stage_route.is_none()
+                && !s.settings.search_open
+                && !s.settings.area_open
+                && matches!(s.settings.area, None | Some(Area::System));
+            if failed && !visible && s.interactive() {
+                s.notice =
+                    Some("Could not change launch at login. Check Settings to retry.".into());
+            }
+            if visible
+                && tx.focused() == Some("general-login-status")
+                && key != "general-login-status"
+            {
+                tx.scroll_center_in_instant("settings-scroll", key);
+                tx.focus_when_shown_in("general-login-card", key, true);
+            }
+        },
+    );
+}
+
+fn login_preferences(s: &State) -> El {
+    let t = &s.theme;
+    let login = &s.settings.login;
+    let message = match login.phase {
+        LoginPhase::Checking => "Checking launch at login…",
+        LoginPhase::Changing => "Updating launch at login…",
+        LoginPhase::Known(LoginState::Enabled) => {
+            "Registered for this profile. Your desktop may block or delay startup."
+        }
+        LoginPhase::Known(LoginState::Disabled) => "Not registered for this profile.",
+        LoginPhase::Known(LoginState::Unavailable) => {
+            "Launch at login is unavailable for this app or profile."
+        }
+        LoginPhase::Known(LoginState::Conflict) => {
+            "Another or modified login entry is in the way. Check your desktop settings, then retry."
+        }
+        LoginPhase::Failed => {
+            "Could not check launch at login. Check your desktop settings, then retry."
+        }
+    };
+    let mut card = col()
+        .key("general-login-card")
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(t.surface)
+        .child(theme::title(t, "Launch at login"));
+    if login.change_failed {
+        card = card.child(
+            theme::hint(t, "Could not confirm your change. Review the current registration before trying again.")
+                .key("general-login-change-error")
+                .role("alert")
+                .color(t.danger)
+                .wrap_anywhere(),
+        );
+    }
+    let key = login.focus_key();
+    let retry = key == "general-login-retry";
+    card = card.child(
+        theme::hint(t, message)
+            .key("general-login-status")
+            .role(if retry { "alert" } else { "status" })
+            .label(message)
+            .color(if retry { t.danger } else { t.muted })
+            .wrap_anywhere()
+            .focusable(key == "general-login-status")
+            .focus_border(t.accent),
+    );
+    let action = if retry {
+        theme::button(t, key, "Retry check", |s| {
+            s.settings.login.change_failed = false;
+            request_login(s, None);
+        })
+    } else if key == "general-login" {
+        let enabled = login.phase == LoginPhase::Known(LoginState::Enabled);
+        card = card.child(theme::hint(
+            t,
+            "Changes apply immediately, without saving general preferences.",
+        ));
+        theme::button(
+            t,
+            key,
+            if enabled {
+                "Launch at login · On"
+            } else {
+                "Launch at login · Off"
+            },
+            move |s| request_login(s, Some(!enabled)),
+        )
+        .role("switch")
+        .checked(enabled)
+        .label("Launch at login")
+    } else {
+        return card;
+    };
+    // A held press on an old entry must not act on a replacement registration.
+    card.child(
+        col()
+            .key(format!("login-request-{}", login.request))
+            .w_full()
+            .child(action.disabled(!s.interactive())),
+    )
+}
+
 fn general_preferences(s: &State) -> El {
     let t = &s.theme;
     let editor = &s.settings.general;
     let enabled = s.interactive() && editor.editable();
     let mut body = col()
         .key("general-preferences")
-        // Search results replace the scroll view. Resolve the requested control
-        // on the returning view, without opening a keyboard for Reduce motion.
-        .on_mount(|s: &mut State, tx| {
-            if s.notice.as_deref() == Some(GENERAL_SAVE_FAILED_AWAY) {
-                s.notice = None;
-                s.settings.reveal_general.get_or_insert("general-save");
-            }
-            if let Some(target) = s.settings.reveal_general.take() {
-                let key = if s.settings.general.unavailable {
-                    "general-retry"
-                } else {
-                    target
-                };
-                tx.scroll_center_in_instant("settings-scroll", key);
-                tx.focus_when_shown_in("general-preferences", key, true);
-            }
-        })
         .w_full()
         .padding(16.0)
         .gap(12.0)
@@ -1324,7 +1529,31 @@ fn general_preferences(s: &State) -> El {
             },
         ));
     }
-    body
+    col()
+        .key("settings-general")
+        .w_full()
+        .gap(12.0)
+        // Search replaces the scroll view. Resolve the action on remount, not
+        // against the old results or an unrelated input on a different page.
+        .on_mount(|s: &mut State, tx| {
+            if s.notice.as_deref() == Some(GENERAL_SAVE_FAILED_AWAY) {
+                s.notice = None;
+                s.settings.reveal_general.get_or_insert("general-save");
+            }
+            if let Some(target) = s.settings.reveal_general.take() {
+                let key = if target == "general-login" {
+                    s.settings.login.focus_key()
+                } else if s.settings.general.unavailable {
+                    "general-retry"
+                } else {
+                    target
+                };
+                tx.scroll_center_in_instant("settings-scroll", key);
+                tx.focus_when_shown_in("settings-general", key, true);
+            }
+        })
+        .child(body)
+        .child(login_preferences(s))
 }
 
 // Check local storage once per visit, not on every catalog or chat invalidation.
@@ -1332,6 +1561,7 @@ pub(crate) fn refresh_runtime_status(s: &mut State) {
     if s.settings.stage_route.is_some() || !s.interactive() {
         return;
     }
+    request_login(s, None);
     s.settings.runtime_check = s.settings.runtime_check.wrapping_add(1);
     let request = s.settings.runtime_check;
     // A superseded probe must not forget the last completed failure. A failed

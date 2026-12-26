@@ -35,10 +35,17 @@ programs as diagnostics without explicit permission.
 ## Engine-specific failures
 
 - **Whisper:** `whisper-local` → `WhisperLocalClient` in
-  `crates/anima-stt/src/stt/whisper_local.rs`. `AIRI_QT_WHISPER_MODEL` or
-  `models/ggml-base.en.bin` under the profile cache. The runtime pins an existing
-  file, not the library's optional download path. Whole utterances are mono 16 kHz
-  signed PCM16. Deepgram streaming is a separate [audio path](../airi-audio-pipeline/SKILL.md).
+  `crates/anima-stt/src/stt/whisper_local.rs`. A saved hearing model wins;
+  `custom` requires an explicit value. `file:anima-managed/whisper` requires
+  verified bytes from this profile, not a path from an account or the environment.
+  Reject a missing or altered model even when a client is warm. Otherwise respect
+  a chosen file. Without a selection, check the account model path, then
+  `AIRI_QT_WHISPER_MODEL`, then `models/ggml-base.en.bin` under the profile cache.
+  Whole utterances are mono 16 kHz signed PCM16. Deepgram streaming is a
+  separate [audio path](../airi-audio-pipeline/SKILL.md).
+- **Managed models:** follow `crates/anima-runtime/src/downloads.rs`. Consent
+  starts a pinned transfer; Download does not select a hearing model. Only
+  explicit use does. Moondream is a verified cache file, not an available engine.
 - **Kokoro:** `kokoro-local` → `KokoroSynthesizer` in
   `crates/anima-speech/src/client_kokoro.rs`. Check `AIRI_QT_KOKORO_MODEL` or
   cache `models/kokoro/kokoro-v1.0.onnx`, and `AIRI_QT_KOKORO_VOICES_DIR` or

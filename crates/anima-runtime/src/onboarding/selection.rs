@@ -82,8 +82,9 @@ pub struct SetupSpeech {
 pub struct SetupHearing {
     /// Exact family or qualified account selected on the hearing page.
     pub provider: String,
-    /// Draft model or an empty string for the provider default.
-    pub model: String,
+    /// An untouched local selection keeps its saved model. An explicit empty
+    /// string resets it to the account default, just like Launch.
+    pub model: Option<String>,
 }
 
 pub(crate) fn valid_tts_rate(value: f64) -> bool {
@@ -148,20 +149,44 @@ pub(super) fn speech_choice<'a>(
     Ok((model, voice))
 }
 
+// A factory provider is not a request to leave a saved local account. Bind
+// its exact qualifier for both review and preview; never project its file.
+pub(super) fn inherit_local_account(draft: &mut Value, saved: Option<&HearingSettings>) {
+    if let Some(saved) = saved {
+        let provider = saved.active_provider.trim();
+        if provider.starts_with("whisper-local:") && valid_account(provider) {
+            draft["sttProvider"] = Value::String(provider.to_owned());
+        }
+    }
+}
+
+// None leaves the entire saved selection alone, including a custom model
+// path. An authored blank or browser factory label instead selects the default.
 pub(super) fn hearing_choice<'a>(
     provider: &str,
-    model: &'a str,
-) -> Result<&'a str, OnboardingError> {
-    let model = model.trim();
+    authored: Option<&'a str>,
+    saved: Option<&HearingSettings>,
+) -> Result<Option<(&'a str, bool)>, OnboardingError> {
+    let model = authored.unwrap_or_default().trim();
     let local = hearing_engine(provider) == "whisper-local";
     if !valid_account(provider) || (!local && local_path(model)) {
         return Err(OnboardingError::InvalidHearing);
     }
-    Ok(if local && model == "onnx-community/whisper-tiny" {
+    if local
+        && authored.is_none()
+        && saved.is_some_and(|saved| saved.active_provider.trim() == provider)
+    {
+        return Ok(None);
+    }
+    let model = if local && model == "onnx-community/whisper-tiny" {
         ""
     } else {
         model
-    })
+    };
+    let reset = saved.map_or(Ok(false), |saved| {
+        reset_custom_model(saved, provider, model)
+    })?;
+    Ok(Some((model, reset)))
 }
 
 // Preview and Launch must clear settings inherited from another route, but
@@ -178,7 +203,7 @@ pub(super) fn reset_voice(saved: &SpeechSettings, provider: &str) -> Result<bool
     Ok(false)
 }
 
-pub(super) fn reset_custom_model(
+fn reset_custom_model(
     saved: &HearingSettings,
     provider: &str,
     model: &str,
@@ -230,8 +255,11 @@ impl SetupSpeech {
 impl SetupHearing {
     pub(crate) fn apply(self, settings: &mut HearingSettings) -> Result<(), OnboardingError> {
         let provider = self.provider.trim();
-        let model = hearing_choice(provider, &self.model)?;
-        if reset_custom_model(settings, provider, model)? {
+        let Some((model, reset)) = hearing_choice(provider, self.model.as_deref(), Some(settings))?
+        else {
+            return Ok(());
+        };
+        if reset {
             settings.active_custom_model.clear();
         }
         provider.clone_into(&mut settings.active_provider);
@@ -262,12 +290,49 @@ pub(super) fn pacing(draft: &Value) -> AiriPacingProfile {
 mod tests {
     use std::path::Path;
 
-    use anima_core::settings::OnboardingSettings;
+    use anima_core::settings::{HearingSettings, OnboardingSettings};
     use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
     use serde_json::json;
 
     use super::super::{starter_document, starters::Starter};
-    use super::{initial_provider, OnboardingError};
+    use super::{initial_provider, OnboardingError, SetupHearing};
+    use crate::engines::MANAGED_WHISPER_MODEL;
+
+    #[test]
+    fn hearing_preview_inherits_only_the_same_local_account() {
+        let saved = HearingSettings {
+            active_provider: "whisper-local:work".into(),
+            active_model: MANAGED_WHISPER_MODEL.into(),
+            ..Default::default()
+        };
+        let preview = |provider: &str, model: Option<&str>| {
+            let mut settings = saved.clone();
+            SetupHearing {
+                provider: provider.into(),
+                model: model.map(str::to_owned),
+            }
+            .apply(&mut settings)?;
+            Ok::<_, OnboardingError>(settings)
+        };
+        assert_eq!(preview("whisper-local:work", None).unwrap(), saved);
+        for (provider, model) in [
+            ("whisper-local:work", Some("")),
+            ("whisper-local:*", None),
+            ("whisper-local", None),
+            ("openai-audio-transcription:work", None),
+        ] {
+            let selected = preview(provider, model).unwrap();
+            assert_eq!(selected.active_provider, provider);
+            assert!(selected.active_model.is_empty());
+        }
+        assert!(matches!(
+            preview(
+                "openai-audio-transcription:work",
+                Some(MANAGED_WHISPER_MODEL)
+            ),
+            Err(OnboardingError::InvalidHearing)
+        ));
+    }
 
     fn registry(ids: &[&str]) -> Database {
         let db = Database::open(Path::new(":memory:")).unwrap();

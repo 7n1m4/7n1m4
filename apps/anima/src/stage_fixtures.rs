@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Offscreen inputs only. Provision the disposable profile before the shell subscribes.
 
-use std::io::Cursor;
-use std::path::PathBuf;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
 
 use anima_core::settings::{
     AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings, CardsSettings, ChatSendMode,
@@ -11,8 +11,8 @@ use anima_core::settings::{
     UserProfileSettings, onboarding_module_preset,
 };
 use anima_runtime::{
-    RuntimeHandle, integrations::DiscordEdit, models::ModelImport, settings::VoiceProfile,
-    stickers::StickerPut, voice::UstOptions,
+    ProfilePaths, Runtime, RuntimeHandle, downloads::ModelId, integrations::DiscordEdit,
+    models::ModelImport, settings::VoiceProfile, stickers::StickerPut, voice::UstOptions,
 };
 use anima_types::{CatalogDescriptor, CatalogFormat};
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -87,6 +87,62 @@ async fn companion(h: &RuntimeHandle) {
         .unwrap();
 }
 
+// Only called for a fresh TempDir, never a supplied runtime or a desktop profile.
+fn private_file(path: &Path, data: &[u8]) {
+    let mut dir = std::fs::DirBuilder::new();
+    let mut file = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        dir.mode(0o700);
+        file.mode(0o600);
+    }
+    dir.recursive(true).create(path.parent().unwrap()).unwrap();
+    file.write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap()
+        .write_all(data)
+        .unwrap();
+}
+
+pub(super) fn open(paths: ProfilePaths, scene: &str) -> Runtime {
+    if scene == "onboarding-hearing-recovery" {
+        private_file(&paths.managed_model_path(ModelId::Whisper), b"broken");
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(scene, "login" | "login-conflict") {
+        let root = paths.data.parent().unwrap();
+        let config = root.join("login-config");
+        if scene == "login-conflict" {
+            private_file(
+                &config.join("autostart/anima-rune.desktop"),
+                b"[Desktop Entry]\nType=Application\nName=Other application\n",
+            );
+        }
+        let login = anima_runtime::login::LoginRegistration::isolated(root, &config);
+        return Runtime::open_with_login(paths, login).unwrap();
+    }
+    Runtime::open(paths).unwrap()
+}
+
+pub(super) fn model_action(scene: &str) -> Option<(&'static str, &'static str)> {
+    Some(match scene {
+        "onboarding-hearing" | "onboarding-hearing-phone" => {
+            ("setup-scroll", "model-whisper-review")
+        }
+        "onboarding-hearing-review" => ("setup-scroll", "model-whisper-start"),
+        "onboarding-hearing-recovery" => ("setup-scroll", "model-whisper-retry"),
+        "onboarding-analysis" | "onboarding-analysis-phone" => {
+            ("setup-scroll", "model-moondream-review")
+        }
+        "local-inference" | "local-inference-phone" => {
+            ("settings-stage-scroll", "model-whisper-review")
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
     match scene {
         "onboarding" => Some("welcome"),
@@ -94,7 +150,11 @@ pub(super) fn setup_step(scene: &str) -> Option<&'static str> {
         "onboarding-vessel" | "onboarding-vessel-library" => Some("vessel"),
         "onboarding-persona" => Some("persona"),
         "onboarding-reasoning" => Some("consciousness"),
-        "onboarding-hearing" => Some("hearing"),
+        "onboarding-hearing"
+        | "onboarding-hearing-phone"
+        | "onboarding-hearing-review"
+        | "onboarding-hearing-recovery" => Some("hearing"),
+        "onboarding-analysis" | "onboarding-analysis-phone" => Some("screen"),
         "onboarding-speech" => Some("speech"),
         "onboarding-tools" | "onboarding-tools-check" => Some("tools"),
         "onboarding-vision" => Some("vision"),
@@ -178,7 +238,14 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
                     draft["vesselDisplayModelId"] =
                         json!(anima_runtime::onboarding::starter_vessel("aria"));
                 }
-                "hearing" => draft["sttProvider"] = json!("whisper-local"),
+                "hearing" => {
+                    draft["modules"]["hearing"] = json!(true);
+                    draft["sttProvider"] = json!("whisper-local");
+                }
+                "screen" => {
+                    draft["modules"]["screen"] = json!(true);
+                    draft["screenWatcherTier"] = json!("moondream");
+                }
                 "speech" => {
                     draft["ttsProvider"] = json!("kokoro-local");
                     draft["ttsVoiceId"] = json!("af_heart");
@@ -238,7 +305,7 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
             .await
             .unwrap();
         }
-        "local-inference" => {
+        "local-inference" | "local-inference-phone" => {
             let expected = h.local_inference().await.unwrap();
             let draft = LocalLlmSettings {
                 context_size: 8192,

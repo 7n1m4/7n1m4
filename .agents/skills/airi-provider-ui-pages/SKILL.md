@@ -50,6 +50,9 @@ Runtime behavior lives in `crates/anima-runtime/src/providers.rs` and
   `engine_action` use the last saved row, never unsaved fields. The UI
   distinguishes stored-key presence, cached/failed/bypassed validation and
   unsupported/remote/unloaded/prepared local engines.
+- Use Local Inference to revisit optional model downloads. The account action
+  still applies to the saved engine. A verified file, a selected model and a
+  prepared client are three different observations.
 
 ## Pitfalls
 

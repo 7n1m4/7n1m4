@@ -5,7 +5,10 @@ use anima_core::cards::{
     parse_card_json, AiriScreenWatchingDeliveryMode, AiriScreenWatchingVlmTier, CardSpec,
     CharacterCard,
 };
-use anima_core::settings::{SpeechSettings, UserProfileSettings, VisionSettings, VisionStrategy};
+use anima_core::settings::{
+    HearingSettings, SpeechSettings, UserProfileSettings, VisionSettings, VisionStrategy,
+};
+use anima_runtime::engines::MANAGED_WHISPER_MODEL;
 use anima_runtime::onboarding::{
     starter_without_body, OnboardingError, OnboardingState, StarterReview,
 };
@@ -425,6 +428,171 @@ async fn launch_never_inherits_a_virtual_selector_as_a_provider_voice_after_reop
         );
         close(reopened).await;
     }
+}
+
+#[tokio::test]
+async fn malformed_hearing_allows_profile_display_but_launch_cannot_replace_it() {
+    let (_directory, paths) = profile();
+    let broken = json!({
+        "activeProvider":"whisper-local:private", "activeModel":"/private/mine.bin",
+        "vadThreshold":"invalid"
+    });
+    let repo = SettingsRepo::new(database(&paths));
+    repo.set("settings/hearing", &broken).unwrap();
+    repo.set("settings/user-profile", &json!({"name":"Ada"}))
+        .unwrap();
+    drop(repo);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let setup = handle.onboarding_for_setup().await.unwrap();
+    assert_eq!(setup.draft["userName"], "Ada");
+    assert_eq!(setup.draft["sttProvider"], "whisper-local");
+    assert!(setup.draft.get("sttModel").is_none());
+    assert!(matches!(
+        handle.commit_starter("default", "").await,
+        Err(OnboardingError::Store)
+    ));
+    close(runtime).await;
+    let db = connection(&paths);
+    assert_eq!(section(&db, "settings/hearing"), Some(broken));
+    assert_eq!(card_count(&db), 0);
+}
+
+#[tokio::test]
+async fn untouched_setup_keeps_the_local_hearing_route_after_settings_and_reopen() {
+    for (draft, provider, model, custom) in [
+        (json!({}), "whisper-local", MANAGED_WHISPER_MODEL, ""),
+        (json!({}), "whisper-local:work", "/private/mine.bin", ""),
+        (
+            json!({"sttProvider":" ", "hearingProvider":" whisper-local:* "}),
+            "whisper-local:*",
+            "custom",
+            "/private/selected.bin",
+        ),
+    ] {
+        let (_directory, paths) = profile();
+        seed(&paths, json!({"onboarding/v3-draft":draft}));
+        SettingsRepo::new(database(&paths))
+            .set(
+                "settings/hearing",
+                &json!({"autoSendEnabled":false, "vadThreshold":0.37, "future":{"order":73}}),
+            )
+            .unwrap();
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        runtime.handle().skip_onboarding().await.unwrap();
+        let chosen = runtime
+            .handle()
+            .update_hearing(Some(Default::default()), move |hearing| {
+                hearing.active_provider = provider.into();
+                hearing.active_model = model.into();
+                hearing.active_custom_model = custom.into();
+            })
+            .await
+            .unwrap();
+        close(runtime).await;
+
+        let resumed = Runtime::open(paths.clone()).unwrap();
+        let handle = resumed.handle();
+        let shown = handle.onboarding_for_setup().await.unwrap();
+        assert_eq!(shown.draft["sttProvider"], provider);
+        assert!(shown.draft.get("sttModel").is_none());
+        assert!(!shown.draft.to_string().contains("/private/"));
+        let review = StarterReview::new(&shown.draft, "", None);
+        handle
+            .save_onboarding_draft(serde_json::Map::from_iter([(
+                "currentStep".into(),
+                json!("finale"),
+            )]))
+            .await
+            .unwrap();
+        let route = handle.voice_route().unwrap();
+        handle
+            .commit_reviewed_starter("default", "", review)
+            .await
+            .unwrap();
+        assert!(!route.input_changed());
+        drop(route);
+        drop(handle);
+        close(resumed).await;
+
+        let reopened = Runtime::open(paths.clone()).unwrap();
+        assert_eq!(
+            reopened
+                .handle()
+                .settings::<HearingSettings>()
+                .await
+                .unwrap(),
+            chosen
+        );
+        close(reopened).await;
+        let db = connection(&paths);
+        let hearing = section(&db, "settings/hearing").unwrap();
+        assert_eq!(hearing["future"]["order"], 73);
+        let setup = section(&db, "settings/onboarding").unwrap();
+        let stored = &setup["onboarding/v3-draft"];
+        assert_eq!(stored.get("sttProvider"), draft.get("sttProvider"));
+        assert!(stored.get("sttModel").is_none());
+    }
+}
+
+#[tokio::test]
+async fn stale_hearing_review_cannot_switch_a_qualified_account_or_replace_an_inherited_model() {
+    let (_directory, paths) = profile();
+    SettingsRepo::new(database(&paths))
+        .set(
+            "settings/hearing",
+            &json!({"activeProvider":"whisper-local:work", "activeModel":"/private/mine.bin"}),
+        )
+        .unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let shown = handle.onboarding_for_setup().await.unwrap();
+    let review = StarterReview::new(&shown.draft, "", None);
+    let route = handle.voice_route().unwrap();
+    let replacement = handle
+        .update_hearing(
+            Some((
+                "whisper-local:work".into(),
+                "/private/mine.bin".into(),
+                String::new(),
+            )),
+            |hearing| hearing.active_provider = "whisper-local:*".into(),
+        )
+        .await
+        .unwrap();
+    assert!(route.input_changed());
+    assert!(matches!(
+        handle.commit_reviewed_starter("default", "", review).await,
+        Err(OnboardingError::ReviewChanged)
+    ));
+    let latest = handle.onboarding_for_setup().await.unwrap();
+    let review = StarterReview::new(&latest.draft, "", None);
+    handle
+        .save_onboarding_draft(serde_json::Map::from_iter([(
+            "sttModel".into(),
+            json!(MANAGED_WHISPER_MODEL),
+        )]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.commit_reviewed_starter("default", "", review).await,
+        Err(OnboardingError::ReviewChanged)
+    ));
+    assert_eq!(
+        handle.settings::<HearingSettings>().await.unwrap(),
+        replacement
+    );
+    assert_eq!(card_count(&connection(&paths)), 0);
+    let current = handle.onboarding_for_setup().await.unwrap();
+    let review = StarterReview::new(&current.draft, "", None);
+    handle
+        .commit_reviewed_starter("default", "", review)
+        .await
+        .unwrap();
+    let hearing = handle.settings::<HearingSettings>().await.unwrap();
+    assert_eq!(hearing.active_provider, "whisper-local:*");
+    assert_eq!(hearing.active_model, MANAGED_WHISPER_MODEL);
+    close(runtime).await;
 }
 
 #[tokio::test]

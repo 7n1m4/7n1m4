@@ -8,11 +8,11 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
-| Startup, profile lock, shutdown | `main.rs`, `lib.rs`, `shell.rs` | `lib.rs`, `profile.rs`, `events.rs` |
+| Startup, profile lock, shutdown and launch at login | `main.rs`, `lib.rs`, `shell.rs`, `settings.rs` | `lib.rs`, `profile.rs`, `events.rs`, `login.rs` |
 | Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `settings/health.rs`, `theme.rs` | `settings.rs`, `profile.rs` |
 | Model browser, stage default and card preferences | `settings/discover.rs`, `settings/display.rs`, `settings/emotions.rs`, `settings/signals.rs` | `models.rs`, `cards/preferences.rs` |
 | Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
-| Local inference | `settings/local_inference.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs` |
+| Local inference and managed downloads | `settings/local_inference.rs`, `onboarding/downloads.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs`, `downloads.rs`, `downloads/` |
 | Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
 | Chat shortcuts, send, drafts, streaming, provider recovery | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs`, `chat/provider_hint.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs` |
 | Conversation selection, fork and JSONL export | `library.rs`, `chat/mod.rs`, `data.rs` | `sessions.rs`, `transfer.rs`, `chat.rs` |
@@ -293,7 +293,9 @@ interface ProviderMetadata {
 - **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` (web-death C3)
 - **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue` (web-death C1)
 
-### Local VLM Reference (Moondream2) — RETIRED (deleted web-death C3 `f40c2d277`); live: Flutter `apps/flutter/lib/features/vision/` + daemon vision handling
+### Local VLM reference (Moondream2)
+
+For the optional download, follow `apps/anima/src/onboarding/pages.rs` through `crates/anima-runtime/src/downloads.rs` to the pinned catalog, transfer and cache. Verified bytes do not provide a Moondream inference engine or a screen source. Flutter vision and daemon handling are comparison material. The web implementation was retired in `f40c2d277`.
 - **Worker**: RETIRED — `packages/stage-ui/src/workers/moondream/worker.ts` (web-death C3)
 - **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/moondream.ts` (web-death C3)
 - **Provider store**: RETIRED — `packages/stage-ui/src/stores/providers/moondream/index.ts` (web-death C3)
@@ -763,7 +765,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 
 ## Relevant Skills
 
-Use the [live Rust and Flutter skill map](#live-rust-and-flutter-skill-map) for common tasks and the [full catalog](./project-specialized-skills.md) for domain guides.
+Use the [Rune and runtime skill map](#rune-and-runtime-skill-map) for common tasks and the [full catalog](./project-specialized-skills.md) for domain guides.
 
 ## Historical TypeScript tooling
 

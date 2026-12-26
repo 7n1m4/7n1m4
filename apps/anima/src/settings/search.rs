@@ -151,9 +151,10 @@ pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
     s.settings.return_key = match target {
         // Stage and Chat clear the shell stack; reopening Settings there is
         // a new visit, not a return from the selected search result.
-        Target::Screen(Screen::Stage | Screen::Chat) | Target::General | Target::ReduceMotion => {
-            None
-        }
+        Target::Screen(Screen::Stage | Screen::Chat)
+        | Target::General
+        | Target::ReduceMotion
+        | Target::Login => None,
         _ => Some((key, tx.by_keys())),
     };
     if !tools {
@@ -185,6 +186,7 @@ pub(super) fn pick(s: &mut State, tx: &mut Tx, target: Target, key: String) {
         Target::Stage(page) => open_stage(s, page),
         Target::General => s.settings.reveal_preferences("general-language"),
         Target::ReduceMotion => s.settings.reveal_preferences("general-reduce-motion"),
+        Target::Login => s.settings.reveal_preferences("general-login"),
         Target::Card(id) => {
             s.navigate(Screen::Cards);
             crate::library::edit_card(s, id);
@@ -217,6 +219,9 @@ pub(super) fn focus_target<'a>(s: &State, key: &'a str) -> &'a str {
         "general-retry" => general.unavailable,
         "general-save" => general.can_save(),
         "general-reduce-motion" => general.editable(),
+        "general-login" | "general-login-retry" | "general-login-status" => {
+            return s.settings.login.focus_key();
+        }
         "general-discard" => general.error == Some(super::GeneralError::SaveFailed),
         "dismiss-notice" => s.notice.is_some(),
         _ => true,

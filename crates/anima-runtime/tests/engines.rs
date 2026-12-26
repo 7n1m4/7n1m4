@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::settings::{HearingSettings, SpeechSettings};
-use anima_runtime::engines::{decode_audio, decode_pcm16, MAX_TRANSCRIPTION_SAMPLES};
+use anima_runtime::downloads::ModelId;
+use anima_runtime::engines::{
+    decode_audio, decode_pcm16, MANAGED_WHISPER_MODEL, MAX_TRANSCRIPTION_SAMPLES,
+};
 use anima_runtime::onboarding::SetupHearing;
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::voice::VoiceError;
@@ -481,13 +484,13 @@ async fn setup_hearing_resolves_the_exact_draft_without_rerouting_a_held_sample(
     let route = handle.voice_route().unwrap();
     let choice = |provider: &str| SetupHearing {
         provider: provider.into(),
-        model: "whisper-1".into(),
+        model: Some("whisper-1".into()),
     };
     let selected = choice("openai-audio-transcription:work:studio");
     route.check_setup_hearing(selected.clone()).await.unwrap();
     route.check_setup_hearing(choice(family)).await.unwrap();
     let retained = SetupHearing {
-        model: "custom".into(),
+        model: Some("custom".into()),
         ..selected.clone()
     };
     assert!(matches!(
@@ -937,6 +940,78 @@ async fn piper_missing_explicit_model_is_unavailable_without_spawning() {
         runtime.handle().synthesize("hello").await,
         Err(VoiceError::Unavailable)
     ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_managed_whisper_cannot_reuse_a_manual_client_or_replace_its_file() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let manual = root.path().join("manual.bin");
+    std::fs::write(&manual, b"local user file").unwrap();
+    let local = manual.to_string_lossy().into_owned();
+    let provider = "whisper-local:studio";
+    handle
+        .save_provider(ProviderEdit {
+            id: "whisper-local".into(),
+            instance_id: "studio".into(),
+            enabled: true,
+            model: local.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let saved = handle
+        .update::<HearingSettings>(move |h| {
+            h.active_provider = provider.into();
+            h.active_model = local;
+        })
+        .await
+        .unwrap();
+    // Preparing a manual file constructs only a lazy client, never inference.
+    let prepared = handle.prepare_engine("whisper-local", "studio").await;
+    if cfg!(feature = "whisper-local") {
+        assert!(prepared.unwrap());
+    } else {
+        assert!(matches!(prepared, Err(VoiceError::Unavailable)));
+    }
+    let managed = paths.managed_model_path(ModelId::Whisper);
+    std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    std::fs::write(&managed, b"not the pinned artifact").unwrap();
+    let choice = handle
+        .update_hearing(
+            Some((
+                saved.active_provider,
+                saved.active_model,
+                saved.active_custom_model,
+            )),
+            |h| h.active_model = MANAGED_WHISPER_MODEL.into(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.prepare_engine("whisper-local", "studio").await,
+        Err(VoiceError::Unavailable)
+    ));
+    let route = handle.voice_route().unwrap();
+    assert!(matches!(
+        route
+            .check_setup_hearing(SetupHearing {
+                provider: provider.into(),
+                model: Some(MANAGED_WHISPER_MODEL.into()),
+            })
+            .await,
+        Err(VoiceError::Unavailable)
+    ));
+    assert!(matches!(
+        route.transcribe(vec![1, -2]).await,
+        Err(VoiceError::Unavailable)
+    ));
+    assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), choice);
+    assert_eq!(std::fs::read(&manual).unwrap(), b"local user file");
+    assert_eq!(std::fs::read(&managed).unwrap(), b"not the pinned artifact");
     runtime.shutdown().await.unwrap();
 }
 

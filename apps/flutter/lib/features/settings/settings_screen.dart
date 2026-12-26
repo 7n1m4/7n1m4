@@ -140,7 +140,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _captionsLoadGeneration = 0;
 
   String? _languageError;
-  String? _translatedSettingsTitle;
   StreamSubscription<DaemonStatus>? _statusSub;
   void Function()? _unsubscribeEvents;
   bool _wasConnected = false;
@@ -250,10 +249,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       try {
         final values = await widget.client.settingsGet(section.key);
         if (!mounted) return;
-        // `i18n.translate` retired daemon-side: the local title is the
-        // fallback the old try/catch produced on every failure.
-        final translatedTitle =
-            section == _SettingsSection.general ? 'Settings' : null;
         setState(() {
           final draft = _SectionDraft(values);
           _drafts[section] = draft;
@@ -261,7 +256,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             final language = values['language'];
             _language.text = language is String ? language : '';
             _languageError = null;
-            _translatedSettingsTitle = translatedTitle;
           } else if (section == _SettingsSection.controlStrip) {
             final tint = values['backgroundTint'];
             _tint.text = tint is String ? tint : '#171717';
@@ -708,11 +702,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _edit(_SettingsSection.general, 'language', text);
           },
         ),
-        if (_translatedSettingsTitle != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text('Translated settings title: $_translatedSettingsTitle'),
-          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: values['disableTransitions'] != false,
@@ -1024,53 +1013,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? (value) => _edit(
                     _SettingsSection.controlStrip,
                     'buttons',
-                    _toggleStripButton(
-                      values['buttons'],
-                      enabledButtons,
-                      id,
-                      value ?? false,
-                    ),
+                    _toggleStripButton(values['buttons'], id, value ?? false),
                   )
                 : null,
           ),
-        const SizedBox(height: 8),
-        const Text('Customizer catalog',
-            style: TextStyle(fontWeight: FontWeight.bold)),
-        for (final group in _customizerGroups) ...<Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(group.name,
-                style: const TextStyle(fontWeight: FontWeight.w600)),
-          ),
-          for (final item in group.items)
-            if (kStageStripCatalog.contains(item.id))
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: enabledButtons.contains(item.id),
-                title: Text(item.label),
-                onChanged: enabled
-                    ? (value) => _edit(
-                        _SettingsSection.controlStrip,
-                        'buttons',
-                        _toggleStripButton(
-                          values['buttons'],
-                          enabledButtons,
-                          item.id,
-                          value ?? false,
-                        ),
-                      )
-                    : null,
-              )
-            else
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                enabled: false,
-                title: Text(item.label),
-                subtitle: const Text('Not a stage-strip button'),
-              ),
-        ],
       ],
     );
   }
@@ -1299,119 +1245,26 @@ List<Map<String, dynamic>> _completeStripButtons(Object? raw) {
   return result;
 }
 
-/// Write the daemon's `buttons` array back with `id` toggled to `value`: the
-/// stored entry keeps its position and fields with only `enabled` flipped,
-/// a missing entry is appended, and the daemon's default catalog entries
-/// follow in daemon order.
-List<Map<String, dynamic>> _toggleStripButton(
-  Object? raw,
-  Set<String> enabled,
-  String id,
-  bool value,
-) {
-  final next = <String>{...enabled};
-  if (value) {
-    next.add(id);
-  } else {
-    next.remove(id);
-  }
-  final result = <Map<String, dynamic>>[];
-  final seen = <String>{};
-  for (final entry in _stripStoredButtons(raw)) {
+/// Edit a completed copy of the current draft. Normalize only the buttons
+/// this build surfaces; unknown rows and their metadata stay untouched.
+List<Map<String, dynamic>> _toggleStripButton(Object? raw, String id, bool value) {
+  final result = _completeStripButtons(raw);
+  for (final entry in result) {
     final entryId = entry['id'];
-    if (entryId is! String || !kStageStripCatalog.contains(entryId)) {
-      // An id this build does not surface is carried through untouched.
-      result.add(entry);
-      continue;
+    if (kStageStripCatalog.contains(entryId)) {
+      entry['enabled'] = entryId == id ? value : entry['enabled'] == true;
     }
-    result.add(<String, dynamic>{...entry, 'enabled': next.contains(entryId)});
-    seen.add(entryId);
-  }
-  for (final entry in kStageStripCatalog) {
-    if (seen.contains(entry)) continue;
-    result.add(<String, dynamic>{'id': entry, 'enabled': next.contains(entry)});
-    seen.add(entry);
   }
   return result;
 }
 
 String _stripButtonLabel(String id) => switch (id) {
   'chat' => 'Chat toggle',
-  'actor-characters' => 'Characters',
   'mic' => 'Microphone',
   'stage' => 'Actor stage',
-  'stage-atmosphere' => 'Stage & chat theme',
   'caption' => 'Captions',
   _ => id,
 };
-
-class _CustomizerItem {
-  const _CustomizerItem({required this.id, required this.label});
-  final String id;
-  final String label;
-}
-
-class _CustomizerGroup {
-  const _CustomizerGroup({required this.id, required this.name, required this.items});
-  final String id;
-  final String name;
-  final List<_CustomizerItem> items;
-}
-
-const List<_CustomizerGroup> _customizerGroups = <_CustomizerGroup>[
-  _CustomizerGroup(id: 'stage-view', name: 'Stage View', items: <_CustomizerItem>[
-    _CustomizerItem(id: 'stage-atmosphere', label: 'Stage Theme'),
-    _CustomizerItem(id: 'stage', label: 'Actor Stage'),
-    _CustomizerItem(id: 'always-on-top', label: 'Always-on-Top'),
-    _CustomizerItem(id: 'viewport-tactile', label: 'Tactile Mode'),
-    _CustomizerItem(id: 'viewport-drag', label: 'Drag Mode'),
-    _CustomizerItem(id: 'viewport-positioning', label: 'Positioning Mode'),
-    _CustomizerItem(id: 'viewport-orbit', label: 'Orbit Mode'),
-    _CustomizerItem(id: 'viewport-cycle-modes', label: 'Cycle Viewport Modes'),
-    _CustomizerItem(id: 'viewport-reset-coordinates', label: 'Reset Coordinates'),
-    _CustomizerItem(id: 'viewport-auto-hide', label: 'Auto Hide / Always Show'),
-  ]),
-  _CustomizerGroup(id: 'system-window', name: 'System & Window', items: <_CustomizerItem>[
-    _CustomizerItem(id: 'chat', label: 'Chat Toggle'),
-    _CustomizerItem(id: 'mic', label: 'Microphone Toggle'),
-    _CustomizerItem(id: 'settings', label: 'Settings'),
-    _CustomizerItem(id: 'theme-mode', label: 'Theme Mode'),
-    _CustomizerItem(id: 'exit-app', label: 'Exit Application'),
-    _CustomizerItem(id: 'layout', label: 'Customizer'),
-    _CustomizerItem(id: 'workspace', label: 'Workspace'),
-  ]),
-  _CustomizerGroup(id: 'captions-layout', name: 'Captions', items: <_CustomizerItem>[
-    _CustomizerItem(id: 'caption', label: 'Captions Toggle'),
-    _CustomizerItem(id: 'head-tethered-caption', label: 'Head-Tethered Caption'),
-    _CustomizerItem(id: 'caption-docking', label: 'Caption Docking'),
-    _CustomizerItem(id: 'caption-sync-position', label: 'Caption Sync Position'),
-    _CustomizerItem(id: 'caption-sync-visibility', label: 'Caption Sync Visibility'),
-    _CustomizerItem(id: 'caption-theme-mode', label: 'Caption Theme'),
-    _CustomizerItem(id: 'caption-opacity', label: 'Caption Opacity'),
-    _CustomizerItem(id: 'caption-layout-mode', label: 'Caption Layout Mode'),
-  ]),
-  _CustomizerGroup(id: 'actor-wardrobe', name: 'Actor & Wardrobe', items: <_CustomizerItem>[
-    _CustomizerItem(id: 'actor-characters', label: 'Characters'),
-    _CustomizerItem(id: 'actor-avatars', label: 'Avatars'),
-    _CustomizerItem(id: 'actor-wardrobe', label: 'Wardrobe (Outfits)'),
-    _CustomizerItem(id: 'actor-motions', label: 'Motions'),
-    _CustomizerItem(id: 'actor-motion-playground', label: 'Motion Playground'),
-    _CustomizerItem(id: 'actor-all-emotions', label: 'All Emotions'),
-    _CustomizerItem(id: 'actor-vfx', label: 'VFX & Auras'),
-    _CustomizerItem(id: 'actor-selfies', label: 'Selfies'),
-    _CustomizerItem(id: 'actor-gunslinger', label: 'Gunslinger Stance'),
-  ]),
-  _CustomizerGroup(id: 'ai-gemini', name: 'AI & Gemini', items: <_CustomizerItem>[
-    _CustomizerItem(id: 'gemini-session', label: 'Active Session'),
-    _CustomizerItem(id: 'gemini-witness', label: 'Witness Mode (Vision)'),
-    _CustomizerItem(id: 'gemini-manual-capture', label: 'Manual Capture'),
-    _CustomizerItem(id: 'gemini-frequency', label: 'Witness Pulse Rate'),
-    _CustomizerItem(id: 'gemini-tts', label: 'TTS Output Mode'),
-    _CustomizerItem(id: 'gemini-voice', label: 'Voice Switch'),
-    _CustomizerItem(id: 'gemini-schedule', label: 'Respect Schedule'),
-    _CustomizerItem(id: 'gemini-grounding', label: 'Grounding'),
-  ]),
-];
 
 String _formatNumber(double value) => value == value.roundToDouble()
     ? value.toStringAsFixed(0)

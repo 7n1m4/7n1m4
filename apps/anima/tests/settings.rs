@@ -772,13 +772,7 @@ fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
     rt.click("caption-save");
     rt.click("settings-back");
     assert!(rt.find("settings-route-stage-captions").is_some());
-    // Closing hides the handle before shutdown releases the stable lock.
-    // Reopening earlier can race validation of SQLite's retiring sidecars.
-    let ownership = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(paths.data.join("anima.lock"))
-        .unwrap();
+    let ownership = profile_lock(&paths);
     rt.request_quit(rune::QuitReason::User);
     rt.frame(DT);
     assert!(
@@ -787,6 +781,29 @@ fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
     );
     db.execute_batch("COMMIT").unwrap();
     drop(db);
+    await_profile_release(&mut rt, ownership);
+    let reopened =
+        anima_runtime::Runtime::open(paths).expect("could not reopen the settings profile");
+    drop(rt);
+    let saved = executor
+        .block_on(reopened.handle().saved_settings::<CaptionsSettings>())
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.enabled, !initial);
+    executor.block_on(reopened.shutdown()).unwrap();
+}
+
+// Closing hides the handle before shutdown releases the stable lock.
+// Reopening earlier can race validation of SQLite's retiring sidecars.
+fn profile_lock(paths: &anima_runtime::ProfilePaths) -> std::fs::File {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap()
+}
+
+fn await_profile_release(rt: &mut Runtime<State>, ownership: std::fs::File) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         rt.frame(DT);
@@ -804,16 +821,6 @@ fn quit_after_back_waits_for_the_caption_save_before_releasing_the_profile() {
         );
         std::thread::yield_now();
     }
-    drop(ownership);
-    let reopened =
-        anima_runtime::Runtime::open(paths).expect("could not reopen the settings profile");
-    drop(rt);
-    let saved = executor
-        .block_on(reopened.handle().saved_settings::<CaptionsSettings>())
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.enabled, !initial);
-    executor.block_on(reopened.shutdown()).unwrap();
 }
 
 #[test]
@@ -1623,6 +1630,7 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
             "providers (speech)" => Some("settings-search-result-provider-speech"),
             "providers (hearing)" => Some("settings-search-result-provider-hearing"),
             "providers (chat)" => Some("settings-search-result-provider-chat"),
+            "TRANSCRIPTION" => Some("settings-search-result-local-inference"),
             _ => None,
         };
         if let Some(shortcut) = shortcut {
@@ -1747,7 +1755,10 @@ fn account_search_uses_public_names_models_and_roles_not_protocol_or_private_opt
     let chat = "settings-search-result-prov-openai:";
     search(&mut rt, "transcription");
     wait_for_key(&mut rt, whisper);
-    assert_eq!(results(&rt), [whisper]);
+    assert_eq!(
+        results(&rt),
+        [whisper, "settings-search-result-local-inference"]
+    );
     for query in [
         "azure-eastus-deployment",
         "embedding",
@@ -2141,6 +2152,17 @@ struct Preferences {
 
 impl Preferences {
     fn new(general: Json, dark: bool) -> Self {
+        Self::with_host(general, dark, SIZE, |paths| {
+            anima_runtime::Runtime::open(paths).unwrap()
+        })
+    }
+
+    fn with_host(
+        general: Json,
+        dark: bool,
+        size: (f32, f32),
+        open: fn(anima_runtime::ProfilePaths) -> anima_runtime::Runtime,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let paths = anima_runtime::ProfilePaths::preview(root.path()).unwrap();
         let workers = tokio::runtime::Builder::new_multi_thread()
@@ -2148,16 +2170,15 @@ impl Preferences {
             .enable_all()
             .build()
             .unwrap();
-        let profile =
-            workers.block_on(async { anima_runtime::Runtime::open(paths.clone()).unwrap() });
+        let profile = workers.block_on(async { open(paths.clone()) });
         workers
             .block_on(profile.handle().skip_onboarding())
             .unwrap();
         let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
         seed_preference(&db, GeneralSettings::KEY, &general);
         seed_preference(&db, ThemeSettings::KEY, &json!({"dark":dark}));
-        let mut ui = test_app_with_runtime("settings", SIZE, profile)
-            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        let mut ui = test_app_with_runtime("settings", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
         ui.frame(0.);
         Self {
             ui,
@@ -2636,6 +2657,187 @@ fn failed_reload_keeps_the_unsaved_code_but_blocks_it_until_clean_siblings_rebas
     assert!(!saved.disable_transitions);
 }
 
+#[cfg(target_os = "linux")]
+fn isolated_login(paths: anima_runtime::ProfilePaths) -> anima_runtime::Runtime {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = paths.data.parent().unwrap();
+    let config = root.join("login-config");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(config.join("autostart"))
+        .unwrap();
+    let login = anima_runtime::login::LoginRegistration::isolated(root, &config);
+    anima_runtime::Runtime::open_with_login(paths, login).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_registration(ui: &mut Runtime<State>, enabled: bool) {
+    until(ui, |ui| {
+        node(&ui.accessibility_json(), "general-login").is_some_and(|control| {
+            control.get("role").and_then(Value::as_str) == Some("switch")
+                && !has_state(control, "disabled")
+                && has_state(control, "checked") == enabled
+        })
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_at_login_survives_a_motion_save_and_reopen_without_rewriting_legacy_preferences() {
+    let mut expected = json!({
+        "language":"en", "disableTransitions":true, "usePageSpecificTransitions":true,
+        "autostart":true, "websocketSecureEnabled":true, "remoteSyncEnabled":true,
+        "extension":{"id":u64::MAX, "opaque":"private-login-extension"}
+    });
+    let mut app = Preferences::with_host(expected.clone(), true, (360., 540.), isolated_login);
+    let paths = anima_runtime::ProfilePaths::preview(app._root.path()).unwrap();
+    let entry = paths
+        .data
+        .parent()
+        .unwrap()
+        .join("login-config/autostart/anima-rune.desktop");
+    app.watch_writes();
+    wait_for_registration(&mut app.ui, false);
+    let tree = app.ui.accessibility_json();
+    assert!(has_state(
+        node(&tree, "general-reduce-motion").unwrap(),
+        "checked"
+    ));
+    for hidden in [
+        "websocket",
+        "remoteSyncEnabled",
+        "private-login-extension",
+        "page-specific",
+    ] {
+        assert!(!tree.to_string().contains(hidden));
+    }
+    press_control(&mut app.ui, "general-reduce-motion");
+    search(&mut app.ui, "autostart");
+    assert_eq!(results(&app.ui), ["settings-search-result-sys-login"]);
+    app.ui.key(Key::Enter.into());
+    until(&mut app.ui, |ui| {
+        ui.presented_focus_key() == Some("general-login")
+    });
+    let elements = app.ui.elements();
+    let [_, top, _, height] = elements
+        .iter()
+        .find(|el| el.key.as_deref() == Some("settings-scroll") && !el.exiting)
+        .unwrap()
+        .rect;
+    let control = elements
+        .iter()
+        .find(|el| el.key.as_deref() == Some("general-login") && !el.exiting)
+        .unwrap();
+    assert!(
+        control.rect[1] >= top - 0.5 && control.rect[1] + control.rect[3] <= top + height + 0.5
+    );
+    assert!(control.visible[2] >= 48. && control.visible[3] >= 47.5);
+    assert!(results(&app.ui).is_empty());
+    assert!(
+        !entry.try_exists().unwrap(),
+        "neither legacy true nor search is consent"
+    );
+    assert!(app.writes(GeneralSettings::KEY).is_empty());
+    app.ui.key(Key::Enter.into());
+    wait_for_registration(&mut app.ui, true);
+    let registration = std::fs::read_to_string(&entry).unwrap();
+    assert!(registration.contains("--profile"));
+    assert_eq!(app.stored(GeneralSettings::KEY), expected);
+    assert!(app.writes(GeneralSettings::KEY).is_empty());
+    save_general(&mut app.ui);
+    wait_for_key(&mut app.ui, "general-saved");
+    expected["disableTransitions"] = json!(false);
+    assert_eq!(app.writes(GeneralSettings::KEY), [expected.clone()]);
+    assert_eq!(app.stored(GeneralSettings::KEY), expected);
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), registration);
+
+    let ownership = profile_lock(&paths);
+    drop(app.db);
+    app.ui.request_quit(rune::QuitReason::User);
+    await_profile_release(&mut app.ui, ownership);
+    drop(app.ui);
+    let reopened = app
+        .workers
+        .block_on(async { isolated_login(paths.clone()) });
+    let mut ui = test_app_with_runtime("settings", SIZE, reopened)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    wait_for_registration(&mut ui, true);
+    let tree = ui.accessibility_json();
+    assert!(!has_state(
+        node(&tree, "general-reduce-motion").unwrap(),
+        "checked"
+    ));
+    assert!(has_state(node(&tree, "general-save").unwrap(), "disabled"));
+    press_control(&mut ui, "general-login");
+    wait_for_registration(&mut ui, false);
+    assert!(!entry.try_exists().unwrap());
+    let stored = app
+        .workers
+        .block_on(
+            ui.state
+                .runtime_handle()
+                .unwrap()
+                .settings::<GeneralSettings>(),
+        )
+        .unwrap();
+    assert!(
+        stored.autostart
+            && stored.use_page_specific_transitions
+            && stored.websocket_secure_enabled
+            && stored.remote_sync_enabled
+    );
+    assert!(!stored.disable_transitions);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn login_conflict_after_inspection_never_overwrites_another_entry_and_retry_only_checks() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = Preferences::with_host(json!({"autostart":false}), false, SIZE, isolated_login);
+    wait_for_registration(&mut app.ui, false);
+    let paths = anima_runtime::ProfilePaths::preview(app._root.path()).unwrap();
+    let entry = paths
+        .data
+        .parent()
+        .unwrap()
+        .join("login-config/autostart/anima-rune.desktop");
+    let foreign = "[Desktop Entry]\nType=Application\nExec=private-other-launch\n";
+    std::fs::write(&entry, foreign).unwrap();
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o600)).unwrap();
+    press_control(&mut app.ui, "general-login");
+    wait_for_key(&mut app.ui, "general-login-change-error");
+    let tree = app.ui.accessibility_json();
+    assert!(node(&tree, "general-login").is_none());
+    assert!(
+        node(&tree, "general-login-status")
+            .unwrap()
+            .to_string()
+            .contains("modified login entry")
+    );
+    assert!(!tree.to_string().contains("private-other-launch"));
+    assert!(
+        !tree
+            .to_string()
+            .contains(paths.data.parent().unwrap().to_str().unwrap())
+    );
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), foreign);
+    std::fs::remove_file(&entry).unwrap();
+    press_control(&mut app.ui, "general-login-retry");
+    wait_for_registration(&mut app.ui, false);
+    assert!(!entry.try_exists().unwrap());
+    assert!(app.ui.find("general-login-change-error").is_none());
+    press_control(&mut app.ui, "general-login");
+    wait_for_registration(&mut app.ui, true);
+    assert!(entry.is_file());
+    assert_eq!(app.stored(GeneralSettings::KEY), json!({"autostart":false}));
+    std::fs::remove_file(&entry).unwrap();
+    press_control(&mut app.ui, "settings-route-area-about");
+    press_control(&mut app.ui, "settings-back");
+    wait_for_registration(&mut app.ui, false);
+    assert!(!entry.try_exists().unwrap());
+}
+
 #[test]
 fn motion_only_save_does_not_validate_or_rewrite_an_untouched_legacy_locale() {
     let mut original = json!({
@@ -2644,15 +2846,18 @@ fn motion_only_save_does_not_validate_or_rewrite_an_untouched_legacy_locale() {
         "extra":{"secret":"unrendered-value"}
     });
     let mut app = Preferences::new(original.clone(), true);
+    until(&mut app.ui, |ui| {
+        node(&ui.accessibility_json(), "general-login-status")
+            .is_some_and(|status| status.to_string().contains("unavailable"))
+    });
     let tree = app.ui.accessibility_json();
+    assert!(
+        node(&tree, "general-login").is_none(),
+        "legacy autostart grants no desktop access"
+    );
     let general = node(&tree, "general-preferences").unwrap();
     assert_eq!(role_count(general, "switch"), 1);
-    for hidden in [
-        "websocket",
-        "Launch at login",
-        "remoteSyncEnabled",
-        "unrendered-value",
-    ] {
+    for hidden in ["websocket", "remoteSyncEnabled", "unrendered-value"] {
         assert!(!general.to_string().contains(hidden));
     }
     press_control(&mut app.ui, "general-reduce-motion");

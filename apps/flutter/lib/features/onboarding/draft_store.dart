@@ -46,89 +46,27 @@ const List<String> onboardingModuleKeys = <String>[
 /// (itself a mirror of `ARCHETYPE_MODULE_PRESETS` in `useOnboardingV3Draft.ts`);
 /// an unknown id uses the `casual` bundle.
 Map<String, dynamic> onboardingModulePreset(String archetype) {
-  late final bool hearing;
-  late final bool speech;
-  late final bool thinking;
-  late final bool emotions;
-  late final bool memory;
-  late final bool vision;
-  late final bool proactivity;
-  late final bool artistry;
-  late final bool tools;
-  switch (archetype) {
-    case 'quiet':
-      hearing = false;
-      speech = false;
-      thinking = false;
-      emotions = false;
-      memory = true;
-      vision = false;
-      proactivity = false;
-      artistry = false;
-      tools = true;
-    case 'muse':
-      hearing = false;
-      speech = true;
-      thinking = true;
-      emotions = true;
-      memory = true;
-      vision = true;
-      proactivity = false;
-      artistry = true;
-      tools = false;
-    case 'copilot':
-      hearing = true;
-      speech = true;
-      thinking = true;
-      emotions = false;
-      memory = true;
-      vision = false;
-      proactivity = true;
-      artistry = false;
-      tools = true;
-    case 'roommate':
-      hearing = false;
-      speech = true;
-      thinking = true;
-      emotions = true;
-      memory = true;
-      vision = false;
-      proactivity = true;
-      artistry = false;
-      tools = false;
-    case 'swiss-army':
-    case 'performer':
-      hearing = true;
-      speech = true;
-      thinking = true;
-      emotions = true;
-      memory = true;
-      vision = true;
-      proactivity = true;
-      artistry = true;
-      tools = true;
-    default:
-      hearing = true;
-      speech = true;
-      thinking = true;
-      emotions = true;
-      memory = true;
-      vision = true;
-      proactivity = false;
-      artistry = false;
-      tools = false;
-  }
+  final enabled = switch (archetype) {
+    'quiet' => const {'memory', 'tools'},
+    'muse' => const {
+      'speech', 'thinking', 'emotions', 'memory', 'vision', 'artistry',
+    },
+    'copilot' => const {
+      'hearing', 'speech', 'thinking', 'memory', 'proactivity', 'tools',
+    },
+    'roommate' => const {
+      'speech', 'thinking', 'emotions', 'memory', 'proactivity',
+    },
+    'swiss-army' || 'performer' => const {
+      'hearing', 'speech', 'thinking', 'emotions', 'memory', 'vision',
+      'proactivity', 'artistry', 'tools',
+    },
+    _ => const {
+      'hearing', 'speech', 'thinking', 'emotions', 'memory', 'vision',
+    },
+  };
   return <String, dynamic>{
-    'hearing': hearing,
-    'speech': speech,
-    'thinking': thinking,
-    'emotions': emotions,
-    'memory': memory,
-    'vision': vision,
-    'screen': false,
-    'proactivity': proactivity,
-    'artistry': artistry,
-    'tools': tools,
+    for (final key in onboardingModuleKeys) key: enabled.contains(key),
   };
 }
 
@@ -216,24 +154,18 @@ final class OnboardingDraft {
         : archetype == 'performer'
         ? 'swiss-army'
         : archetype;
+    final preset = onboardingModulePreset(normalized);
     _values['experienceArchetype'] = normalized;
-    _values['modules'] = onboardingModulePreset(normalized);
+    _values['modules'] = preset;
     if (normalized == 'quiet') {
       _values['vesselDisplayModelId'] = '';
-      _values['screenWatcherEnabled'] = false;
-      _values['heartbeatsEnabled'] = false;
-      return;
-    }
-    if (_values['vesselDisplayModelId'] is! String ||
-        (_values['vesselDisplayModelId'] as String).isEmpty) {
+    } else if ((vesselDisplayModelId ?? '').isEmpty) {
       _values['vesselDisplayModelId'] = 'preset-live2d-2';
     }
-    final screen = switch (normalized) {
-      'copilot' || 'roommate' || 'swiss-army' => true,
-      _ => false,
-    };
-    _values['screenWatcherEnabled'] = screen;
-    _values['heartbeatsEnabled'] = screen;
+    // Both legacy draft hints follow proactivity, not the separate screen step.
+    final proactive = preset['proactivity'] == true;
+    _values['screenWatcherEnabled'] = proactive;
+    _values['heartbeatsEnabled'] = proactive;
   }
 
   /// The companion persona card id, defaulted to `relu`.

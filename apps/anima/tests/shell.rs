@@ -275,6 +275,49 @@ fn startup_paints_dark_while_loading_then_uses_the_stored_light_stage() {
 }
 
 #[test]
+fn isolated_preview_does_not_offer_desktop_login_registration() {
+    let root = tempfile::tempdir().unwrap();
+    seed_stage(&root);
+    let mut ui = preview_app(root.path().to_owned())
+        .unwrap()
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    settle(&mut ui, |ui| visible(ui, "stage-backdrop"));
+    ui.update(|s, _| s.navigate(Screen::Settings));
+    settle(&mut ui, |ui| {
+        node(&ui.accessibility_json(), "general-login-status")
+            .and_then(|status| status.get("name"))
+            .and_then(Value::as_str)
+            == Some("Launch at login is unavailable for this app or profile.")
+    });
+    assert!(!visible(&ui, "general-login"));
+    assert!(!visible(&ui, "general-login-retry"));
+}
+
+#[test]
+fn narrow_hearing_review_can_be_declined_without_starting_a_transfer() {
+    let size = (390., 844.);
+    let mut ui = test_app("onboarding-hearing-review", size).headless_runtime(size, Env::default());
+    settle(&mut ui, |ui| {
+        ["model-whisper-start", "model-whisper-decline"]
+            .iter()
+            .all(|&key| {
+                ui.elements().iter().any(|el| {
+                    el.key.as_deref() == Some(key)
+                        && !el.exiting
+                        && !el.disabled
+                        && el.visible[2] >= 44.
+                        && el.visible[3] >= 44.
+                })
+            })
+    });
+    ui.click("model-whisper-decline");
+    settle(&mut ui, |ui| visible(ui, "model-whisper-review"));
+    assert!(!visible(&ui, "model-whisper-start"));
+    assert!(!visible(&ui, "model-whisper-cancel"));
+    assert!(!visible(&ui, "model-whisper-error"));
+}
+
+#[test]
 fn malformed_preferences_keep_the_stage_safe_until_an_explicit_clean_retry() {
     let root = tempfile::tempdir().unwrap();
     let theme = serde_json::json!({"dark":"private-invalid-theme"});

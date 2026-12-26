@@ -17,6 +17,8 @@ Follow the [agent protocol](../../../AGENTS.md) and [migration contract](../../.
 3. `crates/anima-runtime/src/profile.rs`: `ProfilePaths::preview` validates isolated roots. `open` checks protected files, holds a stable `anima.lock` plus the Linux legacy PID guard in the selected data root, and verifies schema and rollback images before writes. Never unlink the stable lock, reset a missing/truncated adopted database, expose paths in errors, or export the private rollback images. Contention is `OpenError::InUse`, not a reason to forward launch or choose a second directory.
 4. `apps/flutter/lib/main.dart`, `app.dart` and `crates/anima-daemon/src/main.rs` explain the historical two-process first-run path only. Compare setup and recovery outcomes, not connection state. No service activation, discovery or listener belongs in this launch chain.
 
+Desktop General Preferences can register this executable with its explicit preview profile. Trace `crates/anima-runtime/src/login.rs` to Linux XDG autostart, a macOS LaunchAgent or the Windows user Run key. Never infer permission from a stored Boolean. Test the isolated target only. The Linux entry does not run a packaging shell wrapper: verify dependencies and Wayland availability separately on the installed target.
+
 ## Coordinator evidence
 
 - `cargo test --locked -p anima-app --features ui-test --test shell` exercises first paint, contention, retry and draft preservation. `cargo test --locked -p anima-runtime --test profile` covers exclusive ownership, recovery and refusal paths. Use disposable profiles only.

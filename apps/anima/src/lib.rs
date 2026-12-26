@@ -29,16 +29,28 @@ pub use shell::{Screen, State};
 #[derive(Clone)]
 enum Location {
     Preview(PathBuf),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Desktop(PathBuf),
     #[cfg(any(target_os = "ios", target_os = "android"))]
     Sandbox(Option<ProfilePaths>),
 }
 
 impl Location {
-    fn resolve(self) -> Result<ProfilePaths, OpenError> {
+    fn open(self) -> Result<anima_runtime::Runtime, OpenError> {
+        use anima_runtime::Runtime;
         match self {
-            Self::Preview(path) => ProfilePaths::preview(&path),
+            Self::Preview(path) => Runtime::open(ProfilePaths::preview(&path)?),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::Desktop(path) => {
+                // Grant desktop integration only to an explicit native launch,
+                // bound to the resolved profile rather than an alias in argv.
+                let paths = ProfilePaths::preview(&path)?;
+                let root = paths.data.parent().ok_or(OpenError::InvalidPath)?;
+                let login = anima_runtime::login::LoginRegistration::desktop(root);
+                Runtime::open_with_login(paths, login)
+            }
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            Self::Sandbox(paths) => paths.ok_or(OpenError::InvalidPath),
+            Self::Sandbox(paths) => Runtime::open(paths.ok_or(OpenError::InvalidPath)?),
         }
     }
 }
@@ -112,13 +124,17 @@ fn application(
     })
 }
 
-/// Create the production application with an explicit, isolated storage root.
+/// Open the application on isolated storage without desktop login registration.
 /// The UI first paints a loading view, then opens the profile off the UI thread.
 pub fn preview_app(root: PathBuf) -> Result<App<State>, &'static str> {
+    profile_app(Location::Preview(root))
+}
+
+fn profile_app(location: Location) -> Result<App<State>, &'static str> {
     let started = Instant::now();
     Ok(application(
         (450., 600.),
-        Location::Preview(root),
+        location,
         executor()?,
         started,
         #[cfg(feature = "ui-test")]
@@ -170,7 +186,7 @@ fn launch() -> Result<App<State>, &'static str> {
         } else {
             "stage"
         };
-        let mut app = test_app(scene, (450., 600.));
+        let mut app = scene::build(scene, (450., 600.), None, true);
         let ready: Option<fn(&State, &str) -> bool> = match scene {
             "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error"
             | "model-ready" => Some(stage::capture_ready),
@@ -194,6 +210,9 @@ fn launch() -> Result<App<State>, &'static str> {
             | "local-health"
             | "chat-preferences"
             | "local-inference"
+            | "local-inference-phone"
+            | "login"
+            | "login-conflict"
             | "render-options"
             | "discord"
             | "voice-devices"
@@ -226,7 +245,7 @@ fn launch() -> Result<App<State>, &'static str> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|s| s.is_empty()) {
         return Err("Anima requires a native Wayland session.");
     }
-    Ok(preview_app(root)?.args([]))
+    Ok(profile_app(Location::Desktop(root))?.args([]))
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -370,6 +389,7 @@ mod scene {
 
     pub(super) struct Fixture {
         scene: String,
+        capture: bool,
         temp: Option<tempfile::TempDir>,
         profile: Runtime,
         snapshot: shell::Snapshot,
@@ -380,6 +400,7 @@ mod scene {
         pub(super) fn install(self, mut state: State) -> State {
             state.fixture(
                 self.scene.as_str(),
+                self.capture,
                 self.temp,
                 self.profile,
                 self.snapshot,
@@ -391,7 +412,12 @@ mod scene {
 
     // Profiles are provisioned before constructing the headless driver. No
     // async executor is ever nested in a Rune frame or another Tokio runtime.
-    fn build(scene: &str, size: (f32, f32), existing: Option<Runtime>) -> App<State> {
+    pub(super) fn build(
+        scene: &str,
+        size: (f32, f32),
+        existing: Option<Runtime>,
+        capture: bool,
+    ) -> App<State> {
         let scene = scene.to_owned();
         let (workers, fixture) = std::thread::spawn(move || {
             let workers = executor().unwrap();
@@ -404,7 +430,7 @@ mod scene {
                     if scene == "provider-accounts" {
                         accounts(&paths);
                     }
-                    let runtime = Runtime::open(paths).unwrap();
+                    let runtime = stage_fixtures::open(paths, &scene);
                     let h = runtime.handle();
                     if stage_fixtures::setup_step(&scene).is_none() {
                         h.skip_onboarding().await.unwrap();
@@ -482,6 +508,7 @@ mod scene {
                 let snapshot = shell::Snapshot::read(&h).await.unwrap();
                 Fixture {
                     scene,
+                    capture,
                     temp,
                     profile,
                     snapshot,
@@ -503,12 +530,12 @@ mod scene {
 
     /// An isolated headless application using the same rendering and mutation paths as the host.
     pub fn test_app(scene: &str, size: (f32, f32)) -> App<State> {
-        build(scene, size, None)
+        build(scene, size, None, false)
     }
 
     /// Use a test-owned profile, including any injected providers and persisted choices.
     pub fn test_app_with_runtime(scene: &str, size: (f32, f32), runtime: Runtime) -> App<State> {
-        build(scene, size, Some(runtime))
+        build(scene, size, Some(runtime), false)
     }
 
     // Each named scene is already installed, including the real database and
@@ -538,6 +565,9 @@ mod scene {
         "vision-settings",
         "chat-preferences",
         "local-inference",
+        "local-inference-phone",
+        "login",
+        "login-conflict",
         "render-options",
         "local-health",
         "onboarding",
@@ -547,6 +577,11 @@ mod scene {
         "onboarding-persona",
         "onboarding-reasoning",
         "onboarding-hearing",
+        "onboarding-hearing-phone",
+        "onboarding-hearing-review",
+        "onboarding-hearing-recovery",
+        "onboarding-analysis",
+        "onboarding-analysis-phone",
         "onboarding-speech",
         "onboarding-tools",
         "onboarding-tools-check",

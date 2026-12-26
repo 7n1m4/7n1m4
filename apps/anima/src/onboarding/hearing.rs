@@ -2,9 +2,12 @@
 //! One-shot setup checks. Only the engine and model belong to the setup draft.
 
 use super::*;
+use crate::onboarding::downloads;
 use crate::voice::{self, DeviceChoice, MicStatus, Ticket, Work};
 use anima_core::settings::{HearingDetectionMode, HearingSettings};
 use anima_runtime::{
+    downloads::ModelId,
+    engines::MANAGED_WHISPER_MODEL,
     onboarding::{SetupHearing, hearing_engine},
     voice::{VoiceError, VoiceRoute},
 };
@@ -18,6 +21,7 @@ const NO_MIC: &str =
     "Microphone unavailable. Check your connection and system permissions, then rescan.";
 const CHECK_FAILED: &str =
     "Listening check failed. Check the selected engine and model, then try again.";
+const NO_WHISPER: &str = "Local Whisper is not included in this build. Choose another engine or use a build with Whisper support. Downloading a model won’t install the engine.";
 
 #[derive(Clone, Copy)]
 enum Engine {
@@ -66,7 +70,8 @@ fn request(s: &State) -> SetupHearing {
             .as_str()
             .unwrap_or_default()
             .to_owned(),
-        model: s.setup.fields[9].text.clone(),
+        model: (s.setup.edits.contains(&Edit::Field(9)) || s.setup.draft["sttModel"].is_string())
+            .then(|| s.setup.fields[9].text.clone()),
     }
 }
 
@@ -74,6 +79,8 @@ fn request(s: &State) -> SetupHearing {
 enum Stage {
     #[default]
     Idle,
+    Selecting,
+    SelectionFailed,
     Listing,
     Checking,
     Checked,
@@ -142,12 +149,10 @@ impl Preview {
             Err(VoiceError::Unavailable) if matches!(engine, Engine::Local) => {
                 if cfg!(feature = "whisper-local") {
                     Stage::Failed(
-                        "Whisper model unavailable. Choose an installed GGML file or check your local account settings.",
+                        "Whisper model unavailable. Check your GGML file path and local account, or download and select a verified model.",
                     )
                 } else {
-                    Stage::Failed(
-                        "Local Whisper is not included in this build. Choose another engine or use a build with Whisper support.",
-                    )
+                    Stage::Failed(NO_WHISPER)
                 }
             }
             Err(VoiceError::Unavailable) => Stage::Failed(
@@ -166,6 +171,63 @@ fn owns(s: &State, generation: u64, ticket: &Ticket) -> bool {
             .work
             .as_ref()
             .is_some_and(|work| work.ticket.same(ticket))
+}
+
+// A cache receipt is not permission to change the setup draft. Bind the
+// separate Use action to both the offered file and the current draft edit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Offer {
+    generation: u64,
+    identity: u64,
+    revision: u64,
+}
+
+impl Offer {
+    fn current(s: &State) -> Option<Self> {
+        if !active(s, Step::Hearing)
+            || !matches!(Engine::selected(s), Engine::Local)
+            || s.setup.fields[9].text.trim() == MANAGED_WHISPER_MODEL
+            || !downloads::ready(s, ModelId::Whisper)
+        {
+            return None;
+        }
+        Some(Self {
+            generation: s.setup.preview_generation,
+            identity: downloads::identity(s, ModelId::Whisper),
+            revision: downloads::revision(s, ModelId::Whisper)?,
+        })
+    }
+
+    fn select(self, s: &mut State, serial: u64) {
+        if s.setup.hearing.serial != serial || Self::current(s) != Some(self) {
+            return;
+        }
+        // Retire any one-shot microphone grant before rechecking the file.
+        let ticket = s.setup.hearing.begin(Stage::Selecting, None);
+        let worker = ticket.clone();
+        s.task(
+            move |runtime| async move {
+                !worker.cancelled()
+                    && runtime
+                        .verify_model(ModelId::Whisper, self.revision)
+                        .await
+                        .is_ok()
+            },
+            move |s, verified| self.finish(s, &ticket, verified),
+        );
+    }
+
+    fn finish(self, s: &mut State, ticket: &Ticket, verified: bool) {
+        if !owns(s, self.generation, ticket) {
+            return;
+        }
+        if verified && Self::current(s) == Some(self) {
+            s.setup.set_text(9, MANAGED_WHISPER_MODEL);
+        } else {
+            s.setup.hearing.invalidate(false);
+            s.setup.hearing.stage = Stage::SelectionFailed;
+        }
+    }
 }
 
 fn list(s: &mut State) {
@@ -585,6 +647,100 @@ fn listening_check(s: &State, engine: Engine) -> El {
             .description("Choose an input first. The test checks the engine and asks for permission before recording."))
 }
 
+fn model_choice(s: &State, engine: Engine) -> El {
+    let t = &s.theme;
+    let local = matches!(engine, Engine::Local);
+    let model = s.setup.fields[9].text.trim();
+    let generation = s.setup.preview_generation;
+    let mut body = col().w_full().min_w(0.0).gap(8.0);
+    if local && model == MANAGED_WHISPER_MODEL {
+        body = body.child(theme::hint(t, "Downloaded Whisper selected. If the file is missing, download it again or enter your own GGML file path.")
+            .key("setup-stt-managed").role("status"));
+        if !s.setup_completed {
+            body = body.child(col().key(format!("setup-stt-clear-{generation}")).child(
+                theme::button(
+                    t,
+                    "setup-stt-manual",
+                    "Use a local path instead",
+                    move |s| {
+                        if active(s, Step::Hearing) && s.setup.preview_generation == generation {
+                            s.setup.set_text(9, "");
+                        }
+                    },
+                ),
+            ));
+        }
+    } else {
+        let hint = if !local {
+            "Leave blank for the configured model. Changing provider clears this field."
+        } else if model.is_empty() {
+            "No model selected here. Leave blank for the configured model or paste a local GGML file path."
+        } else {
+            "Your GGML file path takes priority. Changing provider clears this field."
+        };
+        body = body
+            .child(field(
+                s,
+                9,
+                "setup-stt-model",
+                "Transcription model (optional)",
+            ))
+            .child(theme::hint(t, hint).key("setup-stt-model-guide"));
+    }
+    if !local || s.setup_completed {
+        return body;
+    }
+    if !cfg!(feature = "whisper-local") {
+        body = body.child(theme::hint(t, NO_WHISPER).key("setup-stt-no-whisper"));
+    }
+    body = body
+        .child(theme::hint(t, "Optional download for offline use. Saving a file in this profile’s cache doesn’t load Whisper or verify listening.").key("setup-stt-cache-guide"))
+        .child(downloads::view(s, ModelId::Whisper));
+    let preview = &s.setup.hearing;
+    if matches!(preview.stage, Stage::Selecting) {
+        let serial = preview.serial;
+        return body.child(
+            col()
+                .key(format!("setup-stt-selecting-{generation}-{serial}"))
+                .child(
+                    theme::hint(t, "Checking the downloaded file before selecting it…")
+                        .role("status"),
+                )
+                .child(theme::button(
+                    t,
+                    "setup-stt-cancel-use",
+                    "Cancel selection",
+                    move |s| {
+                        if active(s, Step::Hearing)
+                            && s.setup.preview_generation == generation
+                            && s.setup.hearing.serial == serial
+                            && matches!(s.setup.hearing.stage, Stage::Selecting)
+                        {
+                            s.setup.hearing.invalidate(false);
+                        }
+                    },
+                )),
+        );
+    }
+    if matches!(preview.stage, Stage::SelectionFailed) {
+        body = body.child(theme::hint(t, "Couldn’t verify this download. Your model choice hasn’t changed. Check the file status and try again.")
+            .key("setup-stt-use-error").role("alert"));
+    }
+    if let Some(offer) = Offer::current(s) {
+        let serial = preview.serial;
+        let label = if model.is_empty() {
+            "Use downloaded model"
+        } else {
+            "Replace with download"
+        };
+        body = body.child(col().key(format!("setup-stt-use-{generation}-{serial}-{}-{}", offer.identity, offer.revision))
+            .w_full().min_w(0.0).gap(4.0)
+            .child(guided(s, "model-whisper-use", theme::button(t, "model-whisper-use", label, move |s| offer.select(s, serial)),
+                "This replaces your model choice at launch. It won’t delete your file or give microphone access.")));
+    }
+    body
+}
+
 pub(super) fn view(s: &State) -> El {
     let t = &s.theme;
     let engine = Engine::selected(s);
@@ -595,8 +751,7 @@ pub(super) fn view(s: &State) -> El {
         .child(guided(s, "setup-stt-local", choice(s, "setup-stt-local", "Local Whisper", "sttProvider", "whisper-local"), "Transcribe on this device with an installed Whisper engine and a local GGML file. No API key is needed. Choosing this does not check or download a model."))
         .child(guided(s, "setup-stt-openai", choice(s, "setup-stt-openai", "OpenAI transcription", "sttProvider", "openai-audio-transcription"), "Cloud transcription sends the audio you submit to OpenAI or its configured endpoint. OpenAI requires an API key in Provider settings. Charges may apply. Use a model ID, not a file path."))
         .child(guided(s, "setup-stt-deepgram", choice(s, "setup-stt-deepgram", "Deepgram Nova", "sttProvider", "deepgram-transcription"), "Streaming dictation sends audio to the cloud. A Deepgram account and API key are required."))
-        .child(field(s, 9, "setup-stt-model", "Transcription model (optional)"))
-        .child(theme::hint(t, "Leave blank for the configured model. Changing provider clears this field."));
+        .child(model_choice(s, engine));
     if !matches!(engine, Engine::Unsupported(_)) {
         let selection = if s.setup.draft["sttProvider"]
             .as_str()
@@ -616,7 +771,7 @@ pub(super) fn view(s: &State) -> El {
             .key("setup-stt-selected"),
         );
     }
-    if s.setup_completed {
+    if s.setup_completed || matches!(s.setup.hearing.stage, Stage::Selecting) {
         return body;
     }
     body.child(devices(s))
@@ -627,6 +782,7 @@ pub(super) fn view(s: &State) -> El {
 #[cfg(all(test, feature = "ui-test"))]
 mod tests {
     use super::*;
+    use anima_runtime::downloads::{DownloadState, ModelSnapshot};
     use rune::{Env, Runtime as Ui, rune_json::Value as Node};
     use std::time::{Duration, Instant};
 
@@ -846,6 +1002,94 @@ mod tests {
         ui.frame(FRAME);
         assert!(ui.find(key).is_none());
         (x, y)
+    }
+
+    fn downloaded(ui: &mut Ui<State>, revision: u64) {
+        ui.update(|s, _| {
+            s.preview_model_snapshot(ModelSnapshot {
+                id: ModelId::Whisper,
+                revision,
+                verified: true,
+                state: DownloadState::Idle,
+            });
+        });
+        ui.frame(FRAME);
+    }
+
+    #[test]
+    fn held_use_cannot_replace_a_new_file_or_revoke_consent_until_a_fresh_click() {
+        let mut ui = hearing("whisper-local");
+        let (_, consent) = checked(&mut ui, true);
+        downloaded(&mut ui, 10_000);
+        ui.update(|_, tx| tx.scroll_into_view("model-whisper-use"));
+        ui.frame(FRAME);
+        let (x, y) = ui.find("model-whisper-use").unwrap();
+        ui.pointer_down(x, y);
+        ui.frame(FRAME);
+        assert!(ui.pressing());
+        downloaded(&mut ui, 10_001);
+        assert_eq!(ui.find("model-whisper-use"), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(FRAME);
+        shows(&ui, "setup-mic-allow", "Allow once");
+        assert!(!consent.cancelled());
+        // The real, empty profile cannot validate the displayed revision.
+        press(&mut ui, "model-whisper-use");
+        wait(&mut ui, "setup-stt-use-error");
+        assert!(consent.cancelled());
+        assert!(ui.find("setup-mic-allow").is_none());
+        assert!(ui.find("setup-stt-managed").is_none());
+    }
+
+    #[test]
+    fn verification_receipts_respect_later_edits_and_explicit_resets_after_navigation() {
+        let mut ui = hearing("whisper-local:private-instance");
+        ui.update(|s, _| {
+            s.setup.draft.as_object_mut().unwrap().remove("sttModel");
+        });
+        downloaded(&mut ui, 10_000);
+        shows(&ui, "setup-stt-selected", "Local Whisper (saved account)");
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("private-instance")
+        );
+        assert_eq!(request(&ui.state).model, None);
+        let old = Offer::current(&ui.state).unwrap();
+        // As for the listening check, deliver at the worker boundary rather
+        // than installing a real model or changing runtime verification.
+        ui.update(|s, _| {
+            let ticket = s.setup.hearing.begin(Stage::Selecting, None);
+            s.setup.set_text(9, "mine.ggml");
+            old.finish(s, &ticket, true);
+        });
+        ui.frame(FRAME);
+        assert_eq!(request(&ui.state).model.as_deref(), Some("mine.ggml"));
+        shows(&ui, "model-whisper-use", "Replace with download");
+        let current = Offer::current(&ui.state).unwrap();
+        ui.update(|s, _| {
+            let ticket = s.setup.hearing.begin(Stage::Selecting, None);
+            current.finish(s, &ticket, true);
+        });
+        ui.frame(FRAME);
+        shows(&ui, "setup-stt-managed", "Downloaded Whisper selected");
+        let target = request(&ui.state);
+        assert_eq!(target.provider, "whisper-local:private-instance");
+        assert_eq!(target.model.as_deref(), Some(MANAGED_WHISPER_MODEL));
+        assert_eq!(
+            ui.state.setup.snapshot(Step::Hearing)["sttModel"],
+            MANAGED_WHISPER_MODEL
+        );
+        assert!(ui.find("setup-mic-verified").is_none());
+        assert!(ui.find("setup-mic-consent").is_none());
+        press(&mut ui, "setup-stt-manual");
+        assert_eq!(request(&ui.state).model.as_deref(), Some(""));
+        press(&mut ui, "setup-next");
+        wait(&mut ui, "setup-step-speech");
+        press(&mut ui, "setup-back");
+        wait(&mut ui, "setup-step-hearing");
+        assert_eq!(request(&ui.state).model.as_deref(), Some(""));
+        shows(&ui, "setup-stt-model-guide", "No model selected here");
     }
 
     #[test]
