@@ -41,20 +41,15 @@ class _DataScreenState extends State<DataScreen> {
   /// WebSocket frame, leaving room for the JSON-RPC envelope and the 4/3
   /// base64 expansion of the decoded payload.
   static const int _maxBytes = (1024 * 1024 - 8192) * 3 ~/ 4;
-  /// Mirrors the daemon's `VAULT_ARCHIVE_DOMAINS` (gateway.rs): `providers`
-  /// carries API credentials and must never be offered for archive export.
-  static const List<String> _archiveDomains = <String>[
-    'characters',
-    'chats',
-    'memory',
-  ];
+  /// UI labels for the daemon's allowed archive domains.
   static const Map<String, String> _archiveDomainLabels = <String, String>{
     'characters': 'Characters',
     'chats': 'Chat sessions',
     'memory': 'Memory',
   };
   /// All domains are selected by default: existing exports stay unchanged.
-  final Set<String> _selectedArchiveDomains = _archiveDomains.toSet();
+  final Set<String> _selectedArchiveDomains =
+      DaemonClient.vaultArchiveDomains.toSet();
 
   @override
   void initState() {
@@ -121,7 +116,6 @@ class _DataScreenState extends State<DataScreen> {
     PlatformFile picked, {
     required bool archive,
   }) async {
-    final limit = _maxBytes;
     final size = (archive ? picked.lengthSync() : null) ?? await picked.length();
     if (!mounted) return null;
     if (size == null) {
@@ -132,20 +126,20 @@ class _DataScreenState extends State<DataScreen> {
     }
     // Reject an oversized selection before reading, then check the actual
     // bytes in case the picker length was stale. Only ZIP rejects empty reads.
-    if (size != 0 && size <= limit) {
+    if (size != 0 && size <= _maxBytes) {
       final bytes = await picked.readAsBytes();
       if (!mounted) return null;
       if (archive && bytes.isEmpty) {
         _fail('${picked.name} is empty; nothing was imported.');
         return null;
       }
-      if (bytes.length <= limit) return bytes;
+      if (bytes.length <= _maxBytes) return bytes;
     } else if (size == 0) {
       _fail('${picked.name} is empty; nothing was imported.');
       return null;
     }
     final label = archive ? 'byte limit' : 'byte import limit';
-    _fail('${picked.name} exceeds the $limit $label; nothing was imported.');
+    _fail('${picked.name} exceeds the $_maxBytes $label; nothing was imported.');
     return null;
   }
 
@@ -198,7 +192,6 @@ class _DataScreenState extends State<DataScreen> {
   }
 
   void _toggleArchiveDomain(String domain, bool? selected) {
-    if (!_archiveDomains.contains(domain)) return;
     setState(() {
       if (selected == true) {
         _selectedArchiveDomains.add(domain);
@@ -241,7 +234,9 @@ class _DataScreenState extends State<DataScreen> {
 
   Future<void> _exportVault() async {
     // Order and membership come from the allowlist, never from raw UI state.
-    final domains = _archiveDomains.where(_selectedArchiveDomains.contains).toList();
+    final domains = DaemonClient.vaultArchiveDomains
+        .where(_selectedArchiveDomains.contains)
+        .toList();
     if (domains.isEmpty) {
       _fail('Select at least one vault domain to export.');
       return;
@@ -506,7 +501,7 @@ class _DataScreenState extends State<DataScreen> {
                     'first and never applies an archive that advertises secrets.',
                   ),
                   const SizedBox(height: 8),
-                  for (final domain in _archiveDomains)
+                  for (final domain in DaemonClient.vaultArchiveDomains)
                     _archiveDomainTile(domain, stats),
                   OutlinedButton(
                     key: const Key('data-export-vault'),

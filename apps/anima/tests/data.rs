@@ -1110,7 +1110,7 @@ fn empty_unsupported_partial_and_failed_reads_offer_no_import() {
     let too_large = "780288 byte import limit";
     let other_format = vault::zip_stored(&[(
         "manifest.json",
-        br#"{"format":"some-other-format","version":1,"includes_secrets":false,"domains":[]}"#,
+        br#"{"format":"anima-vault-zip","version":1,"includes_secrets":false,"domains":[],"note":"private-manifest"}"#,
     )])
     .unwrap();
     for (name, bytes, advertised, fail_after_prefix, expected, expected_opens) in [
@@ -1178,7 +1178,15 @@ fn empty_unsupported_partial_and_failed_reads_offer_no_import() {
             other_format,
             None,
             false,
-            "Choose an airi-vault version 1 ZIP",
+            "is not an airi-vault archive",
+            1,
+        ),
+        (
+            "vault.zip",
+            b"not a real vault archive at all".to_vec(),
+            None,
+            false,
+            "Invalid vault archive",
             1,
         ),
     ] {
@@ -1205,6 +1213,9 @@ fn empty_unsupported_partial_and_failed_reads_offer_no_import() {
         assert!(tree.contains(expected), "missing {expected} for {name}");
         assert_eq!(opens.load(Ordering::SeqCst), expected_opens);
         assert!(!tree.contains("private document-provider diagnostic") && !tree.contains("hello"));
+        assert!(!tree.contains("anima-vault-zip") && !tree.contains("private-manifest"));
+        assert!(!tree.contains("not a real vault archive at all"));
+        assert!(ui.state.data.review().is_none());
         assert!(!tree.contains("data-status") && !tree.contains("data-confirm-import"));
         assert!(ui.state.data.confirm_import().is_none());
     }

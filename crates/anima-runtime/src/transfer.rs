@@ -216,6 +216,9 @@ pub enum TransferError {
     /// JSONL parsing, validation, or transactional import failed.
     #[error("The session document could not be imported; no session was changed.")]
     InvalidJsonl,
+    /// A readable manifest identifies a different archive format.
+    #[error("The selected file is not an airi-vault archive; no data was imported. Choose an airi-vault version 1 ZIP.")]
+    ForeignArchive,
     /// The archive container or its contents failed validation or atomic apply.
     #[error("Invalid vault archive; no data was imported. Choose an airi-vault version 1 ZIP.")]
     InvalidArchive,
@@ -568,6 +571,7 @@ fn collect(s: &Services, selection: ArchiveSelection) -> Result<Vec<u8>, Transfe
 
 #[derive(Deserialize)]
 struct ArchiveManifest {
+    format: String,
     version: u8,
     includes_secrets: bool,
     #[serde(default)]
@@ -582,19 +586,21 @@ struct ArchiveCounts {
     providers: u64,
 }
 
-fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
-    bounded(&bytes, VAULT_MAX_BYTES)?;
-    let report = vault::inspect_archive(&bytes).map_err(|_| TransferError::InvalidArchive)?;
+fn validate_archive_members(bytes: &[u8]) -> Result<(), TransferError> {
     // Inspect real member names as well as the manifest. Core deliberately
     // permits provider archives for other consumers; this local transfer never
     // does, even when an untrusted manifest claims includes_secrets=false.
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
-        .map_err(|_| TransferError::InvalidArchive)?;
+    let mut zip =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| TransferError::InvalidArchive)?;
     let mut names = HashSet::with_capacity(zip.len());
     for index in 0..zip.len() {
+        // Do not decompress anything before core's stored-ZIP validation.
         let entry = zip
-            .by_index(index)
+            .by_index_raw(index)
             .map_err(|_| TransferError::InvalidArchive)?;
+        if entry.encrypted() || entry.compression() != zip::CompressionMethod::Stored {
+            return Err(TransferError::InvalidArchive);
+        }
         let name = entry.name().map_err(|_| TransferError::InvalidArchive)?;
         if name.starts_with("providers/") {
             return Err(TransferError::ContainsCredentials);
@@ -610,8 +616,14 @@ fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
             .map_err(|_| TransferError::InvalidArchive)?,
     )
     .map_err(|_| TransferError::InvalidArchive)?;
-    if manifest.includes_secrets || manifest.counts.providers > 0 || report.includes_secrets {
+    if manifest.includes_secrets || manifest.counts.providers > 0 {
         return Err(TransferError::ContainsCredentials);
+    }
+    if manifest.format.trim().is_empty() {
+        return Err(TransferError::InvalidArchive);
+    }
+    if manifest.format != "airi-vault" {
+        return Err(TransferError::ForeignArchive);
     }
     if manifest.version != 1 {
         return Err(TransferError::InvalidArchive);
@@ -623,7 +635,17 @@ fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
             _ => return Err(TransferError::UnsupportedDomain),
         }
     }
-    drop(zip);
+    Ok(())
+}
+
+fn inspect(s: &Services, bytes: Vec<u8>) -> Result<VaultImport, TransferError> {
+    bounded(&bytes, VAULT_MAX_BYTES)?;
+    // Classify the typed manifest, never core's diagnostic containing the raw format.
+    validate_archive_members(&bytes)?;
+    let report = vault::inspect_archive(&bytes).map_err(|_| TransferError::InvalidArchive)?;
+    if report.includes_secrets {
+        return Err(TransferError::ContainsCredentials);
+    }
     Ok(VaultImport {
         bytes,
         report,

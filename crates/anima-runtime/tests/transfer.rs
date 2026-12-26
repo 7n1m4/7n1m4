@@ -1607,6 +1607,9 @@ async fn inspection_rejects_unsupported_versions_and_ambiguous_credential_marker
     let (_temp, paths, runtime) = fixture(seed_vault);
     let before = database_rows(&paths);
     for (field, value) in [
+        ("format", json!(null)),
+        ("format", json!(42)),
+        ("format", json!("  ")),
         ("version", json!(2)),
         ("version", json!(257)),
         ("version", json!("1")),

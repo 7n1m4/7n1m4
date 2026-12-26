@@ -147,6 +147,7 @@ pub(crate) struct Stage {
     placement: PositionScale,
     catalogue: Vec<CatalogDescriptor>,
     cue: Option<Cue>,
+    aura_generation: u64,
     clock_ms: u64,
     load_timer: Option<tokio::task::JoinHandle<()>>,
     blink_timer: Option<tokio::task::JoinHandle<()>>,
@@ -233,6 +234,9 @@ impl Stage {
                 DEFAULT_CUE_MS
             });
         let expires = self.clock_ms.saturating_add(duration) as f64 / 1000.0;
+        if aura.is_some() {
+            self.aura_generation = self.aura_generation.wrapping_add(1);
+        }
         self.cue = Some(Cue {
             value,
             expires,
@@ -2482,7 +2486,7 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
                 )
         };
         if error.is_none() && (stage.player.pixels().is_some() || stage.portrait.is_some()) {
-            let mut actor = el()
+            let actor = el()
                 .pin(Some(16.0), Some(64.0), Some(16.0), Some(24.0))
                 .center()
                 .child(
@@ -2497,26 +2501,6 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
                             stage.placement.y as f32,
                         ]),
                 );
-            if !stage.paused
-                && let Some(cue) = &stage.cue
-                && cue.aura.is_some()
-            {
-                let colour = cue.aura.as_deref().map(aura_colour).unwrap_or(t.accent);
-                let alpha = if s.theme.reduced_motion {
-                    0.6
-                } else {
-                    cue.value.intensity * 0.6
-                };
-                let mut effect = el()
-                    .key("stage-vfx-aura")
-                    .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
-                    .radius(32.0)
-                    .border(2.0, colour.alpha(alpha));
-                if !s.theme.reduced_motion {
-                    effect = effect.sequence(Sequence::new(AURA_FRAMES).release());
-                }
-                actor = actor.child(effect);
-            }
             root = root.child(actor);
         } else {
             // Placement belongs to artwork, never to a picker or error action.
@@ -2539,6 +2523,28 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
         && let Some(cue) = &stage.cue
         && (cue.value.kind != CueKind::Emotion || cue.aura.is_some())
     {
+        // An admitted aura belongs to the stage, even while artwork is unavailable.
+        if let Some(aura) = cue.aura.as_deref() {
+            let alpha = if t.reduced_motion {
+                0.6
+            } else {
+                cue.value.intensity * 0.6
+            };
+            let mut effect = el()
+                .key("stage-vfx-aura")
+                .pin(Some(8.0), Some(8.0), Some(8.0), Some(8.0))
+                .radius(32.0)
+                .border(2.0, aura_colour(aura).alpha(alpha));
+            if !t.reduced_motion {
+                // Rune retains even a finished sequence at the same path. Remount
+                // only on an accepted aura, not on every redraw of the backdrop.
+                effect = el()
+                    .key(format!("stage-aura-play-{}", stage.aura_generation))
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .child(effect.sequence(Sequence::new(AURA_FRAMES).release()));
+            }
+            root = root.child(effect.inert().a11y_hidden());
+        }
         let channel = if cue.value.kind == CueKind::Motion {
             "Motion"
         } else {
@@ -3750,6 +3756,159 @@ mod tests {
             tag: tag.into(),
             intensity: 0.8,
             duration_ms,
+        }
+    }
+
+    fn aura_stage(reduced_motion: bool) -> rune::Runtime<State> {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("stage", size).headless_runtime(size, rune::Env::new(true, 1.));
+        settled(&mut ui);
+        let handle = ui.state.runtime_handle().unwrap();
+        ui.state.executor.block_on(async {
+            handle
+                .update::<anima_core::settings::GeneralSettings>(move |s| {
+                    s.disable_transitions = reduced_motion;
+                })
+                .await
+                .unwrap();
+            let missing = handle.cache_directory().unwrap().join("missing.vrm");
+            handle
+                .update::<StageModelSettings>(move |s| {
+                    s.model_id = "selected".into();
+                    s.catalog = serde_json::from_value(json!([{
+                        "id":"selected", "name":"Selected", "format":"vrm",
+                        "source":"file", "file":missing, "url":"",
+                        "expressionCapabilities":[{"rawKey":"raw_joy", "label":"Joy"}],
+                        "vfxMappings":{"magic":["celebrate"], "ice":["cold"]}
+                    }]))
+                    .unwrap();
+                })
+                .await
+                .unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            if capture_ready(&ui.state, "model-error") && ui.reduced_motion() == reduced_motion {
+                return ui;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "model and motion settings did not load"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn stage_act(ui: &mut rune::Runtime<State>, marker: &str) {
+        for value in anima_runtime::events::CueParser::default().feed(marker, true) {
+            ui.update(move |s, _| cue(s, value));
+        }
+        ui.frame(0.);
+    }
+
+    fn aura_opacity(ui: &rune::Runtime<State>, name: &str) -> f32 {
+        let elements = ui.elements();
+        let current = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key} for {name}"))
+        };
+        let aura = current("stage-vfx-aura");
+        assert!(aura.inert && aura.visible[2] > 0. && aura.visible[3] > 0.);
+        assert_eq!(aura.border_color, Some(aura_colour(name).alpha(0.6)));
+        assert_eq!(aura.loop_phase.is_none(), ui.reduced_motion());
+        assert_eq!(
+            current("stage-cue").text.as_deref().unwrap(),
+            format!("VFX · {name}")
+        );
+        assert_eq!(current("stage-model-error").role, "alert");
+        assert!(!character_visible(&ui.state));
+        assert!(ui.find("stage-model-frame").is_none());
+        aura.opacity * aura.layer_opacity
+    }
+
+    // Sample the outer 16 pixels of the composed backdrop at mid-height, away
+    // from the badge and the recovery card. An isolated aura could be occluded.
+    fn backdrop_rim(ui: &mut rune::Runtime<State>) -> [u8; 64] {
+        ui.capture_subtree_pixels("stage-backdrop")
+            .unwrap()
+            .with_rgba(|w, h, rgba| {
+                let row = (h / 2 * w * 4) as usize;
+                rgba[row..row + 64].try_into().unwrap()
+            })
+            .unwrap()
+    }
+
+    fn assert_no_aura_or_badge(ui: &rune::Runtime<State>) {
+        assert!(
+            !ui.elements()
+                .iter()
+                .any(|e| { matches!(e.key.as_deref(), Some("stage-vfx-aura" | "stage-cue")) })
+        );
+    }
+
+    #[test]
+    fn reduced_motion_saved_aura_replacement_outlives_the_previous_deadline() {
+        let mut ui = aura_stage(true);
+        let bare = backdrop_rim(&mut ui);
+        stage_act(&mut ui, "<|ACT:emotion=celebrate intensity=0.8|>");
+        assert_eq!(aura_opacity(&ui, "magic"), 1.);
+        let magic = backdrop_rim(&mut ui);
+        assert_ne!(magic, bare);
+        ui.frame(3.9);
+        assert_eq!(aura_opacity(&ui, "magic"), 1.);
+        assert_eq!(backdrop_rim(&mut ui), magic);
+        stage_act(&mut ui, "<|ACT:vfx=fire intensity=0.8 duration_ms=250|>");
+        assert_eq!(aura_opacity(&ui, "fire"), 1.);
+        ui.frame(0.150);
+        assert_eq!(aura_opacity(&ui, "fire"), 1.);
+        let fire = backdrop_rim(&mut ui);
+        assert_ne!(fire, magic);
+        assert_ne!(fire, bare);
+        ui.frame(0.100);
+        assert_no_aura_or_badge(&ui);
+        assert_eq!(backdrop_rim(&mut ui), bare);
+
+        stage_act(&mut ui, "<|ACT:vfx=magic|>");
+        assert_eq!(aura_opacity(&ui, "magic"), 1.);
+        ui.click("stage-change-model");
+        assert!(ui.file_dialog().is_some());
+    }
+
+    #[test]
+    fn act_seconds_animate_and_expire_builtin_and_custom_auras() {
+        let mut ui = aura_stage(false);
+        stage_act(&mut ui, "<|ACT:{}|>");
+        assert_no_aura_or_badge(&ui);
+        let bare = backdrop_rim(&mut ui);
+        // Electric must start a new pulse while magic is still mounted but its
+        // one-shot animation has already released back to full opacity.
+        stage_act(&mut ui, "<|ACT:vfx=magic intensity=1|>");
+        ui.frame(0.200);
+        assert_eq!(aura_opacity(&ui, "magic"), 1.);
+        assert_ne!(backdrop_rim(&mut ui), bare);
+        for (tag, name) in [
+            ("electric", "electric"),
+            ("verdant", "verdant"),
+            ("cold", "ice"),
+        ] {
+            stage_act(
+                &mut ui,
+                &format!("<|ACT:vfx={tag} intensity=1 duration=0.025|>"),
+            );
+            let first = aura_opacity(&ui, name);
+            ui.frame(0.024);
+            let animated = aura_opacity(&ui, name);
+            assert!(
+                animated > first && animated < 1.,
+                "{name}: {first} → {animated}"
+            );
+            assert_ne!(backdrop_rim(&mut ui), bare, "{name} did not paint");
+            ui.frame(0.001);
+            assert_no_aura_or_badge(&ui);
         }
     }
 

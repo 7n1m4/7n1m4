@@ -329,10 +329,10 @@ async fn vault_inspect_rejects_empty_corrupt_foreign_and_credential_archives() {
         br#"{"format":"anima-vault-zip","version":1,"includes_secrets":false,"domains":[]}"#,
     )])
     .unwrap();
-    assert!(matches!(
-        handle.inspect_vault(foreign).await,
-        Err(TransferError::InvalidArchive)
-    ));
+    let error = handle.inspect_vault(foreign).await.unwrap_err();
+    assert!(matches!(error, TransferError::ForeignArchive));
+    assert!(error.to_string().contains("is not an airi-vault archive"));
+    assert!(!format!("{error:?} {error}").contains("anima-vault-zip"));
     let providers =
         serde_json::to_vec(&json!([{"id": "p", "config": {"api_key": "secret"}}])).unwrap();
     let manifest = serde_json::to_vec(&json!({
