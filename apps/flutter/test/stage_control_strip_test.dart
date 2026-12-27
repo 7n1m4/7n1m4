@@ -57,8 +57,6 @@ void main() {
       expect(settings.strip.edge, StageStripEdge.left);
       expect(settings.strip.collapsed, isTrue);
       expect(settings.strip.activeButtons, <String>['stage', 'caption']);
-      expect(settings.captionStyle.isVisible, isFalse);
-      expect(settings.backgroundTint, '#123456');
     });
 
     test('hidden control stays hidden after catalog change', () {
@@ -89,7 +87,6 @@ void main() {
       );
       expect(settings.strip.edge, StageStripEdge.right);
       expect(settings.strip.activeButtons, <String>['stage', 'caption']);
-      expect(settings.backgroundTint, '#171717');
       expect(
         StageControlStripSettings.fromSettings(null).strip.collapsed,
         isFalse,

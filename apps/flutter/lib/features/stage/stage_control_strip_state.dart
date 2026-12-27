@@ -9,8 +9,6 @@
 // and the transient host state (collapsed, open panel). Nothing is written
 // back automatically.
 
-import 'stage_overlay_state.dart';
-
 /// Edge the strip docks to (Rust `ControlStripDockedEdge`).
 enum StageStripEdge { left, right, top, bottom }
 
@@ -76,13 +74,9 @@ class StageControlStripState {
 class StageControlStripSettings {
   const StageControlStripSettings({
     required this.strip,
-    required this.captionStyle,
-    required this.backgroundTint,
   });
 
   final StageControlStripState strip;
-  final StageCaptionStyle captionStyle;
-  final String backgroundTint;
 
   static StageStripEdge _edge(Object? value) => switch (value) {
     'left' => StageStripEdge.left,
@@ -111,17 +105,12 @@ class StageControlStripSettings {
     Map<String, dynamic>? settings,
   ) {
     final map = settings ?? const <String, dynamic>{};
-    final tint = map['backgroundTint'];
     return StageControlStripSettings(
       strip: StageControlStripState(
         edge: _edge(map['dockedEdge']),
         collapsed: map['collapsed'] == true,
         enabledButtons: _buttons(map['buttons']),
       ),
-      captionStyle: map['captionOpen'] == false
-          ? const StageCaptionStyle(docking: StageCaptionDocking.none)
-          : const StageCaptionStyle(),
-      backgroundTint: tint is String ? tint : '#171717',
     );
   }
 }

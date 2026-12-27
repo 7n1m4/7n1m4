@@ -3,7 +3,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';
-import 'package:anima_control/features/stage/stage_overlay_state.dart';
 
 void main() {
   test('defaults to the right edge, expanded, with stage and caption in catalog order', () {
@@ -158,11 +157,6 @@ void main() {
     expect(settings.strip.enabledButtons, <String>{'caption', 'mic', 'actor'});
     expect(settings.strip.activeButtons, <String>['caption', 'actor', 'mic']);
     expect(settings.strip.openPanel, isNull);
-    expect(settings.backgroundTint, '#123456');
-    // captionOpen == false means the caption bar is not open, so docking is
-    // the inert none edge rather than the bottom default.
-    expect(settings.captionStyle.docking, StageCaptionDocking.none);
-    expect(settings.captionStyle.enabled, isTrue);
   });
 
   test('fromSettings falls back to defaults for missing or malformed sections', () {
@@ -170,8 +164,6 @@ void main() {
     expect(missing.strip.edge, StageStripEdge.right);
     expect(missing.strip.collapsed, isFalse);
     expect(missing.strip.enabledButtons, <String>{'stage', 'caption'});
-    expect(missing.backgroundTint, '#171717');
-    expect(missing.captionStyle.docking, StageCaptionDocking.bottom);
 
     final malformed = StageControlStripSettings.fromSettings(<String, dynamic>{
       'dockedEdge': 'diagonal',
@@ -182,8 +174,6 @@ void main() {
     });
     expect(malformed.strip.edge, StageStripEdge.right);
     expect(malformed.strip.collapsed, isFalse);
-    expect(malformed.backgroundTint, '#171717');
-    expect(malformed.captionStyle.docking, StageCaptionDocking.bottom);
     expect(malformed.strip.enabledButtons, <String>{'stage', 'caption'});
 
     // Only ids the build surfaces are kept; catalog ids that are not present
@@ -240,6 +230,5 @@ void main() {
     expect(reparsed.strip.collapsed, original.collapsed);
     expect(reparsed.strip.enabledButtons, original.enabledButtons);
     expect(reparsed.strip.activeButtons, original.activeButtons);
-    expect(reparsed.backgroundTint, '#0b0b0b');
   });
 }

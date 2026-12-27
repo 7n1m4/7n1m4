@@ -336,8 +336,6 @@ void main() {
       expect(settings.strip.edge, StageStripEdge.left);
       expect(settings.strip.collapsed, isTrue);
       expect(settings.strip.activeButtons, <String>['stage', 'caption']);
-      expect(settings.captionStyle.isVisible, isFalse);
-      expect(settings.backgroundTint, '#123456');
     });
   });
 

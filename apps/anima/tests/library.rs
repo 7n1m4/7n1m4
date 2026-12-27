@@ -893,6 +893,42 @@ fn pasted_vendor_card_is_not_unwrapped_but_a_picked_transfer_envelope_is() {
     assert_eq!(saved.document, inner);
 }
 
+#[test]
+fn card_export_reports_missing_card_and_rejects_blank_id() {
+    let rt = start("cards");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let map = r#"{"name":"Kept","version":"2.0","tags":["a","b"]}"#;
+    let created = executor
+        .block_on(runtime.create_card("Kept", map.into()))
+        .unwrap();
+    assert_eq!(
+        executor.block_on(runtime.export_card(&created.id)).unwrap(),
+        map
+    );
+    let prepared = executor
+        .block_on(runtime.prepare_card_export(&created.id))
+        .unwrap();
+    assert_eq!(prepared.into_bytes(), map.as_bytes());
+    assert_eq!(
+        executor
+            .block_on(runtime.export_card(""))
+            .unwrap_err()
+            .to_string(),
+        "A card identifier is required."
+    );
+    assert!(executor.block_on(runtime.delete_card(&created.id)).unwrap());
+    for error in [
+        executor.block_on(runtime.export_card(&created.id)).err(),
+        executor
+            .block_on(runtime.prepare_card_export(&created.id))
+            .err(),
+    ] {
+        let error = error.expect("a missing card must not export").to_string();
+        assert_eq!(error, "The card was not found.");
+    }
+}
+
 struct HeldFlush {
     bytes: Vec<u8>,
     destination: FileHandle,
@@ -1464,6 +1500,104 @@ fn a_short_document_provider_read_is_not_imported_or_reported_as_success() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
     assert!(!has(&rt, "library-status"));
+}
+
+#[test]
+fn malformed_array_and_png_envelope_json_files_offer_no_import_then_valid_file_recovers() {
+    let mut rt = start("cards");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (name, bytes, error) in [
+        (
+            "broken.json",
+            b"not json".to_vec(),
+            "Nothing was imported. The document is not valid JSON.",
+        ),
+        (
+            "list.json",
+            b"[1,2,3]".to_vec(),
+            "Nothing was imported. The document must be a JSON object.",
+        ),
+        (
+            "envelope.json",
+            br#"{"pngBase64":"aGk="}"#.to_vec(),
+            "Nothing was imported. The document is not a valid character card.",
+        ),
+    ] {
+        rt.activate("library-import-file");
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(name, bytes)))
+            .unwrap();
+        wait_for(&mut rt, |rt| {
+            has(rt, "library-error") && !has(rt, "library-working")
+        });
+        let tree = rt.accessibility_json();
+        assert!(has_name(node(&tree, "library-error").unwrap(), error));
+        assert!(node(&tree, "library-status").is_none());
+        assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
+    }
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+        "iris.json",
+        br#"{"name":"Iris","spec":"chara_card_v2"}"#.to_vec(),
+    )))
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    let cards = executor.block_on(handle(&rt).cards()).unwrap();
+    let [saved] = cards.as_slice() else {
+        panic!("one imported character expected")
+    };
+    assert_eq!(saved.name, "Iris");
+    assert_eq!(saved.document, r#"{"name":"Iris","spec":"chara_card_v2"}"#);
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-status").unwrap(),
+        "Imported \"Iris\"."
+    ));
+    assert_eq!(
+        node(&tree, "card-detail")
+            .unwrap()
+            .get("name")
+            .and_then(Value::as_str),
+        Some("Iris")
+    );
+    assert_eq!(
+        node(&tree, &format!("card-{}", saved.id))
+            .unwrap()
+            .get("description")
+            .and_then(Value::as_str),
+        Some(saved.id.as_str())
+    );
+}
+
+#[test]
+fn card_picker_cancel_and_failure_leave_library_unchanged() {
+    let mut rt = start("cards");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let before = executor.block_on(handle(&rt).cards()).unwrap();
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(None).unwrap();
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "library-error").is_none());
+    assert!(node(&tree, "library-status").is_none());
+    assert!(node(&tree, "card-detail").is_none());
+    assert_eq!(executor.block_on(handle(&rt).cards()).unwrap(), before);
+
+    rt.activate("library-import-file");
+    rt.refuse_file_dialog("picker unavailable");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-error").unwrap(),
+        "The file picker could not open. Try again."
+    ));
+    assert!(!tree.to_string().contains("picker unavailable"));
+    assert!(node(&tree, "library-status").is_none());
+    assert!(node(&tree, "card-detail").is_none());
+    assert_eq!(executor.block_on(handle(&rt).cards()).unwrap(), before);
 }
 
 #[test]
