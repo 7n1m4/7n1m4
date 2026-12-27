@@ -434,12 +434,17 @@ async fn split_tokens_keep_identity_cues_and_persisted_history_across_reopen() {
         first,
         [
             ChatChunk::text("tion=\"happy\"|>lo"),
+            ChatChunk::text("<|ACT:vfx=magic|><|ACT:vfx=magic|>"),
+            ChatChunk::text("<|ACT:vfx=magic|>"),
             ChatChunk::finish("stop"),
         ],
     );
     let completed = terminal(&handle, "split").await;
     assert_eq!(completed.message_id, reply.message_id);
-    assert_eq!(completed.text, "Hel<|ACT:emotion=\"happy\"|>lo");
+    assert_eq!(
+        completed.text,
+        "Hel<|ACT:emotion=\"happy\"|>lo<|ACT:vfx=magic|><|ACT:vfx=magic|><|ACT:vfx=magic|>"
+    );
     assert_eq!(
         anima_runtime::display::message_text(&completed.text),
         "Hello"
@@ -457,10 +462,12 @@ async fn split_tokens_keep_identity_cues_and_persisted_history_across_reopen() {
                 AppEvent::Cue {
                     session_id,
                     message_id,
+                    ordinal,
                     cue,
                 } => {
                     assert_eq!(session_id, "split");
                     assert_eq!(message_id, reply.message_id);
+                    assert_eq!(ordinal, cues.len() as u64 + 1);
                     cues.push(cue);
                 }
                 AppEvent::Turn {
@@ -489,9 +496,13 @@ async fn split_tokens_keep_identity_cues_and_persisted_history_across_reopen() {
     .await
     .unwrap();
     assert_eq!(finished, [TurnOutcome::Complete]);
-    assert_eq!(cues.len(), 1);
+    assert_eq!(cues.len(), 4);
     assert_eq!(cues[0].tag, "happy");
     assert_eq!(cues[0].kind, anima_types::CueKind::Emotion);
+    assert_eq!(cues[1].tag, "magic");
+    assert_eq!(cues[1].kind, anima_types::CueKind::Vfx);
+    assert_eq!(cues[2], cues[1]);
+    assert_eq!(cues[3], cues[1]);
     assert!(revisions.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(
         revisions

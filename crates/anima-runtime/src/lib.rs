@@ -74,6 +74,8 @@ pub enum AppEvent {
         session_id: String,
         /// Stable assistant message identifier.
         message_id: String,
+        /// One-based occurrence in this assistant message, including identical cues in one delta.
+        ordinal: u64,
         /// Parsed cue with no raw marker text.
         cue: events::ActCue,
     },

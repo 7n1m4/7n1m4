@@ -295,6 +295,12 @@ struct WindowChange {
     cancelled: bool,
 }
 
+// Expiring or replacing a stage effect does not make its occurrence live again.
+struct CueDelivery {
+    message_id: String,
+    last_ordinal: u64,
+}
+
 /// The ticket belongs to the runtime. This window retains only an exact stop
 /// handle and the latest consumed position, never a second reply or audio queue.
 enum ReplySpeech {
@@ -381,7 +387,7 @@ pub struct State {
     selecting_chat: bool,
     session_activation: SessionActivation,
     return_focus: Option<&'static str>,
-    cue_message: Option<String>,
+    cue_delivery: Option<CueDelivery>,
     speech_generation: u64,
     spoken_message: Option<String>,
     speech: Option<ReplySpeech>,
@@ -471,7 +477,7 @@ impl State {
             selecting_chat: false,
             session_activation: SessionActivation::default(),
             return_focus: None,
-            cue_message: None,
+            cue_delivery: None,
             speech_generation: 0,
             spoken_message: None,
             speech: None,
@@ -744,8 +750,8 @@ impl State {
 
     fn retire_speech(&mut self) {
         self.speech_generation = self.speech_generation.wrapping_add(1);
-        if let Some(message) = self.cue_message.take() {
-            self.spoken_message = Some(message);
+        if let Some(delivery) = self.cue_delivery.take() {
+            self.spoken_message = Some(delivery.message_id);
         }
         if let Some(ReplySpeech::Playing { cancel, .. }) = self.speech.take() {
             cancel();
@@ -768,15 +774,24 @@ impl State {
                 .is_some_and(|h| h.is_current_turn(&self.session_id, message, &self.card_id))
     }
 
+    fn cue_message(&self) -> Option<&str> {
+        self.cue_delivery
+            .as_ref()
+            .map(|delivery| delivery.message_id.as_str())
+    }
+
     fn begin_reply(&mut self, message: String) {
-        if self.cue_message.as_ref() == Some(&message)
+        if self.cue_message() == Some(message.as_str())
             || self.spoken_message.as_ref() == Some(&message)
             || !self.owns_reply(&message)
         {
             return;
         }
         self.retire_speech();
-        self.cue_message = Some(message);
+        self.cue_delivery = Some(CueDelivery {
+            message_id: message,
+            last_ordinal: 0,
+        });
     }
 
     fn prepare_speech(&mut self, message: String) {
@@ -794,7 +809,7 @@ impl State {
     /// Only the still-owned submit receipt (not a snapshot replay) arms speech.
     pub(crate) fn first_reply(&mut self, message: &str) {
         self.begin_reply(message.to_owned());
-        if self.cue_message.as_deref() == Some(message) {
+        if self.cue_message() == Some(message) {
             self.prepare_speech(message.to_owned());
         }
     }
@@ -1094,12 +1109,17 @@ impl State {
                 AppEvent::Cue {
                     session_id,
                     message_id,
+                    ordinal,
                     cue,
                 } => {
                     if session_id == self.session_id
-                        && self.cue_message.as_ref() == Some(&message_id)
+                        && stage::targets_actor(&self.card_id, &cue)
                         && self.owns_reply(&message_id)
+                        && let Some(delivery) = &mut self.cue_delivery
+                        && delivery.message_id == message_id
+                        && ordinal > delivery.last_ordinal
                     {
+                        delivery.last_ordinal = ordinal;
                         stage::cue(self, cue);
                     }
                 }
@@ -1121,9 +1141,9 @@ impl State {
                         // hidden by lag or a preceding admission invalidation.
                         chat::invalidate_caption(self);
                     }
-                    if self.cue_message.as_ref() == Some(&message_id) {
+                    if self.cue_message() == Some(message_id.as_str()) {
                         if outcome == TurnOutcome::Complete {
-                            self.cue_message = None;
+                            self.cue_delivery = None;
                             self.prepare_speech(message_id);
                             requested.profile = true;
                         } else {
@@ -2321,7 +2341,7 @@ impl State {
         self.task_epoch = self.task_epoch.wrapping_add(1);
         self.refresh_busy = false;
         self.refresh_again = Reload::default();
-        self.cue_message = None;
+        self.cue_delivery = None;
         self.phase = Phase::Ready;
         chat::recover_after_close(self);
         stage::stickers::recover_after_close(self);
@@ -4334,6 +4354,7 @@ mod tests {
         let cue = AppEvent::Cue {
             session_id: session_id.clone(),
             message_id: message_id.clone(),
+            ordinal: 1,
             cue: ActCue {
                 actor_id: "default".into(),
                 kind: CueKind::Motion,
@@ -4379,6 +4400,125 @@ mod tests {
     }
 
     #[test]
+    fn only_fresh_cue_occurrences_can_light_the_selected_stage() {
+        const FIRE: &str = "<|ACT:vfx=fire|>";
+        const MAGIC: &str = "<|ACT:vfx=magic duration_ms=10|>";
+        const MOTION: &str = "<|ACT:motion=fire|>";
+        const UNKNOWN: &str = "<|ACT:emotion=not-mapped|>";
+
+        fn deliver(ui: &mut rune::Runtime<State>, event: AppEvent) {
+            ui.update(move |s, _| s.apply_events(vec![event]));
+            ui.frame(0.);
+        }
+
+        fn expect(ui: &rune::Runtime<State>, badge: Option<&str>, aura: bool) {
+            let elements = ui.elements();
+            let node = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key));
+            let effect = node("stage-vfx-aura");
+            assert_eq!(effect.is_some(), aura);
+            if let Some(effect) = effect {
+                assert!(!effect.exiting && effect.visible[2] > 0. && effect.visible[3] > 0.);
+            }
+            assert_eq!(node("stage-cue").map(|e| e.text.as_deref().unwrap()), badge);
+        }
+
+        let size = (450., 600.);
+        let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| stage::capture_ready(s, "stage"));
+        pause_delivery(&mut ui);
+        let handle = ui.state.runtime_handle().unwrap();
+        let session = ui.state.session_id.clone();
+        // Hold the real terminal notification until all live deliveries for this ID are done.
+        let send = |ui: &rune::Runtime<State>, question: &str| {
+            let mut events = handle.subscribe();
+            ui.state.executor.block_on(async {
+                let reply = handle.send(request(&session, question)).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut admission = None;
+                    loop {
+                        let event = events.recv().await.unwrap();
+                        match &event {
+                            AppEvent::Turn {
+                                message_id,
+                                revision: 0,
+                                ..
+                            } if message_id == &reply.message_id => admission = Some(event),
+                            AppEvent::TurnFinished { message_id, .. }
+                                if message_id == &reply.message_id =>
+                            {
+                                break (reply.message_id, admission.unwrap(), event);
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .await
+                .unwrap()
+            })
+        };
+        let cue = |session: &str, message: &str, ordinal, marker: &str| {
+            let [cue]: [ActCue; 1] = anima_runtime::events::CueParser::default()
+                .feed(marker, true)
+                .try_into()
+                .unwrap();
+            AppEvent::Cue {
+                session_id: session.into(),
+                message_id: message.into(),
+                ordinal,
+                cue,
+            }
+        };
+        let (message, admission, finish) = send(&ui, "Light up");
+        let active = |ordinal, marker: &str| cue(&session, &message, ordinal, marker);
+        deliver(&mut ui, admission.clone());
+        for foreign in [
+            active(90, "<|ACT:actor=other emotion=fire|>"),
+            cue("other", &message, 91, "<|ACT:emotion=fire|>"),
+            cue(&session, "old", 92, "<|ACT:emotion=fire|>"),
+        ] {
+            deliver(&mut ui, foreign);
+            expect(&ui, None, false);
+        }
+        deliver(&mut ui, active(1, "<|ACT:emotion=fire|>"));
+        expect(&ui, Some("VFX · fire"), true);
+        deliver(&mut ui, active(2, MOTION));
+        expect(&ui, Some("Motion · fire"), false);
+        deliver(&mut ui, active(3, UNKNOWN));
+        expect(&ui, None, false);
+        deliver(&mut ui, active(4, MAGIC));
+        expect(&ui, Some("VFX · magic"), true);
+        ui.frame(0.009);
+        expect(&ui, Some("VFX · magic"), true);
+        ui.frame(0.001);
+        expect(&ui, None, false);
+
+        deliver(&mut ui, active(4, FIRE));
+        expect(&ui, None, false);
+        deliver(&mut ui, admission);
+        deliver(&mut ui, active(3, FIRE));
+        expect(&ui, None, false);
+        deliver(&mut ui, active(5, MAGIC));
+        expect(&ui, Some("VFX · magic"), true);
+        ui.frame(0.010);
+        expect(&ui, None, false);
+        deliver(&mut ui, finish);
+        deliver(&mut ui, active(6, FIRE));
+        expect(&ui, None, false);
+
+        let (next, admission, _) = send(&ui, "Again");
+        deliver(&mut ui, admission);
+        deliver(&mut ui, cue(&session, &next, 1, FIRE));
+        expect(&ui, Some("VFX · fire"), true);
+        // Even a non-aura cue spends its own occurrence, not the next one.
+        for (ordinal, marker, badge) in [(2, MOTION, Some("Motion · fire")), (3, UNKNOWN, None)] {
+            deliver(&mut ui, cue(&session, &next, ordinal, marker));
+            expect(&ui, badge, false);
+            deliver(&mut ui, cue(&session, &next, ordinal, FIRE));
+            expect(&ui, badge, false);
+        }
+    }
+
+    #[test]
     fn a_delayed_same_character_session_or_old_message_cannot_replace_the_selected_cue() {
         let size = (450., 600.);
         let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
@@ -4409,9 +4549,10 @@ mod tests {
             message_id: message.into(),
             revision: 0,
         };
-        let cue = |session: &str, message: &str, tag: &str| AppEvent::Cue {
+        let cue = |session: &str, message: &str, ordinal, tag: &str| AppEvent::Cue {
             session_id: session.into(),
             message_id: message.into(),
+            ordinal,
             cue: ActCue {
                 actor_id: "default".into(),
                 kind: CueKind::Motion,
@@ -4423,11 +4564,11 @@ mod tests {
         ui.update(|s, _| {
             s.apply_events(vec![
                 turn(&selected, &current),
-                cue(&selected, &current, "wave"),
+                cue(&selected, &current, 1, "wave"),
                 turn(&first, "other"),
-                cue(&first, "other", "dance"),
+                cue(&first, "other", 2, "dance"),
                 turn(&selected, "previous"),
-                cue(&selected, "previous", "nod"),
+                cue(&selected, "previous", 3, "nod"),
             ])
         });
         ui.frame(0.);
@@ -4452,7 +4593,7 @@ mod tests {
         ui.state.visible(true);
         ui.state.apply_events(vec![
             turn(&selected, &hidden),
-            cue(&selected, &hidden, "hidden"),
+            cue(&selected, &hidden, 1, "hidden"),
             AppEvent::TurnFinished {
                 session_id: selected.clone(),
                 message_id: hidden.clone(),
@@ -4475,8 +4616,10 @@ mod tests {
             .unwrap()
             .message_id;
         ui.state.choose_session(selected.clone());
-        ui.state
-            .apply_events(vec![turn(&selected, &away), cue(&selected, &away, "away")]);
+        ui.state.apply_events(vec![
+            turn(&selected, &away),
+            cue(&selected, &away, 1, "away"),
+        ]);
         until(&mut ui, |s| {
             s.chat
                 .caption_turn()
@@ -4493,7 +4636,7 @@ mod tests {
         voice::stop(&mut ui.state);
         ui.state.apply_events(vec![
             turn(&selected, &stopped),
-            cue(&selected, &stopped, "stopped"),
+            cue(&selected, &stopped, 1, "stopped"),
         ]);
         until(&mut ui, |s| {
             s.chat
@@ -4516,7 +4659,7 @@ mod tests {
                     message_id: stopped,
                     outcome: TurnOutcome::Cancelled,
                 },
-                cue(&selected, &fresh, "fresh"),
+                cue(&selected, &fresh, 1, "fresh"),
             ])
         });
         ui.frame(0.);

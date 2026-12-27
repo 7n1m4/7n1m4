@@ -295,6 +295,7 @@ impl Turns {
 struct TurnState {
     terminal_revision: u64,
     cues: crate::events::CueParser,
+    cue_ordinal: u64,
     retry: Option<Retry>,
 }
 
@@ -368,9 +369,11 @@ impl Turn {
         let cues = state.cues.feed(delta, false);
         self.invalidate(events, revision);
         for cue in cues {
+            state.cue_ordinal += 1;
             let _ = events.send(AppEvent::Cue {
                 session_id: self.session_id.clone(),
                 message_id: self.message_id.clone(),
+                ordinal: state.cue_ordinal,
                 cue,
             });
         }

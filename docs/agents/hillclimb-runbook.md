@@ -8,6 +8,8 @@ Keep the ownership matrix, frozen evidence and hashes, roster, transcript refere
 
 For a contested decision, list the options and eligible participants first. Record each peer's choice and supporting source anchor, abstentions, unresolved objections and the outcome. The coordinator publishes the decision, not a separate override. A vote never grants file ownership. Send a matrix revision to the old and new owners before a transfer.
 
+Before implementation dispatch, freeze the base revision, path digests and the live matrix. Consult the named specialist early on version-sensitive cases. Contact the current owner, bind findings and releases to the matrix revision, and supersede obsolete objections only in a later revision.
+
 ## Scoped Rust checks
 
 Use the workspace's pinned Rune dependencies. On the Linux development host:
@@ -57,4 +59,6 @@ Choose the capture boundary deliberately:
 - For ledger edits, compare `python3 -B scripts/check-rune-parity.py --audit --compare "$baseline"` with the pinned pre-edit JSONL file in `baseline`. This checks the audit, not the replacement tests. Require an exact source-risk match, named test discovery and an observed passing assertion before credit.
 - If a credited witness covers the wrong outcome, preserve its original and audit. Replace it only with an observed match and a reason, or remove `target` and `coverage`, return the case to `pending` and append a reason to `corrections`. Keep that history on later re-credit. Record changed source under `current` with a reason; this is separate from the credit decision. Use both complete Flutter machine logs for `--check-baseline`.
 - For compatibility changes, preserve the relevant [legacy checks](../../AGENTS.md#8-proportional-validation). New native code does not depend on the legacy transport.
+- Keep each observation exact to its named target, frame and revision; do not extrapolate across other tests, frames or captures. At handoff, leave no card in Verify or stale state: record Done or a named blocked disposition.
+- Before an authorized commit, run one preflight comparing the approved base, paths, hunks, hashes and commit count with the selected units, including the large-file ledger unit. Fail closed before committing on any mismatch. Verify the receipt after commit; stop and escalate on discrepancy, with no extra commit or amend.
 - Store exit codes, failures, genuine blockers and observed outcomes. Record live-device checks separately. Do not commit or publish as part of verification.

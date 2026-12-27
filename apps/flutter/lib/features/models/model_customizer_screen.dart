@@ -34,47 +34,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../legacy/models/model_formats.dart';
+import '../stage/stage_capabilities_runtime.dart' show defaultVfxMappings;
 
 const String _kSection = kStageModelSection;
-
-/// Default VFX keyword bindings, mirrored from the deleted TS
-/// AuraController (`DEFAULT_VFX_MAPPINGS` in
-/// `packages/stage-ui-three/src/vfx/auras/`, web-death C3 `f40c2d277`).
-const Map<String, List<String>> _kDefaultVfxMappings = <String, List<String>>{
-  'fire': <String>['angry', 'anger', 'rage', 'furious', 'fire', 'burn'],
-  'electric': <String>[
-    'excited',
-    'focused',
-    'spark',
-    'electric',
-    'shocked',
-    'energetic',
-  ],
-  'magic': <String>[
-    'magic',
-    'mystic',
-    'arcane',
-    'wonder',
-    'spell',
-    'curious',
-    'think',
-  ],
-  'verdant': <String>[
-    'peaceful',
-    'calm',
-    'verdant',
-    'nature',
-    'healed',
-    'relax',
-  ],
-};
-
-const List<String> _kVfxKeys = <String>[
-  'fire',
-  'electric',
-  'magic',
-  'verdant',
-];
 
 const Map<String, String> _kVfxLabels = <String, String>{
   'fire': 'Fire Boost',
@@ -129,7 +91,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
   final TextEditingController _outfitMeshes = TextEditingController();
   final Map<String, TextEditingController> _vfxInputs =
       <String, TextEditingController>{
-        for (final key in _kVfxKeys) key: TextEditingController(),
+        for (final key in _kVfxLabels.keys) key: TextEditingController(),
       };
 
   @override
@@ -227,7 +189,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     // wholesale when the model carries its own map; mirror both legs.
     if (!row.containsKey('vfxMappings') || row['vfxMappings'] == null) {
       row['vfxMappings'] = <String, dynamic>{
-        for (final entry in _kDefaultVfxMappings.entries)
+        for (final entry in defaultVfxMappings.entries)
           entry.key: List<String>.from(entry.value),
       };
     }
@@ -475,7 +437,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
 
   Future<void> _resetVfx(String key) async {
     await _mutate(() {
-      _ensureVfxMap()[key] = List<String>.from(_kDefaultVfxMappings[key]!);
+      _ensureVfxMap()[key] = List<String>.from(defaultVfxMappings[key]!);
     });
   }
 
@@ -813,7 +775,7 @@ class _ModelCustomizerScreenState extends State<ModelCustomizerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (final key in _kVfxKeys) ...<Widget>[
+        for (final key in _kVfxLabels.keys) ...<Widget>[
           Row(
             children: <Widget>[
               Expanded(

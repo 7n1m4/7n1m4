@@ -7,8 +7,10 @@
 // display-model resolution, VFX bindings, outfit expression weights and mesh
 // visibility without depending on Flutter or platform channels.
 
-/// Default VFX keyword bindings mirrored from the customizer
-/// (`_kDefaultVfxMappings` in `model_customizer_screen.dart`).
+/// Default VFX keyword bindings, mirrored from the deleted TS AuraController
+/// (`DEFAULT_VFX_MAPPINGS` in `packages/stage-ui-three/src/vfx/auras/`,
+/// web-death C3 `f40c2d277`). Shared with the model customizer so seeded and
+/// reset defaults stay identical.
 const Map<String, List<String>> defaultVfxMappings = <String, List<String>>{
   'fire': <String>['angry', 'anger', 'rage', 'furious', 'fire', 'burn'],
   'electric': <String>[

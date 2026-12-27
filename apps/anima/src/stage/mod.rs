@@ -194,8 +194,7 @@ impl Stage {
     fn accept_cue(&mut self, actor: &str, mut value: ActCue) -> bool {
         if self.paused
             || self.hidden
-            || actor.is_empty()
-            || (value.actor_id != actor && value.actor_id != "default")
+            || !targets_actor(actor, &value)
             || !value.intensity.is_finite()
             || value.tag.is_empty()
         {
@@ -673,10 +672,14 @@ pub(crate) fn pause(s: &mut State, paused: bool) {
     arm_blink(s);
 }
 
+/// Actor routing precedes both turn ordering and model-specific playability.
+pub(crate) fn targets_actor(actor: &str, value: &ActCue) -> bool {
+    !actor.is_empty() && (value.actor_id == actor || value.actor_id == "default")
+}
+
 /// Apply only cues belonging to the visible stage actor. Motion and VFX never become morphs.
 pub(crate) fn cue(s: &mut State, value: ActCue) {
-    let actor = s.card_id.clone();
-    if !s.stage.accept_cue(&actor, value) {
+    if !s.stage.accept_cue(&s.card_id, value) {
         return;
     }
     let active = s.stage.cue.as_ref().unwrap();
@@ -1068,17 +1071,23 @@ fn playable_tag<'a>(
     let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
         return Some(tag);
     };
-    rows.iter().find_map(|row| {
-        let key = nonempty(row.get("rawKey"))?;
-        let label = nonempty(row.get("label")).unwrap_or(key);
-        if (key.eq_ignore_ascii_case(tag) || label.eq_ignore_ascii_case(tag))
-            && row.get("usable").and_then(Value::as_bool).unwrap_or(true)
+    for row in rows {
+        let Some(key) = nonempty(row.get("rawKey")) else {
+            continue;
+        };
+        if key.eq_ignore_ascii_case(tag)
+            || nonempty(row.get("label")).is_some_and(|label| label.eq_ignore_ascii_case(tag))
         {
-            Some(key)
-        } else {
-            None
+            // Older catalogs can contain colliding aliases. The first matching
+            // row owns the cue even when disabled; never play a later alias.
+            return row
+                .get("usable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+                .then_some(key);
         }
-    })
+    }
+    None
 }
 
 fn decode_image(path: &Path) -> Result<Pixels, &'static str> {
@@ -3700,6 +3709,145 @@ mod tests {
         assert_eq!(playable_tag(None, CueKind::Emotion, "happy"), Some("happy"));
     }
 
+    fn capability_stage(
+        expressions: Value,
+        motions: Value,
+    ) -> (tempfile::TempDir, rune::Runtime<State>) {
+        use anima_core::settings::CardsSettings;
+        use anima_runtime::{ProfilePaths, Runtime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Runtime::open(ProfilePaths::preview(dir.path()).unwrap()).unwrap();
+        // Seed a saved catalog before subscription. The editor rightly refuses
+        // new collisions, but existing profiles can already contain them.
+        crate::executor().unwrap().block_on(async {
+            let h = profile.handle();
+            h.skip_onboarding().await.unwrap();
+            let file = h.cache_directory().unwrap().join("missing.vrm");
+            h.update::<StageModelSettings>(move |s| {
+                s.model_id = "other".into();
+                s.catalog = serde_json::from_value(json!([
+                    {"id":"other", "name":"Other", "format":"vrm", "source":"file",
+                     "file":file, "url":"", "expressionCapabilities":[{"rawKey":"wrong"}]},
+                    {"id":"mine", "name":"Mine", "format":"vrm", "source":"file",
+                     "file":file, "url":"", "expressionCapabilities":expressions,
+                     "motionCapabilities":motions}
+                ]))
+                .unwrap();
+            })
+            .await
+            .unwrap();
+            let actor = h
+                .create_card("Aster", card(json!({})).to_string())
+                .await
+                .unwrap();
+            h.select_card_model(&actor.id, "mine").await.unwrap();
+            h.update::<CardsSettings>(move |s| s.active_card_id = actor.id)
+                .await
+                .unwrap();
+        });
+        let size = (450., 600.);
+        let mut ui = crate::test_app_with_runtime("stage", size, profile)
+            .headless_runtime(size, rune::Env::new(true, 1.));
+        settled(&mut ui);
+        assert!(matches!(
+            display_selection(&ui.state),
+            DisplaySelection::Override(Some("mine"))
+        ));
+        assert!(ui.find("stage-model-error").is_some());
+        assert!(!character_visible(&ui.state));
+        (dir, ui)
+    }
+
+    fn expect_capability_cue(
+        ui: &mut rune::Runtime<State>,
+        kind: CueKind,
+        tag: &str,
+        expected: (CueKind, &str),
+    ) {
+        let value = ActCue {
+            actor_id: ui.state.card_id.clone(),
+            kind,
+            tag: tag.into(),
+            intensity: 1.,
+            duration_ms: None,
+        };
+        ui.update(move |s, _| cue(s, value));
+        ui.frame(0.);
+        let active = ui.state.stage.cue.as_ref().unwrap();
+        assert_eq!(
+            (active.value.kind, active.value.tag.as_str()),
+            expected,
+            "after {kind:?} {tag}"
+        );
+        if expected.0 == CueKind::Motion {
+            let label = format!("Motion · {}", expected.1);
+            assert!(ui.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("stage-cue")
+                    && e.text.as_ref() == Some(&label)
+            }));
+        } else {
+            assert!(
+                active.emotion,
+                "expected a playable emotion, not just an aura"
+            );
+        }
+    }
+
+    #[test]
+    fn card_capabilities_resolve_first_match_and_preserve_raw_spelling() {
+        use CueKind::{Emotion, Motion};
+
+        let (_dir, mut ui) = capability_stage(
+            json!([
+                {"rawKey":7, "label":"Happy", "usable":false},
+                {"rawKey":"Fcl_ALL_Joy", "label":"Happy", "usable":true},
+                {"rawKey":"eyeBlink", "label":"Blink", "usable":false},
+                {"rawKey":"BLINK", "label":"eyeBLINK"},
+                {"rawKey":"joy", "label":""}
+            ]),
+            json!([
+                {"rawKey":"body_wave", "label":"Wave", "usable":true},
+                {"rawKey":"debug_pose", "label":"Debug", "usable":false},
+                {"rawKey":"other_pose", "label":"dEbUg"}
+            ]),
+        );
+        for (kind, tag, raw) in [
+            (Emotion, "joy", "joy"),
+            (Emotion, "HAPPY", "Fcl_ALL_Joy"),
+            (Motion, "WAVE", "body_wave"),
+            (Emotion, "fcl_all_joy", "Fcl_ALL_Joy"),
+            (Motion, "BODY_WAVE", "body_wave"),
+        ] {
+            expect_capability_cue(&mut ui, kind, tag, (kind, raw));
+        }
+        // Rejected cues must leave the previous motion on the stage.
+        for (kind, tag) in [
+            (Emotion, "wrong"),
+            (Emotion, "blink"),
+            (Emotion, "eyeBLINK"),
+            (Motion, "debug"),
+            (Motion, "DEBUG_POSE"),
+            (Emotion, "unknown"),
+            (Motion, "unknown"),
+        ] {
+            expect_capability_cue(&mut ui, kind, tag, (Motion, "body_wave"));
+        }
+    }
+
+    #[test]
+    fn absent_capabilities_preserve_custom_cue_spelling() {
+        let (_dir, mut ui) = capability_stage(Value::Null, Value::Null);
+        // Exercise the typed input directly: ACT normalizes emotion names before routing.
+        for (kind, tag) in [
+            (CueKind::Emotion, "CustomTag"),
+            (CueKind::Motion, "CustomMotion"),
+        ] {
+            expect_capability_cue(&mut ui, kind, tag, (kind, tag));
+        }
+    }
+
     #[test]
     fn other_actor_invalid_and_paused_cues_cannot_replace_the_active_channel() {
         let mut stage = Stage::default();
@@ -3909,6 +4057,7 @@ mod tests {
             assert_ne!(backdrop_rim(&mut ui), bare, "{name} did not paint");
             ui.frame(0.001);
             assert_no_aura_or_badge(&ui);
+            assert_eq!(backdrop_rim(&mut ui), bare, "{name} still painted at 25 ms");
         }
     }
 
