@@ -321,7 +321,7 @@ void main() {
     });
 
     test('settings round-trip the camelCase control-strip section', () {
-      final settings = StageControlStripSettings.fromSettings(<String, dynamic>{
+      final settings = StageControlStripState.fromSettings(<String, dynamic>{
         'dockedEdge': 'left',
         'collapsed': true,
         'captionOpen': false,
@@ -333,9 +333,9 @@ void main() {
           <String, dynamic>{'id': 'unknown-button', 'enabled': true},
         ],
       });
-      expect(settings.strip.edge, StageStripEdge.left);
-      expect(settings.strip.collapsed, isTrue);
-      expect(settings.strip.activeButtons, <String>['stage', 'caption']);
+      expect(settings.edge, StageStripEdge.left);
+      expect(settings.collapsed, isTrue);
+      expect(settings.activeButtons, <String>['stage', 'caption']);
     });
   });
 

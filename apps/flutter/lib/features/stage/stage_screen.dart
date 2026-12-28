@@ -335,11 +335,11 @@ class _StageScreenState extends State<StageScreen> {
     try {
       final raw = await widget.client.settingsGet('control-strip');
       if (!mounted || widget.stripState != null || gen != _stripLoadGen) return;
-      final parsed = StageControlStripSettings.fromSettings(raw);
+      final parsed = StageControlStripState.fromSettings(raw);
       setState(() {
-        _strip.setEdge(parsed.strip.edge);
-        _strip.setCollapsed(parsed.strip.collapsed);
-        _strip.enabledButtons = Set<String>.of(parsed.strip.enabledButtons);
+        _strip.setEdge(parsed.edge);
+        _strip.setCollapsed(parsed.collapsed);
+        _strip.enabledButtons = parsed.enabledButtons;
         if (_strip.openPanel != null && !_strip.isEnabled(_strip.openPanel!)) {
           _strip.closePanel();
         }

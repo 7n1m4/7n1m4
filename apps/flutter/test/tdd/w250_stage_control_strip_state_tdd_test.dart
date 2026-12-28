@@ -57,7 +57,7 @@ void main() {
 
   group("edge parse via fromSettings 'dockedEdge'", () {
     StageStripEdge edgeOf(Object? v) =>
-        StageControlStripSettings.fromSettings(<String, dynamic>{'dockedEdge': v}).strip.edge;
+        StageControlStripState.fromSettings(<String, dynamic>{'dockedEdge': v}).edge;
 
     test("'top' parses to StageStripEdge.top exactly", () {
       expect(edgeOf('top'), StageStripEdge.top);
@@ -78,8 +78,8 @@ void main() {
       expect(edgeOf('TOP'), StageStripEdge.right);
       expect(edgeOf(null), StageStripEdge.right);
       expect(edgeOf(42), StageStripEdge.right);
-      expect(StageControlStripSettings.fromSettings(null).strip.edge, StageStripEdge.right);
-      expect(StageControlStripSettings.fromSettings(const <String, dynamic>{}).strip.edge,
+      expect(StageControlStripState.fromSettings(null).edge, StageStripEdge.right);
+      expect(StageControlStripState.fromSettings(const <String, dynamic>{}).edge,
           StageStripEdge.right);
     });
   });

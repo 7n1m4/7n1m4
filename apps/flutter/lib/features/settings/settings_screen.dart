@@ -1207,9 +1207,9 @@ String _edgeWire(Object? value) => switch (value) {
   _ => 'right',
 };
 
-/// The daemon's `buttons` array as a list of entries in stored order. A
-/// missing or malformed list falls back to the daemon's own default set
-/// (`StageControlStripSettings`), never to an invented arrangement.
+/// The daemon's `buttons` array as a list of entries in stored order. When
+/// the value is not a list, the editor starts with every catalog button
+/// enabled.
 List<Map<String, dynamic>> _stripStoredButtons(Object? raw) {
   final result = <Map<String, dynamic>>[];
   final seen = <String>{};

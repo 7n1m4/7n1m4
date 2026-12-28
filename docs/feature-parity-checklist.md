@@ -53,6 +53,7 @@ Rune coverage or override this destination.
 | Edit Discord preferences | A blank token keeps the saved one. There is no Start or Stop action, and saving never connects a bot. Retrying a failed read must not resubmit the secret or repeat a clear. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |
 | Export a saved character | Choose the destination for the selected card. The file contains the saved JSON, not an unsaved draft. An unavailable card fails before the chooser opens. | `library` |
+| Review or delete a daily summary in Memory | Check the day before confirming. Cancel keeps both summaries. A press begun before Cancel cannot delete a summary after the dialog reopens. Confirming names the day and distinguishes deletion from an already missing summary. A rejected entry, summary or chip must not leave a previous success message showing. | `memory` |
 | Open Story and choose an action | A double tap advances only once. A rejected save does not replace the last scene. A failed read is not an invitation to start over. | `story` |
 | Open Captions from the stage or Settings | Preview without changing the stage. A failed save keeps the draft for retry. Hiding retains the edge; showing from None uses the bottom. Playback moves emphasis; cancelling clears partial text. Floating text uses the visible stage, **not** a tracked head pose. | `caption_settings`, `caption_values`, `captions`, `stage_studio` |
 | Open Stage controls | Move or disable actions, change the tint, favorite the current character, or collapse and reopen the dock. A malformed saved layout must not strand the user or be overwritten by an edit. Hiding the character and disabling captions are separate choices. | `control_strip`, `stage`, `adaptive` |
@@ -62,7 +63,7 @@ Rune coverage or override this destination.
 | Open Your profile | Save the user's identity and prompt separately from the character. Reset changes nothing on disk until Save. A rejected save keeps the draft, even during Quit. | `user_profile`, `settings` |
 | Edit a voice profile | Preview how text will be spoken without starting audio. Save, select and reopen the profile. Back cancels an unsubmitted edit; a failed submission can be corrected. | `voice_profiles`, `voice`, `stage_studio` |
 | Open About Anima → Third-party notices | Read the distribution notice, an individual license or the Live2D policy offline. Back restores the originating row. Only the two explicit external links request a browser. | `about-legacy`, `settings` |
-| Import a card or scrub chat media | A card collision changes the imported name without rewriting opaque metadata. A completed backup has a recoverable local ZIP location even if the later scrub fails. | `library`, `data` |
+| Import a card or scrub chat media | A card collision changes the imported name without rewriting opaque metadata. Choosing an empty PNG reports the error without replacing the saved card or an unsaved greeting. A completed backup has a recoverable local ZIP location even if the later scrub fails. | `library`, `data` |
 
 Use the [stage capture guide](../.agents/skills/airi-stage-ui-surfaces/SKILL.md)
 for visual review. A fixture with a prepared reply does not demonstrate an

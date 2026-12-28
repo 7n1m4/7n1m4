@@ -192,6 +192,29 @@ fn fill(ui: &mut Runtime<anima_app::State>, key: &str, previous: &str, value: &s
     ui.frame(DT);
 }
 
+fn summary_ids(fixture: &Fixture) -> Vec<String> {
+    let mut ids = fixture
+        .executor
+        .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids
+}
+
+fn activate(ui: &mut Runtime<anima_app::State>, key: &str) {
+    let key = key.to_owned();
+    ui.update(move |_, tx| {
+        tx.scroll_into_view(key.clone());
+        tx.focus(key, true);
+    });
+    ui.frame(DT);
+    ui.key(KeyEvent::from(Key::Enter));
+    ui.frame(DT);
+}
+
 #[test]
 fn journal_search_clear_append_and_confirmed_delete_use_the_conversation_scope() {
     let mut fixture = Fixture::new();
@@ -713,6 +736,7 @@ fn memory_delete_cancel_leaves_entries_unchanged_without_write() {
     let alpha = fixture.note(&fixture.scope, "journal alpha", JournalKind::Note);
     let beta = fixture.note(&fixture.scope, "journal beta", JournalKind::Note);
     fixture.summary("sum-1", "2026-12-01", "summary alpha");
+    fixture.summary("sum-2", "2026-12-02", "summary beta");
     fixture.chip("chip-1", "chip alpha");
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| named(tree, "journal alpha"));
@@ -733,21 +757,23 @@ fn memory_delete_cancel_leaves_entries_unchanged_without_write() {
     ui.click("memory-tab-summaries");
     ui.click("memory-summary-delete-sum-1");
     assert!(named(&ui.accessibility_json(), "Delete summary?"));
+    assert!(named(
+        &ui.accessibility_json(),
+        "Delete the summary for 2026-12-01? This cannot be undone."
+    ));
     ui.click("memory-delete-cancel");
     ui.frame(DT);
     let tree = ui.accessibility_json();
     assert!(node(&tree, "memory-confirm-delete").is_none());
     assert!(named(&tree, "summary alpha"));
-    assert_eq!(
-        fixture
-            .executor
-            .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
-            .unwrap()
-            .iter()
-            .map(|summary| summary.id.as_str())
-            .collect::<Vec<_>>(),
-        ["sum-1"]
-    );
+    assert!(named(&tree, "summary beta"));
+    let summaries = fixture
+        .executor
+        .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
+        .unwrap();
+    assert!(summaries.iter().any(|summary| summary.id == "sum-1"));
+    assert!(summaries.iter().any(|summary| summary.id == "sum-2"));
+    assert_eq!(summaries.len(), 2);
 
     ui.click("memory-tab-chips");
     ui.click("memory-chip-delete-chip-1");
@@ -855,6 +881,7 @@ fn already_gone_memory_rows_report_absence_without_removing_others() {
     let alpha = fixture.note(&fixture.scope, "journal alpha", JournalKind::Note);
     let beta = fixture.note(&fixture.scope, "journal beta", JournalKind::Note);
     fixture.summary("sum-1", "2026-12-01", "summary alpha");
+    fixture.summary("sum-2", "2026-12-02", "summary beta");
     fixture.chip("chip-1", "chip alpha");
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| named(tree, "journal alpha"));
@@ -888,6 +915,10 @@ fn already_gone_memory_rows_report_absence_without_removing_others() {
 
     ui.click("memory-tab-summaries");
     ui.click("memory-summary-delete-sum-1");
+    assert!(named(
+        &ui.accessibility_json(),
+        "Delete the summary for 2026-12-01? This cannot be undone."
+    ));
     database
         .with_connection(|connection| {
             connection.execute("delete from summaries where id = 'sum-1'", [])?;
@@ -896,19 +927,18 @@ fn already_gone_memory_rows_report_absence_without_removing_others() {
         .unwrap();
     ui.click("memory-delete-confirm");
     let tree = wait_for(&mut ui, |tree| {
-        named(tree, "This memory was already removed.")
+        named(tree, "Summary for 2026-12-01 was already gone.")
             && !named(tree, "summary alpha")
             && node(tree, "memory-loading").is_none()
     });
     assert!(!named(&tree, "summary alpha"));
-    assert!(
-        fixture
-            .executor
-            .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
-            .unwrap()
-            .is_empty()
-    );
-
+    assert!(named(&tree, "summary beta"));
+    let summaries = fixture
+        .executor
+        .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].id, "sum-2");
     ui.click("memory-tab-chips");
     ui.click("memory-chip-delete-chip-1");
     database
@@ -939,6 +969,7 @@ fn confirmed_memory_delete_reports_success_and_removes_only_the_target() {
     let alpha = fixture.note(&fixture.scope, "journal alpha", JournalKind::Note);
     let beta = fixture.note(&fixture.scope, "journal beta", JournalKind::Note);
     fixture.summary("sum-1", "2026-12-01", "summary alpha");
+    fixture.summary("sum-2", "2026-12-02", "summary beta");
     fixture.chip("chip-1", "chip alpha");
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| named(tree, "journal alpha"));
@@ -954,17 +985,25 @@ fn confirmed_memory_delete_reports_success_and_removes_only_the_target() {
 
     ui.click("memory-tab-summaries");
     ui.click("memory-summary-delete-sum-1");
+    assert!(named(
+        &ui.accessibility_json(),
+        "Delete the summary for 2026-12-01? This cannot be undone."
+    ));
     ui.click("memory-delete-confirm");
     let tree = wait_for(&mut ui, |tree| {
-        named(tree, "Memory deleted.") && !named(tree, "summary alpha")
+        named(tree, "Deleted summary for 2026-12-01.") && !named(tree, "summary alpha")
     });
     assert!(!named(&tree, "summary alpha"));
-    assert!(
+    assert!(named(&tree, "summary beta"));
+    assert_eq!(
         fixture
             .executor
             .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
             .unwrap()
-            .is_empty()
+            .iter()
+            .map(|summary| summary.id.as_str())
+            .collect::<Vec<_>>(),
+        ["sum-2"]
     );
 
     ui.click("memory-tab-chips");
@@ -995,7 +1034,12 @@ fn memory_create_guards_reject_blank_values_without_writes() {
     ui.click("memory-journal-save");
     let tree = wait_for(&mut ui, |tree| named(tree, "Write a journal entry first."));
     assert!(!named(&tree, "Journal entry added."));
-    assert_eq!(fixture.entries(&fixture.scope).len(), 2);
+    assert!(named(&tree, "journal alpha"));
+    assert!(named(&tree, "journal beta"));
+    let entries = fixture.entries(&fixture.scope);
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|entry| entry.content == "journal alpha"));
+    assert!(entries.iter().any(|entry| entry.content == "journal beta"));
 
     ui.click("memory-tab-summaries");
     fill(&mut ui, "memory-summary-day", "", "2026-12-02");
@@ -1042,11 +1086,114 @@ fn memory_create_guards_reject_blank_values_without_writes() {
             .is_empty()
     );
 
+    fill(&mut ui, "memory-chip-content", "   ", "paper boats");
+    let tree = ui.accessibility_json();
+    let editor = node(&tree, "memory-chip-content").unwrap();
+    assert!(editor.to_string().contains("paper boats"));
     ui.click("memory-scope-legacy");
     let tree = wait_for(&mut ui, |tree| {
         named(tree, "Select a character scope to read or add echo chips.")
     });
     assert!(node(&tree, "memory-chip-save").is_none());
+    assert!(node(&tree, "memory-chip-content").is_none());
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.echo_chips(fixture.scope.clone()))
+            .unwrap()
+            .is_empty()
+    );
+    ui.click("memory-scope-conversation");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-chip-content").is_some());
+    let editor = node(&tree, "memory-chip-content").unwrap();
+    assert!(!editor.to_string().contains("paper boats"));
+    assert!(
+        fixture
+            .executor
+            .block_on(fixture.handle.echo_chips(fixture.scope.clone()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn memory_create_guards_clear_prior_success_status() {
+    let mut fixture = Fixture::new();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-empty").is_some());
+
+    fill(&mut ui, "memory-journal-content", "", "first journal entry");
+    ui.click("memory-journal-save");
+    wait_for(&mut ui, |tree| named(tree, "Journal entry added."));
+    fill(&mut ui, "memory-journal-content", "", "   ");
+    ui.click("memory-journal-save");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Write a journal entry first."));
+    assert!(!named(&tree, "Journal entry added."));
+
+    ui.click("memory-tab-summaries");
+    fill(&mut ui, "memory-summary-day", "", "2026-12-02");
+    fill(&mut ui, "memory-summary-content", "", "a real summary");
+    ui.click("memory-summary-save");
+    wait_for(&mut ui, |tree| named(tree, "Summary saved."));
+    fill(&mut ui, "memory-summary-day", "2026-12-02", "2026-02-30");
+    ui.click("memory-summary-save");
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "Enter a valid calendar day as YYYY-MM-DD.")
+    });
+    assert!(!named(&tree, "Summary saved."));
+
+    ui.click("memory-tab-chips");
+    fill(&mut ui, "memory-chip-content", "", "paper boats");
+    ui.click("memory-chip-save");
+    wait_for(&mut ui, |tree| named(tree, "Echo chip added."));
+    fill(&mut ui, "memory-chip-content", "", "   ");
+    ui.click("memory-chip-save");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Write an echo chip first."));
+    assert!(!named(&tree, "Echo chip added."));
+}
+
+#[test]
+fn cancelled_confirmation_cannot_delete_a_reopened_summary_on_release() {
+    let mut fixture = Fixture::new();
+    fixture.summary("sum-1", "2026-12-01", "summary alpha");
+    fixture.summary("sum-2", "2026-12-02", "summary beta");
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-empty").is_some());
+    ui.click("memory-tab-summaries");
+    for delete_key in ["memory-summary-delete-sum-1", "memory-summary-delete-sum-2"] {
+        ui.click(delete_key);
+        let (x, y) = ui.find("memory-delete-confirm").unwrap();
+        ui.pointer_move(x, y);
+        ui.pointer_down(x, y);
+        ui.frame(DT);
+        assert!(ui.pressing());
+        activate(&mut ui, "memory-delete-cancel");
+        assert!(node(&ui.accessibility_json(), "memory-confirm-delete").is_none());
+        activate(&mut ui, "memory-summary-delete-sum-1");
+        assert_eq!(ui.find("memory-delete-confirm"), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(DT);
+        let tree = ui.accessibility_json();
+        let dialog = node(&tree, "memory-confirm-delete").unwrap();
+        assert!(named(
+            dialog,
+            "Delete the summary for 2026-12-01? This cannot be undone."
+        ));
+        assert_eq!(
+            summary_ids(&fixture),
+            vec!["sum-1".to_owned(), "sum-2".to_owned()]
+        );
+        activate(&mut ui, "memory-delete-cancel");
+        assert!(node(&ui.accessibility_json(), "memory-confirm-delete").is_none());
+    }
+    ui.click("memory-summary-delete-sum-1");
+    assert!(ui.find("memory-delete-confirm").is_some());
+    ui.click("memory-delete-confirm");
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "Deleted summary for 2026-12-01.") && !named(tree, "summary alpha")
+    });
+    assert!(named(&tree, "summary beta"));
+    assert_eq!(summary_ids(&fixture), vec!["sum-2".to_owned()]);
 }
 
 #[test]

@@ -42,7 +42,7 @@ void main() {
     });
 
     test('settings round-trip camelCase fields and ignore unknown buttons', () {
-      final settings = StageControlStripSettings.fromSettings(<String, dynamic>{
+      final settings = StageControlStripState.fromSettings(<String, dynamic>{
         'dockedEdge': 'left',
         'collapsed': true,
         'captionOpen': false,
@@ -54,9 +54,9 @@ void main() {
           <String, dynamic>{'id': 'bogus', 'enabled': true},
         ],
       });
-      expect(settings.strip.edge, StageStripEdge.left);
-      expect(settings.strip.collapsed, isTrue);
-      expect(settings.strip.activeButtons, <String>['stage', 'caption']);
+      expect(settings.edge, StageStripEdge.left);
+      expect(settings.collapsed, isTrue);
+      expect(settings.activeButtons, <String>['stage', 'caption']);
     });
 
     test('hidden control stays hidden after catalog change', () {
@@ -65,30 +65,30 @@ void main() {
       expect(state.isEnabled('caption'), isFalse);
       // Simulate a catalog update + settings reload: the persisted hidden
       // caption must not reappear just because a fresh state was built.
-      final reloaded = StageControlStripSettings.fromSettings(<String, dynamic>{
+      final reloaded = StageControlStripState.fromSettings(<String, dynamic>{
         'buttons': <Map<String, dynamic>>[
           for (final id in kStageStripCatalog)
             <String, dynamic>{'id': id, 'enabled': state.isEnabled(id)},
           <String, dynamic>{'id': 'future-control', 'enabled': true},
         ],
       });
-      expect(reloaded.strip.isEnabled('caption'), isFalse);
-      expect(reloaded.strip.activeButtons, <String>['stage']);
-      expect(reloaded.strip.isEnabled('future-control'), isFalse);
+      expect(reloaded.isEnabled('caption'), isFalse);
+      expect(reloaded.activeButtons, <String>['stage']);
+      expect(reloaded.isEnabled('future-control'), isFalse);
     });
 
     test('malformed settings fall back to platform defaults', () {
-      final settings = StageControlStripSettings.fromSettings(
+      final settings = StageControlStripState.fromSettings(
         const <String, dynamic>{
           'dockedEdge': 'elsewhere',
           'buttons': <Object>['not a map', 42],
           'backgroundTint': 12,
         },
       );
-      expect(settings.strip.edge, StageStripEdge.right);
-      expect(settings.strip.activeButtons, <String>['stage', 'caption']);
+      expect(settings.edge, StageStripEdge.right);
+      expect(settings.activeButtons, <String>['stage', 'caption']);
       expect(
-        StageControlStripSettings.fromSettings(null).strip.collapsed,
+        StageControlStripState.fromSettings(null).collapsed,
         isFalse,
       );
     });

@@ -137,7 +137,7 @@ void main() {
   });
 
   test('fromSettings reads the daemon camelCase map and falls back per malformed field', () {
-    final settings = StageControlStripSettings.fromSettings(<String, dynamic>{
+    final settings = StageControlStripState.fromSettings(<String, dynamic>{
       'dockedEdge': 'left',
       'collapsed': true,
       'backgroundTint': '#123456',
@@ -152,54 +152,54 @@ void main() {
       ],
     });
 
-    expect(settings.strip.edge, StageStripEdge.left);
-    expect(settings.strip.collapsed, isTrue);
-    expect(settings.strip.enabledButtons, <String>{'caption', 'mic', 'actor'});
-    expect(settings.strip.activeButtons, <String>['caption', 'actor', 'mic']);
-    expect(settings.strip.openPanel, isNull);
+    expect(settings.edge, StageStripEdge.left);
+    expect(settings.collapsed, isTrue);
+    expect(settings.enabledButtons, <String>{'caption', 'mic', 'actor'});
+    expect(settings.activeButtons, <String>['caption', 'actor', 'mic']);
+    expect(settings.openPanel, isNull);
   });
 
   test('fromSettings falls back to defaults for missing or malformed sections', () {
-    final missing = StageControlStripSettings.fromSettings(null);
-    expect(missing.strip.edge, StageStripEdge.right);
-    expect(missing.strip.collapsed, isFalse);
-    expect(missing.strip.enabledButtons, <String>{'stage', 'caption'});
+    final missing = StageControlStripState.fromSettings(null);
+    expect(missing.edge, StageStripEdge.right);
+    expect(missing.collapsed, isFalse);
+    expect(missing.enabledButtons, <String>{'stage', 'caption'});
 
-    final malformed = StageControlStripSettings.fromSettings(<String, dynamic>{
+    final malformed = StageControlStripState.fromSettings(<String, dynamic>{
       'dockedEdge': 'diagonal',
       'collapsed': 'yes',
       'backgroundTint': 42,
       'captionOpen': 'no',
       'buttons': 'stage',
     });
-    expect(malformed.strip.edge, StageStripEdge.right);
-    expect(malformed.strip.collapsed, isFalse);
-    expect(malformed.strip.enabledButtons, <String>{'stage', 'caption'});
+    expect(malformed.edge, StageStripEdge.right);
+    expect(malformed.collapsed, isFalse);
+    expect(malformed.enabledButtons, <String>{'stage', 'caption'});
 
     // Only ids the build surfaces are kept; catalog ids that are not present
     // and an empty result both fall back to the defaults.
-    final unknownOnly = StageControlStripSettings.fromSettings(<String, dynamic>{
+    final unknownOnly = StageControlStripState.fromSettings(<String, dynamic>{
       'buttons': <Map<String, dynamic>>[
         <String, dynamic>{'id': 'not-in-catalog', 'enabled': true},
       ],
     });
-    expect(unknownOnly.strip.enabledButtons, <String>{'stage', 'caption'});
+    expect(unknownOnly.enabledButtons, <String>{'stage', 'caption'});
 
-    final allOff = StageControlStripSettings.fromSettings(<String, dynamic>{
+    final allOff = StageControlStripState.fromSettings(<String, dynamic>{
       'buttons': <Map<String, dynamic>>[
         <String, dynamic>{'id': 'stage', 'enabled': false},
         <String, dynamic>{'id': 'caption', 'enabled': false},
       ],
     });
-    expect(allOff.strip.enabledButtons, <String>{'stage', 'caption'});
+    expect(allOff.enabledButtons, <String>{'stage', 'caption'});
 
-    final nonStringEntry = StageControlStripSettings.fromSettings(<String, dynamic>{
+    final nonStringEntry = StageControlStripState.fromSettings(<String, dynamic>{
       'buttons': <Map<String, dynamic>>[
         <String, dynamic>{'id': 7, 'enabled': true},
         <String, dynamic>{'id': 'actor', 'enabled': true},
       ],
     });
-    expect(nonStringEntry.strip.enabledButtons, <String>{'actor'});
+    expect(nonStringEntry.enabledButtons, <String>{'actor'});
   });
 
   test('state survives a wire round-trip through the settings map', () {
@@ -224,11 +224,11 @@ void main() {
       ],
     };
 
-    final reparsed = StageControlStripSettings.fromSettings(stored);
+    final reparsed = StageControlStripState.fromSettings(stored);
 
-    expect(reparsed.strip.edge, original.edge);
-    expect(reparsed.strip.collapsed, original.collapsed);
-    expect(reparsed.strip.enabledButtons, original.enabledButtons);
-    expect(reparsed.strip.activeButtons, original.activeButtons);
+    expect(reparsed.edge, original.edge);
+    expect(reparsed.collapsed, original.collapsed);
+    expect(reparsed.enabledButtons, original.enabledButtons);
+    expect(reparsed.activeButtons, original.activeButtons);
   });
 }

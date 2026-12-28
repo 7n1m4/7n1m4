@@ -836,14 +836,36 @@ fn picked_png_opens_the_saved_character_and_exports_the_complete_embedded_json()
     });
     assert_eq!(destination.read_bytes().unwrap(), raw.as_bytes());
 
-    for bytes in [Vec::new(), library_png("{private-broken-card")] {
+    for (name, bytes, error) in [
+        (
+            "card.PnG",
+            Vec::new(),
+            "Nothing was imported. The selected document is empty.",
+        ),
+        (
+            "card.PnG",
+            library_png("{private-broken-card"),
+            "Nothing was imported. The PNG does not contain a readable character card.",
+        ),
+        (
+            "roundtrip.png",
+            vec![1, 2, 3],
+            "Nothing was imported. The PNG does not contain a readable character card.",
+        ),
+        (
+            "card.PNG",
+            vec![0x89, 0x50, 0x4e, 0x47, 1, 2],
+            "Nothing was imported. The PNG does not contain a readable character card.",
+        ),
+    ] {
         rt.activate("library-import-file");
-        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes("card.PnG", bytes)))
+        rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(name, bytes)))
             .unwrap();
         wait_for(&mut rt, |rt| {
             has(rt, "library-error") && !has(rt, "library-working")
         });
         let tree = rt.accessibility_json();
+        assert!(has_name(node(&tree, "library-error").unwrap(), error));
         assert!(!tree.to_string().contains("private-broken-card"));
         assert!(node(&tree, "library-status").is_none());
         assert!(
@@ -1497,9 +1519,89 @@ fn a_short_document_provider_read_is_not_imported_or_reported_as_success() {
     wait_for(&mut rt, |rt| {
         !has(rt, "library-working") && has(rt, "library-error")
     });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-error").unwrap(),
+        "Nothing was imported. The document changed or was only partially read. Choose it again."
+    ));
     let executor = tokio::runtime::Runtime::new().unwrap();
     assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
     assert!(!has(&rt, "library-status"));
+}
+
+const PREFIX: &[u8] = br#"{"name":"Ready"}"#;
+
+struct AlwaysError;
+
+impl std::io::Read for AlwaysError {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("private synthetic provider cause"))
+    }
+}
+
+struct ReadFailsAfterPrefix;
+
+impl FileHandleProvider for ReadFailsAfterPrefix {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        Ok(Box::new(std::io::Read::chain(PREFIX, AlwaysError)))
+    }
+
+    fn size(&self) -> Option<u64> {
+        Some(PREFIX.len() as u64)
+    }
+}
+
+fn assert_read_failure_feedback(rt: &mut Runtime<State>) {
+    wait_for(rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-error").unwrap(),
+        "Nothing was imported. The selected document could not be read completely."
+    ));
+    assert!(
+        !tree
+            .to_string()
+            .contains("private synthetic provider cause")
+    );
+    assert!(!has(rt, "library-status"));
+}
+
+#[test]
+fn provider_read_error_after_prefix_reports_one_safe_message_for_cards_and_sessions() {
+    let mut cards = start("cards");
+    cards.activate("library-import-file");
+    cards
+        .resolve_file_dialog_handle(Some(FileHandle::from_provider(
+            "card.json",
+            ReadFailsAfterPrefix,
+        )))
+        .unwrap();
+    assert_read_failure_feedback(&mut cards);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&cards).cards())
+            .unwrap()
+            .is_empty()
+    );
+
+    let (_root, _db, mut sessions) = session_library("");
+    sessions.activate("library-import-file");
+    sessions
+        .resolve_file_dialog_handle(Some(FileHandle::from_provider(
+            "conversation.jsonl",
+            ReadFailsAfterPrefix,
+        )))
+        .unwrap();
+    assert_read_failure_feedback(&mut sessions);
+    assert!(
+        executor
+            .block_on(handle(&sessions).sessions())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -1483,19 +1483,17 @@ fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
         .map_err(|_| "The selected document could not be opened.".to_owned())?
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| {
-            "The selected document could not be read completely. Nothing was imported.".to_owned()
-        })?;
+        .map_err(|_| "The selected document could not be read completely.".to_owned())?;
     if bytes.len() > limit {
         return Err(format!(
             "The document exceeds the {limit} byte import limit."
         ));
     }
     if bytes.is_empty() {
-        return Err("The selected document is empty. Nothing was imported.".into());
+        return Err("The selected document is empty.".into());
     }
     if size.is_some_and(|size| size != bytes.len() as u64) {
-        return Err("The document changed or was only partially read. Choose it again; nothing was imported.".into());
+        return Err("The document changed or was only partially read. Choose it again.".into());
     }
     Ok(bytes)
 }

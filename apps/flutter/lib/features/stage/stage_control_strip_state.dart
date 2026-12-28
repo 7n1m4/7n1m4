@@ -12,12 +12,10 @@
 /// Edge the strip docks to (Rust `ControlStripDockedEdge`).
 enum StageStripEdge { left, right, top, bottom }
 
-/// Control-strip button ids this build surfaces, in catalog order.
-///
-/// Only ids with a real stage effect are advertised. Chat, actor, mic and
-/// atmosphere buttons had no panel or daemon dispatch behind them; they stay
-/// out until the dispatch exists instead of advertising dead controls. The
-/// daemon's stored arrangement is still round-tripped by the settings screen.
+/// Control-strip button ids this build recognizes, in catalog order.
+/// Recognized ids are distinct from the default enabled set
+/// (`kDefaultStageStripButtons`); the daemon's stored arrangement is
+/// round-tripped by the settings screen.
 const List<String> kStageStripCatalog = <String>['stage', 'caption', 'chat', 'actor', 'mic', 'atmosphere'];
 
 /// Default enabled ids (Rust `default_enabled_buttons`).
@@ -30,6 +28,14 @@ class StageControlStripState {
     this.collapsed = false,
     Set<String> enabledButtons = kDefaultStageStripButtons,
   }) : enabledButtons = Set<String>.of(enabledButtons);
+
+  /// Build host state from a `settings.get('control-strip')` map. Missing or
+  /// malformed fields fall back to the daemon defaults, never to invented
+  /// values.
+  StageControlStripState.fromSettings(Map<String, dynamic>? settings)
+    : edge = _edge(settings?['dockedEdge']),
+      collapsed = settings?['collapsed'] == true,
+      enabledButtons = _buttons(settings?['buttons']);
 
   StageStripEdge edge;
   bool collapsed;
@@ -66,17 +72,6 @@ class StageControlStripState {
     openPanel = null;
     enabledButtons = Set<String>.of(kDefaultStageStripButtons);
   }
-}
-
-/// Host state derived from the daemon's `control-strip` settings section
-/// (`crates/anima-core/src/settings.rs` `ControlStripSettings`, camelCase
-/// wire names).
-class StageControlStripSettings {
-  const StageControlStripSettings({
-    required this.strip,
-  });
-
-  final StageControlStripState strip;
 
   static StageStripEdge _edge(Object? value) => switch (value) {
     'left' => StageStripEdge.left,
@@ -95,22 +90,7 @@ class StageControlStripSettings {
       if (id is! String || !kStageStripCatalog.contains(id)) continue;
       result.add(id);
     }
-    return result.isEmpty ? Set<String>.of(kDefaultStageStripButtons) : result;
-  }
-
-  /// Build host state from a `settings.get('control-strip')` map. Missing or
-  /// malformed fields fall back to the daemon defaults, never to invented
-  /// values.
-  factory StageControlStripSettings.fromSettings(
-    Map<String, dynamic>? settings,
-  ) {
-    final map = settings ?? const <String, dynamic>{};
-    return StageControlStripSettings(
-      strip: StageControlStripState(
-        edge: _edge(map['dockedEdge']),
-        collapsed: map['collapsed'] == true,
-        enabledButtons: _buttons(map['buttons']),
-      ),
-    );
+    if (result.isEmpty) result.addAll(kDefaultStageStripButtons);
+    return result;
   }
 }

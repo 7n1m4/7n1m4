@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use std::borrow::Cow;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -121,7 +122,7 @@ struct Snapshot {
     recall: RetrievalResult,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum RowKind {
     Journal,
     Summary,
@@ -131,6 +132,7 @@ enum RowKind {
 struct Deletion {
     kind: RowKind,
     id: String,
+    day: Option<String>,
     scope: MemoryScope,
     source: Source,
     scope_revision: u64,
@@ -158,11 +160,12 @@ pub struct Memory {
     snapshot: Option<Snapshot>,
     // Retain the draft owner, not writable rows, across a full revalidation.
     pending_owner: Option<MemoryScope>,
+    confirmation_generation: u64,
     loading: bool,
     writing: Option<u64>,
     write_version: u64,
     error: Option<&'static str>,
-    status: Option<&'static str>,
+    status: Option<Cow<'static, str>>,
     confirmation: Option<Deletion>,
     query: TextEdit,
     filter: Option<JournalKind>,
@@ -185,6 +188,7 @@ impl Default for Memory {
             cancellation: None,
             snapshot: None,
             pending_owner: None,
+            confirmation_generation: 0,
             loading: false,
             writing: None,
             write_version: 0,
@@ -516,6 +520,7 @@ fn mutation<F>(
 fn append_journal(s: &mut State) {
     if s.memory.journal_content.text.trim().is_empty() {
         s.memory.error = Some("Write a journal entry first.");
+        s.memory.status = None;
         return;
     }
     let Some(scope) = s
@@ -542,7 +547,7 @@ fn append_journal(s: &mut State) {
             if memory.journal_content.text == submitted && memory.journal_kind == kind {
                 memory.journal_content = TextEdit::default();
             }
-            memory.status = Some("Journal entry added.");
+            memory.status = Some(Cow::Borrowed("Journal entry added."));
         },
     );
 }
@@ -577,11 +582,13 @@ fn save_summary(s: &mut State) {
     let day = s.memory.summary_day.text.trim();
     if !valid_day(day) {
         s.memory.error = Some("Enter a valid calendar day as YYYY-MM-DD.");
+        s.memory.status = None;
         return;
     }
     let content = s.memory.summary_content.text.trim();
     if content.is_empty() {
         s.memory.error = Some("Write a summary first.");
+        s.memory.status = None;
         return;
     }
     let Some(scope) = s
@@ -621,7 +628,7 @@ fn save_summary(s: &mut State) {
             {
                 memory.summary_content = TextEdit::default();
             }
-            memory.status = Some("Summary saved.");
+            memory.status = Some(Cow::Borrowed("Summary saved."));
         },
     );
 }
@@ -637,11 +644,13 @@ fn save_chip(s: &mut State) {
     };
     let Some(character) = scope.character_id() else {
         s.memory.error = Some("Select a character to add an echo chip.");
+        s.memory.status = None;
         return;
     };
     let content = s.memory.chip_content.text.trim();
     if content.is_empty() {
         s.memory.error = Some("Write an echo chip first.");
+        s.memory.status = None;
         return;
     }
     let submitted = s.memory.chip_content.text.clone();
@@ -661,7 +670,7 @@ fn save_chip(s: &mut State) {
             if memory.chip_content.text == submitted && memory.chip_kind == kind {
                 memory.chip_content = TextEdit::default();
             }
-            memory.status = Some("Echo chip added.");
+            memory.status = Some(Cow::Borrowed("Echo chip added."));
         },
     );
 }
@@ -674,9 +683,27 @@ fn ask_delete(s: &mut State, kind: RowKind, id: String, scope: MemoryScope, orig
         return;
     };
     if s.memory.source.as_ref() == Some(&source) {
+        let day = if matches!(kind, RowKind::Summary) {
+            s.memory
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot
+                        .summaries
+                        .iter()
+                        .find(|summary| summary.id == id)
+                        .map(|summary| summary.day.as_str())
+                })
+                .filter(|day| valid_day(day))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        s.memory.confirmation_generation = s.memory.confirmation_generation.wrapping_add(1);
         s.memory.confirmation = Some(Deletion {
             kind,
             id,
+            day,
             scope,
             source,
             scope_revision: s.memory.scope_revision,
@@ -698,21 +725,26 @@ fn delete_confirmed(s: &mut State) {
     {
         return;
     }
+    let kind = target.kind;
+    let id = target.id;
+    let day = target.day;
+    let scope = target.scope;
     mutation(
         s,
         "Couldn’t delete this memory. Your saved memories haven’t changed. Try again.",
         move |handle| async move {
-            match target.kind {
-                RowKind::Journal => handle.delete_journal(target.scope, &target.id).await,
-                RowKind::Summary => handle.delete_summary(target.scope, &target.id).await,
-                RowKind::Chip => handle.delete_echo_chip(target.scope, &target.id).await,
+            match kind {
+                RowKind::Journal => handle.delete_journal(scope, &id).await,
+                RowKind::Summary => handle.delete_summary(scope, &id).await,
+                RowKind::Chip => handle.delete_echo_chip(scope, &id).await,
             }
         },
-        |memory, changed| {
-            memory.status = Some(if changed {
-                "Memory deleted."
-            } else {
-                "This memory was already removed."
+        move |memory, changed| {
+            memory.status = Some(match (day.as_deref(), changed) {
+                (Some(day), true) => Cow::Owned(format!("Deleted summary for {day}.")),
+                (Some(day), false) => Cow::Owned(format!("Summary for {day} was already gone.")),
+                (None, true) => Cow::Borrowed("Memory deleted."),
+                (None, false) => Cow::Borrowed("This memory was already removed."),
             });
         },
     );
@@ -1048,17 +1080,56 @@ fn recall_view(s: &State, snapshot: Option<&Snapshot>) -> El {
 
 fn confirmation(s: &State, target: &Deletion) -> El {
     let t = &s.theme;
-    el().key("memory-confirm-backdrop").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .padding(16.0).center().fill(rune::Color::BLACK.alpha(0.35))
-        .child(col().key("memory-confirm-delete").role("dialog").label(target.kind.title())
-            .w_full().max_w(480.0).padding(20.0).gap(16.0).radius(16.0).fill(t.surface)
-            .modal_tx(true, close_confirmation).on_escape(close_confirmation).focus_return(target.origin.clone())
-            .child(section_title(t, target.kind.title()))
-            .child(theme::hint(t, "This permanently removes the selected memory. Other memories won’t be changed."))
-            .child(theme::hint(t, &owner_label(&target.scope)))
-            .child(row().gap(8.0)
-                .child(theme::button(t, "memory-delete-cancel", "Cancel", |s| s.memory.confirmation = None))
-                .child(theme::primary(t, "memory-delete-confirm", "Delete", delete_confirmed))))
+    let warning = match target.day.as_deref() {
+        Some(day) => Cow::Owned(format!(
+            "Delete the summary for {day}? This cannot be undone."
+        )),
+        None => Cow::Borrowed(
+            "This permanently removes the selected memory. Other memories won’t be changed.",
+        ),
+    };
+    el().key("memory-confirm-backdrop")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .padding(16.0)
+        .center()
+        .fill(rune::Color::BLACK.alpha(0.35))
+        .child(
+            col()
+                .key("memory-confirm-delete")
+                .role("dialog")
+                .label(target.kind.title())
+                .w_full()
+                .max_w(480.0)
+                .padding(20.0)
+                .gap(16.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .modal_tx(true, close_confirmation)
+                .on_escape(close_confirmation)
+                .focus_return(target.origin.clone())
+                .child(section_title(t, target.kind.title()))
+                .child(theme::hint(t, warning.as_ref()))
+                .child(theme::hint(t, &owner_label(&target.scope)))
+                // Cancel then reopen can land on the same button text and geometry; a
+                // fresh key retires a held press from the previous modal opening.
+                .child(
+                    row()
+                        .key(format!(
+                            "memory-confirm-actions-{}",
+                            s.memory.confirmation_generation
+                        ))
+                        .gap(8.0)
+                        .child(theme::button(t, "memory-delete-cancel", "Cancel", |s| {
+                            s.memory.confirmation = None
+                        }))
+                        .child(theme::primary(
+                            t,
+                            "memory-delete-confirm",
+                            "Delete",
+                            delete_confirmed,
+                        )),
+                ),
+        )
 }
 
 pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
@@ -1167,7 +1238,7 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
                     .wrap(),
             );
         }
-        if let Some(status) = s.memory.status.filter(|_| snapshot.is_some()) {
+        if let Some(status) = s.memory.status.as_deref().filter(|_| snapshot.is_some()) {
             body = body.child(theme::hint(t, status).key("memory-status").role("status"));
         }
     }
@@ -1190,10 +1261,10 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
         ));
     } else if snapshot.is_some() {
         body = body.child(match s.memory.section {
-            Section::Journal => journal_view(s, snapshot),
-            Section::Summaries => summaries_view(s, snapshot),
-            Section::Chips => chips_view(s, snapshot),
-            Section::Recall => recall_view(s, snapshot),
+            Section::Journal => journal_view(s, snapshot).key("memory-journal-body"),
+            Section::Summaries => summaries_view(s, snapshot).key("memory-summaries-body"),
+            Section::Chips => chips_view(s, snapshot).key("memory-chips-body"),
+            Section::Recall => recall_view(s, snapshot).key("memory-recall-body"),
         });
     }
     let mut root = el().key("memory-page").w_full().h_full().fill(t.bg).child(
@@ -1403,6 +1474,7 @@ mod tests {
         memory.confirmation = Some(Deletion {
             kind: RowKind::Journal,
             id: old_id,
+            day: None,
             scope: old_scope,
             source: source.clone(),
             scope_revision: revision,
