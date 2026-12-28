@@ -871,6 +871,204 @@ fn failed_narrative_clears_progress_hides_choices_and_keeps_the_saved_scene_for_
 }
 
 #[test]
+fn failed_choice_is_visible_but_uncommitted_until_explicit_retry() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(
+        &fixture.first,
+        &["Opening line"],
+        "At the gate",
+        &["Approach"],
+    );
+    let mut ui = fixture.open("stage", SIZE);
+    enter_story(&mut ui);
+    wait_for(&mut ui, |tree| named(tree, "Approach"));
+    ui.click_by_role("button", "Approach");
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    inputs[0]
+        .send(Err(LlmError::Provider(
+            "daemon refused secretly: https://user:pw@host/?token=abc123".into(),
+        )))
+        .unwrap();
+    let failed = wait_for(&mut ui, |tree| {
+        node(tree, "story-generation-error").is_some()
+    });
+    let message = node(&failed, "story-generation-error")
+        .unwrap()
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(message.contains("Narrative unavailable"));
+    let visible = failed.to_string();
+    for secret in ["daemon refused secretly", "token=abc123", "user:pw@host"] {
+        assert!(!visible.contains(secret));
+    }
+    assert!(named(&failed, "Not saved"));
+    assert_eq!(count_named(&failed, "Approach"), 1);
+    assert!(ui.find_by_role("button", "Approach").is_err());
+    assert!(node(&failed, "story-generating").is_none());
+    for invented in ["Next scene", "Stay", "Leave"] {
+        assert!(!named(&failed, invented));
+    }
+    assert_eq!(fixture.stored(&fixture.first), before);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    ui.click("story-retry");
+    let pending = wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    assert!(node(&pending, "story-generating").is_some());
+    assert!(!named(&pending, "Not saved"));
+    assert!(!named(&pending, "Approach"));
+    assert_eq!(fixture.stored(&fixture.first), before);
+    for request in provider.requests.lock().unwrap().iter() {
+        assert_eq!(
+            narrative_context(request),
+            "Opening line\nAt the gate\nApproach"
+        );
+    }
+    finish(&inputs[1], "Next scene", &["Stay", "Leave"]);
+    let saved = wait_for(&mut ui, |tree| named(tree, "Stay"));
+    assert_eq!(count_named(&saved, "Approach"), 1);
+    assert!(!named(&saved, "Not saved"));
+    assert!(node(&saved, "story-retry").is_none());
+    let after = fixture.stored(&fixture.first);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(
+        after.transcript,
+        ["Opening line", "At the gate", "Approach", "Next scene"]
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn choosing_another_response_discards_the_failed_choice_without_replaying_it() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let approach = "Approach the bridge and wait for the footsteps on the opposite bank to fade into the sound of the river.";
+    let before = fixture.seed(&fixture.first, &["At the river"], "", &[approach, "Wait"]);
+    let mut ui = fixture.open("story", (390., 844.));
+    wait_for(&mut ui, |tree| named(tree, approach));
+    ui.click_by_role("button", approach);
+    wait_for(&mut ui, |_| !provider.requests.lock().unwrap().is_empty());
+    inputs[0]
+        .send(Err(LlmError::Provider("refused".into())))
+        .unwrap();
+    let failed = wait_for(&mut ui, |tree| {
+        node(tree, "story-generation-error").is_some()
+    });
+    let preview = node(&failed, "story-failed-choice").expect("show the unsaved response");
+    let role = preview.get("role").and_then(Value::as_str).unwrap();
+    assert_ne!(role, "button");
+    ui.frame(DT);
+    let [x, y, w, h] = ui.find_by_role(role, approach).unwrap().rect;
+    assert!(x >= 0. && x + w <= 390. && y >= 0. && y + h <= 844. && h > 20.);
+    let [x, y, w, h] = ui
+        .find_by_role("button", "Choose another response")
+        .unwrap()
+        .rect;
+    assert!(x >= 0. && x + w <= 390. && y >= 0. && y + h <= 844. && h >= 48.);
+    assert!(ui.find_by_role("button", "Wait").is_err());
+    assert_eq!(fixture.stored(&fixture.first), before);
+
+    // Simulate a newer saved scene without an invalidation. Dismissing the error
+    // alone would revive stale choices and submit the wrong revision.
+    let mut current = before;
+    current.revision += 1;
+    current.subtitle = "The rain stops".into();
+    DatingSimStateRepo::new(Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap())
+        .set(&fixture.first, &serde_json::to_string(&current).unwrap())
+        .unwrap();
+    ui.click_by_role("button", "Choose another response");
+    let restored = wait_for(&mut ui, |tree| named(tree, "Wait"));
+    assert!(named(&restored, "The rain stops"));
+    assert!(ui.find_by_role("button", approach).is_ok());
+    assert!(!named(&restored, "Not saved"));
+    assert!(node(&restored, "story-retry").is_none());
+    assert!(node(&restored, "story-generation-error").is_none());
+    assert_eq!(fixture.stored(&fixture.first), current);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    ui.click_by_role("button", "Wait");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    assert_eq!(
+        narrative_context(&provider.requests.lock().unwrap()[1]),
+        "At the river\nThe rain stops\nWait"
+    );
+    finish(&inputs[1], "All is quiet", &["Listen"]);
+    let scene = wait_for(&mut ui, |tree| named(tree, "Listen"));
+    assert!(!named(&scene, approach));
+    let after = fixture.stored(&fixture.first);
+    assert_eq!(
+        after.transcript,
+        ["At the river", "The rain stops", "Wait", "All is quiet"]
+    );
+    assert_eq!(after.revision, current.revision + 1);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn held_retry_and_cancel_cannot_act_on_a_replacement_attempt() {
+    fn hold(ui: &mut Runtime<State>, key: &str) -> (f32, f32) {
+        let (x, y) = ui.find(key).unwrap();
+        ui.pointer_move(x, y);
+        ui.pointer_down(x, y);
+        ui.frame(DT);
+        assert!(ui.pressing());
+        (x, y)
+    }
+    fn retry_by_keyboard(ui: &mut Runtime<State>) {
+        ui.update(|_, tx| tx.focus("story-retry", true));
+        ui.frame(DT);
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(DT);
+    }
+    let (provider, inputs) = ControlledProvider::new(4);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let before = fixture.seed(&fixture.first, &["Opening"], "", &["Approach"]);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Approach"));
+    ui.click("story-choice-0");
+    inputs[0]
+        .send(Err(LlmError::Provider("refused".into())))
+        .unwrap();
+    wait_for(&mut ui, |tree| node(tree, "story-retry").is_some());
+    let (x, y) = hold(&mut ui, "story-retry");
+    retry_by_keyboard(&mut ui);
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 2);
+    inputs[1]
+        .send(Err(LlmError::Provider("refused".into())))
+        .unwrap();
+    wait_for(&mut ui, |tree| node(tree, "story-retry").is_some());
+    assert_eq!(ui.find("story-retry"), Some((x, y)));
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    assert!(ui.find("story-retry").is_some());
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+
+    ui.click("story-retry");
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 3);
+    let (x, y) = hold(&mut ui, "story-cancel");
+    inputs[2]
+        .send(Err(LlmError::Provider("refused".into())))
+        .unwrap();
+    wait_for(&mut ui, |tree| node(tree, "story-retry").is_some());
+    retry_by_keyboard(&mut ui);
+    wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 4);
+    assert_eq!(ui.find("story-cancel"), Some((x, y)));
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    assert!(ui.find("story-cancel").is_some());
+    ui.click("story-cancel");
+    let restored = wait_for(&mut ui, |tree| {
+        inputs[3].is_closed() && node(tree, "story-choice-0").is_some()
+    });
+    assert!(!named(&restored, "Not saved"));
+    assert_eq!(fixture.stored(&fixture.first), before);
+    assert_eq!(provider.requests.lock().unwrap().len(), 4);
+}
+
+#[test]
 fn a_newer_saved_scene_supersedes_a_held_choice_without_retry_or_provider_redirect() {
     let (provider, inputs) = ControlledProvider::new(1);
     let mut fixture = Fixture::new(Some(provider.clone()), true);

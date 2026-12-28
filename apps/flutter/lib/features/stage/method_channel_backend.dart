@@ -133,10 +133,7 @@ class MethodChannelModelBackend implements ModelBackend {
         await setLipSync(handle, visemes.maxWeight);
         return;
       }
-      throw ModelBackendException(
-        error.code.isEmpty ? 'native-error' : error.code,
-        error.message ?? 'The native ${kind.name} renderer failed.',
-      );
+      throw _platformException(error);
     }
   }
 
@@ -219,10 +216,7 @@ class MethodChannelModelBackend implements ModelBackend {
       if (error.code == 'not-implemented' || error.code == 'unimplemented') {
         return;
       }
-      throw ModelBackendException(
-        error.code.isEmpty ? 'native-error' : error.code,
-        error.message ?? 'The native ${kind.name} renderer failed.',
-      );
+      throw _platformException(error);
     }
   }
 
@@ -238,6 +232,12 @@ class MethodChannelModelBackend implements ModelBackend {
       rethrow;
     }
   }
+
+  ModelBackendException _platformException(PlatformException error) =>
+      ModelBackendException(
+        error.code.isEmpty ? 'native-error' : error.code,
+        error.message ?? 'The native ${kind.name} renderer failed.',
+      );
 
   static int? _maxFpsOf(Map<String, dynamic>? options) {
     if (options == null) return null;
@@ -265,10 +265,7 @@ class MethodChannelModelBackend implements ModelBackend {
         'No native ${kind.name} renderer is registered on this platform.',
       );
     } on PlatformException catch (error) {
-      throw ModelBackendException(
-        error.code.isEmpty ? 'native-error' : error.code,
-        error.message ?? 'The native ${kind.name} renderer failed.',
-      );
+      throw _platformException(error);
     }
   }
 }

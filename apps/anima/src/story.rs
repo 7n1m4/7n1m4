@@ -235,6 +235,8 @@ pub(crate) fn refresh(s: &mut State) {
     let settings_epoch = s.story.settings_epoch;
     s.story.loading = true;
     s.story.load_error = None;
+    s.story.generation_error = None;
+    s.story.failed_action = None;
     s.story.invalidate_recall();
     s.story.summaries_revision = s.story.summaries_revision.wrapping_add(1);
     s.story.summaries_loading = false;
@@ -260,8 +262,6 @@ pub(crate) fn refresh(s: &mut State) {
                 return;
             }
             s.story.loading = false;
-            s.story.generation_error = None;
-            s.story.failed_action = None;
             // A known new owner retires the previous draft even if its scene
             // cannot be read. Failed discovery alone must not discard a draft.
             if !matches!(state, Err(LoadFailure::Character)) {
@@ -837,6 +837,59 @@ fn choice_button(s: &State, i: usize, choice: &str) -> El {
         )
 }
 
+fn generation_failure(s: &State, error: &str) -> El {
+    let t = &s.theme;
+    let warning = alert(t, "story-generation-error", error);
+    let Some(action) = &s.story.failed_action else {
+        return warning;
+    };
+    // A held press belongs to one failed attempt, even when the next one
+    // offers the same text at the same position.
+    let key = format!("story-recovery-{}", s.story.revision);
+    let mut recovery = col()
+        .key(key.as_str())
+        .w_full()
+        .min_w(0.)
+        .gap(8.)
+        .child(warning);
+    if let StoryAction::Choice(choice) = action {
+        // Premises already have an editable draft. A choice needs its own
+        // read-only preview, separate from the committed transcript.
+        recovery = recovery
+            .on_mount(move |_: &mut State, tx| tx.scroll_into_view(key.as_str()))
+            .child(theme::hint(t, "Not saved"))
+            .child(
+                text(choice)
+                    .key("story-failed-choice")
+                    .font(t.kit.ty.body_medium)
+                    .color(t.text)
+                    .w_full()
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            );
+    }
+    let busy = s.story.pending.is_some();
+    recovery = recovery
+        .child(theme::primary(t, "story-retry", "Retry scene generation", retry).disabled(busy));
+    if matches!(action, StoryAction::Choice(_)) {
+        recovery = recovery.child(
+            theme::button(
+                t,
+                "story-choose-another",
+                "Choose another response",
+                refresh,
+            )
+            .disabled(busy),
+        );
+    }
+    recovery.child(theme::button(
+        t,
+        "story-provider-setup",
+        "Provider settings",
+        |s| s.navigate(Screen::Providers),
+    ))
+}
+
 fn scene_view(s: &State) -> El {
     let t = &s.theme;
     let mut body = col().w_full().gap(16.0);
@@ -931,27 +984,17 @@ fn scene_view(s: &State) -> El {
             );
         }
         if let Some(error) = s.story.generation_error {
-            body = body.child(alert(t, "story-generation-error", error));
-            if s.story.failed_action.is_some() {
-                body = body
-                    .child(theme::button(
-                        t,
-                        "story-retry",
-                        "Retry scene generation",
-                        retry,
-                    ))
-                    .child(theme::button(
-                        t,
-                        "story-provider-setup",
-                        "Provider settings",
-                        |s| s.navigate(Screen::Providers),
-                    ));
-            }
-        }
-        if s.story.pending.is_none() && s.story.generation_error.is_none() {
+            body = body.child(generation_failure(s, error));
+        } else if s.story.pending.is_none() && !state.choices.is_empty() {
+            let mut choices = col()
+                .key(format!("story-choices-{}", s.story.revision))
+                .w_full()
+                .min_w(0.)
+                .gap(16.);
             for (i, choice) in state.choices.iter().enumerate() {
-                body = body.child(choice_button(s, i, choice));
+                choices = choices.child(choice_button(s, i, choice));
             }
+            body = body.child(choices);
         }
         if state.transcript.is_empty() && state.subtitle.is_empty() && state.choices.is_empty() {
             let too_long = s.story.premise.text.len() > MAX_CONTEXT_BYTES;
@@ -1510,6 +1553,7 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
         let id = pending.id;
         header = header.child(
             row()
+                .key(format!("story-pending-{id}"))
                 .w_full()
                 .gap(8.)
                 .center_y()
