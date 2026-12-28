@@ -6,7 +6,7 @@
 use anima_core::memory::embedding::Embedder;
 use anima_core::memory::retrieval::{MemoryRetrieval, RetrievedMemory};
 use anima_core::memory::{JournalKind, TextJournalService};
-use anima_store::{params, EchoChipRepo, StoredEchoChip, StoredJournalEntry, StoredSummary};
+use anima_store::{EchoChipRepo, StoredEchoChip, StoredJournalEntry, StoredSummary, params};
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -386,12 +386,7 @@ impl crate::RuntimeHandle {
                 let tx = conn.unchecked_transaction()?;
                 for summary in &summaries {
                     require_owner(&tx, OwnedMemory::Summary, &summary.id, &scope)?;
-                    // A precomputed vector belongs to its exact old text. Do
-                    // not fabricate a new index producer for manual edits.
-                    tx.execute(
-                        "delete from memory_embeddings where kind = 'summary' and id = 'summary:' || ?1 and content <> ?2",
-                        params![summary.id, summary.content],
-                    )?;
+                    invalidate_obsolete_summary_embedding(&tx, summary)?;
                     tx.execute(
                         "insert into summaries (id,day,content,source_session_ids,token_estimate,created_at,character_id,universe_id)
                          values (?1,?2,?3,?4,?5,?6,?7,?8)
@@ -412,9 +407,71 @@ impl crate::RuntimeHandle {
         .await
     }
 
-    /// Explicit deletion of an exact-owner summary and its retrieval index.
+    /// Edit an exact-owner summary only while it still matches the displayed row.
+    ///
+    /// Returns the current row for an unchanged draft, the committed row for an
+    /// edit, or `None` if the original changed or disappeared. Unlike a batch
+    /// upsert, this never creates a row or normalizes imported metadata.
+    pub async fn edit_summary(
+        &self,
+        scope: MemoryScope,
+        mut original: StoredSummary,
+        day: String,
+        content: String,
+    ) -> Result<Option<StoredSummary>, MemoryError> {
+        self.write(move |services| {
+            if original.character_id != scope.character_id || original.universe_id != scope.universe_id {
+                return Err(MemoryError::ForeignScope);
+            }
+            if !valid_summary_day(&day) || !valid_summary_fields(&original.id, &content) {
+                return Err(MemoryError::InvalidSummary { index: 0 });
+            }
+            let mut changed = false;
+            let edited = services.core.db.with_connection(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                if !summary_is_current(&tx, &original)? {
+                    return Ok(None);
+                }
+                let content_changed = original.content != content;
+                if !content_changed && original.day == day {
+                    return Ok(Some(original));
+                }
+                original.day = day;
+                let updated = if content_changed {
+                    original.token_estimate = (content.chars().count() / 4) as i64;
+                    original.content = content;
+                    tx.execute(
+                        "update summaries set day = ?2, content = ?3, token_estimate = ?4 where id = ?1",
+                        params![original.id, original.day, original.content, original.token_estimate],
+                    )?
+                } else {
+                    tx.execute("update summaries set day = ?2 where id = ?1", params![original.id, original.day])?
+                };
+                if updated == 0 {
+                    return Ok(None);
+                }
+                if content_changed {
+                    invalidate_obsolete_summary_embedding(&tx, &original)?;
+                }
+                tx.commit()?;
+                changed = true;
+                Ok(Some(original))
+            })?;
+            if changed {
+                services.publish(crate::AppEvent::MemoryChanged);
+            }
+            Ok(edited)
+        })
+        .await
+    }
+
+    /// Delete the exact listed summary ID and its retrieval index for this owner.
     pub async fn delete_summary(&self, scope: MemoryScope, id: &str) -> Result<bool, MemoryError> {
-        let id = identifier(id)?;
+        // Imported IDs can differ only by surrounding whitespace.
+        if !valid_summary_id(id) {
+            return Err(MemoryError::InvalidId);
+        }
+        let id = id.to_owned();
         self.write(move |services| {
             let deleted = services.core.db.with_connection(|conn| {
                 let tx = conn.unchecked_transaction()?;
@@ -571,29 +628,52 @@ fn identifier(id: &str) -> Result<String, MemoryError> {
     Ok(id.to_owned())
 }
 
+fn valid_summary_id(id: &str) -> bool {
+    id.len() <= MAX_ID_BYTES && !id.trim().is_empty()
+}
+
+fn valid_summary_fields(id: &str, content: &str) -> bool {
+    valid_summary_id(id) && content.len() <= MAX_SUMMARY_BYTES && !content.trim().is_empty()
+}
+
+// Batch import accepts a formatted key; manual entry also requires a real date.
+fn summary_day_format(day: &str) -> bool {
+    day.len() == 10
+        && day.bytes().enumerate().all(|(i, byte)| match i {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// Whether a manual daily summary has a valid `YYYY-MM-DD` calendar day.
+pub fn valid_summary_day(value: &str) -> bool {
+    if !summary_day_format(value) {
+        return false;
+    }
+    let year = value[..4].parse::<u32>().unwrap_or(0);
+    let month = value[5..7].parse::<u32>().unwrap_or(0);
+    let day = value[8..].parse::<u32>().unwrap_or(0);
+    let maximum = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(400) || (year.is_multiple_of(4) && !year.is_multiple_of(100)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    };
+    year != 0 && day != 0 && day <= maximum
+}
+
 fn normalize_summary(
     summary: &mut StoredSummary,
     scope: &MemoryScope,
     index: usize,
 ) -> Result<(), MemoryError> {
     let invalid = || MemoryError::InvalidSummary { index };
-    if summary.id.trim().is_empty()
-        || summary.id.trim().len() > MAX_ID_BYTES
-        || summary.content.trim().is_empty()
-        || summary.content.len() > MAX_SUMMARY_BYTES
-    {
-        return Err(invalid());
-    }
-    let day = summary.day.trim().as_bytes();
-    if day.len() != 10
-        || !day.iter().enumerate().all(|(i, byte)| {
-            if i == 4 || i == 7 {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit()
-            }
-        })
-    {
+    let id = summary.id.trim();
+    let day = summary.day.trim();
+    if !valid_summary_fields(id, &summary.content) || !summary_day_format(day) {
         return Err(invalid());
     }
     let owner = MemoryScope::new(
@@ -604,16 +684,55 @@ fn normalize_summary(
     if &owner != scope {
         return Err(MemoryError::ForeignScope);
     }
-    if summary.id.len() != summary.id.trim().len() {
-        summary.id = summary.id.trim().to_owned();
+    if summary.id.len() != id.len() {
+        summary.id = id.to_owned();
     }
     if summary.day.len() != day.len() {
-        summary.day = summary.day.trim().to_owned();
+        summary.day = day.to_owned();
     }
     summary.character_id = owner.character_id;
     summary.universe_id = owner.universe_id;
     summary.token_estimate = summary.token_estimate.max(0);
     summary.source_session_ids.truncate(MAX_SOURCE_SESSIONS);
+    Ok(())
+}
+
+fn summary_is_current(
+    tx: &rusqlite::Transaction<'_>,
+    original: &StoredSummary,
+) -> anyhow::Result<bool> {
+    // Match the scalar fields in SQLite without copying the body. Imported
+    // provenance can have different JSON spacing/escapes for the same IDs.
+    let mut statement = tx.prepare(
+        "select source_session_ids from summaries
+         where id = ?1 and character_id is ?2 and universe_id is ?3
+           and day = ?4 and content = ?5 and token_estimate = ?6 and created_at = ?7",
+    )?;
+    let mut rows = statement.query(params![
+        original.id,
+        original.character_id,
+        original.universe_id,
+        original.day,
+        original.content,
+        original.token_estimate,
+        original.created_at,
+    ])?;
+    let Some(row) = rows.next()? else {
+        return Ok(false);
+    };
+    let sources: Vec<String> = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+    Ok(sources == original.source_session_ids)
+}
+
+fn invalidate_obsolete_summary_embedding(
+    tx: &rusqlite::Transaction<'_>,
+    summary: &StoredSummary,
+) -> rusqlite::Result<()> {
+    // A precomputed vector belongs to its exact text, not the calendar day.
+    tx.execute(
+        "delete from memory_embeddings where kind = 'summary' and id = 'summary:' || ?1 and content <> ?2",
+        params![summary.id, summary.content],
+    )?;
     Ok(())
 }
 
@@ -630,8 +749,12 @@ fn require_owner(
     scope: &MemoryScope,
 ) -> anyhow::Result<()> {
     let query = match table {
-        OwnedMemory::Summary => "select exists(select 1 from summaries where id = ?1 and not (character_id is ?2 and universe_id is ?3))",
-        OwnedMemory::Echo => "select exists(select 1 from echo_chips where id = ?1 and not (character_id is ?2 and universe_id is ?3))",
+        OwnedMemory::Summary => {
+            "select exists(select 1 from summaries where id = ?1 and not (character_id is ?2 and universe_id is ?3))"
+        }
+        OwnedMemory::Echo => {
+            "select exists(select 1 from echo_chips where id = ?1 and not (character_id is ?2 and universe_id is ?3))"
+        }
     };
     let foreign: bool = conn.query_row(
         query,

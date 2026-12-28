@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use anima_core::memory::embedding::{Embedder, EmbeddingError};
 use anima_core::memory::JournalKind;
+use anima_core::memory::embedding::{Embedder, EmbeddingError};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::memory::{
     MemoryCancellation, MemoryError, MemoryScope, MemorySource, RetrievalResult,
@@ -149,17 +149,19 @@ async fn journal_scope_search_and_explicit_delete_survive_reopen() {
         row.embedding.is_none(),
         "query results do not expose vectors"
     );
-    assert!(h
-        .search_journal(b.clone(), "メモ", None, MemoryCancellation::default())
-        .await
-        .unwrap()
-        .entries
-        .is_empty());
+    assert!(
+        h.search_journal(b.clone(), "メモ", None, MemoryCancellation::default())
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert!(!h.delete_journal(a.clone(), &foreign).await.unwrap());
-    assert!(!h
-        .delete_journal(other_universe.clone(), &first)
-        .await
-        .unwrap());
+    assert!(
+        !h.delete_journal(other_universe.clone(), &first)
+            .await
+            .unwrap()
+    );
     assert!(h.delete_journal(a.clone(), &first).await.unwrap());
     assert!(!h.delete_journal(a.clone(), &first).await.unwrap());
     runtime.shutdown().await.unwrap();
@@ -342,10 +344,11 @@ async fn summary_batch_is_atomic_authoritative_and_durable() {
         h.summaries(a.clone(), None).await.unwrap(),
         vec![replacement.clone(), survivor]
     );
-    assert!(!h
-        .delete_summary(scope("bea", Some("u1")), "m1")
-        .await
-        .unwrap());
+    assert!(
+        !h.delete_summary(scope("bea", Some("u1")), "m1")
+            .await
+            .unwrap()
+    );
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
@@ -364,6 +367,153 @@ async fn summary_batch_is_atomic_authoritative_and_durable() {
         vec![replacement]
     );
     reopened.shutdown().await.unwrap();
+}
+
+fn day_one(content: &str, source: &str, token_estimate: i64, created_at: i64) -> StoredSummary {
+    StoredSummary {
+        id: "summary-1".into(),
+        day: "2026-11-25".into(),
+        content: content.into(),
+        source_session_ids: vec![source.into()],
+        token_estimate,
+        created_at,
+        character_id: None,
+        universe_id: None,
+    }
+}
+
+#[tokio::test]
+async fn summary_edit_rejects_competing_text_and_metadata_without_disturbing_another_day() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(ProfilePaths::preview(tmp.path()).unwrap()).unwrap();
+    let h = runtime.handle();
+    let owner = MemoryScope::default();
+    let mut previous = day_one("Stale day one", "s1", 3, 1_764_000_000_000_000);
+    let other = StoredSummary {
+        id: "summary-2".into(),
+        day: "2026-11-26".into(),
+        content: "Distinct day two".into(),
+        source_session_ids: vec!["s2".into()],
+        token_estimate: 4,
+        created_at: 1_764_086_400_000_000,
+        character_id: None,
+        universe_id: None,
+    };
+    h.upsert_summaries(owner.clone(), vec![previous.clone(), other.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        h.summaries(owner.clone(), None).await.unwrap(),
+        [other.clone(), previous.clone()]
+    );
+    // After the first refresh, each competing write changes just one field.
+    for next in [
+        day_one("Fresh day one", "s3", 3, 1_764_000_060_000_000),
+        day_one("Updated text", "s3", 3, 1_764_000_060_000_000),
+        day_one("Updated text", "s4", 3, 1_764_000_060_000_000),
+        day_one("Updated text", "s4", 8, 1_764_000_060_000_000),
+        day_one("Updated text", "s4", 8, 1_764_000_060_000_001),
+    ] {
+        assert_eq!(
+            h.upsert_summaries(owner.clone(), vec![next.clone()])
+                .await
+                .unwrap(),
+            1
+        );
+        let mut events = h.subscribe();
+        assert_eq!(
+            h.edit_summary(owner.clone(), previous, next.day.clone(), "my draft".into())
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            h.summaries(owner.clone(), None).await.unwrap(),
+            [other.clone(), next.clone()]
+        );
+        previous = next;
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn summary_edit_cannot_retarget_a_replaced_global_row_or_resurrect_a_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(ProfilePaths::preview(tmp.path()).unwrap()).unwrap();
+    let h = runtime.handle();
+    let owner = MemoryScope::default();
+    let old = day_one("Old summary", "s1", 2, 1_764_000_000_000_000);
+    let new = day_one("New summary", "s1", 3, 1_764_000_000_000_001);
+    for row in [&old, &new] {
+        assert_eq!(
+            h.upsert_summaries(owner.clone(), vec![row.clone()])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            h.summaries(owner.clone(), None).await.unwrap(),
+            std::slice::from_ref(row)
+        );
+    }
+    let other = scope("aria", Some("observatory"));
+    let mut events = h.subscribe();
+    assert!(matches!(
+        h.edit_summary(other.clone(), new.clone(), new.day.clone(), "stolen".into())
+            .await,
+        Err(MemoryError::ForeignScope)
+    ));
+    for forged in [
+        scope("aria", None),
+        MemoryScope::new(None, Some("observatory")).unwrap(),
+    ] {
+        let relabeled = StoredSummary {
+            character_id: forged.character_id().map(str::to_owned),
+            universe_id: forged.universe_id().map(str::to_owned),
+            ..new.clone()
+        };
+        assert_eq!(
+            h.edit_summary(forged, relabeled, new.day.clone(), "stolen".into())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        h.edit_summary(owner.clone(), old, new.day.clone(), "stale".into())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        h.summaries(owner.clone(), None).await.unwrap(),
+        std::slice::from_ref(&new)
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(h.delete_summary(owner.clone(), &new.id).await.unwrap());
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        AppEvent::MemoryChanged
+    ));
+    assert_eq!(
+        h.edit_summary(owner.clone(), new, "2026-11-25".into(), "late draft".into())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(h.summaries(owner, None).await.unwrap().is_empty());
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -418,12 +568,13 @@ async fn summary_globals_are_visible_but_foreign_or_global_ids_cannot_be_overwri
         h.upsert_summaries(a1.clone(), vec![mismatched]).await,
         Err(MemoryError::ForeignScope)
     ));
-    assert!(!h
-        .summaries(a1, None)
-        .await
-        .unwrap()
-        .iter()
-        .any(|r| r.id == "new"));
+    assert!(
+        !h.summaries(a1, None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "new")
+    );
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let reopened = Runtime::open(paths).unwrap();
@@ -515,9 +666,11 @@ async fn summary_listing_has_finite_defaults_and_scope_precedes_limit() {
     let maximum = h.summaries(a.clone(), Some(usize::MAX)).await.unwrap();
     assert_eq!(maximum.len(), 500);
     assert_eq!(maximum.last().unwrap().id, "s-101");
-    assert!(maximum
-        .iter()
-        .all(|r| r.character_id.as_deref() == Some("A")));
+    assert!(
+        maximum
+            .iter()
+            .all(|r| r.character_id.as_deref() == Some("A"))
+    );
     assert_eq!(h.summaries(a, Some(0)).await.unwrap()[0].id, "s-600");
     runtime.shutdown().await.unwrap();
 }
@@ -1061,6 +1214,210 @@ async fn cancelled_query_cannot_publish_old_results_and_next_query_is_independen
     runtime.shutdown().await.unwrap();
 }
 
+fn insert_indexed_summary(db: &Database, row: &StoredSummary) -> MemoryEmbeddingRecord {
+    anima_store::SummaryRepo::new(db.clone())
+        .insert(row)
+        .unwrap();
+    let index = MemoryEmbeddingRecord {
+        id: format!("summary:{}", row.id),
+        kind: "summary".into(),
+        content: row.content.clone(),
+        vector: vec![1.0, 0.0],
+        created_at: 1,
+    };
+    MemoryEmbeddingRepo::new(db.clone()).upsert(&index).unwrap();
+    index
+}
+
+#[tokio::test]
+async fn summary_edit_preserves_imported_provenance_and_same_day_siblings_after_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let file = paths.data.join("airi.sqlite");
+    let db = Database::open(&file).unwrap();
+    let owner = scope("aria", Some("observatory"));
+    let sibling = summary("m1", "other summary", &owner);
+    let mut original = summary(" m1 ", "old indexed text", &owner);
+    original.created_at += 1;
+    original.source_session_ids = (0..34).map(|n| format!("session-{n}")).collect();
+    let old_index = insert_indexed_summary(&db, &original);
+    let sibling_index = insert_indexed_summary(&db, &sibling);
+    // An import need not use the batch writer's JSON spacing or provenance cap.
+    db.with_connection(|conn| {
+        conn.execute("update summaries set source_session_ids = ' ' || source_session_ids || ' ' where id = ' m1 '", [])?;
+        Ok(())
+    }).unwrap();
+    drop(db);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let mut events = h.subscribe();
+    let mut listed = h.summaries(owner.clone(), None).await.unwrap();
+    assert_eq!(listed, [original.clone(), sibling.clone()]);
+    let expected = StoredSummary {
+        content: "星空を見た".into(),
+        token_estimate: 1,
+        ..original
+    };
+    let receipt = h
+        .edit_summary(
+            owner.clone(),
+            listed.remove(0),
+            expected.day.clone(),
+            expected.content.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.as_ref(), Some(&expected));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        AppEvent::MemoryChanged
+    ));
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    // A prompt query alone would also hide an obsolete, still-persisted vector.
+    let embeddings = MemoryEmbeddingRepo::new(Database::open(&file).unwrap());
+    assert_eq!(embeddings.count().unwrap(), 1);
+    embeddings
+        .upsert(&MemoryEmbeddingRecord {
+            content: expected.content.clone(),
+            ..old_index
+        })
+        .unwrap();
+    drop(embeddings);
+    let reopened = Runtime::open(paths).unwrap();
+    let h = reopened.handle();
+    let rows = h.summaries(owner.clone(), None).await.unwrap();
+    assert_eq!(rows, [expected, sibling.clone()]);
+    assert!(h.delete_summary(owner.clone(), &rows[0].id).await.unwrap());
+    assert!(!h.delete_summary(owner.clone(), &rows[0].id).await.unwrap());
+    assert_eq!(h.summaries(owner, None).await.unwrap(), [sibling]);
+    reopened.shutdown().await.unwrap();
+    drop(reopened);
+    let embeddings = MemoryEmbeddingRepo::new(Database::open(&file).unwrap());
+    assert_eq!(embeddings.count().unwrap(), 1);
+    let scope = anima_store::SummaryScope {
+        character_id: Some("aria".into()),
+        universe_id: Some("observatory".into()),
+    };
+    assert_eq!(
+        embeddings
+            .list_for_prompt(2, Some("summary"), &scope)
+            .unwrap(),
+        [sibling_index]
+    );
+}
+
+#[tokio::test]
+async fn summary_edit_validates_calendar_days_and_rolls_back_on_index_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let file = paths.data.join("airi.sqlite");
+    let db = Database::open(&file).unwrap();
+    let owner = MemoryScope::default();
+    let original = summary("m1", "  imported text  ", &owner);
+    let index = insert_indexed_summary(&db, &original);
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "create trigger keep_index before delete on memory_embeddings
+             begin select raise(abort, 'private index error'); end;
+             create trigger reject_reverted_update before update on summaries
+             when new.day = old.day and new.content = old.content
+             begin select raise(abort, 'unexpected write'); end;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let runtime = Runtime::open(paths).unwrap();
+    let h = runtime.handle();
+    let mut events = h.subscribe();
+    for (day, content) in [
+        ("1900-02-29", "repair".into()),
+        ("2026-04-31", "repair".into()),
+        ("0000-01-01", "repair".into()),
+        ("2000-02-29", " \n ".into()),
+        ("2000-02-29", "x".repeat(64 * 1024 + 1)),
+    ] {
+        assert!(matches!(
+            h.edit_summary(owner.clone(), original.clone(), day.into(), content)
+                .await,
+            Err(MemoryError::InvalidSummary { index: 0 })
+        ));
+    }
+    assert_eq!(
+        h.edit_summary(
+            owner.clone(),
+            original.clone(),
+            original.day.clone(),
+            original.content.clone()
+        )
+        .await
+        .unwrap()
+        .as_ref(),
+        Some(&original)
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    let corrected = StoredSummary {
+        day: "2000-02-29".into(),
+        ..original.clone()
+    };
+    let receipt = h
+        .edit_summary(
+            owner.clone(),
+            original.clone(),
+            corrected.day.clone(),
+            corrected.content.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.as_ref(), Some(&corrected));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        AppEvent::MemoryChanged
+    ));
+    assert_eq!(
+        h.edit_summary(
+            owner.clone(),
+            original.clone(),
+            original.day,
+            original.content
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    let error = h
+        .edit_summary(
+            owner.clone(),
+            receipt.unwrap(),
+            "2000-03-01".into(),
+            "changed".into(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MemoryError::Runtime(RuntimeError::Store)));
+    assert!(!error.to_string().contains("private index error"));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(h.summaries(owner, None).await.unwrap(), [corrected]);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let embeddings = MemoryEmbeddingRepo::new(Database::open(&file).unwrap());
+    assert_eq!(
+        embeddings
+            .list_for_prompt(1, Some("summary"), &anima_store::SummaryScope::all())
+            .unwrap(),
+        [index]
+    );
+}
+
 #[tokio::test]
 async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durably() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1069,18 +1426,7 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
     let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
     let a = scope("A", Some("u"));
     let old = summary("m1", "old indexed summary", &a);
-    anima_store::SummaryRepo::new(db.clone())
-        .insert(&old)
-        .unwrap();
-    MemoryEmbeddingRepo::new(db.clone())
-        .upsert(&MemoryEmbeddingRecord {
-            id: "summary:m1".into(),
-            kind: "summary".into(),
-            content: old.content,
-            vector: vec![1.0, 0.0],
-            created_at: 1,
-        })
-        .unwrap();
+    insert_indexed_summary(&db, &old);
     drop(db);
     let runtime = Runtime::open(paths.clone()).unwrap();
     let h = runtime.handle();
@@ -1103,19 +1449,21 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
     h.upsert_summaries(a.clone(), vec![replacement.clone()])
         .await
         .unwrap();
-    assert!(available(
-        h.retrieve_memories(
-            a.clone(),
-            "old",
-            None,
-            10,
-            Some(backend.clone()),
-            MemoryCancellation::default()
+    assert!(
+        available(
+            h.retrieve_memories(
+                a.clone(),
+                "old",
+                None,
+                10,
+                Some(backend.clone()),
+                MemoryCancellation::default()
+            )
+            .await
+            .unwrap()
         )
-        .await
-        .unwrap()
-    )
-    .is_empty());
+        .is_empty()
+    );
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let reopened = Runtime::open(paths).unwrap();
@@ -1124,19 +1472,21 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
         h.summaries(a.clone(), None).await.unwrap(),
         vec![replacement]
     );
-    assert!(available(
-        h.retrieve_memories(
-            a.clone(),
-            "old",
-            None,
-            10,
-            Some(backend),
-            MemoryCancellation::default()
+    assert!(
+        available(
+            h.retrieve_memories(
+                a.clone(),
+                "old",
+                None,
+                10,
+                Some(backend),
+                MemoryCancellation::default()
+            )
+            .await
+            .unwrap()
         )
-        .await
-        .unwrap()
-    )
-    .is_empty());
+        .is_empty()
+    );
     assert!(h.delete_summary(a.clone(), "m1").await.unwrap());
     assert!(h.summaries(a, None).await.unwrap().is_empty());
     reopened.shutdown().await.unwrap();
@@ -1188,11 +1538,12 @@ async fn normalized_unicode_scope_round_trips_without_prefix_or_case_matches() {
         );
     }
     for character in ["char", "CHAR1"] {
-        assert!(h
-            .echo_chips(scope(character, None))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            h.echo_chips(scope(character, None))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
     runtime.shutdown().await.unwrap();
 }
@@ -1320,12 +1671,13 @@ async fn invalid_append_and_closed_runtime_are_errors_not_empty_libraries() {
             Err(MemoryError::InvalidJournal)
         ));
     }
-    assert!(h
-        .search_journal(a.clone(), "", None, MemoryCancellation::default())
-        .await
-        .unwrap()
-        .entries
-        .is_empty());
+    assert!(
+        h.search_journal(a.clone(), "", None, MemoryCancellation::default())
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

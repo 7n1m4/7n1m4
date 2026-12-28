@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anima_core::memory::JournalKind;
 use anima_runtime::RuntimeHandle;
 use anima_runtime::memory::{
-    JournalSearch, MemoryCancellation, MemoryError, MemoryScope, RetrievalResult,
+    JournalSearch, MemoryCancellation, MemoryError, MemoryScope, RetrievalResult, valid_summary_day,
 };
 use anima_store::{StoredEchoChip, StoredJournalEntry, StoredSummary};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
@@ -122,6 +122,99 @@ struct Snapshot {
     recall: RetrievalResult,
 }
 
+#[derive(Default)]
+struct SummaryDraft {
+    day: TextEdit,
+    content: TextEdit,
+}
+
+impl SummaryDraft {
+    fn revision(&self) -> (u64, u64) {
+        (self.day.content_revision(), self.content.content_revision())
+    }
+
+    fn values(&self, original: Option<&StoredSummary>) -> (&str, &str) {
+        let content = self.content.text.as_str();
+        // A day-only correction must not silently rewrite the stored Markdown.
+        let unchanged = original.is_some_and(|row| row.content == content);
+        (
+            self.day.text.trim(),
+            if unchanged { content } else { content.trim() },
+        )
+    }
+
+    fn validated(&self, original: Option<&StoredSummary>) -> Result<(&str, &str), &'static str> {
+        let (day, content) = self.values(original);
+        if !valid_summary_day(day) {
+            Err("Enter a valid calendar day as YYYY-MM-DD.")
+        } else if content.trim().is_empty() {
+            Err("Write a summary first.")
+        } else {
+            Ok((day, content))
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SummaryState {
+    Current,
+    Changed,
+    Missing,
+}
+
+struct SummaryTarget {
+    original: StoredSummary,
+    owner: MemoryScope,
+    state: SummaryState,
+    dirty: bool,
+    error: Option<&'static str>,
+}
+
+impl SummaryTarget {
+    fn row<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a StoredSummary> {
+        snapshot.summaries.iter().find(|row| {
+            row.id == self.original.id
+                && row.character_id == self.original.character_id
+                && row.universe_id == self.original.universe_id
+        })
+    }
+
+    // Compare once when a snapshot lands, never on every frame. A refresh is not
+    // permission to adopt a new original, including when the ID reappears.
+    fn reconcile(&mut self, snapshot: &Snapshot) {
+        if self.state != SummaryState::Missing {
+            self.state = match self.row(snapshot) {
+                None => SummaryState::Missing,
+                Some(row) if self.state == SummaryState::Current && row == &self.original => {
+                    SummaryState::Current
+                }
+                Some(_) => SummaryState::Changed,
+            };
+        }
+    }
+
+    fn changed(&mut self, draft: &SummaryDraft) {
+        let (day, content) = draft.values(Some(&self.original));
+        self.dirty = day != self.original.day || content != self.original.content;
+        self.error = None;
+    }
+
+    fn rebase(&mut self, original: StoredSummary, draft: &SummaryDraft) {
+        self.original = original;
+        self.state = SummaryState::Current;
+        self.changed(draft);
+    }
+}
+
+#[derive(Default)]
+struct SummaryEditor {
+    generation: u64,
+    target: Option<SummaryTarget>,
+    // Rune's input accessors must remain valid even while focus leaves the form.
+    draft: SummaryDraft,
+    return_to: Option<(String, MemoryScope)>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum RowKind {
     Journal,
@@ -149,6 +242,12 @@ impl RowKind {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MemoryAlert {
+    Validation(&'static str),
+    Operation(&'static str),
+}
+
 /// View-owned drafts and revisioned snapshots; durable memory belongs to the runtime.
 pub struct Memory {
     mode: ScopeMode,
@@ -164,15 +263,15 @@ pub struct Memory {
     loading: bool,
     writing: Option<u64>,
     write_version: u64,
-    error: Option<&'static str>,
+    error: Option<MemoryAlert>,
     status: Option<Cow<'static, str>>,
     confirmation: Option<Deletion>,
     query: TextEdit,
     filter: Option<JournalKind>,
     journal_content: TextEdit,
     journal_kind: JournalKind,
-    summary_day: TextEdit,
-    summary_content: TextEdit,
+    new_summary: SummaryDraft,
+    summary_edit: SummaryEditor,
     chip_content: TextEdit,
     chip_kind: &'static str,
 }
@@ -199,8 +298,8 @@ impl Default for Memory {
             filter: None,
             journal_content: TextEdit::default(),
             journal_kind: JournalKind::Note,
-            summary_day: TextEdit::default(),
-            summary_content: TextEdit::default(),
+            new_summary: SummaryDraft::default(),
+            summary_edit: SummaryEditor::default(),
             chip_content: TextEdit::default(),
             chip_kind: "note",
         }
@@ -216,6 +315,24 @@ impl Drop for Memory {
 }
 
 impl Memory {
+    fn invalid_input(&mut self, message: &'static str) {
+        self.error = Some(MemoryAlert::Validation(message));
+        self.status = None;
+    }
+
+    fn select_section(&mut self, section: Section) {
+        if self.section == section {
+            return;
+        }
+        // Only the form being left owns validation. Loading and write failures
+        // remain applicable to the scope even when another tab is selected.
+        if self.snapshot.is_some() && matches!(self.error, Some(MemoryAlert::Validation(_))) {
+            self.error = None;
+        }
+        self.summary_edit.return_to = None;
+        self.section = section;
+    }
+
     fn clear_scope(&mut self) {
         if let Some(cancellation) = self.cancellation.take() {
             cancellation.cancel();
@@ -237,8 +354,8 @@ impl Memory {
         self.filter = None;
         self.journal_content = TextEdit::default();
         self.journal_kind = JournalKind::Note;
-        self.summary_day = TextEdit::default();
-        self.summary_content = TextEdit::default();
+        self.new_summary = SummaryDraft::default();
+        self.summary_edit = SummaryEditor::default();
         self.chip_content = TextEdit::default();
         self.chip_kind = "note";
     }
@@ -299,6 +416,9 @@ impl Memory {
                 {
                     self.reset_drafts();
                 }
+                if let Some(edit) = &mut self.summary_edit.target {
+                    edit.reconcile(&snapshot);
+                }
                 self.pending_owner = None;
                 self.snapshot = Some(snapshot);
                 self.error = None;
@@ -312,7 +432,9 @@ impl Memory {
             }
             Err(_) => {
                 self.invalidate_snapshot();
-                self.error = Some("Memory couldn’t be loaded. Refresh this scope to try again.");
+                self.error = Some(MemoryAlert::Operation(
+                    "Memory couldn’t be loaded. Refresh this scope to try again.",
+                ));
             }
         }
         true
@@ -426,6 +548,7 @@ pub(crate) fn leave(s: &mut State) {
     s.memory.version = s.memory.version.wrapping_add(1);
     s.memory.loading = false;
     s.memory.confirmation = None;
+    s.memory.summary_edit.return_to = None;
 }
 
 fn request(s: &mut State, debounce: bool, journal_only: bool) {
@@ -441,7 +564,7 @@ fn request(s: &mut State, debounce: bool, journal_only: bool) {
     } else {
         s.memory.begin(source)
     };
-    s.task(
+    s.task_with_tx(
         move |handle| async move {
             if debounce {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -449,11 +572,26 @@ fn request(s: &mut State, debounce: bool, journal_only: bool) {
             let result = load(&handle, &request).await;
             (request, result)
         },
-        |s, (request, result)| {
+        |s, (request, result), tx| {
             if s.screen != Screen::Memory || Source::current(s).as_ref() != Some(&request.source) {
                 return;
             }
-            s.memory.complete(&request, result);
+            let memory = &mut s.memory;
+            if memory.complete(&request, result)
+                && memory.writing.is_none()
+                && let Some((id, owner)) = memory.summary_edit.return_to.take()
+                && memory.section == Section::Summaries
+                && memory.summary_edit.target.is_none()
+                && memory.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.summaries.iter().any(|row| {
+                        row.id == id
+                            && row.character_id.as_deref() == owner.character_id()
+                            && row.universe_id.as_deref() == owner.universe_id()
+                    })
+                })
+            {
+                focus_summary(tx, &id, true);
+            }
         },
     );
 }
@@ -467,13 +605,14 @@ fn set_scope(s: &mut State, mode: ScopeMode) {
     }
 }
 
-fn mutation<F>(
+fn mutation<T, F>(
     s: &mut State,
-    failure: &'static str,
+    failure: impl FnOnce(&mut Memory) + Send + 'static,
     run: impl FnOnce(RuntimeHandle) -> F + Send + 'static,
-    after: impl FnOnce(&mut Memory, bool) + Send + 'static,
+    after: impl FnOnce(&mut Memory, T) + Send + 'static,
 ) where
-    F: Future<Output = Result<bool, MemoryError>> + Send + 'static,
+    T: Send + 'static,
+    F: Future<Output = Result<T, MemoryError>> + Send + 'static,
 {
     if !s.ready() || s.memory.writing.is_some() {
         return;
@@ -501,17 +640,17 @@ fn mutation<F>(
         }
         let visible = s.screen == Screen::Memory && Source::current(s).as_ref() == Some(&source);
         match result {
-            Ok(changed) => {
+            Ok(receipt) => {
                 // Navigation preserves drafts. Retire the submitted text even if the
                 // write finished off-page, without reopening the page or replaying status.
-                after(&mut s.memory, changed);
+                after(&mut s.memory, receipt);
                 if visible {
                     refresh(s);
                 } else {
                     s.memory.status = None;
                 }
             }
-            Err(_) if visible => s.memory.error = Some(failure),
+            Err(_) if visible => failure(&mut s.memory),
             Err(_) => {}
         }
     });
@@ -519,8 +658,7 @@ fn mutation<F>(
 
 fn append_journal(s: &mut State) {
     if s.memory.journal_content.text.trim().is_empty() {
-        s.memory.error = Some("Write a journal entry first.");
-        s.memory.status = None;
+        s.memory.invalid_input("Write a journal entry first.");
         return;
     }
     let Some(scope) = s
@@ -536,13 +674,12 @@ fn append_journal(s: &mut State) {
     let kind = s.memory.journal_kind;
     mutation(
         s,
-        "Couldn’t save this journal entry. Your text is still here. Try again.",
-        move |handle| async move {
-            handle
-                .append_journal(scope, kind, text, None)
-                .await
-                .map(|_| true)
+        |memory| {
+            memory.error = Some(MemoryAlert::Operation(
+                "Couldn’t save this journal entry. Your text is still here. Try again.",
+            ))
         },
+        move |handle| async move { handle.append_journal(scope, kind, text, None).await },
         move |memory, _| {
             if memory.journal_content.text == submitted && memory.journal_kind == kind {
                 memory.journal_content = TextEdit::default();
@@ -552,55 +689,22 @@ fn append_journal(s: &mut State) {
     );
 }
 
-fn valid_day(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 10
-        || !bytes.iter().enumerate().all(|(index, byte)| {
-            if index == 4 || index == 7 {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit()
-            }
-        })
-    {
-        return false;
-    }
-    let year = value[..4].parse::<u32>().unwrap_or(0);
-    let month = value[5..7].parse::<u32>().unwrap_or(0);
-    let day = value[8..].parse::<u32>().unwrap_or(0);
-    let maximum = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) => 29,
-        2 => 28,
-        _ => 0,
-    };
-    year != 0 && day != 0 && day <= maximum
-}
+const SUMMARY_FAILED: &str = "Couldn’t save this summary. Your text is still here. Try again.";
 
 fn save_summary(s: &mut State) {
-    let day = s.memory.summary_day.text.trim();
-    if !valid_day(day) {
-        s.memory.error = Some("Enter a valid calendar day as YYYY-MM-DD.");
-        s.memory.status = None;
-        return;
-    }
-    let content = s.memory.summary_content.text.trim();
-    if content.is_empty() {
-        s.memory.error = Some("Write a summary first.");
-        s.memory.status = None;
-        return;
-    }
-    let Some(scope) = s
-        .memory
-        .snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.scope.clone())
-    else {
+    let draft = &s.memory.new_summary;
+    let (day, content) = match draft.validated(None) {
+        Ok(values) => values,
+        Err(error) => {
+            s.memory.invalid_input(error);
+            return;
+        }
+    };
+    let Some(snapshot) = &s.memory.snapshot else {
         return;
     };
-    let submitted = s.memory.summary_content.text.clone();
-    let submitted_day = s.memory.summary_day.text.clone();
+    let scope = snapshot.scope.clone();
+    let submitted = draft.revision();
     let summary = StoredSummary {
         id: uuid::Uuid::new_v4().to_string(),
         day: day.to_owned(),
@@ -616,19 +720,176 @@ fn save_summary(s: &mut State) {
     };
     mutation(
         s,
-        "Couldn’t save this summary. Your text is still here. Try again.",
-        move |handle| async move {
-            handle
-                .upsert_summaries(scope, vec![summary])
-                .await
-                .map(|_| true)
-        },
+        |memory| memory.error = Some(MemoryAlert::Operation(SUMMARY_FAILED)),
+        move |handle| async move { handle.upsert_summaries(scope, vec![summary]).await },
         move |memory, _| {
-            if memory.summary_content.text == submitted && memory.summary_day.text == submitted_day
-            {
-                memory.summary_content = TextEdit::default();
+            if memory.new_summary.revision() == submitted {
+                memory.new_summary.content = TextEdit::default();
             }
             memory.status = Some(Cow::Borrowed("Summary saved."));
+        },
+    );
+}
+
+fn summary_active(s: &State) -> bool {
+    s.screen == Screen::Memory
+        && s.memory.section == Section::Summaries
+        && s.memory.writing.is_none()
+        && s.memory.snapshot.is_some()
+        && s.memory.source == Source::current(s)
+}
+
+fn focus_summary(tx: &mut Tx, id: &str, by_keys: bool) {
+    let key = format!("memory-summary-edit-{id}");
+    tx.scroll_into_view(key.clone());
+    tx.focus(key, by_keys);
+}
+
+fn focus_summary_editor(tx: &mut Tx) {
+    tx.scroll_into_view("memory-summary-editor");
+    tx.focus_in("memory-summary-edit-day", "input", tx.by_keys());
+}
+
+fn start_summary_edit(s: &mut State, tx: &mut Tx, id: &str, version: u64) {
+    if !summary_active(s) || s.memory.version != version || s.memory.summary_edit.target.is_some() {
+        return;
+    }
+    let Some(row) = s
+        .memory
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.summaries.iter().find(|row| row.id == id))
+    else {
+        return;
+    };
+    let Ok(owner) = MemoryScope::new(row.character_id.as_deref(), row.universe_id.as_deref())
+    else {
+        return;
+    };
+    let editor = &mut s.memory.summary_edit;
+    editor.generation = editor.generation.wrapping_add(1);
+    editor.draft = SummaryDraft {
+        day: TextEdit::new(&row.day),
+        content: TextEdit::new(&row.content),
+    };
+    editor.target = Some(SummaryTarget {
+        original: row.clone(),
+        owner,
+        state: SummaryState::Current,
+        dirty: false,
+        error: None,
+    });
+    s.memory.error = None;
+    s.memory.status = None;
+    focus_summary_editor(tx);
+}
+
+fn summary_edit_changed(s: &mut State, _tx: &mut Tx) {
+    let editor = &mut s.memory.summary_edit;
+    if let Some(target) = &mut editor.target {
+        target.changed(&editor.draft);
+    }
+}
+
+fn cancel_summary_edit(s: &mut State, tx: &mut Tx) {
+    if !summary_active(s) {
+        return;
+    }
+    let editor = &mut s.memory.summary_edit;
+    let Some(target) = editor.target.take() else {
+        return;
+    };
+    editor.draft = SummaryDraft::default();
+    let by_keys = tx.by_keys();
+    if target.state == SummaryState::Missing {
+        tx.scroll_into_view("memory-refresh");
+        tx.focus("memory-refresh", by_keys);
+    } else {
+        focus_summary(tx, &target.original.id, by_keys);
+    }
+}
+
+fn keep_summary_draft(s: &mut State, tx: &mut Tx, version: u64) {
+    if !summary_active(s) || s.memory.version != version {
+        return;
+    }
+    let editor = &mut s.memory.summary_edit;
+    if let Some(target) = &mut editor.target
+        && target.state == SummaryState::Changed
+        && let Some(snapshot) = &s.memory.snapshot
+        && let Some(latest) = target.row(snapshot)
+    {
+        target.rebase(latest.clone(), &editor.draft);
+        focus_summary_editor(tx);
+    }
+}
+
+fn save_summary_edit(s: &mut State) {
+    if !summary_active(s) {
+        return;
+    }
+    let editor = &mut s.memory.summary_edit;
+    let Some(target) = &mut editor.target else {
+        return;
+    };
+    if target.state != SummaryState::Current || !target.dirty {
+        return;
+    }
+    let (day, content) = match editor.draft.validated(Some(&target.original)) {
+        Ok((day, content)) => (day.to_owned(), content.to_owned()),
+        Err(error) => {
+            target.error = Some(error);
+            s.memory.status = None;
+            return;
+        }
+    };
+    let submitted = editor.draft.revision();
+    let generation = editor.generation;
+    let original = target.original.clone();
+    let owner = target.owner.clone();
+    editor.return_to = Some((original.id.clone(), owner.clone()));
+    target.error = None;
+    mutation(
+        s,
+        |memory| {
+            let editor = &mut memory.summary_edit;
+            editor.return_to = None;
+            if let Some(target) = &mut editor.target {
+                target.error = Some(SUMMARY_FAILED);
+            }
+        },
+        move |handle| async move { handle.edit_summary(owner, original, day, content).await },
+        move |memory, committed| {
+            let editor = &mut memory.summary_edit;
+            if editor.generation != generation {
+                return;
+            }
+            let Some(target) = &mut editor.target else {
+                return;
+            };
+            match committed {
+                // The following scoped refresh distinguishes a changed row from a
+                // missing one. Neither case may fall through to the creation path.
+                None => {
+                    if target.state == SummaryState::Current {
+                        target.state = SummaryState::Changed;
+                    }
+                    editor.return_to = None;
+                }
+                Some(row) if editor.draft.revision() != submitted => {
+                    if target.state != SummaryState::Missing {
+                        target.rebase(row, &editor.draft);
+                    }
+                    editor.return_to = None;
+                }
+                Some(_) => {
+                    editor.target = None;
+                    editor.draft = SummaryDraft::default();
+                    if editor.return_to.is_some() {
+                        memory.status = Some(Cow::Borrowed("Summary updated."));
+                    }
+                }
+            }
         },
     );
 }
@@ -643,14 +904,13 @@ fn save_chip(s: &mut State) {
         return;
     };
     let Some(character) = scope.character_id() else {
-        s.memory.error = Some("Select a character to add an echo chip.");
-        s.memory.status = None;
+        s.memory
+            .invalid_input("Select a character to add an echo chip.");
         return;
     };
     let content = s.memory.chip_content.text.trim();
     if content.is_empty() {
-        s.memory.error = Some("Write an echo chip first.");
-        s.memory.status = None;
+        s.memory.invalid_input("Write an echo chip first.");
         return;
     }
     let submitted = s.memory.chip_content.text.clone();
@@ -664,8 +924,12 @@ fn save_chip(s: &mut State) {
     };
     mutation(
         s,
-        "Couldn’t save this echo chip. Your text is still here. Try again.",
-        move |handle| async move { handle.upsert_echo_chip(scope, chip).await.map(|_| true) },
+        |memory| {
+            memory.error = Some(MemoryAlert::Operation(
+                "Couldn’t save this echo chip. Your text is still here. Try again.",
+            ))
+        },
+        move |handle| async move { handle.upsert_echo_chip(scope, chip).await },
         move |memory, _| {
             if memory.chip_content.text == submitted && memory.chip_kind == kind {
                 memory.chip_content = TextEdit::default();
@@ -694,7 +958,7 @@ fn ask_delete(s: &mut State, kind: RowKind, id: String, scope: MemoryScope, orig
                         .find(|summary| summary.id == id)
                         .map(|summary| summary.day.as_str())
                 })
-                .filter(|day| valid_day(day))
+                .filter(|day| valid_summary_day(day))
                 .map(str::to_owned)
         } else {
             None
@@ -731,7 +995,11 @@ fn delete_confirmed(s: &mut State) {
     let scope = target.scope;
     mutation(
         s,
-        "Couldn’t delete this memory. Your saved memories haven’t changed. Try again.",
+        |memory| {
+            memory.error = Some(MemoryAlert::Operation(
+                "Couldn’t delete this memory. Your saved memories haven’t changed. Try again.",
+            ))
+        },
         move |handle| async move {
             match kind {
                 RowKind::Journal => handle.delete_journal(scope, &id).await,
@@ -852,7 +1120,34 @@ fn memory_row(
     let row_key = format!("memory-{stem}-row-{id}");
     let delete_key = format!("memory-{stem}-delete-{id}");
     let origin = delete_key.clone();
-    let id = id.to_owned();
+    let delete_id = id.to_owned();
+    let label = owner_label(&scope);
+    let editing = kind == RowKind::Summary && s.memory.summary_edit.target.is_some();
+    let disabled = s.memory.writing.is_some() || editing;
+    let delete = theme::button(t, &delete_key, "Delete", move |s| {
+        ask_delete(s, kind, delete_id.clone(), scope.clone(), origin.clone())
+    })
+    .disabled(disabled);
+    let actions = if kind == RowKind::Summary {
+        let version = s.memory.version;
+        let edit_key = format!("memory-summary-edit-{id}");
+        let id = id.to_owned();
+        row()
+            .key(format!("memory-summary-actions-{version}"))
+            .w_full()
+            .min_w(0.)
+            .flex_wrap()
+            .gap(8.)
+            .child(
+                theme::tx_button(t, &edit_key, "Edit", move |s, tx| {
+                    start_summary_edit(s, tx, &id, version);
+                })
+                .disabled(disabled),
+            )
+            .child(delete)
+    } else {
+        delete
+    };
     col()
         .key(row_key)
         .role("article")
@@ -864,13 +1159,8 @@ fn memory_row(
         .border(1.0, t.border)
         .child(text(content).font(t.kit.ty.body).color(t.text).wrap())
         .child(theme::hint(t, subtitle))
-        .child(theme::hint(t, &owner_label(&scope)))
-        .child(
-            theme::button(t, &delete_key, "Delete", move |s| {
-                ask_delete(s, kind, id.clone(), scope.clone(), origin.clone())
-            })
-            .disabled(s.memory.writing.is_some()),
-        )
+        .child(theme::hint(t, &label))
+        .child(actions)
 }
 
 fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
@@ -934,32 +1224,177 @@ fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
         .child(theme::hint(t, "Journal entries are append-only. Corrections are new entries; deletion always asks first."))
 }
 
-fn summaries_view(s: &State, snapshot: Option<&Snapshot>) -> El {
+fn alert(t: &theme::Theme, key: &str, message: &str) -> El {
+    text(message)
+        .key(key)
+        .role("alert")
+        .font(t.kit.ty.body)
+        .color(t.danger)
+        .wrap()
+}
+
+fn summary_alert(t: &theme::Theme, key: &str, message: &str) -> El {
+    // An alert grows an already mounted editor. Reveal its new bounds without
+    // moving keyboard focus or remounting either text field.
+    alert(t, key, message)
+        .on_mount(|_: &mut State, tx| tx.scroll_into_view("memory-summary-editor"))
+}
+
+fn summary_editor(s: &State, target: &SummaryTarget, latest: Option<&StoredSummary>) -> El {
     let t = &s.theme;
+    let editor = &s.memory.summary_edit;
+    let busy = s.memory.writing.is_some();
+    let version = s.memory.version;
+    let (day, content) = editor.draft.revision();
+    // Only the actions change identity on a keystroke or a new saved version.
+    // The fields keep their cursor, selection and IME for this opening.
+    let mut actions = col()
+        .key(format!("memory-edit-actions-{version}-{day}-{content}"))
+        .w_full()
+        .min_w(0.)
+        .gap(8.);
+    let mut body = col()
+        .key("memory-summary-editor")
+        .role("group")
+        .w_full()
+        .min_w(0.)
+        .padding(16.)
+        .gap(12.)
+        .radius(12.)
+        .fill(t.surface)
+        .border(1., t.border)
+        .child(section_title(t, "Edit daily summary"))
+        .child(theme::hint(t, &owner_label(&target.owner)));
+    if !busy
+        && target.state == SummaryState::Changed
+        && let Some(latest) = latest
+    {
+        body = body
+            .child(summary_alert(
+                t,
+                "memory-summary-edit-conflict",
+                "This summary changed. Compare both versions before saving.",
+            ))
+            .child(theme::hint(t, &format!("Saved version · {}", latest.day)))
+            .child(
+                text(&latest.content)
+                    .font(t.kit.ty.body)
+                    .color(t.text)
+                    .wrap(),
+            );
+        actions = actions.child(theme::tx_button(
+            t,
+            "memory-summary-edit-keep",
+            "Use my draft",
+            move |s, tx| {
+                keep_summary_draft(s, tx, version);
+            },
+        ));
+    } else if !busy && target.state == SummaryState::Missing {
+        body = body.child(summary_alert(
+            t,
+            "memory-summary-edit-missing",
+            "This summary is no longer available. Copy your draft before cancelling.",
+        ));
+        actions = actions.child(theme::tx_button(
+            t,
+            "memory-summary-edit-copy",
+            "Copy draft",
+            |s, tx| {
+                let draft = &s.memory.summary_edit.draft;
+                tx.copy(format!("{}\n{}", draft.day.text, draft.content.text));
+            },
+        ));
+    } else if let Some(error) = target.error {
+        body = body.child(summary_alert(t, "memory-summary-edit-error", error));
+    }
+    let save_key = "memory-summary-edit-save";
+    let save = if !busy && target.dirty && target.state == SummaryState::Current {
+        theme::primary(t, save_key, "Save changes", save_summary_edit)
+    } else {
+        theme::button(t, save_key, "Save changes", save_summary_edit).disabled(true)
+    };
+    let buttons = row()
+        .w_full()
+        .min_w(0.)
+        .flex_wrap()
+        .gap(8.)
+        .child(
+            theme::tx_button(
+                t,
+                "memory-summary-edit-cancel",
+                "Cancel",
+                cancel_summary_edit,
+            )
+            .disabled(busy),
+        )
+        .child(save);
+    body = body
+        .child(theme::field_changed(
+            t,
+            "memory-summary-edit-day",
+            "Day (YYYY-MM-DD)",
+            &editor.draft.day,
+            |s| &mut s.memory.summary_edit.draft.day,
+            summary_edit_changed,
+        ))
+        .child(theme::area_changed(
+            t,
+            "memory-summary-edit-content",
+            "Your draft",
+            &editor.draft.content,
+            |s| &mut s.memory.summary_edit.draft.content,
+            4,
+            summary_edit_changed,
+        ))
+        .child(actions.child(buttons));
+    col()
+        .key(format!(
+            "memory-edit-{}-{}",
+            s.memory.scope_revision, editor.generation
+        ))
+        .role("article")
+        .w_full()
+        .min_w(0.)
+        .child(body)
+}
+
+fn summaries_view(s: &State, snapshot: &Snapshot) -> El {
+    let t = &s.theme;
+    let editing = s.memory.summary_edit.target.as_ref();
     let mut body = col()
         .w_full()
         .gap(16.0)
         .child(section_title(t, "Daily summaries"));
-    if let Some(snapshot) = snapshot {
-        if snapshot.summaries.is_empty() && s.memory.error.is_none() && !s.memory.loading {
-            body = body
-                .child(theme::hint(t, "No summaries in this scope.").key("memory-summary-empty"));
+    // Removed or evicted rows have no slot left in the list. The user's draft
+    // must still be reachable, without ever converting it into a new summary.
+    if let Some(target) = editing.filter(|edit| edit.state == SummaryState::Missing) {
+        body = body.child(summary_editor(s, target, None));
+    } else if snapshot.summaries.is_empty() && s.memory.error.is_none() && !s.memory.loading {
+        body =
+            body.child(theme::hint(t, "No summaries in this scope.").key("memory-summary-empty"));
+    }
+    for summary in &snapshot.summaries {
+        if let Some(target) = editing
+            .filter(|edit| edit.state != SummaryState::Missing && edit.original.id == summary.id)
+        {
+            body = body.child(summary_editor(s, target, Some(summary)));
+        } else if let Ok(scope) = MemoryScope::new(
+            summary.character_id.as_deref(),
+            summary.universe_id.as_deref(),
+        ) {
+            body = body.child(memory_row(
+                s,
+                RowKind::Summary,
+                &summary.id,
+                &summary.content,
+                &summary.day,
+                scope,
+            ));
         }
-        for summary in &snapshot.summaries {
-            if let Ok(scope) = MemoryScope::new(
-                summary.character_id.as_deref(),
-                summary.universe_id.as_deref(),
-            ) {
-                body = body.child(memory_row(
-                    s,
-                    RowKind::Summary,
-                    &summary.id,
-                    &summary.content,
-                    &summary.day,
-                    scope,
-                ));
-            }
-        }
+    }
+    if editing.is_some() {
+        return body;
     }
     body.child(section_title(t, "Write a summary"))
         .child(theme::hint(
@@ -970,19 +1405,19 @@ fn summaries_view(s: &State, snapshot: Option<&Snapshot>) -> El {
             t,
             "memory-summary-day",
             "Day (YYYY-MM-DD)",
-            &s.memory.summary_day,
-            |s| &mut s.memory.summary_day,
+            &s.memory.new_summary.day,
+            |s| &mut s.memory.new_summary.day,
         ))
         .child(theme::area(
             t,
             "memory-summary-content",
             "Summary",
-            &s.memory.summary_content,
-            |s| &mut s.memory.summary_content,
+            &s.memory.new_summary.content,
+            |s| &mut s.memory.new_summary.content,
         ))
         .child(
             theme::primary(t, "memory-summary-save", "Save summary", save_summary)
-                .disabled(snapshot.is_none() || s.memory.writing.is_some()),
+                .disabled(s.memory.writing.is_some()),
         )
 }
 
@@ -1063,7 +1498,7 @@ fn recall_view(s: &State, snapshot: Option<&Snapshot>) -> El {
         None => body,
         Some(RetrievalResult::Unavailable) => body
             .child(theme::hint(t, "Semantic recall isn’t available without an embedding backend. Your journal is still searchable.").key("memory-recall-unavailable"))
-            .child(theme::button(t, "memory-open-journal", "Search the journal", |s| s.memory.section = Section::Journal)),
+            .child(theme::button(t, "memory-open-journal", "Search the journal", |s| s.memory.select_section(Section::Journal))),
         Some(RetrievalResult::Available(entries)) => {
             if entries.is_empty() {
                 body = body.child(theme::hint(t, "No retrieved memories.").key("memory-recall-empty"));
@@ -1192,7 +1627,7 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             &format!("memory-tab-{key}"),
             label,
             s.memory.section == section,
-            move |s| s.memory.section = section,
+            move |s| s.memory.select_section(section),
         )
         .grow(1.0);
         if matches!(section, Section::Journal | Section::Summaries) {
@@ -1228,15 +1663,9 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
         );
     }
     if coherent {
-        if let Some(error) = s.memory.error {
-            body = body.child(
-                text(error)
-                    .key("memory-error")
-                    .role("alert")
-                    .font(t.kit.ty.body)
-                    .color(t.danger)
-                    .wrap(),
-            );
+        if let Some(MemoryAlert::Validation(error) | MemoryAlert::Operation(error)) = s.memory.error
+        {
+            body = body.child(alert(t, "memory-error", error));
         }
         if let Some(status) = s.memory.status.as_deref().filter(|_| snapshot.is_some()) {
             body = body.child(theme::hint(t, status).key("memory-status").role("status"));
@@ -1259,10 +1688,10 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             t,
             "The selected character has changed. Refresh to load their memories.",
         ));
-    } else if snapshot.is_some() {
+    } else if let Some(loaded) = snapshot {
         body = body.child(match s.memory.section {
             Section::Journal => journal_view(s, snapshot).key("memory-journal-body"),
-            Section::Summaries => summaries_view(s, snapshot).key("memory-summaries-body"),
+            Section::Summaries => summaries_view(s, loaded).key("memory-summaries-body"),
             Section::Chips => chips_view(s, snapshot).key("memory-chips-body"),
             Section::Recall => recall_view(s, snapshot).key("memory-recall-body"),
         });
@@ -1277,6 +1706,7 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             .child(header)
             .child(
                 col()
+                    .key("memory-scroll")
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
@@ -1320,20 +1750,74 @@ mod tests {
         }
     }
 
+    fn settle(ui: &mut rune::Runtime<State>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while ui.state.memory.loading || ui.state.memory.writing.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "memory operation did not finish"
+            );
+            std::thread::yield_now();
+            ui.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_later_summary_edit_survives_the_receipt_and_saves_against_the_committed_row() {
+        let size = (960.0, 1500.0);
+        let mut ui = crate::test_app("memory", size)
+            .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui.update(|s, _| {
+            set_scope(s, ScopeMode::Legacy);
+            s.memory.section = Section::Summaries;
+        });
+        settle(&mut ui);
+        ui.update(|s, _| {
+            s.memory.new_summary.day.replace_text("2026-11-25");
+            s.memory.new_summary.content.replace_text("Original");
+            save_summary(s);
+        });
+        settle(&mut ui);
+        let id = ui.state.memory.snapshot.as_ref().unwrap().summaries[0]
+            .id
+            .clone();
+        ui.click(&format!("memory-summary-edit-{id}"));
+        // Deliver both edits in one UI transaction, before even a fast write can return.
+        ui.update(|s, tx| {
+            s.memory
+                .summary_edit
+                .draft
+                .content
+                .replace_text("Submitted");
+            summary_edit_changed(s, tx);
+            save_summary_edit(s);
+            assert!(s.memory.writing.is_some());
+            s.memory
+                .summary_edit
+                .draft
+                .content
+                .replace_text("Still typing");
+            summary_edit_changed(s, tx);
+        });
+        settle(&mut ui);
+        let memory = &ui.state.memory;
+        assert_eq!(
+            memory.snapshot.as_ref().unwrap().summaries[0].content,
+            "Submitted"
+        );
+        assert_eq!(memory.summary_edit.draft.content.text, "Still typing");
+        assert!(memory.status.is_none());
+        ui.click("memory-summary-edit-save");
+        settle(&mut ui);
+        let saved = &ui.state.memory.snapshot.as_ref().unwrap().summaries;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, id);
+        assert_eq!(saved[0].content, "Still typing");
+    }
+
     #[test]
     fn off_page_success_retires_only_the_submitted_draft_without_replaying_status() {
-        fn settle(ui: &mut rune::Runtime<State>) {
-            let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            while ui.state.memory.loading || ui.state.memory.writing.is_some() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "memory operation did not finish"
-                );
-                std::thread::yield_now();
-                ui.frame(1.0 / 60.0);
-            }
-        }
-
         let size = (960.0, 1500.0);
         let mut ui = crate::test_app("memory", size)
             .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.0));
@@ -1465,8 +1949,8 @@ mod tests {
         memory.query.text = "lantern".into();
         memory.filter = Some(JournalKind::Dream);
         memory.journal_content.text = "private journal draft".into();
-        memory.summary_day.text = "2026-11-26".into();
-        memory.summary_content.text = "private summary".into();
+        memory.new_summary.day.text = "2026-11-26".into();
+        memory.new_summary.content.text = "private summary".into();
         memory.chip_content.text = "private chip".into();
         let old = memory.begin_search(source.clone());
         let stale = load(&handle, &old).await;
@@ -1501,8 +1985,8 @@ mod tests {
                 .visible_journal(Some(snapshot))
                 .any(|row| row.content == "fresh fruit")
         );
-        assert!(memory.journal_content.text.is_empty() && memory.summary_day.text.is_empty());
-        assert!(memory.summary_content.text.is_empty() && memory.chip_content.text.is_empty());
+        assert!(memory.journal_content.text.is_empty() && memory.new_summary.day.text.is_empty());
+        assert!(memory.new_summary.content.text.is_empty() && memory.chip_content.text.is_empty());
         assert_ne!(
             memory.scope_revision, revision,
             "a pending write for the previous owner must not apply"

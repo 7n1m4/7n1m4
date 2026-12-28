@@ -84,9 +84,13 @@ impl Fixture {
     }
 
     fn app(&mut self) -> Runtime<anima_app::State> {
+        self.app_at(SIZE)
+    }
+
+    fn app_at(&mut self, size: (f32, f32)) -> Runtime<anima_app::State> {
         let _entered = self.executor.enter();
-        let app = anima_app::test_app_with_runtime("memory", SIZE, self.runtime.take().unwrap());
-        let mut ui = app.headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        let app = anima_app::test_app_with_runtime("memory", size, self.runtime.take().unwrap());
+        let mut ui = app.headless_runtime_with_on_ready(size, Env::new(true, 1.0));
         ui.frame(0.0);
         ui
     }
@@ -113,20 +117,40 @@ impl Fixture {
     }
 
     fn summary(&self, id: &str, day: &str, content: &str) {
+        self.put_summary(&self.scope, id, day, content, 1);
+    }
+
+    fn put_summary(&self, scope: &MemoryScope, id: &str, day: &str, content: &str, tokens: i64) {
         self.executor
             .block_on(self.handle.upsert_summaries(
-                self.scope.clone(),
+                scope.clone(),
                 vec![StoredSummary {
                     id: id.into(),
                     day: day.into(),
                     content: content.into(),
-                    source_session_ids: vec![],
-                    token_estimate: 1,
-                    created_at: 1,
-                    character_id: self.scope.character_id().map(str::to_owned),
-                    universe_id: self.scope.universe_id().map(str::to_owned),
+                    source_session_ids: vec!["s1".into()],
+                    token_estimate: tokens,
+                    created_at: 1_764_000_000_000_000,
+                    character_id: scope.character_id().map(str::to_owned),
+                    universe_id: scope.universe_id().map(str::to_owned),
                 }],
             ))
+            .unwrap();
+    }
+
+    fn summaries(&self, scope: &MemoryScope) -> Vec<StoredSummary> {
+        self.executor
+            .block_on(self.handle.summaries(scope.clone(), None))
+            .unwrap()
+    }
+
+    fn summary_sql(&self, sql: &str) {
+        Database::open(&self.paths.data.join("airi.sqlite"))
+            .unwrap()
+            .with_connection(|connection| {
+                connection.execute_batch(sql)?;
+                Ok(())
+            })
             .unwrap();
     }
 
@@ -192,11 +216,26 @@ fn fill(ui: &mut Runtime<anima_app::State>, key: &str, previous: &str, value: &s
     ui.frame(DT);
 }
 
+fn input<'a>(tree: &'a Value, key: &str) -> Option<&'a str> {
+    fn value(tree: &Value) -> Option<&str> {
+        tree.get("value")
+            .and_then(Value::as_str)
+            .or_else(|| tree.get("children")?.as_array()?.iter().find_map(value))
+    }
+    value(node(tree, key)?)
+}
+
+fn has_state(tree: &Value, key: &str, state: &str) -> bool {
+    node(tree, key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some(state)))
+}
+
 fn summary_ids(fixture: &Fixture) -> Vec<String> {
     let mut ids = fixture
-        .executor
-        .block_on(fixture.handle.summaries(fixture.scope.clone(), None))
-        .unwrap()
+        .summaries(&fixture.scope)
         .into_iter()
         .map(|summary| summary.id)
         .collect::<Vec<_>>();
@@ -386,6 +425,429 @@ fn summary_form_validates_calendar_days_and_saves_a_real_scoped_summary() {
     );
 }
 
+const EDIT_DAY: &str = "memory-summary-edit-day";
+const EDIT_TEXT: &str = "memory-summary-edit-content";
+const SAVE_EDIT: &str = "memory-summary-edit-save";
+const CANCEL_EDIT: &str = "memory-summary-edit-cancel";
+const KEEP_DRAFT: &str = "memory-summary-edit-keep";
+
+fn open_summaries(fixture: &mut Fixture) -> Runtime<anima_app::State> {
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-body").is_some());
+    ui.click("memory-tab-summaries");
+    ui
+}
+
+#[test]
+fn editing_prefills_the_selected_summary_and_cancel_restores_the_unsent_new_summary() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "First line\nSecond line");
+    fixture.summary("two", "2026-11-25", "Same day, different row");
+    let before = fixture.summaries(&fixture.scope);
+    let mut ui = open_summaries(&mut fixture);
+    fill(&mut ui, "memory-summary-day", "", "2026-11-27");
+    fill(&mut ui, "memory-summary-content", "", "Unsent new summary");
+    activate(&mut ui, "memory-summary-edit-one");
+    let tree = ui.accessibility_json();
+    assert_eq!(input(&tree, EDIT_DAY), Some("2026-11-25"));
+    assert_eq!(input(&tree, EDIT_TEXT), Some("First line\nSecond line"));
+    assert!(has_state(
+        node(&tree, EDIT_DAY).unwrap(),
+        "input",
+        "focused"
+    ));
+    assert!(has_state(&tree, SAVE_EDIT, "disabled"));
+    assert!(has_state(&tree, "memory-summary-edit-two", "disabled"));
+    fill(&mut ui, EDIT_DAY, "2026-11-25", "2026-11-26");
+    ui.click("memory-summary-edit-two");
+    ui.click("memory-refresh");
+    let tree = wait_for(&mut ui, |tree| input(tree, EDIT_DAY) == Some("2026-11-26"));
+    assert_eq!(input(&tree, EDIT_TEXT), Some("First line\nSecond line"));
+    activate(&mut ui, CANCEL_EDIT);
+    let tree = ui.accessibility_json();
+    assert!(has_state(&tree, "memory-summary-edit-one", "focused"));
+    assert_eq!(
+        input(&tree, "memory-summary-content"),
+        Some("Unsent new summary")
+    );
+    assert_eq!(input(&tree, "memory-summary-day"), Some("2026-11-27"));
+    assert_eq!(fixture.summaries(&fixture.scope), before);
+}
+
+#[test]
+fn editing_a_shared_summary_updates_only_its_day_and_text_not_the_view_owner_or_neighbors() {
+    let mut fixture = Fixture::new();
+    let shared = MemoryScope::default();
+    fixture.summary("neighbor", "2026-11-25", "Observatory");
+    fixture.put_summary(&fixture.other_universe, "other", "2026-11-25", "Market", 12);
+    fixture.put_summary(&shared, "shared", "2026-11-25", "Before", 7);
+    let mut expected = fixture.summaries(&shared).remove(0);
+    let neighbor = fixture
+        .summaries(&fixture.scope)
+        .into_iter()
+        .find(|row| row.id == "neighbor")
+        .unwrap();
+    let other = fixture
+        .summaries(&fixture.other_universe)
+        .into_iter()
+        .find(|row| row.id == "other")
+        .unwrap();
+    let mut ui = open_summaries(&mut fixture);
+    fill(&mut ui, "memory-summary-content", "", "Not submitted");
+    ui.click("memory-summary-edit-shared");
+    assert!(named(
+        node(&ui.accessibility_json(), "memory-summary-editor").unwrap(),
+        "Legacy shared memory"
+    ));
+    fill(&mut ui, EDIT_DAY, "2026-11-25", "2026-11-26");
+    fill(&mut ui, EDIT_TEXT, "Before", "Night sky");
+    ui.key(KeyEvent::from(Key::Enter));
+    ui.key(KeyEvent::from(Key::Text("星".into())));
+    ui.frame(DT);
+    assert_eq!(
+        input(&ui.accessibility_json(), EDIT_TEXT),
+        Some("Night sky\n星")
+    );
+    activate(&mut ui, SAVE_EDIT);
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "Summary updated.") && named(tree, "Night sky\n星")
+    });
+    assert_eq!(
+        input(&tree, "memory-summary-content"),
+        Some("Not submitted")
+    );
+    assert!(named(&tree, "Observatory") && !named(&tree, "Market"));
+    expected.day = "2026-11-26".into();
+    expected.content = "Night sky\n星".into();
+    expected.token_estimate = 2;
+    assert_eq!(fixture.summaries(&shared), [expected.clone()]);
+    assert_eq!(
+        fixture.summaries(&fixture.scope),
+        [expected.clone(), neighbor]
+    );
+    assert_eq!(
+        fixture.summaries(&fixture.other_universe),
+        [expected, other]
+    );
+}
+
+#[test]
+fn authoritative_summary_refresh_edit_and_confirmed_delete_never_duplicate_or_resurrect() {
+    let mut fixture = Fixture::new();
+    fixture.put_summary(
+        &fixture.scope,
+        "summary-1",
+        "2026-11-25",
+        "Stale client draft",
+        99,
+    );
+    let mut ui = open_summaries(&mut fixture);
+    assert!(named(&ui.accessibility_json(), "Stale client draft"));
+    fixture.put_summary(&fixture.scope, "summary-1", "2026-11-25", "A summary", 3);
+    let tree = wait_for(&mut ui, |tree| named(tree, "A summary"));
+    assert!(named(&tree, "2026-11-25") && !named(&tree, "Stale client draft"));
+    let mut authoritative = fixture.summaries(&fixture.scope).remove(0);
+    assert_eq!(authoritative.token_estimate, 3);
+    // Correct the day and then put it back. Both are real edits of the same row.
+    for day in ["2026-11-26", "2026-11-25"] {
+        ui.click("memory-summary-edit-summary-1");
+        let tree = ui.accessibility_json();
+        assert_eq!(input(&tree, EDIT_TEXT), Some("A summary"));
+        assert_eq!(input(&tree, EDIT_DAY), Some(authoritative.day.as_str()));
+        fill(&mut ui, EDIT_DAY, &authoritative.day, day);
+        ui.click(SAVE_EDIT);
+        let tree = wait_for(&mut ui, |tree| {
+            named(tree, "Summary updated.") && named(tree, day)
+        });
+        assert!(named(&tree, "A summary") && !named(&tree, "Stale client draft"));
+        let rows = ui
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                !element.exiting
+                    && element
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("memory-summary-row-"))
+            })
+            .count();
+        assert_eq!(rows, 1, "the same summary must only appear once");
+        authoritative.day = day.into();
+        assert_eq!(fixture.summaries(&fixture.scope), [authoritative.clone()]);
+    }
+    ui.click("memory-summary-delete-summary-1");
+    assert!(named(&ui.accessibility_json(), "Delete summary?"));
+    ui.click("memory-delete-confirm");
+    wait_for(&mut ui, |tree| {
+        named(tree, "Deleted summary for 2026-11-25.")
+    });
+    ui.click("memory-refresh");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-summary-empty").is_some());
+    assert!(!named(&tree, "A summary") && !named(&tree, "Stale client draft"));
+    assert!(fixture.summaries(&fixture.scope).is_empty());
+}
+
+#[test]
+fn rejected_new_summary_keeps_the_exact_draft_until_a_successful_retry() {
+    let mut fixture = Fixture::new();
+    fixture.summary_sql("create trigger reject_summary before insert on summaries begin select raise(abort, 'SECRET sqlite create detail'); end;");
+    let mut ui = open_summaries(&mut fixture);
+    fill(&mut ui, "memory-summary-content", "", "Rejected draft");
+    fill(&mut ui, "memory-summary-day", "", "2026-11-25");
+    ui.click("memory-summary-save");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-error").is_some());
+    assert!(named(
+        &tree,
+        "Couldn’t save this summary. Your text is still here. Try again."
+    ));
+    assert!(!tree.to_string().contains("SECRET sqlite create detail"));
+    assert!(node(&tree, "memory-status").is_none());
+    assert_eq!(
+        input(&tree, "memory-summary-content"),
+        Some("Rejected draft")
+    );
+    assert_eq!(input(&tree, "memory-summary-day"), Some("2026-11-25"));
+    assert!(fixture.summaries(&fixture.scope).is_empty());
+    ui.click("memory-tab-journal");
+    ui.click("memory-tab-summaries");
+    assert!(named(
+        &ui.accessibility_json(),
+        "Couldn’t save this summary. Your text is still here. Try again."
+    ));
+    fixture.summary_sql("drop trigger reject_summary");
+    ui.click("memory-summary-save");
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "Summary saved.") && named(tree, "Rejected draft")
+    });
+    assert!(node(&tree, "memory-error").is_none());
+    let rows = fixture.summaries(&fixture.scope);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].day, "2026-11-25");
+    assert_eq!(rows[0].content, "Rejected draft");
+}
+
+#[test]
+fn rejected_summary_edit_retains_both_fields_and_retries_without_recreating() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "Original");
+    let original = fixture.summaries(&fixture.scope);
+    fixture.summary_sql("create trigger reject_edit before update on summaries begin select raise(abort, 'SECRET sqlite edit detail'); end;");
+    let mut ui = open_summaries(&mut fixture);
+    ui.click("memory-summary-edit-one");
+    fill(&mut ui, EDIT_DAY, "2026-11-25", "2026-02-29");
+    ui.click(SAVE_EDIT);
+    assert!(named(
+        &ui.accessibility_json(),
+        "Enter a valid calendar day as YYYY-MM-DD."
+    ));
+    fill(&mut ui, EDIT_DAY, "2026-02-29", "2026-11-26");
+    fill(&mut ui, EDIT_TEXT, "Original", "  ");
+    ui.click(SAVE_EDIT);
+    assert!(named(&ui.accessibility_json(), "Write a summary first."));
+    fill(&mut ui, EDIT_TEXT, "  ", "Edited");
+    ui.click(SAVE_EDIT);
+    let tree = wait_for(&mut ui, |tree| {
+        named(
+            tree,
+            "Couldn’t save this summary. Your text is still here. Try again.",
+        )
+    });
+    assert!(!tree.to_string().contains("SECRET sqlite edit detail"));
+    assert!(node(&tree, "memory-status").is_none());
+    assert_eq!(input(&tree, EDIT_DAY), Some("2026-11-26"));
+    assert_eq!(input(&tree, EDIT_TEXT), Some("Edited"));
+    assert_eq!(fixture.summaries(&fixture.scope), original);
+    fixture.summary_sql("drop trigger reject_edit");
+    ui.click(SAVE_EDIT);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Summary updated.") && named(tree, "Edited")
+    });
+    assert_eq!(summary_ids(&fixture), ["one"]);
+    assert_eq!(fixture.summaries(&fixture.scope)[0].day, "2026-11-26");
+}
+
+#[test]
+fn stale_summary_requires_review_of_the_latest_version_even_across_a_held_press() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "First");
+    let mut ui = open_summaries(&mut fixture);
+    ui.click("memory-summary-edit-one");
+    fill(&mut ui, EDIT_TEXT, "First", "My draft");
+    // No invalidation before Save: the write must compare with the loaded original.
+    fixture.summary_sql(
+        "update summaries set content = 'Second', day = '2026-11-26' where id = 'one'",
+    );
+    ui.click(SAVE_EDIT);
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, KEEP_DRAFT).is_some() && named(tree, "Second")
+    });
+    assert_eq!(input(&tree, EDIT_TEXT), Some("My draft"));
+    assert!(has_state(&tree, SAVE_EDIT, "disabled"));
+    assert!(node(&tree, "memory-status").is_none());
+    assert_eq!(fixture.summaries(&fixture.scope)[0].content, "Second");
+    let (x, y) = ui.find(KEEP_DRAFT).unwrap();
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.frame(DT);
+    assert!(ui.pressing());
+    fixture.summary("one", "2026-11-27", "Third");
+    wait_for(&mut ui, |tree| named(tree, "Third"));
+    assert_eq!(ui.find(KEEP_DRAFT), Some((x, y)));
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert!(has_state(&tree, SAVE_EDIT, "disabled"));
+    assert_eq!(input(&tree, EDIT_TEXT), Some("My draft"));
+    ui.click(KEEP_DRAFT);
+    assert_eq!(fixture.summaries(&fixture.scope)[0].content, "Third");
+    ui.click(SAVE_EDIT);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Summary updated.") && named(tree, "My draft")
+    });
+    assert_eq!(fixture.summaries(&fixture.scope)[0].content, "My draft");
+}
+
+#[test]
+fn removed_summary_keeps_a_recoverable_draft_across_reopen_but_not_scope_changes() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "Removed");
+    let mut ui = open_summaries(&mut fixture);
+    ui.click("memory-summary-edit-one");
+    fill(&mut ui, EDIT_TEXT, "Removed", "Private draft");
+    fixture.summary_sql("delete from summaries where id = 'one'");
+    ui.click(SAVE_EDIT);
+    let missing = |tree: &Value| node(tree, "memory-summary-edit-missing").is_some();
+    let tree = wait_for(&mut ui, missing);
+    assert!(node(&tree, "memory-status").is_none());
+    assert!(node(&tree, KEEP_DRAFT).is_none());
+    assert!(has_state(&tree, SAVE_EDIT, "disabled"));
+    assert_eq!(input(&tree, EDIT_TEXT), Some("Private draft"));
+    ui.update(|s, _| s.navigate(anima_app::Screen::Sessions));
+    ui.frame(DT);
+    ui.update(|s, _| s.navigate(anima_app::Screen::Memory));
+    let tree = wait_for(&mut ui, missing);
+    assert_eq!(input(&tree, EDIT_TEXT), Some("Private draft"));
+    ui.click(SAVE_EDIT);
+    ui.click("memory-scope-legacy");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-summary-empty").is_some());
+    assert!(!tree.to_string().contains("Private draft"));
+    ui.click("memory-scope-conversation");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-summary-empty").is_some());
+    assert!(node(&tree, EDIT_TEXT).is_none());
+    assert!(fixture.summaries(&fixture.scope).is_empty());
+}
+
+#[test]
+fn releasing_save_after_cancel_and_same_summary_reopen_cannot_commit_the_replacement() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "Original");
+    let mut ui = open_summaries(&mut fixture);
+    let change = |ui: &mut Runtime<anima_app::State>, suffix: &str| {
+        activate(ui, "memory-summary-edit-one");
+        ui.update(|_, tx| tx.focus(EDIT_TEXT, true));
+        ui.frame(DT);
+        ui.key(KeyEvent::from(Key::End));
+        ui.key(KeyEvent::from(Key::Text(suffix.into())));
+        ui.frame(DT);
+    };
+    change(&mut ui, " A");
+    let (x, y) = ui.find(SAVE_EDIT).unwrap();
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.frame(DT);
+    assert!(ui.pressing());
+    activate(&mut ui, CANCEL_EDIT);
+    change(&mut ui, " B");
+    assert_eq!(ui.find(SAVE_EDIT), Some((x, y)));
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert_eq!(input(&tree, EDIT_TEXT), Some("Original B"));
+    assert!(node(&tree, "memory-saving").is_none());
+    assert_eq!(fixture.summaries(&fixture.scope)[0].content, "Original");
+    activate(&mut ui, SAVE_EDIT);
+    wait_for(&mut ui, |tree| {
+        named(tree, "Summary updated.") && named(tree, "Original B")
+    });
+}
+
+fn wait_for_phone_editor(ui: &mut Runtime<anima_app::State>, with_error: bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui.frame(DT);
+        let elements = ui.elements();
+        let [left, top, width, height] = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("memory-scroll"))
+            .unwrap()
+            .rect;
+        let visible = |key: &str, min_height: f32| {
+            elements.iter().any(|el| {
+                let [x, y, w, h] = el.rect;
+                !el.exiting
+                    && el.key.as_deref() == Some(key)
+                    && x >= left
+                    && y >= top
+                    && w >= 48.
+                    && h >= min_height
+                    && x + w <= left + width
+                    && y + h <= top + height
+            })
+        };
+        if [EDIT_DAY, EDIT_TEXT, SAVE_EDIT, CANCEL_EDIT]
+            .into_iter()
+            .all(|key| visible(key, 48.))
+            && (!with_error || visible("memory-summary-edit-error", 1.))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "phone editor fields, alert or actions are clipped (with_error={with_error})"
+        );
+    }
+}
+
+#[test]
+fn phone_edit_reveals_the_focused_day_and_both_full_size_actions() {
+    let mut fixture = Fixture::new();
+    fixture.summary("one", "2026-11-25", "A summary");
+    fixture.summary_sql("create trigger reject_edit before update on summaries begin select raise(abort, 'refused'); end;");
+    let mut ui = fixture.app_at((390., 844.));
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-body").is_some());
+    activate(&mut ui, "memory-tab-summaries");
+    activate(&mut ui, "memory-summary-edit-one");
+    wait_for_phone_editor(&mut ui, false);
+    assert!(has_state(
+        node(&ui.accessibility_json(), EDIT_DAY).unwrap(),
+        "input",
+        "focused"
+    ));
+    fill(&mut ui, EDIT_DAY, "2026-11-25", "2026-02-29");
+    activate(&mut ui, SAVE_EDIT);
+    let tree = ui.accessibility_json();
+    assert!(named(&tree, "Enter a valid calendar day as YYYY-MM-DD."));
+    assert_eq!(input(&tree, EDIT_DAY), Some("2026-02-29"));
+    wait_for_phone_editor(&mut ui, true);
+
+    fill(&mut ui, EDIT_DAY, "2026-02-29", "2026-11-26");
+    activate(&mut ui, SAVE_EDIT);
+    let tree = wait_for(&mut ui, |tree| {
+        named(
+            tree,
+            "Couldn’t save this summary. Your text is still here. Try again.",
+        )
+    });
+    assert_eq!(input(&tree, EDIT_DAY), Some("2026-11-26"));
+    wait_for_phone_editor(&mut ui, true);
+    ui.click(CANCEL_EDIT);
+    assert!(has_state(
+        &ui.accessibility_json(),
+        "memory-summary-edit-one",
+        "focused"
+    ));
+}
+
 #[test]
 fn echo_create_and_confirmed_delete_keep_other_chips_and_universes_intact() {
     let mut fixture = Fixture::new();
@@ -519,6 +981,8 @@ fn reopening_after_a_same_session_retag_never_saves_the_previous_universes_draft
         "Only at the market",
         JournalKind::Note,
     );
+    fixture.summary("old", "2026-11-25", "Original");
+    let mut original = fixture.summaries(&fixture.scope).remove(0);
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| node(tree, "memory-journal-empty").is_some());
     fill(
@@ -527,6 +991,10 @@ fn reopening_after_a_same_session_retag_never_saves_the_previous_universes_draft
         "",
         "Private observatory draft",
     );
+    ui.click("memory-tab-summaries");
+    ui.click("memory-summary-edit-old");
+    fill(&mut ui, EDIT_TEXT, "Original", "Private summary edit");
+    ui.click("memory-tab-journal");
     ui.update(|s, _| s.navigate(anima_app::Screen::Sessions));
     fixture
         .executor
@@ -550,6 +1018,19 @@ fn reopening_after_a_same_session_retag_never_saves_the_previous_universes_draft
         ["Only at the market"]
     );
     assert!(fixture.entries(&fixture.scope).is_empty());
+    ui.click("memory-tab-summaries");
+    let tree = ui.accessibility_json();
+    assert!(!named(&tree, "Write a journal entry first."));
+    let row = node(&tree, "memory-summary-row-old").unwrap();
+    assert!(named(row, "Original"));
+    assert!(named(row, "Universe: market"));
+    assert!(node(&tree, "memory-summary-editor").is_none());
+    assert!(node(&tree, EDIT_TEXT).is_none());
+    assert!(!tree.to_string().contains("Private summary edit"));
+    // Retagging moves the saved row, never the unsent changes.
+    original.universe_id = Some("market".into());
+    assert_eq!(fixture.summaries(&fixture.other_universe), [original]);
+    assert!(fixture.summaries(&fixture.scope).is_empty());
 }
 
 #[test]
@@ -714,6 +1195,11 @@ fn corrupt_summary_is_an_error_not_an_empty_library_and_refresh_recovers() {
     assert!(node(&tree, "memory-journal-empty").is_none());
     assert!(node(&tree, "memory-summary-empty").is_none());
     assert!(!format!("{tree:?}").contains("SECRET local database detail"));
+    ui.click("memory-tab-summaries");
+    let tree = ui.accessibility_json();
+    assert!(node(&tree, "memory-error").is_some());
+    assert!(node(&tree, "memory-summary-empty").is_none());
+    ui.click("memory-tab-journal");
     database
         .with_connection(|connection| {
             connection.execute(

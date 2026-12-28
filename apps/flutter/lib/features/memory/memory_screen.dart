@@ -212,107 +212,77 @@ class _MemoryScreenState extends State<MemoryScreen> {
     );
   }
 
-  Future<void> _deleteSummary(Map<String, dynamic> summary) async {
+  Future<void> _confirmDelete({
+    required String title,
+    required String question,
+    required Future<bool> Function() delete,
+    required String Function(bool deleted) status,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text(title),
+        content: Text(question),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await delete();
+      if (!mounted) return;
+      setState(() {
+        _status = status(deleted);
+      });
+      await _load();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  Future<void> _deleteSummary(Map<String, dynamic> summary) {
     final id = summary['id']?.toString() ?? '';
     final day = summary['day']?.toString() ?? '';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Delete summary?'),
-        content: Text('Delete the summary for $day? This cannot be undone.'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+    final label = day.isEmpty ? id : day;
+    return _confirmDelete(
+      title: 'Delete summary?',
+      question: 'Delete the summary for $day? This cannot be undone.',
+      delete: () => widget.client.stmmDelete(id),
+      status: (deleted) => deleted
+          ? 'Deleted summary for $label'
+          : 'Summary for $label was already gone',
     );
-    if (confirmed != true || !mounted) return;
-    try {
-      final deleted = await widget.client.stmmDelete(id);
-      if (!mounted) return;
-      setState(() {
-        _status = deleted
-            ? 'Deleted summary for ${day.isEmpty ? id : day}'
-            : 'Summary for ${day.isEmpty ? id : day} was already gone';
-      });
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
   }
 
-  Future<void> _deleteEntry(Map<String, dynamic> entry) async {
+  Future<void> _deleteEntry(Map<String, dynamic> entry) {
     final id = entry['id']?.toString() ?? '';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Delete journal entry?'),
-        content: Text('Delete journal entry $id? This cannot be undone.'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+    return _confirmDelete(
+      title: 'Delete journal entry?',
+      question: 'Delete journal entry $id? This cannot be undone.',
+      delete: () => widget.client.journalDelete(id),
+      status: (deleted) =>
+          deleted ? 'Deleted journal entry $id' : 'Journal entry $id was already gone',
     );
-    if (confirmed != true || !mounted) return;
-    try {
-      final deleted = await widget.client.journalDelete(id);
-      if (!mounted) return;
-      setState(() {
-        _status = deleted
-            ? 'Deleted journal entry $id'
-            : 'Journal entry $id was already gone';
-      });
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
   }
 
-  Future<void> _deleteChip(EchoChipInfo chip) async {
+  Future<void> _deleteChip(EchoChipInfo chip) {
     final view = _chipView(chip.chipJson);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Delete echo chip?'),
-        content: Text('Delete chip "${view.content}"? This cannot be undone.'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+    return _confirmDelete(
+      title: 'Delete echo chip?',
+      question: 'Delete chip "${view.content}"? This cannot be undone.',
+      delete: () => widget.client.echoDelete(chip.id),
+      status: (deleted) => deleted
+          ? 'Deleted echo chip "${view.content}"'
+          : 'Echo chip "${view.content}" was already gone',
     );
-    if (confirmed != true || !mounted) return;
-    try {
-      final deleted = await widget.client.echoDelete(chip.id);
-      if (!mounted) return;
-      setState(() {
-        _status = deleted
-            ? 'Deleted echo chip "${view.content}"'
-            : 'Echo chip "${view.content}" was already gone';
-      });
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
   }
 
   /// Manual chip create: the scope field names the owning character, and the

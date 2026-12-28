@@ -238,6 +238,33 @@ void main() {
         find.text('Summary for 2026-12-01 was already gone'),
         findsOneWidget,
       );
+      client.summaries[0] = <String, dynamic>{
+        ...client.summaries.single,
+        'day': '',
+      };
+
+      await tester.tap(find.byKey(const Key('memory-entry-delete')).first);
+      await tester.pumpAndSettle();
+      await _tapConfirmDelete(tester);
+      expect(client.callsFor('journal.delete').single.payload,
+          <String, dynamic>{'id': 'e1'});
+      expect(find.text('Journal entry e1 was already gone'), findsOneWidget);
+      expect(find.text('entry alpha'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('memory-chip-delete')).first);
+      await tester.pumpAndSettle();
+      await _tapConfirmDelete(tester);
+      expect(client.callsFor('echo.delete').single.payload,
+          <String, dynamic>{'id': 'chip-1'});
+      expect(find.text('Echo chip "chip alpha" was already gone'), findsOneWidget);
+      expect(find.text('chip alpha'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('memory-summary-delete')));
+      await tester.pumpAndSettle();
+      await _tapConfirmDelete(tester);
+      expect(client.callsFor('stmm.delete').last.payload,
+          <String, dynamic>{'id': 'sum-1'});
+      expect(find.text('Summary for sum-1 was already gone'), findsOneWidget);
     });
 
     testWidgets('journal entry confirm deletes only that entry', (tester) async {
