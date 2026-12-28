@@ -9,7 +9,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:anima_control/legacy/settings/chat_values.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/composer_draft_store.dart';
@@ -82,11 +82,11 @@ void main() {
       expect(controller.sendMode, 'enter');
       expect(controller.suggestMode, 'double-enter');
       expect(
-        ChatComposerController.validSendModes,
+        chatSendModes,
         <String>{'enter', 'ctrl-enter', 'double-enter'},
       );
       expect(
-        ChatComposerController.validSuggestModes,
+        chatSuggestModes,
         <String>{'enter', 'ctrl-enter', 'double-enter', 'disabled'},
       );
       expect(ChatComposerController.maxAttachmentCount, 4);

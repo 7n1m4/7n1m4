@@ -7,7 +7,7 @@ use anima_runtime::settings::SettingsError;
 use rune::{El, TextEdit, col, row};
 
 use crate::theme::{self, Selected};
-use crate::{State, chat};
+use crate::{Screen, State, chat};
 
 const INVALID: &str = "Chat settings contain invalid values. Check each field and try again.";
 const CHANGED: &str = "A preference you edited changed elsewhere. Reload before saving.";
@@ -169,7 +169,75 @@ pub(super) fn refresh(s: &mut State) {
     );
 }
 
+// Detached chat shares this editor with the main window. Never adopt, discard,
+// or submit a form the user is editing there, including a rejected submission.
+pub(crate) fn send_key_issue(s: &State) -> Option<&'static str> {
+    let editor = &s.settings.chat_preferences;
+    if save_failed(s) {
+        Some(if editor.load_error == Some(CHANGED) {
+            "Chat preferences changed elsewhere. Review the unsaved changes."
+        } else {
+            "Could not save chat preferences. Your changes are still available."
+        })
+    } else if !editor.saving()
+        && (editor.loaded.is_some() || s.settings.editing(super::StagePage::ChatPreferences))
+    {
+        Some("Finish editing Chat preferences before changing the send key here.")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn send_key_review(s: &State, issue: &str) -> El {
+    let mut panel = col().w_full().gap(4.).child(
+        theme::hint(&s.theme, issue)
+            .key("chat-send-key-error")
+            .role("alert")
+            .color(s.theme.danger),
+    );
+    let editing = s.screen == Screen::Settings && s.settings.stage_route.is_some();
+    if !editing || s.window_hidden() {
+        panel = panel.child(theme::button(
+            &s.theme,
+            "chat-send-key-review",
+            if editing {
+                "Show Settings"
+            } else {
+                "Review chat preferences"
+            },
+            |s| {
+                // Re-show a closed primary without leaving its current form.
+                // Opening a different page here could discard another draft.
+                if s.screen == Screen::Settings {
+                    if s.window_hidden() {
+                        s.navigate(Screen::Settings);
+                    }
+                    if s.settings.stage_route.is_some() {
+                        return;
+                    }
+                }
+                super::recover_editor(s, super::StagePage::ChatPreferences);
+            },
+        ));
+    }
+    panel
+}
+
+pub(crate) fn save_send_key(s: &mut State, base: ChatSettings, mode: ChatSendMode) {
+    if saving(s) || send_key_issue(s).is_some() || base.send_mode == mode {
+        return;
+    }
+    let editor = &mut s.settings.chat_preferences;
+    editor.apply(base);
+    editor.send = mode;
+    submit(s, Status::SavingAway);
+}
+
 fn save(s: &mut State) {
+    submit(s, Status::Saving);
+}
+
+fn submit(s: &mut State, status: Status) {
     let editor = &mut s.settings.chat_preferences;
     if !editor.editable() || editor.status == Status::Saved {
         return;
@@ -185,7 +253,8 @@ fn save(s: &mut State) {
         stream_idle_timeout_ms,
     };
     editor.request = editor.request.wrapping_add(1);
-    editor.status = Status::Saving;
+    let toolbar = status == Status::SavingAway;
+    editor.status = status;
     chat::saving_settings(s, true);
     s.task(
         move |handle| async move { handle.save_chat_preferences(base, draft).await },
@@ -209,7 +278,8 @@ fn save(s: &mut State) {
                     if matches!(error, SettingsError::Invalid) {
                         editor.load_error = Some(CHANGED);
                     }
-                    if away && s.interactive() {
+                    // The toolbar already presents an alert with direct recovery.
+                    if away && s.interactive() && (!toolbar || s.screen != Screen::Chat) {
                         s.notice = Some(FAILED_AWAY.into());
                     }
                 }
@@ -257,21 +327,32 @@ fn shortcuts<M: Copy + PartialEq + 'static>(
         .child(choices)
 }
 
-fn gesture_hint(send: ChatSendMode, suggest: ChatSuggestMode) -> &'static str {
+pub(crate) fn send_key_hint(send: ChatSendMode, suggest: ChatSuggestMode) -> Option<&'static str> {
     use ChatSendMode as Send;
     use ChatSuggestMode as Suggest;
     match (send, suggest) {
-        (_, Suggest::Disabled) => "Only the shortcut is off. The Suggest button still works.",
-        (Send::Enter, Suggest::DoubleEnter) => {
-            "Enter sends before a second press can request suggestions. Use the Suggest button."
-        }
-        (Send::DoubleEnter, Suggest::Enter) => {
-            "Enter is reserved for suggestions, so Double Enter cannot send. Use the Send button."
-        }
+        (Send::DoubleEnter, Suggest::Enter) => Some(
+            "Enter is reserved for suggestions, so Double Enter cannot send. Use the Send button.",
+        ),
         (Send::Enter, Suggest::Enter)
         | (Send::CtrlEnter, Suggest::CtrlEnter)
         | (Send::DoubleEnter, Suggest::DoubleEnter) => {
-            "These shortcuts match. Suggestions take priority. Use the Send button."
+            Some("These shortcuts match. Suggestions take priority. Use the Send button.")
+        }
+        _ => None,
+    }
+}
+
+fn gesture_hint(send: ChatSendMode, suggest: ChatSuggestMode) -> &'static str {
+    if let Some(hint) = send_key_hint(send, suggest) {
+        return hint;
+    }
+    match (send, suggest) {
+        (_, ChatSuggestMode::Disabled) => {
+            "Only the shortcut is off. The Suggest button still works."
+        }
+        (ChatSendMode::Enter, ChatSuggestMode::DoubleEnter) => {
+            "Enter sends before a second press can request suggestions. Use the Suggest button."
         }
         _ => "Use the suggestion shortcut to request ideas for your next message.",
     }

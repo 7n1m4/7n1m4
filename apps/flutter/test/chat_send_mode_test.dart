@@ -8,7 +8,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:anima_control/legacy/settings/chat_values.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
@@ -93,7 +93,7 @@ void main() {
     addTearDown(controller.dispose);
 
     expect(controller.sendMode, 'enter');
-    for (final mode in ChatComposerController.validSendModes) {
+    for (final mode in chatSendModes) {
       client.settingsToLoad = <String, dynamic>{'sendMode': mode};
       await controller.loadContextSettings();
       expect(controller.sendMode, mode);
@@ -223,7 +223,7 @@ void main() {
   });
 
   testWidgets('Shift+Enter never sends in any mode', (tester) async {
-    for (final mode in ChatComposerController.validSendModes) {
+    for (final mode in chatSendModes) {
       final sends = <String>[];
       final client = _client(mode, sends);
       addTearDown(client.dispose);

@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../legacy/chat/chat_terminal_frame.dart';
+import '../../legacy/settings/chat_values.dart';
 import 'composer_draft_store.dart';
 
 /// Map-valued JSON object, or null when the field has another shape.
@@ -196,13 +197,8 @@ class ChatComposerController extends ChangeNotifier {
   /// Context settings with `settings.get` semantics.
   Map<String, dynamic> get contextSettings => _contextSettings;
 
-  /// Valid values for the daemon-owned `settings/chat/send-mode` verb.
+  /// Fallback when the saved send shortcut is absent or invalid.
   static const String defaultSendMode = 'enter';
-  static const Set<String> validSendModes = <String>{
-    'enter',
-    'ctrl-enter',
-    'double-enter',
-  };
 
   /// Send trigger selected on the daemon (`settings.get('chat')`).
   ///
@@ -211,28 +207,22 @@ class ChatComposerController extends ChangeNotifier {
   /// composer. Mirrors `useSettingsChat.sendMode`.
   String get sendMode {
     final value = _contextSettings['sendMode'];
-    return value is String && validSendModes.contains(value)
+    return value is String && chatSendModes.contains(value)
         ? value
         : defaultSendMode;
   }
 
-  /// Valid values for the daemon-owned `settings/chat/suggest-mode` verb.
+  /// Fallback when the saved suggestion shortcut is absent or invalid.
   static const String defaultSuggestMode = 'double-enter';
-  static const Set<String> validSuggestModes = <String>{
-    'enter',
-    'ctrl-enter',
-    'double-enter',
-    'disabled',
-  };
 
   /// Suggest trigger selected on the daemon (`settings.get('chat')`).
   ///
-  /// Read-only mirror mirroring [sendMode]: missing or unknown values fall
-  /// back to 'double-enter' (the daemon serde default in `chat_values.dart`)
+  /// Like [sendMode], missing or unknown values fall back to 'double-enter'
+  /// (the daemon serde default in `chat_values.dart`)
   /// so the composer cannot be locked out of the safe path.
   String get suggestMode {
     final value = _contextSettings['suggestMode'];
-    return value is String && validSuggestModes.contains(value)
+    return value is String && chatSuggestModes.contains(value)
         ? value
         : defaultSuggestMode;
   }

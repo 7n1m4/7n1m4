@@ -31,6 +31,7 @@ mod vision;
 
 use appearance::{ThemeEditor, appearance};
 use catalog::{DESTINATIONS, SHORTCUTS, catalog};
+pub(crate) use chat_preferences::{save_send_key, send_key_hint, send_key_issue, send_key_review};
 pub(crate) use search::key;
 use search::{SearchIndex, SearchItem, pick};
 

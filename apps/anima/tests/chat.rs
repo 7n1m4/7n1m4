@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
-use anima_app::{State, test_app_with_runtime};
+use anima_app::{Screen, State, test_app_with_runtime};
 use anima_core::settings::{CardsSettings, ChatSendMode, ChatSettings, ChatSuggestMode};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::{ProfilePaths, Runtime as Companion};
@@ -121,16 +121,20 @@ fn editor(rt: &Runtime<State>) -> String {
     field_value(&rt.accessibility_json(), "composer")
 }
 
-/// A composer is usable only once the session finished loading: while the
-/// switch is in flight the field renders disabled and ignores input.
-fn is_disabled(tree: &Value, key: &str) -> bool {
+fn has_state(tree: &Value, key: &str, state: &str) -> bool {
     node(tree, key).is_some_and(|n| {
         n.get("states")
             .and_then(Value::as_array)
-            .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("disabled")))
+            .is_some_and(|states| states.iter().any(|s| s.as_str() == Some(state)))
     })
 }
 
+fn is_disabled(tree: &Value, key: &str) -> bool {
+    has_state(tree, key, "disabled")
+}
+
+/// A composer is usable only once the session finished loading: while the
+/// switch is in flight the field renders disabled and ignores input.
 fn composer_ready(tree: &Value) -> bool {
     node(tree, "composer").is_some() && !is_disabled(tree, "composer")
 }
@@ -399,6 +403,7 @@ fn an_external_shortcut_change_makes_enter_suggest_once_without_sending_on_phone
     rt.set_viewport((320.0, 884.0), 1.0);
     rt.set_keyboard_inset(240.0);
     wait_for(&mut rt, composer_ready);
+    assert!(node(&rt.accessibility_json(), "chat-send-key").is_none());
     rt.click("composer");
     type_text(&mut rt, "  ");
     executor
@@ -1929,6 +1934,391 @@ fn modified_enter_preserves_multiline_draft_then_plain_enter_persists_once_and_o
     assert_eq!(editor(&rt), "");
 }
 
+fn send_key_ready(tree: &Value, label: &str) -> bool {
+    node(tree, "chat-send-key")
+        .and_then(|button| button.get("description"))
+        .and_then(Value::as_str)
+        == Some(label)
+        && !is_disabled(tree, "chat-send-key")
+}
+
+#[test]
+fn send_key_keyboard_escape_keeps_the_draft_then_ctrl_enter_alone_sends_hello_once() {
+    let (directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    wait_for(&mut rt, |tree| {
+        send_key_ready(tree, "Enter")
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.id == session)
+    });
+    let db = chat_db(&directory);
+    db.execute_batch(
+        "CREATE TABLE shortcut_writes (n INTEGER);
+         CREATE TRIGGER shortcut_insert AFTER INSERT ON settings WHEN new.key='settings/chat'
+         BEGIN INSERT INTO shortcut_writes VALUES(1); END;
+         CREATE TRIGGER shortcut_update AFTER UPDATE ON settings WHEN new.key='settings/chat'
+         BEGIN INSERT INTO shortcut_writes VALUES(1); END;",
+    )
+    .unwrap();
+    let writes = || {
+        db.query_row("SELECT count(*) FROM shortcut_writes", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let mut expected = executor.block_on(handle.chat_preferences()).unwrap();
+    rt.click("composer");
+    type_text(&mut rt, "hello");
+    rt.click("chat-send-key");
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-enter", "checked")
+    });
+    rt.click("chat-send-key-enter");
+    wait_for(&mut rt, |tree| has_state(tree, "composer", "focused"));
+    rt.update(|_, tx| tx.focus("chat-send-key", true));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-enter", "focused")
+    });
+    let tree = rt.accessibility_json();
+    for (key, label, state) in [
+        ("chat-send-key-enter", "Enter", "checked"),
+        ("chat-send-key-ctrl", "Ctrl + Enter", "unchecked"),
+        ("chat-send-key-double", "Double Enter", "unchecked"),
+    ] {
+        let item = node(&tree, key).unwrap();
+        assert_eq!(
+            item.get("role").and_then(Value::as_str),
+            Some("menu-item-radio")
+        );
+        assert_eq!(item.get("name").and_then(Value::as_str), Some(label));
+        assert!(has_state(&tree, key, state));
+    }
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let rect = |key: &str| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
+    let [x, y, w, _] = rect("chat-send-key");
+    let [mx, my, mw, mh] = rect("chat-send-key-menu");
+    assert!(mw >= 180. && (mx + mw - x - w).abs() <= 1.);
+    assert!((my + mh + 8. - y).abs() <= 1.);
+    rt.key(Key::Down.into());
+    rt.frame(DT);
+    rt.key(Key::Escape.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-send-key", "focused"));
+    assert!(node(&rt.accessibility_json(), "chat-send-key-menu").is_none());
+    assert_eq!(editor(&rt), "hello");
+    assert_eq!(writes(), 0);
+
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-enter", "focused")
+    });
+    rt.key(Key::Down.into());
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-ctrl", "focused")
+    });
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Ctrl + Enter"));
+    expected.send_mode = ChatSendMode::CtrlEnter;
+    assert_eq!(
+        executor.block_on(handle.chat_preferences()).unwrap(),
+        expected
+    );
+    assert_eq!(writes(), 1);
+    assert_eq!(editor(&rt), "hello");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    rt.click("composer");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    wait_for(&mut rt, |tree| {
+        field_value(tree, "composer").is_empty() && node(tree, "chat-provider-setup").is_some()
+    });
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        (history[0].role.as_str(), history[0].content.as_str()),
+        ("user", "hello")
+    );
+    rt.set_viewport((900., 1200.), 1.);
+    rt.update(|s, _| s.navigate(Screen::Settings));
+    rt.frame(DT);
+    rt.update(|_, tx| tx.scroll_into_view("settings-route-chat-preferences"));
+    rt.frame(DT);
+    rt.click("settings-route-chat-preferences");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-stream-idle-timeout-ms").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_state(&tree, "chat-send-ctrl-enter", "selected"));
+    assert!(has_state(&tree, "chat-suggest-disabled", "selected"));
+    assert_eq!(
+        field_value(&tree, "chat-stream-idle-timeout-ms"),
+        expected.stream_idle_timeout_ms.to_string()
+    );
+}
+
+#[test]
+fn send_key_held_choice_cannot_overwrite_a_new_shortcut() {
+    let (_directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Enter"));
+    rt.click("composer");
+    type_text(&mut rt, "held draft");
+    rt.click("chat-send-key");
+    wait_for(&mut rt, |tree| node(tree, "chat-send-key-ctrl").is_some());
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("chat-send-key-ctrl").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    executor
+        .block_on(handle.update::<ChatSettings>(|p| p.send_mode = ChatSendMode::DoubleEnter))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        send_key_ready(tree, "Double Enter") && node(tree, "chat-send-key-menu").is_none()
+    });
+    rt.update(|_, tx| tx.focus("chat-send-key", true));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-double", "checked")
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("chat-send-key-ctrl"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(DT);
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "chat-send-key-double",
+        "checked"
+    ));
+    assert_eq!(
+        executor
+            .block_on(handle.chat_preferences())
+            .unwrap()
+            .send_mode,
+        ChatSendMode::DoubleEnter
+    );
+    rt.click("chat-send-key-ctrl");
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Ctrl + Enter"));
+    assert_eq!(editor(&rt), "held draft");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        executor
+            .block_on(handle.chat_preferences())
+            .unwrap()
+            .send_mode,
+        ChatSendMode::CtrlEnter
+    );
+}
+
+#[test]
+fn send_key_reflows_on_desktop_and_suggestions_still_win_a_matching_binding() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::CtrlEnter, Some(provider.clone()));
+    executor
+        .block_on(handle.update::<ChatSettings>(|prefs| {
+            prefs.suggest_mode = ChatSuggestMode::DoubleEnter;
+            prefs.stream_idle_timeout_ms = 42_000;
+        }))
+        .unwrap();
+    rt.set_viewport((510., 850.), 1.);
+    wait_for(&mut rt, |tree| {
+        send_key_ready(tree, "Ctrl + Enter")
+            && node(tree, "chat-suggest")
+                .and_then(|n| n.get("description"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("Press Enter twice"))
+    });
+    let tree = rt.accessibility_json();
+    assert!(is_disabled(&tree, "send"));
+    assert!(node(&tree, "chat-send-key-hint").is_none());
+    rt.click("chat-send-key");
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-ctrl", "checked")
+    });
+    rt.click("chat-send-key-double");
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Double Enter"));
+    let tree = rt.accessibility_json();
+    let hint = node(&tree, "chat-send-key-hint").unwrap();
+    assert_eq!(hint.get("role").and_then(Value::as_str), Some("status"));
+    assert!(text_in(hint, "Suggestions take priority"));
+    assert!(text_in(hint, "Use the Send button"));
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    for key in [
+        "chat-add-image",
+        "chat-suggest",
+        "chat-mic",
+        "chat-send-key",
+        "send",
+    ] {
+        let button = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap();
+        let [x, y, w, h] = button.visible;
+        assert!(x >= 0. && y >= 0. && w >= 48. && h >= 48., "{key} clipped");
+        assert!(x + w <= 510.5 && y + h <= 850.5, "{key} outside desktop");
+    }
+    let prefs = executor.block_on(handle.chat_preferences()).unwrap();
+    assert_eq!(prefs.suggest_mode, ChatSuggestMode::DoubleEnter);
+    assert_eq!(prefs.stream_idle_timeout_ms, 42_000);
+    rt.click("composer");
+    type_text(&mut rt, "seed");
+    rt.key(Key::Enter.into());
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
+    assert_eq!(editor(&rt), "seed\n");
+    inputs[0]
+        .send(Ok(ChatChunk::text(
+            r#"{"options":[{"title":"Ask","message":"Can we talk?"}]}"#,
+        )))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    assert!(editor(&rt).is_empty());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages[0].content.contains("seed"));
+    drop(requests);
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn send_key_conflict_preserves_both_the_saved_choice_and_the_rejected_draft() {
+    let (directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Enter"));
+    rt.click("composer");
+    type_text(&mut rt, "untouched");
+    rt.click("chat-send-key");
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-key-enter", "checked")
+    });
+    chat_db(&directory).execute(
+        "UPDATE settings SET value=json_set(value, '$.sendMode', 'double-enter') WHERE key='settings/chat'",
+        [],
+    ).unwrap();
+    rt.click("chat-send-key-ctrl");
+    wait_for(&mut rt, |tree| node(tree, "chat-send-key-error").is_some());
+    assert!(is_disabled(&rt.accessibility_json(), "chat-send-key"));
+    assert_eq!(editor(&rt), "untouched");
+    assert_eq!(
+        executor
+            .block_on(handle.chat_preferences())
+            .unwrap()
+            .send_mode,
+        ChatSendMode::DoubleEnter
+    );
+    rt.click("chat-send-key-review");
+    wait_for(&mut rt, |tree| node(tree, "chat-stale").is_some());
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "chat-send-ctrl-enter",
+        "selected"
+    ));
+    rt.update(|_, tx| tx.scroll_into_view("chat-reload"));
+    rt.frame(DT);
+    rt.click("chat-reload");
+    wait_for(&mut rt, |tree| {
+        has_state(tree, "chat-send-double-enter", "selected")
+    });
+    rt.click("settings-back");
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Double Enter"));
+    assert_eq!(editor(&rt), "untouched");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn send_key_write_failure_stays_recoverable_on_quit() {
+    let (directory, executor, mut rt, handle, _, _) = fixture(ChatSendMode::Enter);
+    wait_for(&mut rt, |tree| send_key_ready(tree, "Enter"));
+    let db = chat_db(&directory);
+    db.execute_batch(
+        "CREATE TRIGGER reject_insert BEFORE INSERT ON settings WHEN new.key='settings/chat'
+         BEGIN SELECT RAISE(ABORT,'private write failure'); END;
+         CREATE TRIGGER reject_update BEFORE UPDATE ON settings WHEN new.key='settings/chat'
+         BEGIN SELECT RAISE(ABORT,'private write failure'); END;",
+    )
+    .unwrap();
+    rt.click("composer");
+    type_text(&mut rt, "still composing");
+    rt.click("chat-send-key");
+    wait_for(&mut rt, |tree| node(tree, "chat-send-key-double").is_some());
+    rt.click("chat-send-key-double");
+    wait_for(&mut rt, |tree| node(tree, "chat-send-key-error").is_some());
+    let tree = rt.accessibility_json();
+    assert!(!text_in(&tree, "private write failure"));
+    assert!(is_disabled(&tree, "chat-send-key"));
+    assert_eq!(editor(&rt), "still composing");
+    assert_eq!(
+        executor
+            .block_on(handle.chat_preferences())
+            .unwrap()
+            .send_mode,
+        ChatSendMode::Enter
+    );
+    db.execute_batch("DROP TRIGGER reject_insert; DROP TRIGGER reject_update;")
+        .unwrap();
+    rt.request_quit(rune::QuitReason::User);
+    wait_for(&mut rt, |tree| node(tree, "chat-save-error").is_some());
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "chat-send-double-enter",
+        "selected"
+    ));
+    rt.update(|_, tx| tx.scroll_into_view("chat-save"));
+    rt.frame(DT);
+    rt.click("chat-save");
+    wait_for(&mut rt, |tree| node(tree, "chat-saved").is_some());
+    assert_eq!(
+        executor
+            .block_on(handle.chat_preferences())
+            .unwrap()
+            .send_mode,
+        ChatSendMode::DoubleEnter
+    );
+}
+
 #[test]
 fn ctrl_enter_keeps_plain_enter_local_and_sends_original_text() {
     let (_directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::CtrlEnter);
@@ -2118,6 +2508,10 @@ fn malformed_shortcuts_do_not_hide_history_or_draft_or_guess_an_enter_binding() 
     let tree = rt.accessibility_json();
     assert!(text_in(node(&tree, &bubble).unwrap(), "remember this"));
     assert_eq!(editor(&rt), "private draft");
+    assert!(is_disabled(&tree, "chat-send-key"));
+    rt.click("chat-send-key");
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "chat-send-key-menu").is_none());
     assert!(!is_disabled(&tree, "send"));
     rt.click("composer");
     rt.key(Key::Enter.into());

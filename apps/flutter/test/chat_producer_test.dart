@@ -13,7 +13,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:anima_control/legacy/settings/chat_values.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
@@ -296,7 +296,7 @@ void main() {
       addTearDown(controller.dispose);
 
       expect(controller.suggestMode, 'double-enter');
-      for (final mode in ChatComposerController.validSuggestModes) {
+      for (final mode in chatSuggestModes) {
         client.suggestMode = mode;
         await controller.loadContextSettings();
         expect(controller.suggestMode, mode);
