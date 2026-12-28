@@ -4,9 +4,9 @@ Use with the [cycle](hillclimb-cycle.md) and [peer protocol](../../AGENTS.md#11-
 
 ## Recovery and coordination
 
-Keep the ownership matrix, frozen evidence and hashes, roster, transcript references, decision records and command outputs under `~/.cache/7n1m4/<wave>/`, outside the checkout. Preserve pre-existing edits. If a lane stalls, send a specific question about the missing deliverable. Inspect the last handoff and partial work before resuming in place or transferring ownership. Do not redispatch a completed lane or count a replacement twice.
+Keep the ownership matrix, frozen evidence and hashes, roster, transcript references, decision records and command outputs under `~/.cache/7n1m4/<wave>/`, outside the checkout. Preserve pre-existing edits. Stall recovery follows [the stuck-agent protocol](../../AGENTS.md#stalled-agent-recovery).
 
-For a contested decision, list the options and eligible participants first. Record each peer's choice and supporting source anchor, abstentions, unresolved objections and the outcome. The coordinator publishes the decision, not a separate override. A vote never grants file ownership. Send a matrix revision to the old and new owners before a transfer.
+For a contested decision, list the options and eligible participants first. Record each peer's choice and supporting source anchor, abstentions, unresolved objections and the outcome. The coordinator publishes the decision, not a separate override. A vote never grants file ownership. Send a matrix revision to the remaining active owners and the new owner before a transfer; a killed owner's acknowledgement is not required.
 
 Before implementation dispatch, freeze the base revision, path digests and the live matrix. Consult the named specialist early on version-sensitive cases. Contact the current owner, bind findings and releases to the matrix revision, and supersede obsolete objections only in a later revision.
 

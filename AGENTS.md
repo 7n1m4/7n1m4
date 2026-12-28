@@ -9,6 +9,7 @@ Anima's approved destination is **one local Rust application per device**. `apps
 - Keep the legacy daemon/channel trust gates, authenticated transport, secret projections and Flutter conformance checks intact until their consumers retire. Legacy protocol code is a compatibility/reference surface, not an invitation to add new Rune verbs or transport adapters.
 - Preserve profile ownership, migration backups, authorization, tool allowlists, opt-in sensing, cancellation, native rendering licenses and user data. Missing providers, models, permissions or devices are explicit unavailable states; never silently fall back to another writer or temporary profile.
 - Canonical sources are [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md), [`docs/data-catalog.md`](./docs/data-catalog.md), [`docs/rosetta-stone.md`](./docs/rosetta-stone.md), and the code. Legacy gateway designs remain historical until their last consumer retires.
+- For UI work, compare against the pinned AIRI Vue source and the desktop and narrow Rune views, identify additive Anima features, and record unverified differences as gaps rather than claiming parity.
 - Use Red→Green for behavior changes. Workers edit only; the coordinator runs scoped red/green checks, formatting, lint and final acceptance after all edits settle. Do not claim a gate that was not run.
 - Record migration state and durable decisions in the parity ledger/evidence pack, not by turning this file into a progress log.
 
@@ -125,6 +126,7 @@ One coordinator organizes the work. Use **up to 10 `task` lane leads by default*
 - Leads design and implement complete vertical slices, including relevant tests. They choose local details without waiting for central approval. Use `smol` only for bounded supporting research or explicitly assigned, exclusive mechanical edits, not architecture verdicts. No delegated agent runs checks, formatters, builds, Git operations or live E2E.
 - Assign one writer per file, including helpers and tests. Named dependencies are read-only unless owned; targeted project reads need no permission. No lead edits a file while a worker owns it. Transfer only after the old writer stops, with an explicit matrix revision. Preserve unrelated and pre-existing changes.
 - Batch independent work concurrently, including review. Resolve real prerequisites first; do not queue independent lanes behind each other. Avoid routine status chatter. Respond to blockers and continue unaffected work.
+- **Vibe routing:** In Vibe mode, route design, implementation requiring judgment, diagnosis and independent review to `good` (GPT Astra); use `fast` (DeepSeek Flash) for bounded lookups, mechanical edits and evidence collection. Escalate judgment calls to `good`.
 - Check dependency concentration before expanding. If one lead is both the shared-file writer and the integration point for several unrelated lifetimes, move complete responsibilities to peers at existing module boundaries. Keep one integration owner for each shared file. Prefer fewer well-defined contracts to more agents or message traffic.
 
 ### Consult the framework and interaction leads
@@ -148,7 +150,7 @@ The ownership matrix doubles as the shared board. **One card represents one obse
 
 **Review the proposed commit separately.** For a multi-slice checkpoint, dedicate a read-only lead to the combined changes, including new files, cross-slice behavior and the evidence claimed in the ledger. Return blockers to the responsible writers and review the corrections. The coordinator verifies the released selection, excludes unrelated work and commits only when authorized. A local commit does not authorize a push.
 
-**Hand off directly.** On an authorized repair, a review lead may wake the assigned implementer at `agent://<name>` with the card ID, failing sequence, source anchors and expected outcome. The implementer answers on that card, consults affected peers and returns the repair for independent review. Do not wait for the coordinator to relay messages. A wake-up does not grant new write scope, permit edits during verification or override a review-only request. If ownership changes, obtain the current writer's release and record the new assignment before editing.
+**Hand off directly.** On an authorized repair, a review lead may wake the assigned implementer at `agent://<name>` with the card ID, failing sequence, source anchors and expected outcome. The implementer answers on that card, consults affected peers and returns the repair for independent review. Do not wait for the coordinator to relay messages. A wake-up does not grant new write scope, permit edits during verification or override a review-only request. If ownership changes, record the current writer’s release (or confirmed termination under the stall rule) and the new assignment before editing.
 
 | State | Who moves it and why |
 | --- | --- |
@@ -161,6 +163,8 @@ The ownership matrix doubles as the shared board. **One card represents one obse
 
 Prefer helping an existing card over creating a duplicate. Leads negotiate sequencing and dependencies directly, share evidence asynchronously and may propose a split or mutual handoff. The coordinator records agreed moves and prevents overlap; routine work does not queue for central sign-off. Keep unblocked cards moving during discussion. Expand beyond the default only when capacity permits and independent **Ready** work cannot fit in current lanes. Never exceed the 50-lead ceiling.
 
+**Continuous execution.** While wave N verifies, plan N+1. Launch each independent card as soon as its scope, owners and inputs are frozen; immediately plan the next wave. Start independent review on each handoff and return findings to its owner as they arrive. Block only the affected work. Never idle or poll while authorized implementation, planning, review, evidence or recovery work is ready. When none remains, record the unblock condition rather than inventing work. Respect capacity, single writers and coordinator-only checks on settled inputs. Isolate or serialize overlapping inputs and serialize selective commits.
+
 ### Horizontal decisions and voting
 
 1. For a shared dependency, discrepancy or competing design, contact affected peers directly (`agent://<name>`). Give the case, source anchors, impact, options and recommendation. Share relevant evidence, not the entire transcript. Prefer agreement; local details do not need a ballot.
@@ -168,10 +172,20 @@ Prefer helping an existing card over creating a duplicate. Leads negotiate seque
 3. Give every named participant an opportunity to vote. Record votes and explicit abstentions by ID. Silence is not consent. A majority of eligible participants decides a reversible, in-scope technical question. Record the result, minority concerns and evidence once and notify the affected lanes. Do not block unrelated work.
 4. A tie, missing majority or unresolved tradeoff goes to the user with a concise recommendation. Votes cannot override user intent, safety, privacy, licensing, platform constraints or authorization. Material product changes, destructive actions and changes to externally relied-on contracts require the appropriate decision before implementation. The coordinator records agreed internal contracts and ownership transfers; do not present unilateral decisions as votes.
 
+### Stalled-agent recovery
+
+**Kill → analyze → redelegate.** A missed progress deadline, a loop, a hung tool or a dead session can confirm a stall. Elapsed time, a progressing job, a completed handoff or known backoff alone cannot.
+
+**Treat provider errors, including turn limits, as transient infrastructure failures, not task verdicts.** For a failed or stalled session, including a reviewer, follow these steps instead of nudging or resuming it. Respect rate-limit backoff.
+
+1. **Kill** only the stuck agent. Preserve its transcript. Confirm the agent and any outstanding writes have stopped before recording termination as release. If uncertain, block the transfer.
+2. **Analyze** the last actions, errors, partial edits and evidence against the original acceptance criteria. Check late findings against the actual candidate. Record the likely cause (or unknown), verified progress and remaining gap on the card.
+3. **Redelegate** only unfinished work. Revise the ownership matrix first. Give a different qualified agent **in a fresh session** the same card, exact paths, constraints, acceptance criteria, evidence, revised approach and deadline. A replacement reviewer must be independent, read-only and give a fresh verdict. Bound attempts. If backoff or capacity blocks reassignment, record the unblock condition, continue other work and redelegate in a fresh session when it clears. Never count attempts as completions.
+
 ### Evidence, recovery and acceptance
 
 - For a sweep, freeze the relevant source revision plus dirty-file digests, behavior IDs, actual Rune actions, runtime owners, consumers and named witnesses before dispatch. Include old callers/handlers only where needed to recover behavior. Store the hash, slices, roster, versioned matrix, rulings, ballots and receipts under `~/.cache/7n1m4/<wave>/`, outside Git. Never store secrets. Keep `AGENTS.md`, `docs/agents/` and shared ledgers under one coordinator writer.
-- Record agent ID, role, lead, paths, dispatch time, soft/hard deadlines and transcript reference. If stalled, send a targeted inventory-first nudge; recover interrupted work in the same session when possible. Check partial edits before replacing anyone. Bound retries, back off on rate limits, and mark incomplete work blocked rather than manufacturing evidence. Never restart completed lanes for status chatter.
+- Record agent ID, role, lead, paths, dispatch time, soft/hard deadlines and transcript reference. For stalls and provider errors, follow the recovery procedure above.
 - A final handoff contains `{status, owned_files, dispatch, gate_check, tdd_proof}`. Report actual edited paths, specific observations, proposed test names, unresolved gaps and relevant votes. Use `[]` for read-only work and `null` for checks not run. The coordinator records observed test evidence separately. Unclear evidence goes back for a specific correction, not automatic approval.
 - Reconcile ownership and handoffs against actual changes. Confirm each credited assertion addresses its source risk; names, stubs, a passing unrelated test, or a wrapper without a user action do not count. No deletion based solely on a zero-reference search: check dynamic use, exports, tests, resources and release consumers. No legacy retirement until the [cutover gates](ARCHITECTURE.md#cutover-and-release-gates) are met.
 - Report actual completions separately from launches and failures. Concurrency claims require a single timestamped runtime snapshot, excluding idle agents, services and the coordinator. Never infer concurrency by adding snapshots or counting late receipts.
