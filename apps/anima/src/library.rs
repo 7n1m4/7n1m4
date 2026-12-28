@@ -259,8 +259,15 @@ pub(crate) fn activating_session(s: &State) -> bool {
 
 #[derive(Clone)]
 enum Delete {
-    Card { id: String, name: String },
-    Session { id: String, name: String },
+    Card {
+        id: String,
+        name: String,
+        return_to: String,
+    },
+    Session {
+        id: String,
+        name: String,
+    },
 }
 
 const GENERATION_NUMBERS: [&str; 4] = ["maxTokens", "temperature", "topP", "contextWidth"];
@@ -586,6 +593,9 @@ pub(crate) fn leave(s: &mut State) {
     s.library.totals = None;
     s.library.active = None;
     cancel_picker(s);
+    if !s.library.busy {
+        s.library.deleting = None;
+    }
     if s.screen == Screen::Sessions {
         // A delayed creation must not take over a later visit. Keep unsaved
         // fields, but never carry an unanswered confirmation across routes.
@@ -1286,6 +1296,12 @@ fn save_session(s: &mut State, action: SessionAction) {
     );
 }
 
+fn dismiss_delete(s: &mut State) {
+    if !s.library.busy {
+        s.library.deleting = None;
+    }
+}
+
 fn delete(s: &mut State) {
     let Some(target) = s.library.deleting.clone() else {
         return;
@@ -1297,7 +1313,7 @@ fn delete(s: &mut State) {
         return;
     };
     match target {
-        Delete::Card { id, name } => {
+        Delete::Card { id, name, .. } => {
             let removed = id.clone();
             s.task(move |runtime| async move {
                 let deleted = runtime.delete_card(&id).await.map_err(|error| error.to_string())?;
@@ -1313,13 +1329,21 @@ fn delete(s: &mut State) {
                             s.library.rows.retain(|row| row.id != removed);
                         }
                         if !finish(s, request) { return; }
-                        s.library.card = None;
+                        if s.library.card.as_ref()
+                            .and_then(|editor| editor.saved.as_ref())
+                            .is_some_and(|saved| saved.id == removed)
+                        {
+                            s.library.card = None;
+                        }
                         s.library.deleting = None;
                         s.library.status = Some(if deleted { format!("Deleted \"{name}\".") } else { format!("\"{name}\" was already gone.") });
                         s.refresh();
                         if let Some(error) = cleanup { s.library.error = Some(format!("The character is gone, but its saved stage selection could not be cleared. {error}")); }
                     }
-                    Err(error) => if finish(s, request) { s.library.error = Some(format!("The character was not deleted. {error}")); },
+                    Err(error) => if finish(s, request) {
+                        s.library.deleting = None;
+                        s.library.error = Some(format!("The character was not deleted. {error}"));
+                    },
                 }
             });
         }
@@ -1814,6 +1838,32 @@ fn actions(compact: bool) -> El {
     }
 }
 
+// The runtime trims identifiers. A malformed imported row must never act on
+// a different, canonical card just because their trimmed identifiers match.
+fn canonical_card_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id
+}
+
+fn card_delete_button(s: &State, key: &str, label: &str, id: &str, name: &str) -> El {
+    let valid = canonical_card_id(id);
+    let target = Delete::Card {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        return_to: key.to_owned(),
+    };
+    theme::button(&s.theme, key, label, move |s| {
+        if !valid || !s.ready() || s.library.busy {
+            return;
+        }
+        // Reopening even the same card must retire a held confirmation press.
+        s.library.request = s.library.request.wrapping_add(1);
+        s.library.error = None;
+        s.library.status = None;
+        s.library.deleting = Some(target.clone());
+    })
+    .disabled(!valid || !s.ready() || s.library.busy)
+}
+
 fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
     let saved = editor.saved.as_ref();
     let title = saved.map_or("New character", |card| card.name.as_str());
@@ -1857,8 +1907,6 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
         );
     if let Some(card) = saved {
         let id = card.id.clone();
-        let delete_id = card.id.clone();
-        let delete_name = card.name.clone();
         form = form.child(actions(compact)
             .child(theme::button(&s.theme, "card-chat", "Chat with this character", move |s| s.start_chat(id.clone())).disabled(s.library.busy))
             .child(theme::button(&s.theme, "card-activate", "Use on stage", activate_card).disabled(s.library.busy)))
@@ -1868,10 +1916,7 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
                 .child(theme::button(&s.theme, "card-bookmarked", if editor.metadata.bookmarked { "Bookmarked" } else { "Bookmark" }, |s| set_metadata(s, false)).role("checkbox").label("Bookmarked").checked(editor.metadata.bookmarked).disabled(s.library.busy)))
             .child(actions(compact)
                 .child(file_button(s, "card-export", "Export saved JSON", |s, tx| pick_export(s, tx, true)))
-                .child(theme::button(&s.theme, "card-delete", "Delete character", move |s| {
-                    s.library.request = s.library.request.wrapping_add(1);
-                    s.library.deleting = Some(Delete::Card { id: delete_id.clone(), name: delete_name.clone() });
-                }).disabled(s.library.busy)));
+                .child(card_delete_button(s, "card-delete", "Delete character", &card.id, &card.name)));
     }
     form = form.child(multiline(s, "card-description", "Description", &editor.description, |s| &mut s.library.card.as_mut().unwrap().description, 96.0))
         .child(field(s, "card-personality", "Personality", &editor.personality, |s| &mut s.library.card.as_mut().unwrap().personality))
@@ -2092,52 +2137,58 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let cards = s.screen == Screen::Cards;
     let compact = cx.core.window_size.0 < 768.0;
     let t = &s.theme;
-    let detail = if cards {
-        s.library
-            .card
-            .as_ref()
-            .map(|editor| card_form(s, editor, compact))
-    } else {
-        s.library
-            .session
-            .as_ref()
-            .map(|editor| session_form(s, editor, compact))
-    };
     if let Some(target) = &s.library.deleting {
-        let (name, description) = match target {
-            Delete::Card { name, .. } => (
+        let (title, description, return_to) = match target {
+            Delete::Card {
+                id,
                 name,
+                return_to,
+            } => (
+                format!("Delete \"{name}\" ({id})? This cannot be undone."),
                 "This removes the character and its library flags. Conversations stay.",
+                return_to.as_str(),
             ),
             Delete::Session { name, .. } => (
-                name,
+                format!("Delete \"{name}\"?"),
                 "This permanently removes this conversation and its messages. Other conversations stay.",
+                "session-delete",
             ),
         };
         let mut dialog = col()
             .key("library-delete-confirmation")
             .role("dialog")
-            .label(format!("Delete \"{name}\"?"))
-            .modal(false, |s: &mut State| {
-                if !s.library.busy {
-                    s.library.deleting = None;
+            .label(title.as_str())
+            .modal(false, dismiss_delete)
+            .focus_return(return_to)
+            .key_layer(|s: &mut State, event, _| {
+                if !matches!(event.key, rune::Key::BrowserBack) {
+                    return false;
                 }
+                dismiss_delete(s);
+                true
+            })
+            .on_back_gesture(|s: &mut State, event, _| {
+                if matches!(event, rune::BackGestureEvent::Committed) {
+                    dismiss_delete(s);
+                }
+                true
             })
             .w_full()
             .h_full()
             .padding(24.0)
             .gap(16.0)
             .fill(t.bg)
-            .child(theme::title(t, &format!("Delete \"{name}\"?")))
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(theme::title(t, &title).w_full().min_w(0.0).wrap_anywhere())
             .child(theme::hint(t, description))
             .child(
                 actions(compact)
                     .key(format!("delete-actions-{}", s.library.request))
                     .child(
-                        theme::button(t, "library-delete-cancel", "Cancel", |s| {
-                            s.library.deleting = None
-                        })
-                        .disabled(s.library.busy),
+                        theme::button(t, "library-delete-cancel", "Cancel", dismiss_delete)
+                            .disabled(s.library.busy),
                     )
                     .child(
                         theme::primary(t, "library-delete-confirm", "Delete", delete)
@@ -2162,6 +2213,17 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         return dialog;
     }
+    let detail = if cards {
+        s.library
+            .card
+            .as_ref()
+            .map(|editor| card_form(s, editor, compact))
+    } else {
+        s.library
+            .session
+            .as_ref()
+            .map(|editor| session_form(s, editor, compact))
+    };
     let mut content = col()
         .w_full()
         .h_full()
@@ -2283,11 +2345,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let query = s.library.search.text.trim().to_lowercase();
-    let mut list = col().w_full().gap(8.0).role("listbox").label(if cards {
-        "Characters"
-    } else {
-        "Conversations"
-    });
+    let mut list = col()
+        .w_full()
+        .gap(8.0)
+        .role(if cards { "list" } else { "listbox" })
+        .label(if cards { "Characters" } else { "Conversations" });
     let mut count = 0;
     for item in &s.library.rows {
         let (id, label) = (&item.id, &item.label);
@@ -2315,19 +2377,67 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
         };
         let target = id.clone();
-        let option = theme::button(t, &format!("{kind}-{id}"), label, move |s| {
-            if cards {
-                edit_card(s, target.clone());
-            } else {
-                edit_session(s, target.clone());
-            }
-        })
-        .w_full()
-        .role("option")
+        let option = theme::button(
+            t,
+            &format!("{kind}-{id}"),
+            if cards { "Open" } else { label },
+            move |s| {
+                if cards {
+                    edit_card(s, target.clone());
+                } else {
+                    edit_session(s, target.clone());
+                }
+            },
+        )
         .checked(selected)
         .description(id);
         list = if cards {
-            list.child(option)
+            let valid = canonical_card_id(id);
+            // Names and imported identifiers can be arbitrarily long. Keep
+            // them outside the two independent, fixed-label touch targets.
+            let entry = col()
+                .key(format!("library-card-row-{id}"))
+                .role("listitem")
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    text(label.as_str())
+                        .color(t.text)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    theme::hint(
+                        t,
+                        if valid {
+                            id
+                        } else {
+                            "Invalid character identifier."
+                        },
+                    )
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(option.label(label.as_str()).grow(1.0).disabled(!valid))
+                        .child(
+                            card_delete_button(
+                                s,
+                                &format!("library-delete-card-{id}"),
+                                "Delete",
+                                id,
+                                label,
+                            )
+                            .label(format!("Delete {label} ({id})")),
+                        ),
+                );
+            list.child(entry)
         } else {
             // Imported rows can lack an ID. Keep them visible, but never treat
             // a missing identity as the shell's request for a new chat.
@@ -2336,7 +2446,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .key(format!("library-session-row-{id}"))
                 .w_full()
                 .gap(4.0)
-                .child(option.disabled(missing_id));
+                .child(option.w_full().role("option").disabled(missing_id));
             if missing_id {
                 entry = entry.child(theme::hint(
                     t,

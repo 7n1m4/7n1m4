@@ -21,6 +21,7 @@ import '../features/stage/model_expression.dart';
 import '../features/stage/model_runtime.dart';
 import '../features/stage/model_stage_state.dart';
 import '../features/stage/native_model_surface.dart';
+import '../features/stage/stage_capabilities_runtime.dart';
 import '../features/stage/stage_overlay_state.dart';
 import '../features/stage/tachie_manifest.dart';
 import '../features/stage/tachie_sprite_stage.dart';
@@ -110,9 +111,8 @@ class DisplayModel {
   /// the daemon catalog for its asset, and an id the catalog does not know
   /// fails loudly instead of falling back to a fabricated model.
   static DisplayModel fromCard(Map<String, dynamic>? card) {
-    if (card == null) return none;
-    final candidates = _airiExtensions(card);
-    for (final airi in candidates) {
+    // Even a wrapped inline descriptor takes precedence over a root id.
+    final inline = readStageCardAiri<DisplayModel>(card, (airi) {
       for (final entry in const <(ModelKind, String)>[
         (ModelKind.vrm, 'vrm'),
         (ModelKind.live2d, 'live2d'),
@@ -154,31 +154,16 @@ class DisplayModel {
           activeOutfitLayerIds: active,
         );
       }
-    }
-    // Vue's ControlStrip writes `active_state.displayModelId` as the
-    // canonical live value and mirrors it into `modules`; some cards have
-    // only the active_state copy. Older cards use modules or top-level.
-    final ids = <Object?>[
-      for (final airi in candidates) ...<Object?>[
-        (airi['active_state'] is Map)
-            ? (airi['active_state'] as Map)['displayModelId']
-            : null,
-        (airi['modules'] is Map)
-            ? (airi['modules'] as Map)['displayModelId']
-            : null,
-        airi['displayModelId'],
-      ],
-    ];
-    for (final candidate in ids) {
-      if (candidate is String && candidate.trim().isNotEmpty) {
-        return DisplayModel(
-          kind: ModelKind.none,
-          asset: ModelAssetRef(kind: ModelKind.none, value: candidate),
-          displayModelId: candidate,
-        );
-      }
-    }
-    return none;
+      return null;
+    });
+    if (inline != null) return inline;
+    final id = stageCardModelId(card);
+    if (id == null) return none;
+    return DisplayModel(
+      kind: ModelKind.none,
+      asset: ModelAssetRef(kind: ModelKind.none, value: id),
+      displayModelId: id,
+    );
   }
 
   /// Null when the asset is present and well-formed; otherwise the human-readable
@@ -220,24 +205,6 @@ class DisplayModel {
     if (text.startsWith('Missing model asset')) return missingAssetCode;
     if (text.startsWith('Invalid model asset')) return invalidAssetCode;
     return unknownModelKindCode;
-  }
-
-  static List<Map<dynamic, dynamic>> _airiExtensions(
-    Map<String, dynamic> card,
-  ) {
-    // The daemon hands back the stored card document: CCv2/CCv3 wrap the body
-    // in `data`, while a bare document carries `extensions` at the top level.
-    // Vue merges both mirrors with root winning per field, so include both.
-    final result = <Map<dynamic, dynamic>>[];
-    for (final extensions in <Object?>[
-      card['extensions'],
-      if (card['data'] is Map) (card['data'] as Map)['extensions'],
-    ]) {
-      if (extensions is! Map) continue;
-      final airi = extensions['airi'];
-      if (airi is Map) result.add(airi);
-    }
-    return result;
   }
 
   static ModelAssetRef _assetFromDescriptor(

@@ -136,6 +136,37 @@ class StageOutfit {
   final bool defaultEnabled;
 }
 
+/// Reads each field independently, preferring the bare card over CCv2/CCv3 data.
+T? readStageCardAiri<T>(
+  Map<String, dynamic>? card,
+  T? Function(Map<dynamic, dynamic> airi) read,
+) {
+  if (card == null) return null;
+  T? readBody(Object? body) {
+    if (body is! Map) return null;
+    final extensions = body['extensions'];
+    if (extensions is! Map) return null;
+    final airi = extensions['airi'];
+    return airi is Map ? read(airi) : null;
+  }
+
+  return readBody(card) ?? readBody(card['data']);
+}
+
+/// Preserves the saved spelling for display-model resolution. The active state
+/// is canonical; older cards use the modules mirror or a direct id.
+String? stageCardModelId(Map<String, dynamic>? card) {
+  String? id(Object? source) {
+    if (source is! Map) return null;
+    final value = source['displayModelId'];
+    return value is String && value.trim().isNotEmpty ? value : null;
+  }
+
+  return readStageCardAiri(card, (airi) {
+    return id(airi['active_state']) ?? id(airi['modules']) ?? id(airi);
+  });
+}
+
 /// One clean runtime source of truth for saved model capabilities, VFX
 /// bindings and active outfit expression/mesh state.
 class StageCapabilitiesRuntime {
@@ -168,7 +199,7 @@ class StageCapabilitiesRuntime {
   }) {
     final section = stageModel ?? const <String, dynamic>{};
     final targetId =
-        _cardModelId(card) ?? _nonEmptyString(section['modelId']);
+        stageCardModelId(card)?.trim() ?? _nonEmptyString(section['modelId']);
     var row = const <String, dynamic>{};
     final catalog = section['catalog'];
     if (targetId != null && catalog is List) {
@@ -482,49 +513,11 @@ class StageCapabilitiesRuntime {
     return byId.values.toList(growable: false);
   }
 
-  static List<Map<dynamic, dynamic>> _airiExtensions(
-    Map<String, dynamic>? card,
-  ) {
-    if (card == null) return const <Map<dynamic, dynamic>>[];
-    final result = <Map<dynamic, dynamic>>[];
-    final extensions = card['extensions'];
-    if (extensions is Map && extensions['airi'] is Map) {
-      result.add(extensions['airi'] as Map);
-    }
-    final data = card['data'];
-    if (data is Map) {
-      final nested = data['extensions'];
-      if (nested is Map && nested['airi'] is Map) {
-        result.add(nested['airi'] as Map);
-      }
-    }
-    return result;
-  }
-
   static Object? _cardOutfitsRaw(Map<String, dynamic> card) {
-    for (final airi in _airiExtensions(card)) {
+    return readStageCardAiri(card, (airi) {
       final outfits = airi['outfits'];
-      if (outfits is List) return outfits;
-    }
-    return null;
-  }
-
-  static String? _cardModelId(Map<String, dynamic>? card) {
-    for (final airi in _airiExtensions(card)) {
-      final activeState = airi['active_state'];
-      if (activeState is Map) {
-        final id = _nonEmptyString(activeState['displayModelId']);
-        if (id != null) return id;
-      }
-      final modules = airi['modules'];
-      if (modules is Map) {
-        final id = _nonEmptyString(modules['displayModelId']);
-        if (id != null) return id;
-      }
-      final direct = _nonEmptyString(airi['displayModelId']);
-      if (direct != null) return direct;
-    }
-    return null;
+      return outfits is List ? outfits : null;
+    });
   }
 
   static String? _nonEmptyString(Object? value) {

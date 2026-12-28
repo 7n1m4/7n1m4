@@ -482,6 +482,401 @@ fn cancel_and_confirm_deletion_target_only_the_selected_card() {
     assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
 }
 
+fn card_library(
+    size: (f32, f32),
+    cards: &[(&str, &str)],
+) -> (tempfile::TempDir, rusqlite::Connection, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    for &(id, name) in cards {
+        db.execute(
+            "insert into cards(id,name,document,created_at,updated_at) values (?1,?2,?3,1,1)",
+            rusqlite::params![id, name, json!({"name": name}).to_string()],
+        )
+        .unwrap();
+    }
+    let mut rt = anima_app::test_app_with_runtime("cards", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    let first = format!("card-{}", cards[0].0);
+    wait_for(&mut rt, |rt| has(rt, &first) && !has(rt, "library-loading"));
+    (root, db, rt)
+}
+
+const CARD_ONE: &[(&str, &str)] = &[("card-1", "Card One")];
+const DELETE_ONE: &str = "library-delete-card-card-1";
+const WARNING_ONE: &str = "Delete \"Card One\" (card-1)? This cannot be undone.";
+
+#[test]
+fn card_row_delete_cancel_keeps_both_characters() {
+    for size in [(390.0, 844.0), SIZE] {
+        let (_root, _db, mut rt) = card_library(size, &[("other", "Card One"), CARD_ONE[0]]);
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let before = executor.block_on(handle(&rt).cards()).unwrap();
+        let elements = rt.elements();
+        let [open, delete] = ["card-card-1", DELETE_ONE].map(|key| {
+            let button = elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+                .unwrap();
+            let [x, y, w, h] = button.rect;
+            assert!(w >= 48.0 && h >= 48.0 && x + w <= size.0 && y + h <= size.1);
+            for (visible, raw) in button.visible.into_iter().zip(button.rect) {
+                assert!((visible - raw).abs() < 0.5, "clipped {key}");
+            }
+            button.rect
+        });
+        assert!(open[0] + open[2] <= delete[0] || open[1] + open[3] <= delete[1]);
+        assert!(has_name(
+            node(&rt.accessibility_json(), DELETE_ONE).unwrap(),
+            "Delete Card One (card-1)"
+        ));
+        rt.click(DELETE_ONE);
+        assert!(has_name(&rt.accessibility_json(), WARNING_ONE));
+        rt.click("library-delete-cancel");
+        for key in [Key::Escape, Key::BrowserBack] {
+            rt.activate(DELETE_ONE);
+            assert!(has(&rt, "library-delete-confirmation"));
+            rt.key(KeyEvent::from(key));
+            rt.frame(DT);
+            assert!(!has(&rt, "library-delete-confirmation"));
+        }
+        rt.activate(DELETE_ONE);
+        assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+        rt.frame(DT);
+        assert!(!has(&rt, "library-delete-confirmation") && !has(&rt, "card-detail"));
+        assert!(has(&rt, "card-card-1") && has(&rt, "card-other"));
+        assert!(!has(&rt, "library-status") && !has(&rt, "library-working"));
+        assert_eq!(executor.block_on(handle(&rt).cards()).unwrap(), before);
+    }
+}
+
+#[test]
+fn card_row_delete_preserves_another_editors_draft() {
+    let (_root, _db, mut rt) = card_library(
+        SIZE,
+        &[("other", "Neko Alpha"), ("neko-alpha", "Neko Alpha")],
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let saved = executor.block_on(runtime.card("other")).unwrap().unwrap();
+    let flags = anima_store::CardMetadata {
+        liked: true,
+        bookmarked: true,
+    };
+    let conversation = executor.block_on(async {
+        runtime.set_card_metadata("other", flags).await.unwrap();
+        runtime
+            .set_card_metadata("neko-alpha", flags)
+            .await
+            .unwrap();
+        runtime
+            .update::<CardsSettings>(|s| s.active_card_id = "neko-alpha".into())
+            .await
+            .unwrap();
+        let session = runtime.create_session("Alpha history").await.unwrap();
+        runtime
+            .set_session_character(&session.id, "neko-alpha")
+            .await
+            .unwrap();
+        session.id
+    });
+    rt.activate("card-other");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    replace(&mut rt, "card-name", "An unsaved name");
+    replace(&mut rt, "library-search", "Neko");
+    rt.activate("library-delete-card-neko-alpha");
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        &tree,
+        "Delete \"Neko Alpha\" (neko-alpha)? This cannot be undone."
+    ));
+    assert!(has_name(
+        &tree,
+        "This removes the character and its library flags. Conversations stay."
+    ));
+    assert!(
+        executor
+            .block_on(runtime.card("neko-alpha"))
+            .unwrap()
+            .is_some()
+    );
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working")
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-status").unwrap(),
+        "Deleted \"Neko Alpha\"."
+    ));
+    assert!(node(&tree, "card-neko-alpha").is_none() && node(&tree, "card-other").is_some());
+    assert!(
+        node(&tree, "card-name")
+            .unwrap()
+            .to_string()
+            .contains("An unsaved name")
+    );
+    assert!(
+        node(&tree, "library-search")
+            .unwrap()
+            .to_string()
+            .contains("Neko")
+    );
+    executor.block_on(async {
+        assert_eq!(runtime.cards().await.unwrap(), [saved]);
+        assert_eq!(runtime.card_metadata("other").await.unwrap(), flags);
+        assert_eq!(
+            runtime.card_metadata("neko-alpha").await.unwrap(),
+            anima_store::CardMetadata::default()
+        );
+        assert!(
+            runtime
+                .settings::<CardsSettings>()
+                .await
+                .unwrap()
+                .active_card_id
+                .is_empty()
+        );
+        assert_eq!(
+            runtime.session(&conversation).await.unwrap().unwrap().title,
+            "Alpha history"
+        );
+    });
+    rt.activate("card-save");
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    assert_eq!(
+        executor
+            .block_on(runtime.card("other"))
+            .unwrap()
+            .unwrap()
+            .name,
+        "An unsaved name"
+    );
+}
+
+#[test]
+fn card_row_delete_keeps_the_loaded_page_and_search() {
+    let (_root, db, mut rt) = card_library(SIZE, &[CARD_ONE[0], ("card-2", "Card Two")]);
+    db.execute_batch(
+        "with recursive filler(n) as (values(1) union all select n+1 from filler where n<200)
+         insert into cards(id,name,document,created_at,updated_at)
+         select 'newer-'||n,'Newer','{\"name\":\"Newer\"}',1,2 from filler;",
+    )
+    .unwrap();
+    rt.activate("library-refresh");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-load-more") && !has(rt, "library-loading")
+    });
+    replace(&mut rt, "library-search", "Card");
+    assert!(has(&rt, "library-no-matches"));
+    rt.activate("library-load-more");
+    wait_for(&mut rt, |rt| has(rt, DELETE_ONE) && has(rt, "card-card-2"));
+    rt.activate(DELETE_ONE);
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-loading")
+    });
+    assert!(!has(&rt, DELETE_ONE) && !has(&rt, "library-load-more"));
+    assert!(has(&rt, "card-card-2") && !has(&rt, "card-newer-1"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).card("card-1"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        executor
+            .block_on(handle(&rt).card("newer-1"))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn card_row_delete_held_confirmation_cannot_authorize_a_reopened_request() {
+    let (_root, _db, mut rt) = card_library(SIZE, CARD_ONE);
+    rt.activate("card-new");
+    replace(&mut rt, "card-name", "Still writing");
+    rt.activate("library-import-file");
+    wait_for(&mut rt, |rt| rt.file_dialog().is_some());
+    assert!(!enabled(&rt.accessibility_json(), DELETE_ONE));
+    rt.resolve_file_dialog_handle(None).unwrap();
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    rt.activate(DELETE_ONE);
+    let (x, y) = rt.find("library-delete-confirm").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    rt.activate("library-delete-cancel");
+    assert!(!has(&rt, "library-delete-confirmation"));
+    rt.activate(DELETE_ONE);
+    assert_eq!(rt.find("library-delete-confirm"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(has(&rt, "library-delete-confirmation") && !has(&rt, "library-working"));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).card("card-1"))
+            .unwrap()
+            .is_some()
+    );
+    rt.click("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-empty") && !has(rt, "library-working")
+    });
+    assert!(has(&rt, "card-editor"));
+    assert!(
+        node(&rt.accessibility_json(), "card-name")
+            .unwrap()
+            .to_string()
+            .contains("Still writing")
+    );
+    assert!(executor.block_on(handle(&rt).cards()).unwrap().is_empty());
+}
+
+#[test]
+fn card_row_delete_reports_already_gone() {
+    let (_root, db, mut rt) = card_library(SIZE, CARD_ONE);
+    rt.activate("card-card-1");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    rt.activate(DELETE_ONE);
+    assert_eq!(
+        db.execute("delete from cards where id='card-1'", [])
+            .unwrap(),
+        1
+    );
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && has(rt, "library-empty")
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-status").unwrap(),
+        "\"Card One\" was already gone."
+    ));
+    assert!(node(&tree, "library-error").is_none() && node(&tree, "library-empty").is_some());
+    assert!(node(&tree, "card-card-1").is_none() && node(&tree, "card-detail").is_none());
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert!(
+        executor
+            .block_on(handle(&rt).card("card-1"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn card_row_delete_denial_preserves_flags_and_allows_retry() {
+    let (_root, db, mut rt) = card_library(SIZE, &[CARD_ONE[0], ("other", "Other")]);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let flags = anima_store::CardMetadata {
+        liked: true,
+        bookmarked: false,
+    };
+    executor
+        .block_on(runtime.set_card_metadata("card-1", flags))
+        .unwrap();
+    let saved = executor.block_on(runtime.card("card-1")).unwrap().unwrap();
+    rt.activate("card-card-1");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    replace(&mut rt, "card-name", "Draft name");
+    rt.activate(DELETE_ONE);
+    assert!(has_name(&rt.accessibility_json(), WARNING_ONE));
+    db.execute_batch(
+        "create trigger deny_flags before delete on card_metadata
+         begin select raise(abort, 'PRIVATE-SQL-DETAIL'); end;
+         update cards set name='Out of band' where id='other';",
+    )
+    .unwrap();
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    let tree = rt.accessibility_json();
+    assert!(
+        node(&tree, "library-error")
+            .unwrap()
+            .to_string()
+            .contains("The character was not deleted.")
+    );
+    assert!(!tree.to_string().contains("PRIVATE-SQL-DETAIL"));
+    assert!(node(&tree, "library-status").is_none() && node(&tree, "library-loading").is_none());
+    assert!(has_name(node(&tree, "card-card-1").unwrap(), "Card One"));
+    assert!(has_name(node(&tree, "card-other").unwrap(), "Other"));
+    assert!(
+        node(&tree, "card-name")
+            .unwrap()
+            .to_string()
+            .contains("Draft name")
+    );
+    assert_eq!(
+        executor.block_on(runtime.card("card-1")).unwrap(),
+        Some(saved)
+    );
+    assert_eq!(
+        executor.block_on(runtime.card_metadata("card-1")).unwrap(),
+        flags
+    );
+    db.execute_batch("drop trigger deny_flags;").unwrap();
+    rt.activate(DELETE_ONE);
+    assert!(has_name(&rt.accessibility_json(), WARNING_ONE));
+    assert!(!has(&rt, "library-error"));
+    rt.activate("library-delete-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working")
+    });
+    assert!(has_name(&rt.accessibility_json(), "Deleted \"Card One\"."));
+    assert!(!has(&rt, "card-detail") && !has(&rt, "card-card-1") && !has(&rt, "library-error"));
+    assert!(executor.block_on(runtime.card("card-1")).unwrap().is_none());
+    assert_eq!(
+        executor.block_on(runtime.card_metadata("card-1")).unwrap(),
+        anima_store::CardMetadata::default()
+    );
+}
+
+#[test]
+fn card_row_delete_rejects_blank_and_noncanonical_ids() {
+    let (_root, _db, mut rt) = card_library(
+        SIZE,
+        &[
+            CARD_ONE[0],
+            ("", "Blank"),
+            ("  ", "Spaces"),
+            (" card-1 ", "Alias"),
+        ],
+    );
+    let tree = rt.accessibility_json();
+    for id in ["", "  ", " card-1 "] {
+        let delete = format!("library-delete-card-{id}");
+        assert!(node(&tree, &delete).is_some() && !enabled(&tree, &delete));
+        assert!(!enabled(&tree, &format!("card-{id}")));
+        rt.activate(&delete);
+        assert!(!has(&rt, "library-delete-confirmation") && !has(&rt, "card-detail"));
+    }
+    assert!(enabled(&tree, DELETE_ONE));
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).card("card-1"))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Card One"
+    );
+}
+
 fn open_card_export(rt: &mut Runtime<State>) {
     rt.activate("card-export");
     wait_for(rt, |rt| rt.file_dialog().is_some());
