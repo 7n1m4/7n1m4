@@ -51,9 +51,20 @@ class SttSessionController {
   VadGate _gateSlot;
   VadGate get _vadGate => _gateSlot;
 
-  /// Swap the VAD gate (chat glue applies the persisted hearing settings
-  /// here before each dictation start). Resets any buffered frames so a
-  /// settings change never leaks pre-roll across sessions.
+  /// Refresh the gate before each dictation or live-transcribe start.
+  /// If hearing settings are unavailable, pass audio through unfiltered.
+  Future<void> applyVadSettings(
+    Future<Map<String, dynamic>> Function(String) readSettings,
+  ) async {
+    try {
+      final hearing = await readSettings('hearing');
+      setVadGate(VadGate.fromSettings(hearing));
+    } on Object {
+      setVadGate(VadGate.disabled());
+    }
+  }
+
+  /// Reset buffered frames so pre-roll never leaks across sessions.
   void setVadGate(VadGate gate) {
     _gateSlot = gate;
     _gateSlot.reset();

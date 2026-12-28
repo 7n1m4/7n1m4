@@ -180,6 +180,10 @@ struct Devices {
 
 impl Devices {
     fn open(seed: impl FnOnce(&Connection)) -> Self {
+        Self::open_at(SIZE, seed)
+    }
+
+    fn open_at(size: (f32, f32), seed: impl FnOnce(&Connection)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::preview(dir.path()).unwrap();
         let profile = Profile::open(paths.clone()).unwrap();
@@ -194,8 +198,8 @@ impl Devices {
              BEGIN INSERT INTO saved_sections VALUES(NEW.key); END;",
         )
         .unwrap();
-        let mut ui = test_app_with_runtime("voice", SIZE, profile)
-            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        let mut ui = test_app_with_runtime("voice", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
         ui.frame(0.);
         ui.click("voice-tab-listening");
         pump_until(&mut ui, |rt| {
@@ -695,6 +699,277 @@ fn hearing_save_keeps_existing_provider_options_and_never_auto_sends_dictation()
             .to_string()
             .contains("Final words go to your draft, never send automatically.")
     );
+}
+
+fn preset_page(size: (f32, f32)) -> Devices {
+    Devices::open_at(size, |db| {
+        set_row(
+            db,
+            HearingSettings::KEY,
+            json!({
+                "activeProvider":"whisper-local", "activeModel":"custom", "activeCustomModel":"studio",
+                "speechProviderSettings":{
+                    "app-local-audio-speech":{
+                        "deviceId":"default", "sampleRate":16000,
+                        "futureNestedKey":{"value":"private-extra"}, "apiKey":"private-key"
+                    },
+                    "language":"private-language", "options-only":{"language":"private-option"},
+                    "incompatible":{"deviceId":false,"sampleRate":"private-rate"}
+                },
+                "transcriptionProviderSettings":{
+                    "whisper-local":{"deviceId":"default", "sampleRate":16000, "language":"ja"}
+                }
+            }),
+        );
+    })
+}
+
+fn stored_hearing(page: &Devices) -> Json {
+    let raw: String = page
+        .db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [HearingSettings::KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+fn press(ui: &mut Runtime<State>, key: &str) {
+    ui.update(|_, tx| tx.scroll_into_view(key));
+    ui.frame(DT);
+    ui.click(key);
+    ui.frame(DT);
+}
+
+fn save_listening(ui: &mut Runtime<State>) {
+    press(ui, "voice-save-hearing");
+    pump_until(ui, |ui| {
+        ui.find("voice-loading").is_none()
+            && ui
+                .accessibility_json()
+                .to_string()
+                .contains("Listening settings saved.")
+    });
+}
+
+#[test]
+fn listening_presets_save_typed_values_and_keep_private_options_on_their_provider() {
+    let mut page = preset_page(SIZE);
+    let mut expected = stored_hearing(&page);
+    let ui = &mut page.ui;
+    ui.update(|_, tx| {
+        tx.scroll_into_view("voice-speech-presets");
+        tx.focus("voice-speech-presets", true);
+    });
+    ui.frame(DT);
+    ui.key(KeyEvent::from(Key::Enter));
+    ui.frame(DT);
+    assert_eq!(
+        value(ui, "voice-speech-preset-provider"),
+        "app-local-audio-speech"
+    );
+    assert_eq!(value(ui, "voice-speech-preset-device"), "default");
+    assert_eq!(value(ui, "voice-speech-preset-rate"), "16000");
+    assert!(!ui.accessibility_json().to_string().contains("private-"));
+    type_into(ui, "voice-speech-preset-device", "mic-9");
+    type_into(ui, "voice-speech-preset-rate", "22050");
+    save_listening(ui);
+    let source = &mut expected["speechProviderSettings"]["app-local-audio-speech"];
+    source["deviceId"] = json!("mic-9");
+    source["sampleRate"] = json!(22050);
+    let stored = stored_hearing(&page);
+    for key in [
+        "activeProvider",
+        "activeModel",
+        "activeCustomModel",
+        "speechProviderSettings",
+        "transcriptionProviderSettings",
+    ] {
+        assert_eq!(stored[key], expected[key], "{key}");
+    }
+    type_into(
+        &mut page.ui,
+        "voice-speech-preset-provider",
+        " piper-local ",
+    );
+    save_listening(&mut page.ui);
+    let saved = stored_hearing(&page);
+    let speech = &saved["speechProviderSettings"];
+    assert_eq!(
+        speech["piper-local"],
+        json!({"deviceId":"mic-9", "sampleRate":22050})
+    );
+    assert_eq!(
+        speech["app-local-audio-speech"],
+        json!({
+            "futureNestedKey":{"value":"private-extra"}, "apiKey":"private-key"
+        })
+    );
+    assert!(
+        !page
+            .ui
+            .accessibility_json()
+            .to_string()
+            .contains("private-")
+    );
+    assert_eq!(page.writes(), 0, "presets must not select audio devices");
+    assert!(page.ui.find("voice-mic-consent").is_none());
+}
+
+#[test]
+fn listening_presets_add_switch_and_remove_only_the_selected_provider() {
+    let mut page = preset_page(SIZE);
+    let original = stored_hearing(&page);
+    let ui = &mut page.ui;
+    press(ui, "voice-speech-presets");
+    press(ui, "voice-speech-preset-add");
+    type_into(ui, "voice-speech-preset-provider", "piper-local");
+    type_into(ui, "voice-speech-preset-device", "spk-2");
+    type_into(ui, "voice-speech-preset-rate", "48000");
+    press(ui, "voice-speech-preset-previous");
+    assert_eq!(
+        value(ui, "voice-speech-preset-provider"),
+        "app-local-audio-speech"
+    );
+    press(ui, "voice-speech-preset-next");
+    assert_eq!(value(ui, "voice-speech-preset-device"), "spk-2");
+    save_listening(ui);
+    let saved = stored_hearing(&page);
+    let mut expected = original["speechProviderSettings"].clone();
+    expected["piper-local"] = json!({"deviceId":"spk-2", "sampleRate":48000});
+    assert_eq!(saved["speechProviderSettings"], expected);
+    assert_eq!(
+        value(&page.ui, "voice-speech-preset-provider"),
+        "piper-local"
+    );
+    press(&mut page.ui, "voice-speech-preset-remove");
+    assert_eq!(
+        stored_hearing(&page),
+        saved,
+        "Remove changes only the draft"
+    );
+    save_listening(&mut page.ui);
+    assert_eq!(
+        stored_hearing(&page)["speechProviderSettings"],
+        original["speechProviderSettings"]
+    );
+}
+
+#[test]
+fn invalid_listening_presets_block_the_entire_save_and_reopen_the_invalid_row() {
+    const PHONE: (f32, f32) = (390., 844.);
+    fn visible_error(ui: &mut Runtime<State>, field: &str, error: &str) {
+        pump_until(ui, |ui| {
+            [field, "voice-preset-validation"].iter().all(|key| {
+                ui.find(key).is_some_and(|(x, y)| {
+                    (0.0..PHONE.0).contains(&x) && (0.0..PHONE.1).contains(&y)
+                })
+            })
+        });
+        let tree = ui.accessibility_json();
+        assert!(
+            node(&tree, "voice-preset-validation")
+                .unwrap()
+                .to_string()
+                .contains(error)
+        );
+        assert!(node(&tree, "voice-error").is_none());
+    }
+    let mut page = preset_page(PHONE);
+    let original = stored_hearing(&page);
+    let ui = &mut page.ui;
+    type_into(ui, "voice-vad-threshold", "0.78");
+    press(ui, "voice-speech-presets");
+    press(ui, "voice-speech-preset-add");
+    for (id, error) in [
+        (
+            "   ",
+            "Speech provider settings provider IDs cannot be empty.",
+        ),
+        (
+            " app-local-audio-speech ",
+            "Speech provider settings provider IDs must be unique.",
+        ),
+    ] {
+        type_into(ui, "voice-speech-preset-provider", id);
+        press(ui, "voice-speech-preset-previous");
+        press(ui, "voice-speech-presets");
+        press(ui, "voice-save-hearing");
+        visible_error(ui, "voice-speech-preset-provider", error);
+        assert_eq!(value(ui, "voice-speech-preset-provider"), id);
+    }
+    // The same provider may have separate settings in the two groups.
+    type_into(ui, "voice-speech-preset-provider", "whisper-local");
+    assert!(ui.find("voice-preset-validation").is_none());
+    type_into(ui, "voice-speech-preset-device", "out");
+    press(ui, "voice-transcription-presets");
+    type_into(ui, "voice-transcription-preset-rate", "fast");
+    press(ui, "voice-save-hearing");
+    visible_error(
+        ui,
+        "voice-transcription-preset-rate",
+        "Transcription provider settings sample rate must be a number.",
+    );
+    assert_eq!(value(ui, "voice-transcription-preset-rate"), "fast");
+    let writes: i64 = page
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM saved_sections WHERE section=?1",
+            [HearingSettings::KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(writes, 0);
+    assert_eq!(stored_hearing(&page), original);
+    type_into(&mut page.ui, "voice-transcription-preset-rate", "44100");
+    save_listening(&mut page.ui);
+    let saved = stored_hearing(&page);
+    assert_eq!(saved["vadThreshold"], 0.78);
+    assert_eq!(
+        saved["speechProviderSettings"]["whisper-local"],
+        json!({"deviceId":"out"})
+    );
+    assert_eq!(
+        saved["transcriptionProviderSettings"]["whisper-local"],
+        json!({
+            "deviceId":"default", "sampleRate":44100, "language":"ja"
+        })
+    );
+}
+
+#[test]
+fn stale_listening_preset_keeps_the_draft_and_discard_preserves_other_edits() {
+    let mut page = preset_page(SIZE);
+    let mut newer = stored_hearing(&page);
+    let ui = &mut page.ui;
+    press(ui, "voice-speech-presets");
+    type_into(ui, "voice-speech-preset-device", "draft");
+    type_into(ui, "voice-hearing-model", "new-model");
+    type_into(ui, "voice-vad-threshold", "0.37");
+    newer["speechProviderSettings"]["app-local-audio-speech"]["deviceId"] = json!("external");
+    set_row(&page.db, HearingSettings::KEY, newer.clone());
+    press(ui, "voice-refresh");
+    pump_until(ui, |ui| ui.find("voice-loading").is_none());
+    assert_eq!(value(ui, "voice-speech-preset-device"), "draft");
+    press(ui, "voice-save-hearing");
+    pump_until(ui, |ui| ui.find("voice-preset-save-error").is_some());
+    assert_eq!(value(ui, "voice-speech-preset-device"), "draft");
+    assert_eq!(stored_hearing(&page), newer);
+    press(&mut page.ui, "voice-speech-preset-discard");
+    pump_until(&mut page.ui, |ui| ui.find("voice-loading").is_none());
+    assert_eq!(value(&page.ui, "voice-speech-preset-device"), "external");
+    assert_eq!(value(&page.ui, "voice-hearing-model"), "new-model");
+    assert_eq!(value(&page.ui, "voice-vad-threshold"), "0.37");
+    save_listening(&mut page.ui);
+    let saved = stored_hearing(&page);
+    assert_eq!(
+        saved["speechProviderSettings"],
+        newer["speechProviderSettings"]
+    );
+    assert_eq!(saved["activeModel"], "new-model");
+    assert_eq!(saved["vadThreshold"], 0.37);
 }
 
 const TRANSCRIPTION: &str = "openai-compatible-audio-transcription";

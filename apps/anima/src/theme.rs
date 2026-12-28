@@ -375,18 +375,13 @@ pub fn field(
 
 // Single-line inputs silently join pasted or composed lines, which could
 // turn an invalid ID into a different, valid selection.
-fn compact_id(
-    label: &str,
-    value: &TextEdit,
-    edit: fn(&mut crate::State) -> &mut TextEdit,
-) -> TextArea {
+fn compact_id(label: &str, value: &TextEdit) -> TextArea {
     TextArea::new(value)
         .label(label)
         .width(None)
         .auto_grow(1, 2)
         .return_inserts_newline(false)
         .indent_with_tab(false)
-        .on_edit(edit)
 }
 
 /// A compact ID editor that preserves line breaks for validation.
@@ -397,7 +392,10 @@ pub(crate) fn id_field(
     value: &TextEdit,
     edit: fn(&mut crate::State) -> &mut TextEdit,
 ) -> El {
-    let control = compact_id(label, value, edit).build(&t.kit).min_h(48.0);
+    let control = compact_id(label, value)
+        .on_edit(edit)
+        .build(&t.kit)
+        .min_h(48.0);
     labelled(t, key, label, control)
 }
 
@@ -410,7 +408,25 @@ pub(crate) fn id_field_changed(
     edit: fn(&mut crate::State) -> &mut TextEdit,
     changed: impl Fn(&mut crate::State, &mut Tx) + 'static,
 ) -> El {
-    let control = compact_id(label, value, edit)
+    let control = compact_id(label, value)
+        .on_edit(edit)
+        .on_change(changed)
+        .build(&t.kit)
+        .min_h(48.0);
+    labelled(t, key, label, control)
+}
+
+/// A compact ID editor whose captured row may disappear before an input event.
+pub(crate) fn id_field_changed_opt(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    value: &TextEdit,
+    edit: impl Fn(&mut crate::State) -> Option<&mut TextEdit> + 'static,
+    changed: impl Fn(&mut crate::State, &mut Tx) + 'static,
+) -> El {
+    let control = compact_id(label, value)
+        .on_edit_opt(edit)
         .on_change(changed)
         .build(&t.kit)
         .min_h(48.0);

@@ -6,6 +6,7 @@
 //! serialized write worker and use the existing core settings store, including
 //! its transactional provider/consciousness pair writes.
 
+use anima_core::SettingsStore;
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
     ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
@@ -13,9 +14,8 @@ use anima_core::settings::{
     PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
     StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
 };
-use anima_core::SettingsStore;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
@@ -32,8 +32,8 @@ pub mod render_options;
 mod voice_profiles;
 pub(crate) use voice_profiles::valid_voice_profile_base;
 pub use voice_profiles::{
-    valid_voice_profile_id, VoiceProfile, VoiceProfileError, VoiceProfileRead,
-    VoiceProfileRevision, VoiceProfiles,
+    VoiceProfile, VoiceProfileError, VoiceProfileRead, VoiceProfileRevision, VoiceProfiles,
+    valid_voice_profile_id,
 };
 
 mod sealed {
@@ -149,6 +149,169 @@ impl sealed::Sealed for HearingSettings {
     fn project(&mut self) {
         scrub_options(&mut self.speech_provider_settings);
         scrub_options(&mut self.transcription_provider_settings);
+    }
+}
+
+const SPEECH_OPTIONS: &str = "speechProviderSettings";
+const TRANSCRIPTION_OPTIONS: &str = "transcriptionProviderSettings";
+
+/// The two editable device preferences for one exact provider ID. These are
+/// stored options, not a request to enumerate, open or reroute audio devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HearingDevicePreset {
+    /// Case-sensitive ID, unique within its group.
+    pub provider: String,
+    /// Opaque device name, absent when only a sample rate was specified.
+    pub device_id: Option<String>,
+    /// Positive numeric sample rate, preserving the saved JSON number type.
+    pub sample_rate: Option<Number>,
+}
+
+impl HearingDevicePreset {
+    /// Only single-line IDs that remain visible after projection are editable.
+    pub fn valid_provider(id: &str) -> bool {
+        !id.is_empty()
+            && id.trim() == id
+            && !id.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            && !anima_core::providers::is_secret_config_key(id)
+    }
+
+    /// Reject out-of-range integers that JSON decoded as rounded floats.
+    pub fn valid_sample_rate(rate: &Number) -> bool {
+        rate.as_f64().is_some_and(|n| n > 0.0)
+            && !crate::models::ambiguous_number(&Value::Number(rate.clone()))
+    }
+
+    // A malformed value is not an absent option: never edit over it.
+    fn fields(options: &Map<String, Value>) -> Option<(Option<&str>, Option<&Number>)> {
+        let device = match options.get("deviceId") {
+            None => None,
+            Some(value) => Some(value.as_str()?),
+        };
+        let rate = match options.get("sampleRate") {
+            None => None,
+            Some(Value::Number(n)) if Self::valid_sample_rate(n) => Some(n),
+            _ => return None,
+        };
+        Some((device, rate))
+    }
+}
+
+/// Editable device rows only. Other provider options, including language,
+/// stay attached to their original provider even when a preset is removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HearingDevicePresets {
+    /// Speech provider device preferences.
+    pub speech: Vec<HearingDevicePreset>,
+    /// Transcription provider device preferences.
+    pub transcription: Vec<HearingDevicePreset>,
+}
+
+impl HearingDevicePresets {
+    /// Derive the draft and its comparison base from the same Listening read.
+    /// Opaque, non-device and malformed entries are not editable presets.
+    pub fn read(hearing: &HearingSettings) -> Self {
+        fn group(value: &Value) -> Vec<HearingDevicePreset> {
+            value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(provider, options)| {
+                    let (device, rate) = HearingDevicePreset::fields(options.as_object()?)?;
+                    if (device.is_none() && rate.is_none())
+                        || !HearingDevicePreset::valid_provider(provider)
+                    {
+                        return None;
+                    }
+                    Some(HearingDevicePreset {
+                        provider: provider.clone(),
+                        device_id: device.map(str::to_owned),
+                        sample_rate: rate.cloned(),
+                    })
+                })
+                .collect()
+        }
+        Self {
+            speech: group(&hearing.speech_provider_settings),
+            transcription: group(&hearing.transcription_provider_settings),
+        }
+    }
+
+    // Diff by provider, not position. A rename is removal plus insertion;
+    // neither operation owns any other field of the source or destination.
+    fn apply(&self, edited: &Self, saved: &mut Value) -> Result<bool, SettingsError> {
+        let mut changed = false;
+        for (key, original, desired) in [
+            (SPEECH_OPTIONS, &self.speech, &edited.speech),
+            (
+                TRANSCRIPTION_OPTIONS,
+                &self.transcription,
+                &edited.transcription,
+            ),
+        ] {
+            let mut rows = HashMap::<&str, [Option<&HearingDevicePreset>; 2]>::new();
+            for (side, group) in [original, desired].into_iter().enumerate() {
+                for row in group {
+                    if !HearingDevicePreset::valid_provider(&row.provider)
+                        || (row.device_id.is_none() && row.sample_rate.is_none())
+                        || row
+                            .sample_rate
+                            .as_ref()
+                            .is_some_and(|rate| !HearingDevicePreset::valid_sample_rate(rate))
+                        || rows.entry(&row.provider).or_default()[side]
+                            .replace(row)
+                            .is_some()
+                    {
+                        return Err(SettingsError::Invalid);
+                    }
+                }
+            }
+            for (id, [before, after]) in rows {
+                if before == after {
+                    continue;
+                }
+                let providers = saved[key].as_object_mut().ok_or(SettingsError::Invalid)?;
+                let options = providers
+                    .entry(id)
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or(SettingsError::Invalid)?;
+                let (device, rate) =
+                    HearingDevicePreset::fields(options).ok_or(SettingsError::Invalid)?;
+                let old_device = before.and_then(|row| row.device_id.as_deref());
+                let old_rate = before.and_then(|row| row.sample_rate.as_ref());
+                let new_device = after.and_then(|row| row.device_id.as_deref());
+                let new_rate = after.and_then(|row| row.sample_rate.as_ref());
+                // Adding or removing owns both leaves. Same-ID edits compare
+                // only touched leaves, but cannot resurrect a vanished preset.
+                let whole = before.is_none() || after.is_none();
+                if (before.is_some() && device.is_none() && rate.is_none())
+                    || ((whole || old_device != new_device) && old_device != device)
+                    || ((whole || old_rate != new_rate) && old_rate != rate)
+                {
+                    return Err(SettingsError::Invalid);
+                }
+                if old_device != new_device {
+                    if let Some(device) = new_device {
+                        options.insert("deviceId".into(), Value::String(device.to_owned()));
+                    } else {
+                        options.remove("deviceId");
+                    }
+                }
+                if old_rate != new_rate {
+                    if let Some(rate) = new_rate {
+                        options.insert("sampleRate".into(), Value::Number(rate.clone()));
+                    } else {
+                        options.remove("sampleRate");
+                    }
+                }
+                if options.is_empty() {
+                    providers.remove(id);
+                }
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 }
 
@@ -351,10 +514,11 @@ pub const CHARACTER_FAVORITES_LIMIT: usize = 3;
 
 // Only direct strip actions may complete sparse button metadata. A caption
 // visibility action also mirrors its outcome, never an unrelated caption edit.
-enum StripPolicy {
+enum UpdatePolicy {
     Unchanged,
-    Edit,
+    EditStrip,
     CaptionOpen(bool),
+    HearingPresets(HearingDevicePresets, HearingDevicePresets),
 }
 
 impl crate::RuntimeHandle {
@@ -467,7 +631,7 @@ impl crate::RuntimeHandle {
         change: impl FnOnce(&mut ControlStripSettings) + Send + 'static,
     ) -> Result<ControlStripSettings, SettingsError> {
         self.update_checked::<ControlStripSettings>(
-            StripPolicy::Edit,
+            UpdatePolicy::EditStrip,
             move |strip, before, services| {
                 if let Some((id, _)) = &favorite {
                     let active = public_or_default::<CardsSettings>(&services.core.settings())?;
@@ -526,7 +690,7 @@ impl crate::RuntimeHandle {
         visible: bool,
     ) -> Result<CaptionsSettings, SettingsError> {
         self.update_checked::<CaptionsSettings>(
-            StripPolicy::CaptionOpen(visible),
+            UpdatePolicy::CaptionOpen(visible),
             move |captions, _, _| {
                 captions.enabled = visible;
                 if visible && captions.docking == "none" {
@@ -548,7 +712,7 @@ impl crate::RuntimeHandle {
         &self,
         change: impl FnOnce(&mut S) + Send + 'static,
     ) -> Result<S, SettingsError> {
-        self.update_checked(StripPolicy::Unchanged, move |section, _, _| {
+        self.update_checked(UpdatePolicy::Unchanged, move |section, _, _| {
             change(section);
             Ok(())
         })
@@ -561,8 +725,10 @@ impl crate::RuntimeHandle {
         &self,
         change: impl FnOnce(&mut ModelFavoritesSettings) -> Result<(), SettingsError> + Send + 'static,
     ) -> Result<ModelFavoritesSettings, SettingsError> {
-        self.update_checked(StripPolicy::Unchanged, move |section, _, _| change(section))
-            .await
+        self.update_checked(UpdatePolicy::Unchanged, move |section, _, _| {
+            change(section)
+        })
+        .await
     }
 
     /// Merge only the setup fields the user touched into the latest V3 draft.
@@ -594,7 +760,7 @@ impl crate::RuntimeHandle {
         expected_route: Option<(String, String, String)>,
         change: impl FnOnce(&mut SpeechSettings) + Send + 'static,
     ) -> Result<SpeechSettings, SettingsError> {
-        self.update_checked::<SpeechSettings>(StripPolicy::Unchanged, move |speech, before, _| {
+        self.update_checked::<SpeechSettings>(UpdatePolicy::Unchanged, move |speech, before, _| {
             if let Some((provider, model, voice)) = &expected_route {
                 if provider != &speech.active_provider
                     || model != &speech.active_model
@@ -626,41 +792,66 @@ impl crate::RuntimeHandle {
         expected_route: Option<(String, String, String)>,
         change: impl FnOnce(&mut HearingSettings) + Send + 'static,
     ) -> Result<HearingSettings, SettingsError> {
-        self.update_checked::<HearingSettings>(StripPolicy::Unchanged, move |hearing, before, _| {
-            if expected_route
-                .as_ref()
-                .is_some_and(|(provider, model, custom)| {
-                    provider != &hearing.active_provider
-                        || model != &hearing.active_model
-                        || custom != &hearing.active_custom_model
-                })
-            {
-                return Err(SettingsError::Invalid);
-            }
-            change(hearing);
-            if expected_route.is_none()
-                && (before["activeProvider"] != hearing.active_provider
-                    || before["activeModel"] != hearing.active_model
-                    || before["activeCustomModel"] != hearing.active_custom_model)
-            {
-                return Err(SettingsError::Invalid);
-            }
-            Ok(())
-        })
+        self.update_hearing_with_presets(
+            expected_route,
+            Default::default(),
+            Default::default(),
+            change,
+        )
+        .await
+    }
+
+    /// Save the Listening form atomically. Pass the original device projection
+    /// and its edited draft; `change` can edit only non-map fields, using the
+    /// same selector guard as [`Self::update_hearing`]. A stale preset, invalid
+    /// provider ID or duplicate rejects the whole save before invalidation.
+    pub async fn update_hearing_with_presets(
+        &self,
+        expected_route: Option<(String, String, String)>,
+        original: HearingDevicePresets,
+        edited: HearingDevicePresets,
+        change: impl FnOnce(&mut HearingSettings) + Send + 'static,
+    ) -> Result<HearingSettings, SettingsError> {
+        self.update_checked::<HearingSettings>(
+            UpdatePolicy::HearingPresets(original, edited),
+            move |hearing, before, _| {
+                if expected_route
+                    .as_ref()
+                    .is_some_and(|(provider, model, custom)| {
+                        provider != &hearing.active_provider
+                            || model != &hearing.active_model
+                            || custom != &hearing.active_custom_model
+                    })
+                {
+                    return Err(SettingsError::Invalid);
+                }
+                change(hearing);
+                if before[SPEECH_OPTIONS] != hearing.speech_provider_settings
+                    || before[TRANSCRIPTION_OPTIONS] != hearing.transcription_provider_settings
+                    || (expected_route.is_none()
+                        && (before["activeProvider"] != hearing.active_provider
+                            || before["activeModel"] != hearing.active_model
+                            || before["activeCustomModel"] != hearing.active_custom_model))
+                {
+                    return Err(SettingsError::Invalid);
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
     async fn update_checked<S: PublicSection>(
         &self,
-        strip: StripPolicy,
+        policy: UpdatePolicy,
         change: impl FnOnce(&mut S, &Value, &crate::Services) -> Result<(), SettingsError>
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Result<S, SettingsError> {
         self.write(move |services| {
             let store = services.core.settings();
-            let mut section = match strip {
-                StripPolicy::Edit => editable_strip::<S>(&store)?,
+            let mut section = match policy {
+                UpdatePolicy::EditStrip => editable_strip::<S>(&store)?,
                 _ => public_or_default::<S>(&store)?,
             };
             let before = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
@@ -673,7 +864,7 @@ impl crate::RuntimeHandle {
             // JSON cannot represent non-finite floats; rejecting the edited
             // shape here prevents null from being mistaken for a reset patch.
             S::deserialize(&after).map_err(|_| SettingsError::Invalid)?;
-            if matches!(strip, StripPolicy::Edit) {
+            if matches!(policy, UpdatePolicy::EditStrip) {
                 if before != after {
                     let saved = strip_edit(&store, &before, after)?;
                     store
@@ -683,7 +874,7 @@ impl crate::RuntimeHandle {
                 return Ok(section);
             }
             let patch = changed_fields(&before, after, S::KEY == OnboardingSettings::KEY)?;
-            let changed = !patch.is_empty();
+            let mut changed = !patch.is_empty();
             let mirrored = matches!(
                 S::KEY,
                 ChatProviderSettings::KEY | ConsciousnessSettings::KEY
@@ -696,12 +887,15 @@ impl crate::RuntimeHandle {
                     .collect::<Map<String, Value>>()
             })
             .filter(|selection| !selection.is_empty());
-            let saved =
+            let mut saved =
                 merged_section::<S>(&store, Value::Object(patch)).map_err(settings_error)?;
+            if let UpdatePolicy::HearingPresets(original, edited) = &policy {
+                changed |= original.apply(edited, &mut saved)?;
+            }
             let mut result = S::deserialize(&saved).map_err(|_| SettingsError::Invalid)?;
             result.project_authored(&saved);
             result.project();
-            match (S::KEY, mirrored, strip) {
+            match (S::KEY, mirrored, policy) {
                 (ChatProviderSettings::KEY, Some(selection), _) => {
                     let mirror =
                         merged_section::<ConsciousnessSettings>(&store, Value::Object(selection))
@@ -714,7 +908,7 @@ impl crate::RuntimeHandle {
                             .map_err(settings_error)?;
                     store.save_pair((S::KEY, &saved), (ChatProviderSettings::KEY, &mirror))
                 }
-                (CaptionsSettings::KEY, _, StripPolicy::CaptionOpen(visible)) => {
+                (CaptionsSettings::KEY, _, UpdatePolicy::CaptionOpen(visible)) => {
                     let current = editable_strip::<ControlStripSettings>(&store)?;
                     if current.caption_open == visible {
                         store.save(S::KEY, &saved)
@@ -1005,11 +1199,30 @@ pub(crate) fn merged_section<S: PublicSection>(
     let mut current = S::deserialize(&stored).map_err(|_| SettingsError::Storage)?;
     let editing_favorites =
         S::KEY == ModelFavoritesSettings::KEY && patch.contains_key("favorites");
-    if editing_favorites {
+    let hearing_maps = [SPEECH_OPTIONS, TRANSCRIPTION_OPTIONS];
+    let replacing_options =
+        S::KEY == HearingSettings::KEY && hearing_maps.iter().any(|key| patch.contains_key(*key));
+    if replacing_options && crate::models::ambiguous_number(&stored) {
+        return Err(SettingsError::Invalid.into());
+    }
+    if editing_favorites || replacing_options {
         current.project();
     }
     let stored = stored.as_object().ok_or(SettingsError::Storage)?;
     let schema = serde_json::to_value(current).map_err(|_| SettingsError::Storage)?;
+    // Generic callers may initialize public options, but replacing a scrubbed
+    // map would silently discard private data. Only the typed preset operation
+    // can change device fields inside such a map.
+    if replacing_options
+        && hearing_maps.into_iter().any(|key| {
+            patch.contains_key(key)
+                && stored
+                    .get(key)
+                    .is_some_and(|raw| !raw.is_null() && raw != &schema[key])
+        })
+    {
+        return Err(SettingsError::Invalid.into());
+    }
     let shape = schema.as_object().ok_or(SettingsError::Storage)?;
     let mut merged = stored.clone();
     for (key, value) in patch {
@@ -1051,6 +1264,7 @@ pub(crate) fn merged_section<S: PublicSection>(
         GeneralSettings::KEY
             | ChatSettings::KEY
             | AudioDeviceSettings::KEY
+            | HearingSettings::KEY
             | ChatProviderSettings::KEY
             | ConsciousnessSettings::KEY
             | ModelFavoritesSettings::KEY

@@ -2,6 +2,7 @@
 
 //! Voice profiles, explicit playback, microphone consent, and session-owned live conversation.
 
+mod presets;
 mod profiles;
 
 pub(crate) use profiles::{back, profile_failed, recover_profiles, speech_changed};
@@ -294,6 +295,7 @@ pub struct VoiceView {
     original_route: (String, String, String),
     resetting_route: bool,
     hearing: Option<HearingSettings>,
+    presets: presets::Draft,
     original_hearing_route: Option<(String, String, String)>,
     resetting_hearing: bool,
     audio: Option<AudioDeviceSettings>,
@@ -361,6 +363,9 @@ impl VoiceView {
     }
 
     fn mark(&mut self, section: usize, fields: u8) {
+        if section == 1 {
+            self.presets.clear_validation();
+        }
         self.dirty[section] |= fields;
         self.edits[section] = self.edits[section].wrapping_add(1);
         self.device_saved = false;
@@ -410,6 +415,7 @@ impl VoiceView {
         if dirty & TAP == 0 {
             e.tap = saved.tap_to_talk;
         }
+        self.presets.install(&saved, dirty);
         self.hearing = Some(saved);
     }
 
@@ -630,7 +636,7 @@ pub(crate) fn committing(s: &State) -> bool {
 
 /// A rejected submission remains recoverable across Stop, navigation and Quit.
 pub(crate) fn device_failed(s: &State) -> bool {
-    s.voice.device_failed
+    s.voice.device_failed || s.voice.presets.failed != 0
 }
 
 pub(crate) fn recover_devices(s: &mut State) {
@@ -651,7 +657,7 @@ pub(crate) fn devices_ready(s: &State) -> bool {
         && !v.speech_loading
         && !committing(s)
         && !v.load_errors.contains(&true)
-        && !v.device_failed
+        && !device_failed(s)
         && v.error.is_none()
         && v.hearing.is_some()
         && v.listing.is_none()
@@ -841,6 +847,7 @@ fn save_hearing(s: &mut State) {
         return;
     }
     let dirty = s.voice.dirty[1];
+    s.voice.presets.clear_validation();
     let threshold = if dirty & THRESHOLD != 0 {
         match number(
             &s.voice.editor.threshold.text,
@@ -857,6 +864,11 @@ fn save_hearing(s: &mut State) {
     } else {
         None
     };
+    let Ok(presets) = s.voice.presets.changes(dirty) else {
+        // The invalid row reveals its own alert, not the top of the page.
+        s.voice.error = None;
+        return;
+    };
     // A pending picker or utterance was authorized for the previous provider.
     s.voice.picking = None;
     s.voice.stop_capture();
@@ -867,47 +879,65 @@ fn save_hearing(s: &mut State) {
     let model = (dirty & HEARING_MODEL != 0).then(|| e.hearing_model.text.trim().to_owned());
     let (vad, tap) = (e.vad, e.tap);
     let edit = s.voice.edits[1];
+    let submitted = presets.as_ref().map(|(_, edited)| edited.clone());
     s.voice.saving[1] = true;
     s.voice.error = None;
     s.voice.status = None;
     s.task(
         move |runtime| async move {
-            runtime
-                .update_hearing(expected, move |value| {
-                    if let Some(provider) = provider {
-                        value.active_provider = provider;
-                    }
-                    if let Some(model) = model {
-                        value.active_model = model;
-                        value.active_custom_model.clear();
-                    }
-                    if let Some(threshold) = threshold {
-                        value.vad_threshold = threshold;
-                    }
-                    if dirty & VAD != 0 {
-                        value.detection_mode = if vad {
-                            HearingDetectionMode::Vad
-                        } else {
-                            HearingDetectionMode::Manual
-                        };
-                    }
-                    if dirty & TAP != 0 {
-                        value.tap_to_talk = tap;
-                    }
-                })
-                .await
+            let change = move |value: &mut HearingSettings| {
+                if let Some(provider) = provider {
+                    value.active_provider = provider;
+                }
+                if let Some(model) = model {
+                    value.active_model = model;
+                    value.active_custom_model.clear();
+                }
+                if let Some(threshold) = threshold {
+                    value.vad_threshold = threshold;
+                }
+                if dirty & VAD != 0 {
+                    value.detection_mode = if vad {
+                        HearingDetectionMode::Vad
+                    } else {
+                        HearingDetectionMode::Manual
+                    };
+                }
+                if dirty & TAP != 0 {
+                    value.tap_to_talk = tap;
+                }
+            };
+            match presets {
+                Some((original, edited)) => runtime
+                    .update_hearing_with_presets(expected, original, edited, change)
+                    .await,
+                None => runtime.update_hearing(expected, change).await,
+            }
         },
         move |s, result| {
             s.voice.saving[1] = false;
             match result {
                 Ok(value) => {
+                    s.voice.presets.failed = 0;
                     if s.voice.edits[1] == edit {
                         s.voice.dirty[1] = 0;
+                        s.voice.status = Some("Listening settings saved.".into());
+                    } else {
+                        if let Some(submitted) = submitted {
+                            s.voice.presets.rebase(dirty, submitted);
+                        }
+                        if dirty & HEARING_ROUTE != 0 {
+                            s.voice.original_hearing_route = Some((
+                                value.active_provider.clone(),
+                                value.active_model.clone(),
+                                value.active_custom_model.clone(),
+                            ));
+                        }
                     }
                     s.voice.install_hearing(value);
-                    s.voice.status = Some("Listening settings saved.".into());
                     refresh(s);
                 }
+                Err(_) if dirty & presets::BOTH != 0 => s.voice.presets.reject(dirty),
                 Err(SettingsError::Invalid) if dirty & HEARING_ROUTE != 0 => {
                     s.voice.error = Some("The saved listening account changed. Your edits are still here. Discard account edits to review the current choice before saving.");
                 }
@@ -2277,17 +2307,34 @@ fn listening_view(s: &State) -> El {
             .role("switch")
             .checked(e.tap),
         )
-        .child(theme::primary(
-            t,
-            "voice-save-hearing",
-            if v.saving[1] {
-                "Saving…"
-            } else {
-                "Save listening settings"
-            },
-            save_hearing,
-        ))
+        .child(presets::view(s))
+        .child(
+            col()
+                .key(format!("voice-hearing-submit-{}", v.edits[1]))
+                .w_full()
+                .child(theme::primary(
+                    t,
+                    "voice-save-hearing",
+                    if v.saving[1] {
+                        "Saving…"
+                    } else {
+                        "Save listening settings"
+                    },
+                    save_hearing,
+                )),
+        )
         .disabled(busy || v.load_errors[1] || v.hearing.is_none() || v.resetting_hearing);
+    if v.load_errors[1] && v.presets.failed != 0 {
+        listening = col().w_full().gap(8.).child(listening).child(
+            theme::button(
+                t,
+                "voice-discard-failed-presets",
+                "Discard failed preset edits",
+                presets::discard_failed,
+            )
+            .disabled(busy),
+        );
+    }
     let mut page = col().w_full().min_w(0.).gap(16.).child(body).child(
         theme::primary(
             t,
@@ -2973,6 +3020,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn late_listening_receipt_keeps_a_newer_draft_and_allows_its_next_save() {
+        let mut ui = ready_voice();
+        ui.click("voice-tab-listening");
+        ui.click("voice-speech-presets");
+        ui.click("voice-speech-preset-add");
+        for (key, value) in [
+            ("voice-speech-preset-provider", "piper-local"),
+            ("voice-speech-preset-device", "out"),
+        ] {
+            ui.update(|_, tx| {
+                tx.scroll_into_view(key);
+                tx.focus(key, true);
+            });
+            ui.frame(0.);
+            ui.paste(value);
+            ui.frame(0.);
+        }
+        let worker = queued();
+        let normal = ui.state.executor.clone();
+        for first in [true, false] {
+            ui.update(|s, tx| {
+                s.executor = worker.handle().clone();
+                tx.scroll_into_view("voice-save-hearing");
+            });
+            ui.frame(0.);
+            ui.click("voice-save-hearing");
+            assert!(ui.state.voice.saving[1]);
+            ui.update(|s, _| {
+                s.executor = normal.clone();
+                if first {
+                    // Deliver a newer edit after admission, before the receipt.
+                    s.voice.editor.threshold.replace_text("0.72");
+                    s.voice.mark(1, THRESHOLD);
+                }
+            });
+            deliver(&worker, &mut ui);
+            let v = &ui.state.voice;
+            assert_eq!(v.editor.threshold.text, "0.72");
+            assert_eq!(v.presets.failed, 0);
+            assert_eq!(v.dirty[1] == 0, !first);
+            let hearing = v.hearing.as_ref().unwrap();
+            assert_eq!(
+                hearing.speech_provider_settings["piper-local"]["deviceId"],
+                "out"
+            );
+            if first {
+                assert!(v.status.is_none());
+            } else {
+                assert_eq!(hearing.vad_threshold, 0.72);
+            }
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn held_remove_cannot_delete_a_replacement_listening_preset() {
+        let mut ui = ready_voice();
+        ui.click("voice-tab-listening");
+        let install = |ui: &mut rune::Runtime<State>, device: &'static str| {
+            ui.update(move |s, _| {
+                s.voice.install_hearing(HearingSettings {
+                    speech_provider_settings: serde_json::json!({
+                        "same-provider": {"deviceId": device, "sampleRate":16000}
+                    }),
+                    ..HearingSettings::default()
+                });
+            });
+            ui.frame(0.);
+        };
+        install(&mut ui, "first");
+        ui.click("voice-speech-presets");
+        let remove = "voice-speech-preset-remove";
+        ui.update(|_, tx| tx.scroll_into_view(remove));
+        ui.frame(0.);
+        let (x, y) = ui.find(remove).unwrap();
+        ui.pointer_down(x, y);
+        ui.frame(0.);
+        assert!(ui.pressing());
+        install(&mut ui, "replacement");
+        assert_eq!(ui.find(remove), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(0.);
+        assert!(ui.accessibility_json().to_string().contains("replacement"));
+        assert_eq!(ui.state.voice.dirty[1], 0);
+        ui.click(remove);
+        assert!(ui.find("voice-speech-preset-provider").is_none());
+        assert!(ui.find("voice-speech-preset-discard").is_some());
     }
 
     #[cfg(feature = "ui-test")]

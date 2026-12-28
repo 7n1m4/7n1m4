@@ -23,7 +23,6 @@ import '../speech/pacing_decisions.dart';
 import '../speech/turn_pacing_controller.dart';
 import '../sessions/sessions_screen.dart';
 import '../speech/stt_session_controller.dart';
-import '../speech/vad_gate.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import '../../legacy/chat/chat_fence_balancer.dart';
@@ -400,21 +399,6 @@ class ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  /// Apply the persisted hearing VAD settings (`settings/hearing`:
-  /// `vadThreshold` + `detectionMode`) to the owned controller before a
-  /// dictation start, so silence is gated client-side. Fail-soft: any read
-  /// error leaves the gate disabled (pass-through), never blocks dictation.
-  Future<void> _applyVadSettings() async {
-    final controller = _ownSttController;
-    if (controller == null) return;
-    try {
-      final hearing = await widget.client.settingsGet('hearing');
-      controller.setVadGate(VadGate.fromSettings(hearing));
-    } on Object {
-      controller.setVadGate(VadGate.disabled());
-    }
-  }
-
   /// Join dictated text the way the TS composer does
   /// (`appendDraftText` in composer-draft-bridge.ts): trim the addition,
   /// single-space join, empty addition is a no-op.
@@ -455,7 +439,7 @@ class ChatScreenState extends State<ChatScreen> {
     // until the first tap. Subscribed once; cancelled in dispose.
     _micStateSub ??= _micDictation.stateStream.listen(_onMicState);
     _micTranscriptSub ??= _micDictation.transcripts.listen(_onMicTranscript);
-    await _applyVadSettings();
+    await _ownSttController?.applyVadSettings(widget.client.settingsGet);
     try {
       final state = await _micDictation.start();
       if (!mounted) return;

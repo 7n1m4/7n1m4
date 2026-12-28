@@ -22,7 +22,6 @@ import '../../speech/record_mic_input.dart';
 import '../../speech/wav_pcm_source.dart';
 import 'live_session_controller.dart';
 import 'stt_session_controller.dart';
-import 'vad_gate.dart';
 
 /// One picked audio file. Decouples the native picker from tests, which can
 /// supply bytes directly (same shape as `CardFileSelection` in cards).
@@ -341,23 +340,6 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       _sttState == SttSessionState.connecting ||
       _sttState == SttSessionState.connected;
 
-  /// Apply the persisted hearing VAD settings (`settings/hearing`:
-  /// `vadThreshold` + `detectionMode`) to the owned controller before a
-  /// live-transcribe start, mirroring chat dictation. Fail-soft: any read
-  /// error leaves the gate disabled (pass-through), never blocks the
-  /// session. Injected [SttSessionPorts] own no controller, so this is a
-  /// no-op for them.
-  Future<void> _applyVadSettings() async {
-    final controller = _sttController;
-    if (controller == null) return;
-    try {
-      final hearing = await widget.client.settingsGet('hearing');
-      controller.setVadGate(VadGate.fromSettings(hearing));
-    } on Object {
-      controller.setVadGate(VadGate.disabled());
-    }
-  }
-
   Future<void> _toggleStt() async {
     if (_sttActive) {
       await _sttPorts.stop();
@@ -366,7 +348,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
         _sttFinalLines.clear();
         _sttInterim = '';
       });
-      await _applyVadSettings();
+      await _sttController?.applyVadSettings(widget.client.settingsGet);
       await _sttPorts.start();
     }
     if (!mounted) return;

@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: MIT
 
+use anima_core::CoreEvent;
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSendMode,
     ChatSettings, ChatSuggestMode, ConsciousnessSettings, ControlStripSettings, GeneralSettings,
     HearingSettings, OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings,
     UserProfileSettings, VisionSettings,
 };
-use anima_core::CoreEvent;
 #[cfg(target_os = "linux")]
 use anima_runtime::login::LoginRegistration;
 use anima_runtime::login::{LoginError, LoginState};
 use anima_runtime::providers::ProviderEdit;
 use anima_runtime::settings::{
-    ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings, SettingsError,
-    ThemeRead, VisionTemperature, VoiceDesignsSettings, VoiceProfileError,
+    ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, HearingDevicePreset,
+    HearingDevicePresets, ModelFavoritesSettings, SettingsError, ThemeRead, VisionTemperature,
+    VoiceDesignsSettings, VoiceProfileError,
 };
-use anima_runtime::voice::{apply_ust, UstOptions};
+use anima_runtime::voice::{UstOptions, apply_ust};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
 use rusqlite::OptionalExtension;
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -104,16 +105,20 @@ async fn defaults_are_not_saved_until_an_explicit_update() {
     assert_eq!(theme.chroma_multiplier, 1.0);
     assert!(theme.dark);
     assert!(!theme.hue_dynamic);
-    assert!(handle
-        .saved_settings::<ChatSettings>()
-        .await
-        .unwrap()
-        .is_none());
-    assert!(handle
-        .saved_settings::<ThemeSettings>()
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        handle
+            .saved_settings::<ChatSettings>()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        handle
+            .saved_settings::<ThemeSettings>()
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(raw(&paths, ChatSettings::KEY).is_none());
     assert!(raw(&paths, ThemeSettings::KEY).is_none());
 
@@ -134,12 +139,14 @@ async fn defaults_are_not_saved_until_an_explicit_update() {
             .unwrap(),
         Some(theme)
     );
-    assert!(reopened
-        .handle()
-        .saved_settings::<ChatSettings>()
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        reopened
+            .handle()
+            .saved_settings::<ChatSettings>()
+            .await
+            .unwrap()
+            .is_none()
+    );
     reopened.shutdown().await.unwrap();
 }
 
@@ -1039,9 +1046,11 @@ async fn strip_button_extensions_follow_id_across_reorder_without_reviving_remov
         stored(&paths, ControlStripSettings::KEY)["buttons"],
         buttons
     );
-    assert!(serde_json::to_value(&opened.buttons).unwrap()[0]
-        .get("extra")
-        .is_none());
+    assert!(
+        serde_json::to_value(&opened.buttons).unwrap()[0]
+            .get("extra")
+            .is_none()
+    );
 
     handle
         .update::<ControlStripSettings>(|strip| {
@@ -1546,6 +1555,260 @@ async fn stale_direct_model_edit_cannot_undo_a_deleted_account_pin_but_volume_st
 }
 
 #[tokio::test]
+async fn listening_presets_merge_only_edited_leaves_with_latest_options_and_selection() {
+    let key = HearingSettings::KEY;
+    let mut section = json!({
+        "activeProvider":"whisper-local", "activeModel":"old", "vadThreshold":0.2,
+        "speechProviderSettings":{
+            "speaker":{"deviceId":"mic-1","sampleRate":16000,"vendor":{"token":POISON}},
+            "a\u{2028}b":{"deviceId":"legacy-a", "apiKey":POISON},
+            "a\u{2029}b":{"sampleRate":48000},
+            "broken":{"deviceId":{"password":POISON}}, "language":"ja"
+        },
+        "transcriptionProviderSettings":{
+            "speaker":{"language":"en", "apiKey":POISON},
+            "other":{"deviceId":"old"}
+        }
+    });
+    let (_dir, paths) = seeded_profile(&[(key, &section.to_string(), 1)]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let read = h.settings::<HearingSettings>().await.unwrap();
+    assert!(!serde_json::to_string(&read).unwrap().contains(POISON));
+    let original = HearingDevicePresets::read(&read);
+    assert_eq!(original.speech.len(), 1);
+    assert_eq!(original.speech[0].provider, "speaker");
+    assert_eq!(original.transcription.len(), 1);
+    assert_eq!(original.transcription[0].provider, "other");
+    let mut edited = original.clone();
+    edited.speech[0].device_id = Some("mic-9".into());
+    edited.transcription.push(HearingDevicePreset {
+        provider: "speaker".into(),
+        device_id: None,
+        sample_rate: Some(22050.into()),
+    });
+
+    section["activeProvider"] = json!("whisper-local:work");
+    section["activeModel"] = json!("custom");
+    section["activeCustomModel"] = json!("new-model");
+    section["vadThreshold"] = json!(0.72);
+    section["speechProviderSettings"]["speaker"]["sampleRate"] = json!(44100);
+    section["speechProviderSettings"]["speaker"]["vendor"]["quality"] = json!(3);
+    section["transcriptionProviderSettings"]["other"] = json!({"deviceId":"new"});
+    section["transcriptionProviderSettings"]["speaker"]["language"] = json!("fr");
+    seed(&paths, key, &section.to_string(), 2);
+    let saved = h
+        .update_hearing_with_presets(None, original, edited, |s| {
+            assert!(!serde_json::to_string(s).unwrap().contains(POISON));
+            s.auto_send_delay = 837;
+        })
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&saved).unwrap().contains(POISON));
+    assert_eq!(saved.active_provider, "whisper-local:work");
+    assert_eq!(saved.active_model, "custom");
+    assert_eq!(saved.active_custom_model, "new-model");
+    assert_eq!(saved.vad_threshold, 0.72);
+    assert_eq!(saved.auto_send_delay, 837);
+    section["speechProviderSettings"]["speaker"]["deviceId"] = json!("mic-9");
+    section["transcriptionProviderSettings"]["speaker"]["sampleRate"] = json!(22050);
+    let row = stored(&paths, key);
+    assert_eq!(
+        row["speechProviderSettings"],
+        section["speechProviderSettings"]
+    );
+    assert_eq!(
+        row["transcriptionProviderSettings"],
+        section["transcriptionProviderSettings"]
+    );
+    runtime.shutdown().await.unwrap();
+    let reopened = open(&paths).await;
+    assert_eq!(
+        reopened
+            .handle()
+            .settings::<HearingSettings>()
+            .await
+            .unwrap(),
+        saved
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn listening_preset_rename_and_removal_never_move_or_delete_private_options() {
+    let key = HearingSettings::KEY;
+    let row = json!({"speechProviderSettings":{
+        "from":{"deviceId":"mic", "sampleRate":16000, "vendor":[{"password":POISON}]},
+        "to":{"language":"ja", "apiKey":"destination-only"},
+        "remove":{"deviceId":"spk"}
+    }});
+    let (_dir, paths) = seeded_profile(&[(key, &row.to_string(), 1)]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let original = HearingDevicePresets::read(&h.settings().await.unwrap());
+    let mut renamed = original.clone();
+    renamed.speech.retain(|r| r.provider == "from");
+    renamed.speech[0].provider = "to".into();
+    let route = h.voice_route().unwrap();
+    let receipt = h
+        .update_hearing_with_presets(None, original, renamed, |_| {})
+        .await
+        .unwrap();
+    assert!(
+        route.input_changed(),
+        "a preset-only save invalidates previous input consent"
+    );
+    assert_eq!(
+        stored(&paths, key)["speechProviderSettings"],
+        json!({
+            "from":{"vendor":[{"password":POISON}]},
+            "to":{"language":"ja", "apiKey":"destination-only", "deviceId":"mic", "sampleRate":16000}
+        })
+    );
+    let renamed = HearingDevicePresets::read(&receipt);
+    assert_eq!(renamed.speech[0].provider, "to");
+    let removed = h
+        .update_hearing_with_presets(None, renamed, Default::default(), |_| {})
+        .await
+        .unwrap();
+    assert!(HearingDevicePresets::read(&removed).speech.is_empty());
+    assert_eq!(
+        stored(&paths, key)["speechProviderSettings"],
+        json!({
+            "from":{"vendor":[{"password":POISON}]},
+            "to":{"language":"ja", "apiKey":"destination-only"}
+        })
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_or_invalid_listening_presets_reject_the_whole_edit_before_invalidation() {
+    let key = HearingSettings::KEY;
+    let mut row = json!({
+        "activeProvider":"old", "speechProviderSettings":{"speaker":{"sampleRate":16000}},
+        "transcriptionProviderSettings":{
+            "mic":{"deviceId":"old", "apiKey":POISON}, "language":"ja",
+            "malformed":{"sampleRate":{"password":POISON}}
+        }
+    });
+    let (_dir, paths) = seeded_profile(&[(key, &row.to_string(), 1)]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let original = HearingDevicePresets::read(&h.settings().await.unwrap());
+    let mut draft = original.clone();
+    draft.speech[0].sample_rate = Some(48000.into());
+    row["transcriptionProviderSettings"]["mic"]["deviceId"] = json!("concurrent");
+    row["transcriptionProviderSettings"]["new"] = json!({"deviceId":"taken"});
+    let latest = row.to_string();
+    seed(&paths, key, &latest, 2);
+    let route = h.voice_route().unwrap();
+    let mut stale = draft.clone();
+    stale.transcription[0].device_id = Some("replacement".into());
+    let mut removed = draft.clone();
+    removed.transcription.clear();
+    let mut invalid = vec![stale, removed];
+    for id in [
+        "",
+        "   ",
+        "mic",
+        " mic ",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "apiKey",
+        "new",
+        "malformed",
+        "language",
+    ] {
+        let mut next = draft.clone();
+        next.transcription.push(HearingDevicePreset {
+            provider: id.into(),
+            device_id: Some("input".into()),
+            sample_rate: None,
+        });
+        invalid.push(next);
+    }
+    let mut bad_rate = draft.clone();
+    bad_rate.speech[0].sample_rate = Some(0.into());
+    invalid.push(bad_rate);
+    for next in invalid {
+        let result = h
+            .update_hearing_with_presets(
+                Some(("old".into(), String::new(), String::new())),
+                original.clone(),
+                next,
+                |s| s.active_provider = "changed".into(),
+            )
+            .await;
+        assert!(matches!(result, Err(SettingsError::Invalid)));
+    }
+    assert!(matches!(
+        h.update_hearing_with_presets(
+            Some(("stale".into(), String::new(), String::new())),
+            original.clone(),
+            draft.clone(),
+            |_| {}
+        )
+        .await,
+        Err(SettingsError::Invalid)
+    ));
+    let replace = |s: &mut HearingSettings| s.transcription_provider_settings = json!({});
+    assert!(matches!(
+        h.update_hearing_with_presets(None, original, draft, replace)
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        h.update::<HearingSettings>(replace).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(!route.input_changed());
+    assert_eq!(raw(&paths, key).as_deref(), Some(latest.as_str()));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_hearing_extensions_are_readable_but_block_all_listening_writers() {
+    let key = HearingSettings::KEY;
+    let row = r#"{"speechProviderSettings":{"a":{"deviceId":"mic","token":{"uid":18446744073709551617}}}}"#;
+    let (_dir, paths) = seeded_profile(&[(key, row, 1)]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let mut events = h.subscribe();
+    let original = HearingDevicePresets::read(&h.settings().await.unwrap());
+    let mut draft = original.clone();
+    draft.speech[0].sample_rate = Some(48000.into());
+    let edit = |s: &mut HearingSettings| s.vad_threshold = 0.73;
+    assert!(matches!(h.update(edit).await, Err(SettingsError::Invalid)));
+    assert!(matches!(
+        h.update_hearing(None, edit).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        h.update_hearing_with_presets(None, original.clone(), draft.clone(), edit)
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, key).as_deref(), Some(row));
+    h.update::<ThemeSettings>(|s| s.dark = false).await.unwrap();
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+    let exact = row.replace("18446744073709551617", "18446744073709551615");
+    seed(&paths, key, &exact, 2);
+    h.update_hearing_with_presets(None, original, draft, edit)
+        .await
+        .unwrap();
+    assert_eq!(next_setting(&mut events).await, key);
+    let saved = stored(&paths, key);
+    assert_eq!(
+        saved["speechProviderSettings"]["a"]["token"]["uid"],
+        u64::MAX
+    );
+    assert_eq!(saved["speechProviderSettings"]["a"]["sampleRate"], 48000);
+    assert_eq!(saved["vadThreshold"], 0.73);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn listening_edits_respect_deleted_provider_pins_and_concurrent_custom_model_changes() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
@@ -2030,10 +2293,12 @@ async fn malformed_mirror_prevents_any_primary_write() {
         0,
     );
     let broken = raw(&paths, ConsciousnessSettings::KEY);
-    assert!(handle
-        .update::<ChatProviderSettings>(|selection| selection.active_provider = "after".into())
-        .await
-        .is_err());
+    assert!(
+        handle
+            .update::<ChatProviderSettings>(|selection| selection.active_provider = "after".into())
+            .await
+            .is_err()
+    );
     assert_eq!(raw(&paths, ChatProviderSettings::KEY), original);
     assert_eq!(raw(&paths, ConsciousnessSettings::KEY), broken);
     runtime.shutdown().await.unwrap();
@@ -2541,12 +2806,14 @@ async fn resetting_a_voice_and_modules_follows_the_current_starter_and_preset() 
     assert!(!speech.enabled);
     assert_eq!(speech.voice, "airi_aria");
     assert!(speech.active_model.is_empty());
-    assert!(handle
-        .settings::<HearingSettings>()
-        .await
-        .unwrap()
-        .active_model
-        .is_empty());
+    assert!(
+        handle
+            .settings::<HearingSettings>()
+            .await
+            .unwrap()
+            .active_model
+            .is_empty()
+    );
     runtime.shutdown().await.unwrap();
     let raw = stored(&paths, OnboardingSettings::KEY);
     for key in removed {
@@ -2570,11 +2837,13 @@ async fn approved_chat_window_settings_use_the_profile_database_without_inventin
     );
     assert_eq!((fresh.floating.x, fresh.floating.y), (None, None));
     assert!(fresh.floating.attached_offset.is_none());
-    assert!(handle
-        .saved_settings::<ChatWindowSettings>()
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        handle
+            .saved_settings::<ChatWindowSettings>()
+            .await
+            .unwrap()
+            .is_none()
+    );
     seed(
         &paths,
         ChatWindowSettings::KEY,
