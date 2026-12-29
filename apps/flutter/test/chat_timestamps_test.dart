@@ -190,6 +190,45 @@ void main() {
       final stamped = find.byKey(const Key('chat-timestamp-2'));
       expect(stamped, findsOneWidget);
       expect(tester.widget<Text>(stamped).data, expected);
+
+      // Reload one visible row at a time: an unbuilt ListView row would also
+      // have no timestamp, even if the parser accepted its invalid epoch.
+      final chat = tester.state<ChatScreenState>(find.byType(ChatScreen));
+      const maxEpochMs = 8640000000000000;
+      for (final (raw, valid) in <(num, bool)>[
+        (0, false),
+        (-1, false),
+        (maxEpochMs + 1, false),
+        (createdMs.toDouble(), false),
+        (createdMs + 0.5, false),
+        (1, true),
+        (maxEpochMs, true),
+      ]) {
+        final content = 'history epoch $raw';
+        client.turns = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'role': 'user',
+            'content': content,
+            'createdAt': raw,
+          },
+        ];
+        await chat.reload();
+        await tester.pump();
+
+        expect(find.text(content), findsOneWidget);
+        final label = find.byKey(const Key('chat-timestamp-0'));
+        if (valid) {
+          expect(label, findsOneWidget);
+          expect(
+            tester.widget<Text>(label).data,
+            DateFormat.jm('en_US').format(
+              DateTime.fromMillisecondsSinceEpoch(raw.toInt()),
+            ),
+          );
+        } else {
+          expect(label, findsNothing, reason: 'Invalid chat epoch: $raw');
+        }
+      }
     },
   );
 }

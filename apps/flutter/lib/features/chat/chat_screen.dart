@@ -29,6 +29,7 @@ import 'chat_provider_nudge.dart';
 import '../../legacy/chat/chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
 import '../../legacy/chat/producer_suggestions.dart';
+import '../../legacy/timestamps.dart';
 
 /// Injectable thinking-filler surface. Production wraps a [TurnPacingController] over the
 /// daemon's `speech.synthesize` verb and a [PcmPlayer]; tests inject fakes so
@@ -128,6 +129,9 @@ class ChatScreen extends StatefulWidget {
 /// Public so the navigation shell can call [reload] when the chat tab is
 /// activated. The daemon owns sessions; this only re-reads its view caches.
 class ChatScreenState extends State<ChatScreen> {
+  // Match the en-US history clock even when the app locale is bare 'en'.
+  static final DateFormat _historyTimeFormat = DateFormat.jm('en_US');
+
   final List<_ChatMessage> _messages = <_ChatMessage>[];
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _cards = const <Map<String, dynamic>>[];
@@ -1660,12 +1664,9 @@ class ChatScreenState extends State<ChatScreen> {
   Future<_ChatMessage> _messageFromHistory(Map<String, dynamic> turn) async {
     final text = (turn['content'] as String?) ?? '';
     final rawCreatedAt = turn['createdAt'];
-    // DateTime throws on out-of-range epochs; malformed history must not
-    // break the build. Daemon stamps positive ms, so bound to that range.
-    const maxEpochMs = 8640000000000000;
-    final createdAt =
-        rawCreatedAt is int && rawCreatedAt > 0 && rawCreatedAt <= maxEpochMs
-        ? rawCreatedAt
+    // Unlike session metadata, chat timestamps must be integers on the wire.
+    final createdAt = rawCreatedAt is int
+        ? parseWireTimestamp(rawCreatedAt)
         : null;
     if (turn['role'] == 'user') {
       return _ChatMessage.user(text, createdAt: createdAt);
@@ -1980,14 +1981,7 @@ class ChatScreenState extends State<ChatScreen> {
                           Align(
                             alignment: Alignment.centerRight,
                             child: Text(
-                              // The app declares only Locale('en'); intl has
-                              // no bare 'en' date data, so use the format the
-                              // Vue reference uses for en-US.
-                              DateFormat.jm('en_US').format(
-                                DateTime.fromMillisecondsSinceEpoch(
-                                  m.createdAt!,
-                                ),
-                              ),
+                              _historyTimeFormat.format(m.createdAt!),
                               key: Key('chat-timestamp-$messageIndex'),
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
@@ -2334,13 +2328,13 @@ class _ChatMessage implements ProducerHistoryEntry {
     this.createdAt,
   });
 
-  factory _ChatMessage.user(String t, {int? createdAt}) =>
+  factory _ChatMessage.user(String t, {DateTime? createdAt}) =>
       _ChatMessage(isUser: true, text: t, createdAt: createdAt);
   factory _ChatMessage.assistant(
     String t, {
     List<String> surfaceIds = const <String>[],
     bool genUiFailed = false,
-    int? createdAt,
+    DateTime? createdAt,
   }) => _ChatMessage(
     isUser: false,
     text: t,
@@ -2356,7 +2350,7 @@ class _ChatMessage implements ProducerHistoryEntry {
   final String text;
   final List<String> surfaceIds;
   final bool genUiFailed;
-  final int? createdAt;
+  final DateTime? createdAt;
 
   _ChatMessage copyWith({
     String? text,

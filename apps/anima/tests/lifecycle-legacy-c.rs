@@ -295,7 +295,10 @@ fn act_delay_markers_never_emit_cues_or_spoken_text() {
     let mut parser = CueParser::default();
     let text = "before<|DELAY:0.5|><|DELAY:49|><|DELAY:50|><|DELAY:10001|><|DELAY:-1|><|DELAY:0|><|DELAY:NaN|><|DELAY:nope|><|DELAY:Infinity|>after";
     assert!(parser.feed(text, false).is_empty());
-    assert_eq!(anima_runtime::display::message_text(text), "beforeafter");
+    assert_eq!(
+        anima_runtime::display::message_preview(anima_runtime::display::strip_markers(text)),
+        "beforeafter"
+    );
 }
 
 #[test]

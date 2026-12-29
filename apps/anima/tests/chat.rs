@@ -2713,26 +2713,201 @@ fn reveal_phone_action(rt: &mut Runtime<State>, key: &'static str) {
     }
 }
 
+#[track_caller]
+fn phone_element<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements
+        .iter()
+        .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+#[test]
+fn phone_empty_history_fits_above_images_and_image_only_swipes_never_quote_or_focus() {
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    rt.set_safe_area([47.0, 0.0, 34.0, 0.0]);
+    rt.set_keyboard_inset(300.0);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, "chat-provider-nudge").is_some()
+    });
+    rt.click("composer");
+    pick_chat_images(
+        &mut rt,
+        vec![
+            FileHandle::from_bytes("first.png", tiny_png(RED)),
+            FileHandle::from_bytes("kept.png", tiny_png(BLUE)),
+        ],
+    );
+    for slot in [1, 0] {
+        if slot == 0 {
+            rt.click("chat-image-remove-0");
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_preview(&mut rt, slot, "kept.png", BLUE);
+        let elements = rt.elements();
+        let empty = phone_element(&elements, "chat-empty");
+        for label in ["Mira", "Say what's on your mind"] {
+            let line = elements
+                .iter()
+                .find(|el| {
+                    el.path.starts_with(&empty.path)
+                        && el
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| text.starts_with(label))
+                })
+                .unwrap();
+            assert!(line.rect[3] > 0.0 && !line.text_cut);
+            assert!(
+                (line.visible[3] - line.rect[3]).abs() < 0.5,
+                "clipped {label}"
+            );
+        }
+        assert!(phone_element(&elements, "chat-provider-nudge-open-settings").visible[3] >= 48.0);
+        let editor = phone_element(&elements, "composer");
+        assert!(editor.focused && editor.border_color.is_none());
+        assert!(
+            phone_element(&elements, "chat-input")
+                .border_color
+                .is_some()
+        );
+    }
+
+    rt.set_keyboard_inset(0.0);
+    rt.frame(DT);
+    rt.click("send");
+    wait_for(&mut rt, |tree| node(tree, "chat-provider-setup").is_some());
+    let image = executor
+        .block_on(handle.history(&session))
+        .unwrap()
+        .remove(0);
+    assert_eq!(image.content, "");
+    let image_key = format!("message-{}", image.id);
+    wait_for(&mut rt, |tree| {
+        node(tree, &image_key).is_some() && node(tree, "chat-attachments").is_none()
+    });
+    let tree = rt.accessibility_json();
+    let row = node(&tree, &image_key).unwrap();
+    let elements = rt.elements();
+    let attachment = phone_element(&elements, &format!("message-{}-image-0", image.id));
+    assert_eq!(attachment.text.as_deref(), Some("kept.png"));
+    assert!(attachment.visible[2] > 0.0 && attachment.visible[3] > 0.0);
+    assert!(node(row, &format!("chat-copy-{}", image.id)).is_none());
+    assert!(node(row, &format!("reply-{}", image.id)).is_none());
+    assert!(node(row, &format!("chat-fork-{}", image.id)).is_some());
+
+    let swipe = |rt: &mut Runtime<State>, id: &str, dx: f32| {
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let [x, y, w, h] = phone_element(&elements, &format!("message-{id}")).visible;
+        assert!(w > 160.0 && h > 0.0);
+        // Start in the bubble's side padding, outside selectable text and buttons.
+        let (x, y) = (if dx < 0.0 { x + w - 8.0 } else { x + 8.0 }, y + h * 0.5);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 1.0);
+        rt.touch(1, rune::TouchPhase::Moved, x + dx, y, 1.05);
+        rt.touch(1, rune::TouchPhase::Ended, x + dx, y, 1.1);
+        rt.frame(DT);
+    };
+    rt.click("composer");
+    type_text(&mut rt, "Keep this draft");
+    assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(!phone_element(&rt.elements(), "composer").focused);
+    swipe(&mut rt, &image.id, -80.0);
+    assert_eq!(editor(&rt), "Keep this draft");
+    assert!(rt.find("chat-reply-preview").is_none());
+    assert!(!phone_element(&rt.elements(), "composer").focused);
+    swipe(&mut rt, &image.id, 80.0);
+    assert!(rt.find("mobile-contacts").is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(DT);
+    assert!(rt.find("mobile-contacts").is_none());
+    assert_eq!(editor(&rt), "Keep this draft");
+
+    rt.click("send");
+    wait_for(&mut rt, |tree| {
+        field_value(tree, "composer").is_empty()
+            && text_in(tree, "Keep this draft")
+            && node(tree, "chat-provider-setup").is_some()
+    });
+    let text = executor
+        .block_on(handle.history(&session))
+        .unwrap()
+        .pop()
+        .unwrap();
+    swipe(&mut rt, &text.id, -80.0);
+    assert_eq!(editor(&rt), "> Keep this draft\n\n");
+    assert!(rt.find("chat-reply-preview").is_some());
+    assert!(phone_element(&rt.elements(), "composer").focused);
+}
+
+#[test]
+fn phone_follows_first_reply_but_respects_a_reader_until_latest_is_pressed() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, _executor, mut rt, _handle, session, _) =
+        fixture_scene("phone", ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((390.0, 844.0), 1.0);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-empty").is_some() && composer_ready(tree)
+    });
+    rt.click("composer");
+    type_text(&mut rt, "Read from here");
+    rt.click("send");
+    let reply = format!("{}First tail", "A paragraph.\n\n".repeat(24));
+    inputs[0].send(Ok(ChatChunk::text(reply))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "First tail") && node(tree, "chat-fork").is_some()
+    });
+    let visible = |rt: &Runtime<State>, label: &str| {
+        rt.elements()
+            .iter()
+            .any(|el| !el.exiting && el.text.as_deref() == Some(label) && el.visible[3] > 0.0)
+    };
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(visible(&rt, "First tail"));
+    assert!(!visible(&rt, "Read from here"));
+    assert!(rt.find("chat-latest").is_none());
+    let [x, y, w, h] = phone_element(&rt.elements(), &format!("chat-history-{session}")).rect;
+    rt.wheel(x + w * 0.5, y + h * 0.5, 4096.0);
+    wait_for(&mut rt, |tree| node(tree, "chat-latest").is_some());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(visible(&rt, "Read from here"));
+
+    rt.set_keyboard_inset(160.0);
+    rt.frame(DT);
+    inputs[0].send(Ok(ChatChunk::text("\n\nNew tail"))).unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "send").is_some());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(visible(&rt, "Read from here"));
+    assert!(!visible(&rt, "New tail"));
+    rt.click("chat-latest");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(visible(&rt, "New tail"));
+    assert!(rt.find("chat-latest").is_none());
+}
+
 #[test]
 fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
-    fn find<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
-        elements
-            .iter()
-            .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("missing {key}"))
-    }
     let check = |rt: &mut Runtime<State>, extra: &[&str]| {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
-        let [left, top, width, height] = find(&elements, "chat-composer").rect;
-        let [_, strip_top, _, strip_height] = find(&elements, "chat-attachments").rect;
+        let [left, top, width, height] = phone_element(&elements, "chat-composer").rect;
+        let [_, strip_top, _, strip_height] = phone_element(&elements, "chat-attachments").rect;
         assert!(top + height <= 544.5, "composer extends under the keyboard");
         for key in ["chat-add", "composer", "chat-mic", "send"]
             .into_iter()
             .chain(extra.iter().copied())
         {
-            let target = find(&elements, key);
+            let target = phone_element(&elements, key);
             let [x, y, w, h] = target.rect;
             assert!(
                 target.visible[2] >= 48.0 && target.visible[3] >= 48.0,
@@ -2748,7 +2923,7 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
                 assert!(y >= strip_top + strip_height, "{key} overlaps the images");
             }
         }
-        assert!(find(&elements, "composer").focused);
+        assert!(phone_element(&elements, "composer").focused);
     };
 
     let (_directory, _executor, mut rt, _handle, _, _) =
@@ -2764,10 +2939,10 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
     pick_chat_images(&mut rt, vec![twin(), twin()]);
     check(&mut rt, &["chat-image-remove-0", "chat-image-remove-1"]);
     let elements = rt.elements();
-    assert!(find(&elements, "chat-provider-nudge-open-settings").visible[3] >= 48.0);
+    assert!(phone_element(&elements, "chat-provider-nudge-open-settings").visible[3] >= 48.0);
     let labels = [0, 1].map(|slot| {
         assert_preview(&mut rt, slot, "duo.png", RED);
-        let button = find(&elements, &format!("chat-image-remove-{slot}"));
+        let button = phone_element(&elements, &format!("chat-image-remove-{slot}"));
         let label = button.accessible_name.as_deref().unwrap();
         assert!(label.contains("Remove") && label.contains("duo.png"));
         label
@@ -2777,7 +2952,7 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
     let draft = ten_line_phone_draft(&mut rt);
     check(&mut rt, &["chat-image-remove-0", "chat-image-remove-1"]);
     let elements = rt.elements();
-    let settings = find(&elements, "chat-provider-nudge-open-settings");
+    let settings = phone_element(&elements, "chat-provider-nudge-open-settings");
     assert!(settings.visible[2] >= 48.0 && settings.visible[3] >= 48.0);
     assert_eq!(
         settings.visible, settings.rect,
@@ -2796,7 +2971,7 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
     );
     assert_eq!(editor(&rt), draft);
     reveal_phone_action(&mut rt, "chat-provider-nudge-open-settings");
-    assert!(find(&rt.elements(), "chat-image-remove-3").visible[2] < 48.0);
+    assert!(phone_element(&rt.elements(), "chat-image-remove-3").visible[2] < 48.0);
     rt.update(|_, tx| tx.scroll_into_view("chat-image-3"));
     rt.frame(DT);
     check(&mut rt, &["chat-image-remove-3"]);

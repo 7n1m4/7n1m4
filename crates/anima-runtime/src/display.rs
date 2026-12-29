@@ -336,19 +336,12 @@ pub fn balance_chat_code_fences(text: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
-/// Produces display text without changing the stored or streamed transcript.
-pub fn message_text(text: &str) -> String {
-    let visible = strip_markers(text);
-    match visible {
-        Cow::Borrowed(text) => balance_chat_code_fences(text).into_owned(),
-        Cow::Owned(visible) => {
-            let balanced = balance_chat_code_fences(&visible);
-            if matches!(&balanced, Cow::Borrowed(_)) {
-                drop(balanced);
-                visible
-            } else {
-                balanced.into_owned()
-            }
-        }
+/// Builds a bounded Markdown preview from the same source used for Copy and Reply.
+/// Pass assistant text through [`strip_markers`] first; pass user text literally.
+/// Synthetic fence closers and truncation belong only to this preview.
+pub fn message_preview(source: Cow<'_, str>) -> String {
+    match balance_chat_code_fences(&source) {
+        Cow::Borrowed(_) => source.into_owned(),
+        Cow::Owned(preview) => preview,
     }
 }

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use anima_runtime::display::{balance_chat_code_fences, message_text, strip_markers};
+use anima_runtime::display::{balance_chat_code_fences, message_preview, strip_markers};
 use anima_runtime::events::CueParser;
 
 const DISPLAY_UTF16_LIMIT: usize = 256 * 1024;
@@ -17,6 +17,16 @@ fn marker_table_preserves_exact_normalized_legacy_and_unclosed_text() {
             "normalized alternative closer preserves Unicode surroundings",
             "雪<|ACT:{\"emotion\":\"happy\"}|}a<|ACTOR:hero_1|}😀",
             "雪a😀",
+        ),
+        (
+            "punctuation and line breaks around ACT and ACTOR",
+            "Hello<|ACT|>, world<|ACTOR|>\nnext line",
+            "Hello, world\nnext line",
+        ),
+        (
+            "multiline non-acting block",
+            "a<|thinking\nacross lines|>b",
+            "ab",
         ),
         (
             "normalized marker between Unicode words",
@@ -48,11 +58,12 @@ fn marker_table_preserves_exact_normalized_legacy_and_unclosed_text() {
             "a<|ACTOR name>b <|DELAY 500> c",
             "ab  c",
         ),
-        (
-            "custom legacy LLM marker is removed case-insensitively",
-            "before<|LLM_custom:x-y>after",
-            "beforeafter",
-        ),
+        ("bare legacy action", "a<|ACT>b", "ab"),
+        ("legacy actor name", "a<|ACTOR name>b", "ab"),
+        ("legacy delay", "a<|DELAY 500>b", "ab"),
+        ("bare legacy sticker", "a<|STICKER>b", "ab"),
+        ("custom legacy LLM marker", "a<|LLM_custom:x-y>b", "ab"),
+        ("lowercase legacy action", "x<|act>y", "xy"),
         (
             "malformed but closed ACTOR marker is removed",
             "a<|ACTOR:bad/id|>b",
@@ -84,12 +95,25 @@ fn marker_table_preserves_exact_normalized_legacy_and_unclosed_text() {
             "<|NOT_A_MARKER> café <|ACTOR\n雪 descends — naïve façade",
         ),
         (
-            "ordinary HTML and comparison text",
-            "Hi <b>there</b>!\nA < B > C",
-            "Hi <b>there</b>!\nA < B > C",
+            "HTML, comparisons and both spaces before an unknown marker",
+            "Hi <b>there</b>!\nA < B > C  <|NOT_A_MARKER> stays.",
+            "Hi <b>there</b>!\nA < B > C  <|NOT_A_MARKER> stays.",
         ),
-        ("closed ACT marker keeps both surrounding spaces", "a <|ACT|> b", "a  b"),
-        ("malformed JSON with a normalized closer still strips", "<|ACT:{\"broken\": json|>", ""),
+        (
+            "unterminated actor preserves all following Unicode prose",
+            "café <|ACTOR\n雪 descends — naïve façade",
+            "café <|ACTOR\n雪 descends — naïve façade",
+        ),
+        (
+            "closed ACT marker keeps both surrounding spaces",
+            "a <|ACT|> b",
+            "a  b",
+        ),
+        (
+            "malformed JSON with a normalized closer still strips",
+            "<|ACT:{\"broken\": json|>",
+            "",
+        ),
         (
             "all supported alternative closers preserve the literal Unicode turn",
             "雪<|ACT:{\"emotion\":\"happy\"}|}a<|ACT \"motion\":\"wave\">b<|ACTOR:hero_1|}c<|DELAY:0.5|}d<|STICKER:{\"id\":\"x\"}|}😀",
@@ -114,7 +138,10 @@ fn quoted_marker_terminators_do_not_expose_metadata_or_swallow_following_prose()
         r#"<|ACT:note='quoted |> text'|}there. <|tool:{"arg":"|>"}|>Done."#,
     );
     assert_eq!(strip_markers(raw), "雪! Hello, there. Done.");
-    assert_eq!(message_text(raw), "雪! Hello, there. Done.");
+    assert_eq!(
+        message_preview(strip_markers(raw)),
+        "雪! Hello, there. Done."
+    );
     let prefix = r#"before <|ACT:{"note":"quoted > HIDDEN""#;
     assert_eq!(strip_markers(prefix), prefix);
 }
@@ -133,17 +160,20 @@ fn unchanged_display_policies_borrow_the_input_and_changed_text_is_owned() {
 #[test]
 fn short_literal_operators_do_not_hide_text_before_the_next_display_marker() {
     let raw = "left <|> right <|} 雪<|ACT:motion=wave|>!<||>end<||}";
-    assert_eq!(message_text(raw), "left <|> right <|} 雪!end");
+    assert_eq!(
+        message_preview(strip_markers(raw)),
+        "left <|> right <|} 雪!end"
+    );
 }
 
 #[test]
-fn message_text_combines_display_policies_without_rewriting_the_turn() {
+fn message_preview_combines_display_policies_without_rewriting_the_turn() {
     let raw = String::from(
         "雪<|ACT:emotion=\"happy\"|> café<|DELAY 500>\n<|ACTOR\n未完了\n~~~rust\nprint(\"A\");",
     );
 
     assert_eq!(
-        message_text(&raw),
+        message_preview(strip_markers(&raw)),
         "雪 café\n<|ACTOR\n未完了\n~~~rust\n~~~\nprint(\"A\");",
     );
 
@@ -167,7 +197,11 @@ fn streamed_turn_prefixes_have_independently_specified_display_text() {
     let mut raw = String::new();
     for (index, (chunk, expected)) in chunks.into_iter().enumerate() {
         raw.push_str(chunk);
-        assert_eq!(message_text(&raw), expected, "stream prefix {index}");
+        assert_eq!(
+            message_preview(strip_markers(&raw)),
+            expected,
+            "stream prefix {index}"
+        );
     }
 }
 
@@ -221,7 +255,7 @@ fn mixed_fence_stream_has_exact_intermediate_previews_at_each_chunk_boundary() {
         for start in (0..raw.len()).step_by(chunk_size) {
             let end = (start + chunk_size).min(raw.len());
             assert_eq!(
-                message_text(&raw[..end]),
+                message_preview(strip_markers(&raw[..end])),
                 snapshots[end],
                 "chunk size {chunk_size}, received {end} bytes",
             );
@@ -245,7 +279,7 @@ fn fences_cannot_pair_across_separate_quote_containers() {
         "> ```rs\n> ```\n> <|ACT:motion=wave|>code\n\n> ```\n> ```\n> tail",
     );
     assert_eq!(
-        message_text(raw),
+        message_preview(strip_markers(raw)),
         "> ```rs\n> ```\n> code\n\n> ```\n> ```\n> tail",
     );
     assert_eq!(

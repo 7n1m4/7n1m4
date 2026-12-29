@@ -21,6 +21,7 @@ use rune::{
 };
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     ops::{Deref, DerefMut},
     sync::Arc,
@@ -1520,33 +1521,49 @@ fn error(t: &theme::Theme, key: &str, message: &str) -> El {
         .child(text(message).color(t.text).wrap().shrink())
 }
 
-// Only the preview may contain synthetic Markdown repairs or truncation.
-fn message_source<'a>(s: &'a State, id: &str) -> Option<std::borrow::Cow<'a, str>> {
-    if let Some(turn) = s.chat.turn.as_ref().filter(|turn| turn.message_id == id) {
-        return Some(display::strip_markers(&turn.text));
-    }
-    let message = s.chat.history.iter().find(|message| message.id == id)?;
-    Some(if message.role == "assistant" {
-        display::strip_markers(&message.content)
+fn source_text(raw: &str, assistant: bool) -> Cow<'_, str> {
+    if assistant {
+        display::strip_markers(raw)
     } else {
-        std::borrow::Cow::Borrowed(&message.content)
-    })
+        Cow::Borrowed(raw)
+    }
 }
 
-fn reply_to(s: &mut State, id: &str) {
-    if let Some(source) = message_source(s, id).map(|source| source.into_owned()) {
-        // Unlike lines(), preserve CRLF and a final empty line in the quoted source.
-        let mut quoted = String::with_capacity(source.len() + 4);
-        for line in source.split('\n') {
-            quoted.push_str("> ");
-            quoted.push_str(line);
-            quoted.push('\n');
-        }
+// AIRI treats a BOM as whitespace. Test the source, never the repaired or
+// truncated preview, and keep every character of a nonblank payload.
+fn has_source(source: &str) -> bool {
+    source
+        .chars()
+        .any(|c| !c.is_whitespace() && c != '\u{feff}')
+}
+
+// Resolve again on activation: a live marker may have closed since render.
+fn message_source<'a>(s: &'a State, id: &str) -> Option<Cow<'a, str>> {
+    let source = if let Some(turn) = s.chat.turn.as_ref().filter(|turn| turn.message_id == id) {
+        source_text(&turn.text, true)
+    } else {
+        let message = s.chat.history.iter().find(|message| message.id == id)?;
+        source_text(&message.content, message.role == "assistant")
+    };
+    has_source(&source).then_some(source)
+}
+
+fn reply_to(s: &mut State, id: &str) -> bool {
+    let Some(source) = message_source(s, id).map(Cow::into_owned) else {
+        return false;
+    };
+    // Unlike lines(), preserve CRLF and a final empty line in the quoted source.
+    let mut quoted = String::with_capacity(source.len() + 4);
+    for line in source.split('\n') {
+        quoted.push_str("> ");
+        quoted.push_str(line);
         quoted.push('\n');
-        s.chat.input.insert(&quoted);
-        s.chat.reply = Some((id.to_owned(), source));
-        poll(s);
     }
+    quoted.push('\n');
+    s.chat.input.insert(&quoted);
+    s.chat.reply = Some((id.to_owned(), source));
+    poll(s);
+    true
 }
 
 const TRANSCRIPT_DIALECT: rune_kit::markdown::Dialect = rune_kit::markdown::Dialect::new()
@@ -1569,7 +1586,14 @@ fn transcript_markdown(visible: String) -> rune_kit::Markdown {
         .wrap_code(true)
 }
 
-fn message_content(s: &State, id: &str, raw: &str, assistant: bool, completed: bool) -> El {
+fn message_content(
+    s: &State,
+    id: &str,
+    raw: &str,
+    source: Cow<'_, str>,
+    assistant: bool,
+    completed: bool,
+) -> El {
     let t = &s.theme;
     if assistant
         && completed
@@ -1577,11 +1601,7 @@ fn message_content(s: &State, id: &str, raw: &str, assistant: bool, completed: b
     {
         return surface;
     }
-    let visible = if assistant {
-        display::message_text(raw)
-    } else {
-        display::balance_chat_code_fences(raw).into_owned()
-    };
+    let visible = display::message_preview(source);
     if visible.is_empty() {
         return text("…").color(t.muted);
     }
@@ -1639,9 +1659,12 @@ fn bubble(
                 .color(t.muted)
                 .wrap_anywhere(),
         );
+    let assistant = role == "assistant";
+    let source = source_text(raw, assistant);
+    let actionable = has_source(&source);
     if !raw.is_empty() {
         content = content.child(
-            message_content(s, id, raw, role == "assistant", completed).key("message-content"),
+            message_content(s, id, raw, source, assistant, completed).key("message-content"),
         );
     }
     if let Some(files) = metadata
@@ -1663,7 +1686,8 @@ fn bubble(
         }
     }
     if s.chat.details
-        && let Some(created_at) = created_at
+        && let Some(created_at) =
+            created_at.filter(|value| (1..=8_640_000_000_000_000).contains(value))
     {
         let seconds = created_at.div_euclid(1000).rem_euclid(86_400);
         content = content.child(
@@ -1676,22 +1700,18 @@ fn bubble(
             .font(t.kit.ty.small),
         );
     }
-    let reply = id.to_owned();
-    let drag = reply.clone();
-    let copy = reply.clone();
-    let fork = reply.clone();
-    let actions = row()
-        .gap(8.0)
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .child(
+    let mut actions = row().gap(8.0).w_full().min_w(0.0).flex_wrap();
+    let drag = Arc::<str>::from(id);
+    if actionable {
+        let reply = drag.clone();
+        let copy = drag.clone();
+        actions.push_child(
             theme::button(t, &format!("reply-{id}"), "Reply", move |s| {
-                reply_to(s, &reply)
+                reply_to(s, &reply);
             })
             .preserve_focus_on_press(true),
-        )
-        .child(
+        );
+        actions.push_child(
             theme::tx_button(
                 t,
                 &format!("chat-copy-{id}"),
@@ -1703,32 +1723,39 @@ fn bubble(
                 },
             )
             .preserve_focus_on_press(true),
-        )
-        .child(
-            theme::button(t, &format!("chat-fork-{id}"), "Fork here", move |s| {
-                create_conversation(s, Some(ForkPoint::ThroughMessage(fork.clone())));
-            })
-            .disabled(
-                s.selecting_chat()
-                    || s.chat.busy()
-                    || s.chat.creating
-                    || s.chat.loading
-                    || created_at.is_none(),
-            )
-            .preserve_focus_on_press(true),
         );
+    }
+    let fork = drag.clone();
+    actions.push_child(
+        theme::button(t, &format!("chat-fork-{id}"), "Fork here", move |s| {
+            create_conversation(s, Some(ForkPoint::ThroughMessage(fork.to_string())));
+        })
+        .disabled(
+            s.selecting_chat()
+                || s.chat.busy()
+                || s.chat.creating
+                || s.chat.loading
+                || created_at.is_none(),
+        )
+        .preserve_focus_on_press(true),
+    );
     content = content
         .child(actions)
         .touch_drag_axis(true)
         .claims_drag_axis(true)
         .on_drag(move |s: &mut State, event: &mut rune::Drag, tx: &mut Tx| {
             crate::adaptive::swipe_contacts(s, event, tx);
-            if event.phase == rune::Phase::Up
+            // A same-ID stream can acquire text while a finger is down. The
+            // original row and the current source must both permit a reply.
+            if event.phase == rune::Phase::Down {
+                event.data = if actionable { 1.0 } else { 0.0 };
+            } else if event.phase == rune::Phase::Up
+                && event.data == 1.0
                 && !event.cancelled()
                 && event.dx <= -56.0
                 && -event.dx > event.dy.abs()
+                && reply_to(s, &drag)
             {
-                reply_to(s, &drag);
                 tx.focus("composer", true);
             }
         });
@@ -1792,13 +1819,22 @@ fn history_row(s: &State, index: usize) -> El {
 
 fn history(s: &State) -> El {
     let t = &s.theme;
+    let count = row_count(s);
+    // Keep the keyed list and bottom-follow state across the first arrival,
+    // without a gap to a zero-height sibling crowding the phone greeting.
+    let compact = s.mobile
+        && count == 0
+        && !s.chat.loading
+        && !s.chat.history_error
+        && s.chat.before.is_none()
+        && !s.chat.paging;
     let list = col()
         .key("chat-history-rows")
         .w_full()
         .gap(12.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
-            row_count(s),
+            count,
             120.0,
             |s: &State, index| {
                 if let Some(message) = s.chat.history.get(index) {
@@ -1824,8 +1860,9 @@ fn history(s: &State) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(if compact { 8.0 } else { 16.0 })
+        .gap(if compact { 0.0 } else { 12.0 })
         .scroll(ScrollSpec {
             stick_bottom: s.chat.follows,
         })
@@ -1855,7 +1892,7 @@ fn history(s: &State) -> El {
                 .key("chat-loading")
                 .role("status"),
         );
-    } else if row_count(s) == 0 && !s.chat.history_error {
+    } else if count == 0 && !s.chat.history_error {
         panel = panel.child(
             col()
                 .key("chat-empty")
@@ -2187,10 +2224,6 @@ fn composer(s: &State, action_height: f32) -> El {
         .min_h(CONTROL_SIDE)
         .px(10.0)
         .py(10.0)
-        .radius(12.0)
-        .fill(if s.mobile { t.bg } else { t.surface })
-        .border(1.0, if s.mobile { t.bg } else { t.surface })
-        .focus_border(t.accent)
         .on_edit(|s: &mut State| &mut s.chat.input)
         .on_key_preview(composer_key)
         .disabled(!recipient_ready(s));
@@ -2235,8 +2268,8 @@ fn composer(s: &State, action_height: f32) -> El {
     .preserve_focus_on_press(true);
     let actions = format!("chat-actions-{}-{action}", s.chat.generation);
     if s.mobile {
-        // The editor and mic share a field, not a hit box. Keep the editor's
-        // path stable as the actions acquire new draft and turn identities.
+        // One outline surrounds both controls. The transparent editor keeps its
+        // own hit box and stable path as the action identities change.
         let field = row()
             .key("chat-input")
             .self_stretch()
@@ -2269,6 +2302,11 @@ fn composer(s: &State, action_height: f32) -> El {
                 .child(el().key(actions).child(submit.px(8.))),
         )
     } else {
+        let editor = editor
+            .radius(12.0)
+            .fill(t.surface)
+            .border(1.0, t.surface)
+            .focus_border(t.accent);
         panel.child(editor.h(height).w_full()).child(
             row()
                 .key(actions)

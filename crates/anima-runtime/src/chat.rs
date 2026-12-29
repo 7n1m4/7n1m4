@@ -3,7 +3,7 @@
 //! Profile-scoped turn admission, cancellation and authoritative live snapshots.
 
 use crate::{AppEvent, Operation, RuntimeError, RuntimeHandle, Services};
-use anima_core::cards::{parse_card_json, CharacterCard};
+use anima_core::cards::{CharacterCard, parse_card_json};
 use anima_core::chat::{TurnBuffer, TurnObserver};
 use anima_core::memory::short_term::session_scope;
 use anima_core::settings::{CardsSettings, SettingsSection, UserProfileSettings};
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use tokio::sync::{broadcast, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, broadcast};
 
 const MAX_CONCURRENT_TURNS: usize = 4;
 
@@ -35,8 +35,8 @@ pub enum TurnOutcome {
 
 /// Authoritative live state of the latest accepted turn in one session.
 ///
-/// Raw text retains ACT markers for persistence. Display consumers can use
-/// [`crate::display::message_text`] without changing the stored answer.
+/// Raw text retains ACT markers for persistence. For an assistant preview,
+/// pass the result of [`crate::display::strip_markers`] to [`crate::display::message_preview`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnSnapshot {
     /// Session that owns this generation.

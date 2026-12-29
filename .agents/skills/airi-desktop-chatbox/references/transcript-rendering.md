@@ -5,9 +5,9 @@
 ## What gets displayed
 
 - `StoredMessage.content` and `TurnSnapshot.text` are raw. Prefer the matching live snapshot in the existing row; add a standalone live row only when it has text and its ID is not in history. Do not match by content or append the entire snapshot to a previous string.
-- In `crates/anima-runtime/src/display.rs`, `message_text` strips assistant markers then balances Markdown. User text only goes through `balance_chat_code_fences`; literal user markers must survive. A marker-only assistant preview shows an ellipsis. Do not add link launch, remote image loading or interactive task handlers to untrusted Markdown.
+- In `crates/anima-runtime/src/display.rs`, `message_preview` builds display from the bubble's one projected `Cow`: assistant markers were stripped once, user text stays literal, and source-action eligibility is decided before preview repair. It only balances or truncates; an empty projected preview, including a marker-only assistant message, shows an ellipsis. Do not add link launch, remote image loading or interactive task handlers to untrusted Markdown.
 - Fence repair normalizes CRLF/CR for display. Match quote depth and delimiter kind, require a long enough closer with empty info. Bound previews to 2,000 lines or 256 × 1,024 UTF-16 units, at most 256 synthetic closers. Truncation must be visible and Unicode-safe.
-- `chat-copy-{id}` uses Rune `Tx::copy` on `message_source`. Copy and Reply use unbalanced source, stripping assistant markers but never adding synthetic closers, ellipses or truncation. Check the headless clipboard request, not the system clipboard.
+- `chat-copy-{id}` uses Rune `Tx::copy` on `message_source`. Copy and Reply use the raw unbalanced source, never adding synthetic closers, ellipses or truncation, and revalidate eligibility on activation. Image-only or whitespace-only messages, and assistant messages containing only markers, expose neither action; swiping left leaves the draft and focus unchanged. Check the headless clipboard request, not the system clipboard.
 
 ## Generated surfaces
 

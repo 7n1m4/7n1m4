@@ -8,7 +8,7 @@ use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::{ProfilePaths, Runtime as Companion};
 use rune::rune_json::Value;
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, PaintCommand, Runtime, TouchPhase};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
@@ -185,6 +185,211 @@ fn fixture(
         node(tree, "composer").is_some() && node(tree, "chat-loading").is_none()
     });
     (directory, executor, rt, handle, first)
+}
+
+#[test]
+fn history_timestamps_reject_invalid_epochs_on_user_and_assistant_replay() {
+    let (directory, _executor, mut rt, _handle, session) = fixture(ChatSendMode::Enter, None);
+    rt.set_viewport((1000.0, 1050.0), 1.0);
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES
+         ('timestamp-user',?1,'user','Initial timestamped question',1,'{}'),
+         ('timestamp-assistant',?1,'assistant','',1,'{}')",
+        [&session],
+    )
+    .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| {
+        node(tree, "message-timestamp-user")
+            .is_some_and(|row| text_in(row, "Initial timestamped question"))
+            && node(tree, "message-timestamp-assistant").is_some()
+    });
+    let timestamps = |rt: &Runtime<State>, id: &str| {
+        let elements = rt.elements();
+        let key = format!("message-{id}");
+        let row = elements
+            .iter()
+            .find(|e| !e.exiting && !e.flying && e.key.as_ref() == Some(&key))
+            .unwrap();
+        elements
+            .iter()
+            .filter(|e| !e.exiting && !e.flying && under(e, row))
+            .filter_map(|e| e.text.as_deref())
+            .filter(|text| text.ends_with(" UTC"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // Valid timestamps are still hidden by default.
+    assert!(timestamps(&rt, "timestamp-user").is_empty());
+    assert!(timestamps(&rt, "timestamp-assistant").is_empty());
+    rt.click("chat-style");
+    rt.click("chat-metadata");
+    rt.click("chat-style-close");
+    rt.click("composer");
+    type_text(&mut rt, "Keep this draft");
+    for (index, (epoch, expected)) in [
+        (0_i64, None),
+        (-1, None),
+        (8_640_000_000_000_001, None),
+        (i64::MAX, None),
+        (1, Some("00:00 UTC")),
+        (8_640_000_000_000_000, Some("00:00 UTC")),
+        (1_710_515_100_000, Some("15:05 UTC")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let question = format!("Timestamp question {index}");
+        let answer = if index % 2 == 0 {
+            String::new()
+        } else {
+            format!("Timestamp answer {index}")
+        };
+        db.execute(
+            "UPDATE messages SET content=?1, created_at=?2 WHERE id='timestamp-user'",
+            rusqlite::params![question, epoch],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE messages SET content=?1, created_at=?2 WHERE id='timestamp-assistant'",
+            rusqlite::params![answer, epoch],
+        )
+        .unwrap();
+        rt.update(|s, _| s.refresh());
+        wait_for(&mut rt, |tree| {
+            node(tree, "message-timestamp-user").is_some_and(|row| text_in(row, &question))
+        });
+        rt.settle_all();
+        rt.frame(DT);
+        let elements = rt.elements();
+        let mut row_tops = Vec::new();
+        for id in ["timestamp-user", "timestamp-assistant"] {
+            let key = format!("message-{id}");
+            let row = elements
+                .iter()
+                .find(|e| !e.exiting && !e.flying && e.key.as_ref() == Some(&key))
+                .unwrap();
+            assert!(row.visible[2] > 0.0 && row.visible[3] > 0.0);
+            row_tops.push(row.rect[1]);
+            assert_eq!(
+                timestamps(&rt, id),
+                expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "wrong timestamp on {id} for epoch {epoch}"
+            );
+            let source = if id == "timestamp-user" {
+                &question
+            } else {
+                &answer
+            };
+            if source.is_empty() {
+                assert!(!elements.iter().any(|e| {
+                    !e.exiting
+                        && !e.flying
+                        && under(e, row)
+                        && e.key.as_deref() == Some("message-content")
+                }));
+            } else {
+                assert!(elements.iter().any(|e| {
+                    !e.exiting
+                        && !e.flying
+                        && under(e, row)
+                        && e.text.as_deref() == Some(source.as_str())
+                }));
+            }
+            assert!(rt.find(&format!("chat-fork-{id}")).is_some());
+            let source_actions = id == "timestamp-user" || !answer.is_empty();
+            assert_eq!(
+                rt.find(&format!("chat-copy-{id}")).is_some(),
+                source_actions
+            );
+            assert_eq!(rt.find(&format!("reply-{id}")).is_some(), source_actions);
+            if let Some(expected) = expected {
+                let label = elements
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && !e.flying
+                            && under(e, row)
+                            && e.text.as_deref() == Some(expected)
+                    })
+                    .unwrap();
+                let [width, height] = label.text_size.unwrap();
+                assert!(
+                    !label.text_cut
+                        && width <= label.visible[2] + 1.0
+                        && height <= label.visible[3] + 1.0,
+                    "clipped timestamp on {id}"
+                );
+            }
+        }
+        assert!(
+            row_tops[0] < row_tops[1],
+            "timestamp filtering reordered tied rows"
+        );
+        assert_eq!(
+            field_value(&rt.accessibility_json(), "composer"),
+            "Keep this draft"
+        );
+    }
+    rt.click("chat-style");
+    rt.click("chat-metadata");
+    rt.click("chat-style-close");
+    assert!(timestamps(&rt, "timestamp-user").is_empty());
+    assert!(timestamps(&rt, "timestamp-assistant").is_empty());
+}
+
+#[test]
+fn live_reply_without_a_history_timestamp_stays_unstamped_after_refresh() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session) =
+        fixture(ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((1000.0, 1050.0), 1.0);
+    rt.click("chat-style");
+    rt.click("chat-metadata");
+    rt.click("chat-style-close");
+    rt.click("composer");
+    type_text(&mut rt, "An unstamped live reply");
+    rt.click("send");
+    inputs[0]
+        .send(Ok(ChatChunk::text("Still streaming")))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "stop").is_some() && text_in(tree, "Still streaming")
+    });
+    let id = executor
+        .block_on(handle.turn(&session))
+        .unwrap()
+        .unwrap()
+        .message_id;
+    for refresh in [false, true] {
+        if refresh {
+            rt.update(|s, _| s.refresh());
+            inputs[0]
+                .send(Ok(ChatChunk::text(" after refresh")))
+                .unwrap();
+            wait_for(&mut rt, |tree| {
+                text_in(tree, "Still streaming after refresh")
+            });
+        }
+        let elements = rt.elements();
+        let key = format!("message-{id}");
+        let row = elements
+            .iter()
+            .find(|e| !e.exiting && !e.flying && e.key.as_ref() == Some(&key))
+            .unwrap();
+        assert!(!elements.iter().any(|e| {
+            !e.exiting
+                && !e.flying
+                && under(e, row)
+                && e.text.as_deref().is_some_and(|text| text.ends_with(" UTC"))
+        }));
+        assert!(rt.find(&format!("chat-copy-{id}")).is_some());
+        assert!(rt.find(&format!("reply-{id}")).is_some());
+    }
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "send").is_some());
 }
 
 fn rwkv_archetype(bytes: &[u8]) -> Option<String> {
@@ -693,6 +898,17 @@ fn streamed_tildes_split_backticks_and_indented_closers_end_before_prose() {
 
 #[test]
 fn source_copy_and_reply_drop_act_but_never_add_a_fence() {
+    for (raw, clean) in [
+        ("Hello<|ACT|>, world", "Hello, world"),
+        ("Hi <|ACT>there", "Hi there"),
+    ] {
+        replay(&[raw], clean, Ok(ChatChunk::finish("stop")), |rt, id| {
+            assert_visible(&content(rt, id), &[Prose(clean)]);
+            assert!(!text_in(&rt.accessibility_json(), "<|"));
+            rt.click(&format!("chat-copy-{id}"));
+            assert_eq!(rt.take_copy_request().as_deref(), Some(clean));
+        });
+    }
     let raw = "Hello<|ACT|>, world\n```python\nprint(1)\ncopied trail";
     replay(
         &[raw],
@@ -715,6 +931,92 @@ fn source_copy_and_reply_drop_act_but_never_add_a_fence() {
             );
         },
     );
+}
+
+fn assert_no_source_actions(rt: &Runtime<State>, id: &str) {
+    let tree = rt.accessibility_json();
+    let row = node(&tree, &format!("message-{id}")).unwrap();
+    assert!(node(row, &format!("chat-fork-{id}")).is_some());
+    assert!(node(row, &format!("chat-copy-{id}")).is_none());
+    assert!(node(row, &format!("reply-{id}")).is_none());
+}
+
+#[test]
+fn a_swipe_cannot_cross_a_live_markers_disappearance_or_recovery() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session) =
+        fixture(ChatSendMode::Enter, Some(provider));
+    rt.click("composer");
+    type_text(&mut rt, "Show me");
+    rt.click("send");
+    inputs[0].send(Ok(ChatChunk::text("<|ACT"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "stop").is_some()
+            && text_in(tree, "<|ACT")
+            && field_value(tree, "composer").is_empty()
+    });
+    let id = executor
+        .block_on(handle.turn(&session))
+        .unwrap()
+        .unwrap()
+        .message_id;
+    let row = format!("message-{id}");
+    let copy = format!("chat-copy-{id}");
+    let reply = format!("reply-{id}");
+    rt.click(&copy);
+    assert_eq!(rt.take_copy_request().as_deref(), Some("<|ACT"));
+    rt.click("composer");
+    type_text(&mut rt, "draft");
+    rt.key(Key::Left.into());
+    rt.frame(DT);
+    let element = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    assert_eq!(element(&rt, "composer").edit_range, Some([4, 4]));
+    rt.update(|_, tx| tx.blur());
+    rt.frame(DT);
+    let start_swipe = |rt: &mut Runtime<State>, time| {
+        let [x, y, w, _] = element(rt, &row).rect;
+        // Start on article padding, not selectable text or a button.
+        let (x, y) = (x + w * 0.5, y + 8.0);
+        rt.touch(1, TouchPhase::Started, x, y, time);
+        rt.touch(1, TouchPhase::Moved, x - 72.0, y, time + 0.05);
+        rt.frame(DT);
+        (x - 72.0, y)
+    };
+    let source = "  usable  \r\n";
+    for (time, delta, shown) in [(1.0, "|>", "…"), (2.0, source, "usable")] {
+        let (x, y) = start_swipe(&mut rt, time);
+        inputs[0].send(Ok(ChatChunk::text(delta))).unwrap();
+        wait_for(&mut rt, |tree| {
+            node(tree, &row).is_some_and(|n| text_in(n, shown))
+        });
+        rt.touch(1, TouchPhase::Ended, x, y, time + 0.1);
+        rt.frame(DT);
+        if shown == "…" {
+            assert_no_source_actions(&rt, &id);
+        }
+        assert!(!element(&rt, "composer").focused);
+        assert_eq!(field_value(&rt.accessibility_json(), "composer"), "draft");
+        assert!(rt.find("chat-reply-preview").is_none());
+        assert!(rt.take_copy_request().is_none());
+    }
+    assert!(rt.find(&reply).is_some());
+    rt.click(&copy);
+    assert_eq!(rt.take_copy_request().as_deref(), Some(source));
+    let (x, y) = start_swipe(&mut rt, 3.0);
+    rt.touch(1, TouchPhase::Ended, x, y, 3.1);
+    rt.frame(DT);
+    assert!(element(&rt, "composer").focused);
+    assert_eq!(
+        field_value(&rt.accessibility_json(), "composer"),
+        "draf>   usable  \r\n> \n\nt"
+    );
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "send").is_some());
 }
 
 #[test]
@@ -772,7 +1074,7 @@ fn user_history(raw: &str) -> Runtime<State> {
         .block_on(handle.import_session(jsonl.into_bytes()))
         .unwrap();
     wait_for(&mut rt, |tree| node(tree, "message-imported").is_some());
-    rt.update(|_, tx| tx.scroll_into_view("chat-copy-imported"));
+    rt.update(|_, tx| tx.scroll_into_view("chat-fork-imported"));
     rt.frame(DT);
     rt.settle_all();
     rt.frame(DT);
@@ -847,6 +1149,33 @@ fn quoted_history_preserves_the_body_and_only_a_long_enough_fence_closes_code() 
                 .all(|e| under(e, quote))
         );
     }
+}
+
+#[test]
+fn blank_history_and_marker_only_replies_keep_fork_but_have_no_source_actions() {
+    for raw in ["", " \t\r\n\u{a0}", " \t\u{feff}\u{a0}\r\n"] {
+        assert_no_source_actions(&user_history(raw), "imported");
+    }
+    replay(
+        &["<|ACT|>"],
+        "…",
+        Ok(ChatChunk::finish("stop")),
+        |rt, id| {
+            assert_no_source_actions(rt, id);
+            assert!(text_in(
+                node(&rt.accessibility_json(), &format!("message-{id}")).unwrap(),
+                "…"
+            ));
+        },
+    );
+    let raw = "  <|ACT|>  ";
+    let mut rt = user_history(raw);
+    copy_imported(&mut rt, raw);
+    rt.click("reply-imported");
+    assert_eq!(
+        field_value(&rt.accessibility_json(), "composer"),
+        ">   <|ACT|>  \n\n"
+    );
 }
 
 #[test]
