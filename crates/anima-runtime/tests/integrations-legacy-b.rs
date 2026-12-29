@@ -15,7 +15,7 @@ use anima_runtime::integrations::{
 };
 use anima_runtime::transfer::{ArchiveSelection, ImportDecision, TransferError};
 use anima_runtime::{ProfilePaths, Runtime};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
@@ -226,8 +226,8 @@ fn mock_acp_edit(name: &str, mode: &str) -> AcpEdit {
     }
 }
 
-// Re-executed as a stdio MCP server. `read_file` returns the supplied path,
-// `bad_tool` returns a tool-level error and `explode` returns a JSON-RPC error.
+// Re-executed as a stdio MCP server. `read_file` returns the supplied path or
+// selected content variants, `bad_tool` refuses and `explode` rejects with a secret.
 #[test]
 fn mcp_child_mock_server() {
     let Ok(mode) = std::env::var(MCP_CHILD_ENV) else {
@@ -273,6 +273,28 @@ fn mcp_child_mock_server() {
                  "inputSchema": {"type": "object"}},
             ]}}),
             "tools/call" => match msg["params"]["name"].as_str().unwrap_or_default() {
+                "read_file" if msg["params"]["arguments"]["variant"] == "unknown-error" => {
+                    json!({"result": {
+                        "content": [{}, {}], "isError": true,
+                    }})
+                }
+                "read_file" if msg["params"]["arguments"]["variant"] == "nontext" => {
+                    json!({"result": {
+                        "content": [{"type": "image", "mimeType": "image/png", "data": SECRET}],
+                        "isError": false,
+                    }})
+                }
+                "read_file" if msg["params"]["arguments"]["variant"] == "empty" => {
+                    json!({"result": {
+                        "content": [], "isError": false,
+                    }})
+                }
+                "read_file" if msg["params"]["arguments"]["variant"] == "structured" => {
+                    json!({"result": {
+                        "content": [], "structuredContent": {"nested": {"answer": 42, "credential": SECRET}},
+                        "isError": false,
+                    }})
+                }
                 "read_file" => {
                     let path = msg["params"]["arguments"]["path"]
                         .as_str()
@@ -286,7 +308,9 @@ fn mcp_child_mock_server() {
                     "content": [{"type": "text", "text": "refused"}],
                     "isError": true,
                 }}),
-                "explode" => json!({"error": {"code": -32000, "message": "boom"}}),
+                "explode" => {
+                    json!({"error": {"code": -32000, "message": format!("bad token={SECRET}")}})
+                }
                 _ => json!({"error": {"code": -32601, "message": "Method not found"}}),
             },
             _ => json!({"error": {"code": -32601, "message": "Method not found"}}),
@@ -369,13 +393,12 @@ async fn mcp_connection_probe_counts_failures_and_running_authority_are_isolated
     let running = peers.iter().find(|peer| peer.name == "running").unwrap();
     assert_eq!(running.state, PeerState::Running);
     assert_eq!(running.discovered_tools, Some(3));
-    assert!(
-        h.mcp_call("running", "read_file", json!({"path": "still admitted"}))
-            .await
-            .unwrap()
-            .text
-            .contains("still admitted")
-    );
+    assert!(h
+        .mcp_call("running", "read_file", json!({"path": "still admitted"}))
+        .await
+        .unwrap()
+        .text
+        .contains("still admitted"));
     runtime.shutdown().await.unwrap();
 }
 
@@ -526,11 +549,9 @@ fn probe_http_server(
             }
             let header = String::from_utf8(header).unwrap();
             if header.starts_with("DELETE ") {
-                assert!(
-                    header
-                        .to_ascii_lowercase()
-                        .contains("mcp-session-id: fixture-session")
-                );
+                assert!(header
+                    .to_ascii_lowercase()
+                    .contains("mcp-session-id: fixture-session"));
                 methods.push("DELETE".into());
                 if mode == "delete-timeout" {
                     let start = std::time::Instant::now();
@@ -699,7 +720,42 @@ fn acp_child_mock_agent() {
                 "authMethods": [],
                 "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
             }}),
-            "session/new" => json!({"result": {"sessionId": "remote-session-b"}}),
+            "session/new" => {
+                json!({"result": {"sessionId": if mode == "completion-overlap" { "defghi" } else { "remote-session-b" }}})
+            }
+            "session/prompt" if mode == "completion" || mode == "completion-overlap" => {
+                let variant = msg["params"]["prompt"][0]["text"].as_str().unwrap();
+                let chunks: &[&str] = match variant {
+                    "text" => &["Actual ", "answer\r\n終わり"],
+                    "whitespace" => &[" \t", "\r\n\u{2003}"],
+                    "overlap-text" => &["before abc", "defghi after"],
+                    "followup" => &["still here"],
+                    _ => &[],
+                };
+                for part in chunks {
+                    send(
+                        json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                            "sessionId":sid, "update":{"sessionUpdate":"agent_message_chunk",
+                                "content":{"type":"text", "text":part}}
+                        }}),
+                    );
+                }
+                let terminal = match variant {
+                    "cancelled" => json!({"stopReason":"cancelled"}),
+                    "max_turns" => json!({"stopReason":"max_turns"}),
+                    "missing" => json!({"untrusted":"do not display this object"}),
+                    "null" => json!({"stopReason":null}),
+                    "number" => json!({"stopReason":42}),
+                    "empty" => json!({"stopReason":""}),
+                    "object" => json!({"stopReason":{"text":"not a reason"}}),
+                    "overlap-reason" => json!({"stopReason":"before abcdefghi after"}),
+                    "text" | "whitespace" => {
+                        json!({"stopReason":"tc40-unselected-stop-reason-62419", "untrusted":"tc40-untrusted-terminal-field-83726"})
+                    }
+                    _ => json!({}),
+                };
+                json!({"result":terminal})
+            }
             "session/prompt" => {
                 if mode == "drain" && msg["params"]["prompt"][0]["text"] == "first" {
                     let path = std::path::PathBuf::from(std::env::var_os(BARRIER).unwrap());
@@ -911,11 +967,9 @@ async fn mcp_masks_keep_only_the_selected_peers_saved_token_header_and_environme
     assert!(saved["local"]["env"]["API_KEY"] == "private-env");
     let peers = handle.mcp_peers().await.unwrap();
     assert_eq!(peers.len(), 2);
-    assert!(
-        peers
-            .iter()
-            .all(|peer| peer.has_secrets && peer.state == PeerState::Stopped)
-    );
+    assert!(peers
+        .iter()
+        .all(|peer| peer.has_secrets && peer.state == PeerState::Stopped));
     let projection = format!("{peers:?}");
     for marker in [
         SECRET,
@@ -1136,14 +1190,12 @@ async fn failed_rediscovery_revokes_previously_listed_tools_on_the_same_peer() {
         .confirm_integration_start(IntegrationKind::Mcp, "filesystem")
         .unwrap();
     handle.mcp_start("filesystem", consent).await.unwrap();
-    assert!(
-        handle
-            .mcp_tools("filesystem")
-            .await
-            .unwrap()
-            .iter()
-            .any(|tool| tool.name == "read_file")
-    );
+    assert!(handle
+        .mcp_tools("filesystem")
+        .await
+        .unwrap()
+        .iter()
+        .any(|tool| tool.name == "read_file"));
     assert_eq!(
         handle.mcp_peers().await.unwrap()[0].discovered_tools,
         Some(3)
@@ -1183,6 +1235,7 @@ async fn mcp_call_returns_tool_text_and_error_flag_and_rejects_bad_arguments() {
         .await
         .unwrap();
     assert_eq!(call.text, "Read /x");
+    assert_eq!(call.content_items, 1);
     assert!(!call.is_error);
     let refused = handle
         .mcp_call("filesystem", "bad_tool", json!({}))
@@ -1190,6 +1243,26 @@ async fn mcp_call_returns_tool_text_and_error_flag_and_rejects_bad_arguments() {
         .unwrap();
     assert!(refused.is_error);
     assert_eq!(refused.text, "refused");
+    assert_eq!(refused.content_items, 1);
+    let structured = json!({"nested": {"answer": 42, "credential": "[private]"}}).to_string();
+    for (variant, count, expected, is_error) in [
+        ("unknown-error", 2, "", true),
+        ("nontext", 1, "", false),
+        ("empty", 0, "", false),
+        ("structured", 0, structured.as_str(), false),
+    ] {
+        let result = handle
+            .mcp_call("filesystem", "read_file", json!({"variant": variant}))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.content_items, count,
+            "wrong original content count for {variant}"
+        );
+        assert_eq!(result.text, expected);
+        assert_eq!(result.is_error, is_error);
+        assert!(!format!("{result:?}").contains(SECRET));
+    }
     assert!(matches!(
         handle.mcp_call("filesystem", "", json!({})).await,
         Err(IntegrationError::Invalid)
@@ -1543,6 +1616,139 @@ async fn stopped_acp_and_shutdown_mcp_reap_children_blocked_on_large_writes() {
         PeerState::Stopped
     );
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_prompt_completion_falls_back_to_safe_reason_without_text() {
+    let (_directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    handle
+        .save_acp(mock_acp_edit("result-agent", "completion"))
+        .await
+        .unwrap();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Acp, "result-agent")
+        .unwrap();
+    let session = handle.acp_start("result-agent", consent).await.unwrap();
+    for (variant, expected) in [
+        ("cancelled", "cancelled"),
+        ("max_turns", "max_turns"),
+        ("bare", ""),
+        ("missing", ""),
+        ("null", ""),
+        ("number", ""),
+        ("empty", ""),
+        ("object", ""),
+    ] {
+        let result = handle
+            .acp_prompt(&session.id, variant.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            result, expected,
+            "wrong successful terminal output for {variant}"
+        );
+        let live = handle.acp_sessions().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, session.id);
+        assert!(
+            !live[0].busy,
+            "an agent-reported reason must not trigger local cancellation"
+        );
+    }
+    handle.acp_stop(&session.id).await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_prompt_completion_preserves_actual_text_including_whitespace() {
+    let (_directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    handle
+        .save_acp(mock_acp_edit("result-agent", "completion"))
+        .await
+        .unwrap();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Acp, "result-agent")
+        .unwrap();
+    let session = handle.acp_start("result-agent", consent).await.unwrap();
+    for (variant, expected) in [
+        ("text", "Actual answer\r\n終わり"),
+        ("whitespace", " \t\r\n\u{2003}"),
+    ] {
+        let result = handle
+            .acp_prompt(&session.id, variant.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            result.as_bytes(),
+            expected.as_bytes(),
+            "stream bytes lost precedence for {variant}"
+        );
+        assert!(
+            !result.contains("tc40-unselected-stop-reason-62419"),
+            "unselected tc40-unselected-stop-reason-62419 appeared for {variant}"
+        );
+        assert!(
+            !result.contains("tc40-untrusted-terminal-field-83726"),
+            "untrusted tc40-untrusted-terminal-field-83726 appeared for {variant}"
+        );
+    }
+    assert_eq!(
+        handle
+            .acp_prompt(&session.id, "followup".into())
+            .await
+            .unwrap(),
+        "still here"
+    );
+    handle.acp_stop(&session.id).await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_prompt_completion_scrubs_overlapping_private_values_and_remote_id() {
+    let (_directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let mut edit = mock_acp_edit("result-agent", "completion-overlap");
+    edit.env
+        .as_mut()
+        .unwrap()
+        .insert("PRIVATE_TOKEN".into(), "abcdef".into());
+    handle.save_acp(edit).await.unwrap();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Acp, "result-agent")
+        .unwrap();
+    let session = handle.acp_start("result-agent", consent).await.unwrap();
+    assert_ne!(session.id, "defghi");
+    for variant in ["overlap-text", "overlap-reason"] {
+        let result = handle
+            .acp_prompt(&session.id, variant.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            result, "before [private] after",
+            "original overlapping ranges escaped for {variant}"
+        );
+        for fragment in ["abcdef", "defghi", "abc", "ghi"] {
+            assert!(
+                !result.contains(fragment),
+                "private fragment escaped for {variant}"
+            );
+        }
+        let live = handle.acp_sessions().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, session.id);
+        assert!(!live[0].busy);
+    }
+    assert_eq!(
+        handle
+            .acp_prompt(&session.id, "followup".into())
+            .await
+            .unwrap(),
+        "still here"
+    );
+    handle.acp_stop(&session.id).await.unwrap();
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2599,12 +2805,10 @@ async fn discord_masked_disable_preserves_the_token_without_granting_start_permi
     let handle = runtime.handle();
     let mut settings = handle.discord_settings().await.unwrap();
     assert!(!settings.has_token);
-    assert!(
-        serde_json::to_value(&settings)
-            .unwrap()
-            .get("token")
-            .is_none()
-    );
+    assert!(serde_json::to_value(&settings)
+        .unwrap()
+        .get("token")
+        .is_none());
     settings.enabled = true;
     settings.owner_username = "alice".into();
     settings.chat_mode = "steer".into();
@@ -2724,13 +2928,11 @@ async fn foreign_vault_consent_cannot_write_or_replace_private_sections() {
         handle.apply_vault(review, ImportDecision::Confirm).await,
         Err(TransferError::WrongProfile)
     ));
-    assert!(
-        handle
-            .saved_settings::<GeneralSettings>()
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(handle
+        .saved_settings::<GeneralSettings>()
+        .await
+        .unwrap()
+        .is_none());
     for (key, value) in &originals {
         assert!(&stored_setting(&directory, key).unwrap() == value);
     }
@@ -2796,11 +2998,9 @@ async fn public_preferences_can_transfer_but_imports_cannot_install_integration_
         .collect_vault(ArchiveSelection::try_from_domains(&["chats"]).unwrap())
         .await
         .unwrap();
-    assert!(
-        !export
-            .windows(SECRET.len())
-            .any(|part| part == SECRET.as_bytes())
-    );
+    assert!(!export
+        .windows(SECRET.len())
+        .any(|part| part == SECRET.as_bytes()));
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(export)).unwrap();
     let rows: Vec<Value> =
         serde_json::from_reader(archive.by_name("settings/settings.json").unwrap()).unwrap();

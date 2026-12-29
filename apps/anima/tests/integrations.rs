@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::settings::{DiscordSettings, SettingsSection};
+#[cfg(target_os = "linux")]
+use anima_runtime::integrations::SessionConfigValue;
 use anima_runtime::integrations::{
     AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit, McpTransport, PeerState,
     SecretUpdate,
@@ -90,6 +92,7 @@ fn reload(rt: &mut Runtime<State>) {
 struct RegistryHttp {
     address: std::net::SocketAddr,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    rpc: std::sync::Arc<std::sync::Mutex<Vec<Json>>>,
     respond: std::sync::mpsc::Sender<(u16, String)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -97,14 +100,18 @@ struct RegistryHttp {
 
 impl RegistryHttp {
     fn new() -> Self {
-        Self::start(false)
+        Self::start(false, None)
     }
 
     fn mcp() -> Self {
-        Self::start(true)
+        Self::start(true, None)
     }
 
-    fn start(mcp: bool) -> Self {
+    fn invocation(tools: Json) -> Self {
+        Self::start(true, Some(tools))
+    }
+
+    fn start(mcp: bool, tools: Option<Json>) -> Self {
         use std::io::{Read, Write};
         use std::sync::{
             Arc, Mutex,
@@ -116,6 +123,8 @@ impl RegistryHttp {
         listener.set_nonblocking(true).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
+        let rpc = Arc::new(Mutex::new(Vec::new()));
+        let recorded_rpc = Arc::clone(&rpc);
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&stop);
         let (respond, responses) = mpsc::channel::<(u16, String)>();
@@ -159,18 +168,32 @@ impl RegistryHttp {
                     let mut body = vec![0; length];
                     socket.read_exact(&mut body).unwrap();
                     let call: Json = serde_json::from_slice(&body).unwrap();
-                    let result = match call["method"].as_str().unwrap() {
+                    recorded_rpc.lock().unwrap().push(call.clone());
+                    let mut response = match call["method"].as_str().unwrap() {
                         "initialize" => {
-                            json!({"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"loopback-tools","version":"1"}})
+                            json!({"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"loopback-tools","version":"1"}}})
                         }
                         "notifications/initialized" => {
                             let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                             continue;
                         }
-                        "tools/list" => json!({"tools":[]}),
+                        "tools/list" => {
+                            json!({"result":{"tools":tools.as_ref().cloned().unwrap_or_else(|| json!([]))}})
+                        }
+                        "tools/call" if tools.is_some() => {
+                            let (status, body) =
+                                responses.recv_timeout(Duration::from_secs(3)).unwrap();
+                            if done.load(Ordering::Acquire) {
+                                break;
+                            }
+                            assert_eq!(status, 200);
+                            serde_json::from_str::<Json>(&body).unwrap()
+                        }
                         other => panic!("unexpected MCP request: {other}"),
                     };
-                    let body = json!({"jsonrpc":"2.0","id":call["id"],"result":result}).to_string();
+                    response["jsonrpc"] = json!("2.0");
+                    response["id"] = call["id"].clone();
+                    let body = response.to_string();
                     let _ = write!(
                         socket,
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: registry-tools-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -189,6 +212,7 @@ impl RegistryHttp {
         Self {
             address,
             requests,
+            rpc,
             respond,
             stop,
             worker: Some(worker),
@@ -201,6 +225,16 @@ impl RegistryHttp {
 
     fn reply(&self, status: u16, body: &str) {
         self.respond.send((status, body.into())).unwrap();
+    }
+
+    fn tool_calls(&self) -> Vec<Json> {
+        self.rpc
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request["method"] == "tools/call")
+            .cloned()
+            .collect()
     }
 }
 
@@ -611,6 +645,746 @@ fn mcp_registry_route_departure_discards_late_receipts_and_preserves_new_request
         assert!(node(&rt.accessibility_json(), "mcp-registry-pending").is_none());
         if departure == "tools" {
             run(rt.state.runtime_handle().unwrap().mcp_stop("route-tools")).unwrap();
+        }
+    }
+}
+
+const MANUAL_TOKEN: &str = "tc39-private-token-never-display-7842";
+const MANUAL_HEADER: &str = "tc39-private-header-never-display-9217";
+const MANUAL_ARGUMENT: &str = "tc39-concealed-user-argument-5381";
+
+fn manual_tools() -> Json {
+    json!([
+        {"name":"write_file", "description":"Write a file after review", "inputSchema":{"type":"object"}},
+        {"name":"read_file", "description":"Read a selected file", "inputSchema":{"type":"object"}}
+    ])
+}
+
+fn manual_action(rt: &mut Runtime<State>, key: &str) {
+    until(rt, |rt| {
+        rt.elements().iter().any(|element| {
+            !element.exiting
+                && !element.flying
+                && !element.disabled
+                && element.key.as_deref() == Some(key)
+        })
+    });
+    rt.update(|_, tx| {
+        tx.scroll_into_view(key);
+        tx.focus(key, true);
+    });
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+}
+
+fn manual_app(server: &RegistryHttp, size: (f32, f32)) -> (tempfile::TempDir, Runtime<State>) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    run(handle.save_mcp(McpEdit {
+        name: "filesystem".into(),
+        enabled: true,
+        transport: McpTransport::Http,
+        url: SecretUpdate::Set(format!("http://{}/mcp", server.address)),
+        token: SecretUpdate::Set(MANUAL_TOKEN.into()),
+        headers: Some([("X-Private".into(), MANUAL_HEADER.into())].into()),
+        ..McpEdit::default()
+    }))
+    .unwrap();
+    let mut rt = test_app_with_runtime("integrations", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    until(&mut rt, |rt| {
+        rt.state.runtime_handle().is_some()
+            && node(&rt.accessibility_json(), "integrations-loading").is_none()
+    });
+    manual_action(&mut rt, "mcp-start-filesystem");
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_action(&mut rt, "mcp-tools-filesystem");
+    until(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "integration-tools").is_some()
+            && !tree.to_string().contains("Reading available tools…")
+    });
+    assert!(server.tool_calls().is_empty());
+    (root, rt)
+}
+
+fn manual_finished(rt: &mut Runtime<State>) {
+    until(rt, |rt| {
+        node(&rt.accessibility_json(), "integration-confirmation").is_none()
+            && rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some("mcp-tool-run")
+            })
+    });
+}
+
+fn manual_private(rt: &Runtime<State>) {
+    let tree = rt.accessibility_json().to_string();
+    let elements = rt.elements();
+    for private in [MANUAL_TOKEN, MANUAL_HEADER, MANUAL_ARGUMENT] {
+        assert!(
+            !tree.contains(private),
+            "private material reached accessibility"
+        );
+        assert!(
+            !elements.iter().any(|element| {
+                element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains(private))
+            }),
+            "private material reached rendered text"
+        );
+    }
+}
+
+#[test]
+fn mcp_manual_call_requires_confirmation_and_renders_the_selected_tools_actual_result() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-1");
+    manual_action(&mut rt, "mcp-tool-0");
+    let arguments = json!({"path":"/x", "overwrite":false, "note":MANUAL_ARGUMENT, "tags":["α",2]});
+    type_into(&mut rt, "mcp-tool-arguments", &arguments.to_string());
+    manual_private(&rt);
+    manual_action(&mut rt, "mcp-tool-run");
+    let tree = rt.accessibility_json();
+    let review = node(&tree, "integration-confirmation").unwrap().to_string();
+    assert!(review.contains("Run write_file on filesystem"));
+    manual_private(&rt);
+    assert!(server.tool_calls().is_empty());
+    server.reply(200, &json!({"result":{"content":[{"type":"text","text":"wrote /x; external receipt 39"}],"isError":false}}).to_string());
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_finished(&mut rt);
+    let calls = server.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":arguments})
+    );
+    assert!(rt.elements().iter().any(|element| {
+        !element.exiting
+            && element.key.as_deref() == Some("mcp-tool-result")
+            && element.text.as_deref() == Some("wrote /x; external receipt 39")
+    }));
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Tool result"));
+    assert!(!tree.contains("The tool reported an error."));
+    manual_private(&rt);
+}
+
+#[test]
+fn mcp_cancelled_tool_review_preserves_discovery_and_never_invokes() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-0");
+    let arguments = json!({"path":"/kept-draft", "note":MANUAL_ARGUMENT});
+    type_into(&mut rt, "mcp-tool-arguments", &arguments.to_string());
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+    rt.update(|_, tx| tx.scroll_into_view("integration-confirm-cancel"));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.click("integration-confirm-cancel");
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-confirmation").is_none());
+    for key in [
+        "integration-tools",
+        "mcp-tool-0",
+        "mcp-tool-1",
+        "mcp-tool-arguments",
+        "mcp-tool-run",
+    ] {
+        assert!(node(&tree, key).is_some(), "Cancel discarded {key}");
+    }
+    assert!(tree.to_string().contains("Selected tool: write_file"));
+    assert!(server.tool_calls().is_empty());
+    manual_private(&rt);
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(server.tool_calls().is_empty());
+    server.reply(
+        200,
+        &json!({"result":{"content":[{"type":"text","text":"retained draft committed"}]}})
+            .to_string(),
+    );
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_finished(&mut rt);
+    let calls = server.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":arguments})
+    );
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("retained draft committed")
+    );
+    manual_private(&rt);
+}
+
+#[test]
+fn mcp_array_arguments_are_rejected_without_invocation_and_can_be_corrected() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-0");
+    type_into(&mut rt, "mcp-tool-arguments", "[]");
+    manual_action(&mut rt, "mcp-tool-run");
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-confirmation").is_none());
+    assert!(node(&tree, "mcp-tool-arguments").is_some());
+    assert!(
+        tree.to_string()
+            .contains("Tool arguments must be a JSON object, not an array or a single value.")
+    );
+    assert!(server.tool_calls().is_empty());
+    let corrected = json!({"path":"/corrected", "create":true});
+    type_into(&mut rt, "mcp-tool-arguments", &corrected.to_string());
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+    assert!(server.tool_calls().is_empty());
+    server.reply(
+        200,
+        &json!({"result":{"content":[{"type":"text","text":"corrected request completed"}]}})
+            .to_string(),
+    );
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_finished(&mut rt);
+    let calls = server.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":corrected})
+    );
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("corrected request completed"));
+    assert!(!tree.contains("Tool arguments must be a JSON object"));
+}
+
+#[test]
+fn mcp_nameless_discovery_records_never_become_actionable_tools() {
+    let server = RegistryHttp::invocation(json!([
+        {"name":"", "description":"nameless record", "inputSchema":{"type":"object"}},
+        {"name":" \t", "description":"whitespace record", "inputSchema":{"type":"object"}},
+        {"name":"write_file", "description":"Named sibling", "inputSchema":{"type":"object"}}
+    ]));
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-tools").is_some());
+    assert!(tree.to_string().contains("filesystem tools"));
+    assert!(tree.to_string().contains("Named sibling"));
+    assert!(!tree.to_string().contains("nameless record"));
+    assert!(!tree.to_string().contains("whitespace record"));
+    assert!(node(&tree, "mcp-tool-0").is_some());
+    for key in [
+        "mcp-tool-1",
+        "mcp-tool-2",
+        "mcp-tool-run",
+        "integration-confirmation",
+    ] {
+        assert!(
+            node(&tree, key).is_none(),
+            "nameless discovery exposed {key}"
+        );
+    }
+    assert!(server.tool_calls().is_empty());
+    manual_action(&mut rt, "mcp-tool-0");
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(server.tool_calls().is_empty());
+    server.reply(
+        200,
+        &json!({"result":{"content":[{"type":"text","text":"named sibling ran"}]}}).to_string(),
+    );
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_finished(&mut rt);
+    let calls = server.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":{}})
+    );
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("named sibling ran")
+    );
+}
+
+#[test]
+fn mcp_nontext_results_report_exact_content_count_without_losing_tool_failure() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-0");
+    let structured = json!({"nested":{"answer":42,"credential":"[private]"}});
+    let cases = [
+        // Preserve the original unknown-object blocks: the real parser admits both.
+        (
+            json!({"content":[{},{}],"isError":true}),
+            "2 content item(s)".to_owned(),
+            true,
+        ),
+        (
+            json!({"content":[{"type":"image","mimeType":"image/png","data":MANUAL_TOKEN}],"isError":false}),
+            "1 content item(s)".to_owned(),
+            false,
+        ),
+        (
+            json!({"content":[],"isError":false}),
+            "0 content item(s)".to_owned(),
+            false,
+        ),
+        (
+            json!({"content":[{"type":"text","text":"  \n\t "}],"isError":false}),
+            "  \n\t ".to_owned(),
+            false,
+        ),
+        (
+            json!({"content":[{"type":"text","text":"keep exact text"},{}],"isError":false}),
+            "keep exact text".to_owned(),
+            false,
+        ),
+        (
+            json!({"content":[],"structuredContent":{"nested":{"answer":42,"credential":MANUAL_HEADER}},"isError":false}),
+            structured.to_string(),
+            false,
+        ),
+        (
+            json!({"content":[{"type":"text","text":format!("Text {MANUAL_TOKEN}")}],"structuredContent":{"nested":{"answer":42,"credential":MANUAL_HEADER}},"isError":true}),
+            format!("Text [private]\n{structured}"),
+            true,
+        ),
+    ];
+    for (index, (result, expected, is_error)) in cases.into_iter().enumerate() {
+        type_into(&mut rt, "mcp-tool-arguments", "{}");
+        manual_action(&mut rt, "mcp-tool-run");
+        server.reply(200, &json!({"result":result}).to_string());
+        manual_action(&mut rt, "integration-confirm-accept");
+        manual_finished(&mut rt);
+        let elements = rt.elements();
+        let displayed = elements
+            .iter()
+            .find(|element| !element.exiting && element.key.as_deref() == Some("mcp-tool-result"))
+            .and_then(|element| element.text.as_deref());
+        assert_eq!(
+            displayed,
+            Some(expected.as_str()),
+            "empty projected results must report the exact original content cardinality"
+        );
+        let tree = rt.accessibility_json().to_string();
+        assert_eq!(tree.contains("The tool reported an error."), is_error);
+        assert_eq!(tree.contains("Tool result"), !is_error);
+        let calls = server.tool_calls();
+        assert_eq!(calls.len(), index + 1);
+        assert_eq!(
+            calls[index]["params"],
+            json!({"name":"write_file", "arguments":{}})
+        );
+        manual_private(&rt);
+    }
+}
+
+#[test]
+fn mcp_rejected_tool_call_reports_one_safe_failure_without_private_or_ipc_advice() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-0");
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(server.tool_calls().is_empty());
+    server.reply(200, &json!({"error":{"code":-32000,"message":format!("bad token={MANUAL_TOKEN}; header={MANUAL_HEADER}"),"data":{"token":MANUAL_TOKEN}}}).to_string());
+    manual_action(&mut rt, "integration-confirm-accept");
+    manual_finished(&mut rt);
+    let safe = "The integration failed. Check that the program is installed or the service is accessible, then try again.";
+    let elements = rt.elements();
+    assert_eq!(
+        elements
+            .iter()
+            .filter(|element| { !element.exiting && element.text.as_deref() == Some(safe) })
+            .count(),
+        1
+    );
+    assert!(
+        !elements.iter().any(|element| {
+            !element.exiting && element.key.as_deref() == Some("mcp-tool-result")
+        })
+    );
+    let tree = rt.accessibility_json().to_string();
+    assert!(!tree.contains("Tool result"));
+    assert!(!tree.contains("The tool reported an error."));
+    for forbidden in ["daemon", "auth token", "bad token=", "-32000"] {
+        assert!(!tree.to_lowercase().contains(forbidden));
+    }
+    manual_private(&rt);
+    rt.frame(DT);
+    rt.frame(DT);
+    let calls = server.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":{}})
+    );
+    assert!(node(&rt.accessibility_json(), "integration-tools").is_some());
+}
+
+#[test]
+fn mcp_transport_loss_during_confirmed_call_reports_safe_failure_without_retry() {
+    let server = RegistryHttp::invocation(manual_tools());
+    let (_root, mut rt) = manual_app(&server, SIZE);
+    manual_action(&mut rt, "mcp-tool-0");
+    let arguments = json!({"path":"/interrupted", "note":MANUAL_ARGUMENT});
+    type_into(&mut rt, "mcp-tool-arguments", &arguments.to_string());
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(server.tool_calls().is_empty());
+    manual_action(&mut rt, "integration-confirm-accept");
+    until(&mut rt, |_| server.tool_calls().len() == 1);
+    assert!(rt.elements().iter().any(|element| {
+        !element.exiting && element.key.as_deref() == Some("mcp-tool-run") && element.disabled
+    }));
+    let recorded = std::sync::Arc::clone(&server.rpc);
+    // Close the actual external connection while its confirmed call has no reply.
+    drop(server);
+    manual_finished(&mut rt);
+    let safe = "The integration failed. Check that the program is installed or the service is accessible, then try again.";
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| { !element.exiting && element.text.as_deref() == Some(safe) })
+            .count(),
+        1
+    );
+    assert!(
+        !rt.elements().iter().any(|element| {
+            !element.exiting && element.key.as_deref() == Some("mcp-tool-result")
+        })
+    );
+    let tree = rt.accessibility_json().to_string();
+    for forbidden in [
+        "Tool result",
+        "The tool reported an error.",
+        "fixture closed",
+        "daemon",
+        "auth token",
+    ] {
+        assert!(!tree.contains(forbidden));
+    }
+    assert!(tree.contains("Selected tool: write_file"));
+    manual_private(&rt);
+    // Failure leaves the selected editor usable, but editing and reviewing never retry.
+    type_into(
+        &mut rt,
+        "mcp-tool-arguments",
+        &json!({"path":"/corrected-after-loss","note":MANUAL_ARGUMENT}).to_string(),
+    );
+    manual_action(&mut rt, "mcp-tool-run");
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+    manual_private(&rt);
+    rt.update(|_, tx| tx.scroll_into_view("integration-confirm-cancel"));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.click("integration-confirm-cancel");
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
+    assert!(node(&rt.accessibility_json(), "mcp-tool-arguments").is_some());
+    let requests = recorded.lock().unwrap();
+    let calls: Vec<_> = requests
+        .iter()
+        .filter(|request| request["method"] == "tools/call")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"],
+        json!({"name":"write_file", "arguments":arguments})
+    );
+}
+
+#[test]
+fn held_tool_confirmation_cannot_run_a_replacement_or_reopened_review() {
+    for replacement in ["mcp-tool-1", "mcp-tool-0"] {
+        let server = RegistryHttp::invocation(manual_tools());
+        let (_root, mut rt) = manual_app(&server, SIZE);
+        manual_action(&mut rt, "mcp-tool-0");
+        type_into(&mut rt, "mcp-tool-arguments", r#"{"path":"/old-review"}"#);
+        manual_action(&mut rt, "mcp-tool-run");
+        rt.settle_all();
+        rt.frame(0.0);
+        let (x, y) = rt.find("integration-confirm-accept").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(DT);
+        assert!(rt.pressing());
+        rt.key(Key::Escape.into());
+        rt.frame(DT);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
+        // Preserve the hardware Down through every replacement interaction.
+        manual_action(&mut rt, replacement);
+        let arguments = json!({"path":"/new-review", "revision":39});
+        type_into(&mut rt, "mcp-tool-arguments", &arguments.to_string());
+        manual_action(&mut rt, "mcp-tool-run");
+        server.reply(
+            200,
+            &json!({"result":{"content":[{"type":"text","text":"fresh review ran"}]}}).to_string(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        assert!(server.tool_calls().is_empty());
+        manual_action(&mut rt, "integration-confirm-accept");
+        manual_finished(&mut rt);
+        let calls = server.tool_calls();
+        assert_eq!(calls.len(), 1);
+        let name = if replacement == "mcp-tool-1" {
+            "read_file"
+        } else {
+            "write_file"
+        };
+        assert_eq!(
+            calls[0]["params"],
+            json!({"name":name,"arguments":arguments})
+        );
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("fresh review ran")
+        );
+    }
+}
+
+fn manual_action_geometry(rt: &mut Runtime<State>, key: &str, label: &str, size: (f32, f32)) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let (index, action) = elements
+        .iter()
+        .enumerate()
+        .find(|(_, element)| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+        })
+        .unwrap();
+    assert!(!action.disabled && (action.scale - 1.0).abs() < 0.001);
+    assert!(
+        action.visible[2] >= 48.0 && action.visible[3] >= 48.0,
+        "{key} has a clipped touch target"
+    );
+    for (visible, raw) in action.visible.into_iter().zip(action.rect) {
+        assert!((visible - raw).abs() < 0.5, "{key} is ancestor-clipped");
+    }
+    let [x, y, width, height] = action.visible;
+    assert!(x >= 0.0 && y >= 0.0 && x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+    let text = elements
+        .iter()
+        .find(|element| {
+            !element.exiting
+                && !element.flying
+                && element.text.as_deref() == Some(label)
+                && std::iter::successors(element.parent, |parent| elements[*parent].parent)
+                    .any(|parent| parent == index)
+        })
+        .unwrap();
+    let [text_width, text_height] = text.text_size.unwrap();
+    assert!((text.scale - 1.0).abs() < 0.001 && !text.text_cut && !text.truncate);
+    assert!(text_width > 0.0 && text_height > 0.0);
+    assert!(text_width <= text.visible[2] + 0.5 && text_height <= text.visible[3] + 0.5);
+}
+
+fn manual_feedback_geometry(rt: &mut Runtime<State>, expected: &str, size: (f32, f32)) -> f32 {
+    rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", 0.0));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let line = elements
+        .iter()
+        .find(|element| {
+            !element.exiting && !element.flying && element.text.as_deref() == Some(expected)
+        })
+        .unwrap();
+    let viewport = elements
+        .iter()
+        .find(|element| !element.exiting && element.key.as_deref() == Some("integrations-scroll"))
+        .unwrap();
+    let top = line.rect[1] + line.inset[1];
+    let bottom = top + line.text_size.unwrap()[1];
+    let offsets = [
+        (top - viewport.visible[1].max(0.0)).max(0.0),
+        (bottom - (viewport.visible[1] + viewport.visible[3]).min(size.1)).max(0.0),
+    ];
+    let font_size = line.text_style.as_ref().unwrap().size;
+    assert!(
+        font_size.is_finite() && font_size > 0.0,
+        "feedback must have a positive finite font measurement"
+    );
+    for (edge, offset) in offsets.into_iter().enumerate() {
+        rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", offset));
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let line = elements
+            .iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.text.as_deref() == Some(expected)
+            })
+            .unwrap();
+        let viewport = elements
+            .iter()
+            .find(|element| {
+                !element.exiting && element.key.as_deref() == Some("integrations-scroll")
+            })
+            .unwrap();
+        assert_eq!(
+            line.text.as_deref(),
+            Some(expected),
+            "output was changed to fit"
+        );
+        assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+        assert_eq!(line.text_style.as_ref().unwrap().size, font_size);
+        let [width, height] = line.text_size.unwrap();
+        assert!(width > 0.0 && height > 0.0 && line.visible[2] > 0.0 && line.visible[3] > 0.0);
+        assert!(
+            width <= line.visible[2] + 0.5,
+            "unbroken result escapes its available width"
+        );
+        assert!(line.visible[0] >= 0.0 && line.visible[0] + width <= size.0 + 0.5);
+        let visible_top = line.visible[1].max(viewport.visible[1]).max(0.0);
+        let visible_bottom = (line.visible[1] + line.visible[3])
+            .min(viewport.visible[1] + viewport.visible[3])
+            .min(size.1);
+        let top = line.rect[1] + line.inset[1];
+        let bottom = top + height;
+        let line_height = line.text_style.as_ref().unwrap().line_height.min(height);
+        assert!(line_height > 0.0);
+        if edge == 0 {
+            assert!(
+                top >= visible_top - 0.5 && top + line_height <= visible_bottom + 0.5,
+                "first result line cannot be reached"
+            );
+        } else {
+            assert!(
+                bottom - line_height >= visible_top - 0.5 && bottom <= visible_bottom + 0.5,
+                "last result line cannot be reached"
+            );
+        }
+    }
+    font_size
+}
+
+fn manual_capture(rt: &mut Runtime<State>, name: &str) {
+    let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") else {
+        return;
+    };
+    rt.frame(DT);
+    rt.settle_all();
+    let directory = std::path::PathBuf::from(directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let frame_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let tree = rune::tooling::tree_json_core(rt.core(), frame_time);
+    let pixels = rt.capture_subtree_pixels("integrations-page").unwrap();
+    let serialized = tree.to_string();
+    for private in [MANUAL_TOKEN, MANUAL_HEADER, MANUAL_ARGUMENT] {
+        assert!(
+            !serialized.contains(private),
+            "private material reached captured tree"
+        );
+    }
+    pixels
+        .with_rgba(|width, height, bytes| {
+            image::save_buffer(
+                directory.join(format!("{name}.png")),
+                bytes,
+                width,
+                height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        })
+        .expect("captured page must be CPU readable");
+    std::fs::write(directory.join(format!("{name}.json")), serialized).unwrap();
+}
+
+#[test]
+fn mcp_manual_tool_actions_reviews_and_results_remain_readable_at_desktop_and_phone() {
+    let mut desktop_fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        for outcome in ["success", "nontext-failure", "execution-failure"] {
+            let server = RegistryHttp::invocation(manual_tools());
+            let (_root, mut rt) = manual_app(&server, size);
+            for (key, text) in [
+                ("mcp-tool-0", "write_file"),
+                ("mcp-tool-1", "read_file"),
+                ("mcp-tools-back", "Back to servers"),
+            ] {
+                manual_action_geometry(&mut rt, key, text, size);
+            }
+            manual_action(&mut rt, "mcp-tool-0");
+            type_into(
+                &mut rt,
+                "mcp-tool-arguments",
+                &json!({"path":"/layout","note":MANUAL_ARGUMENT}).to_string(),
+            );
+            manual_action_geometry(&mut rt, "mcp-tool-run", "Review and run…", size);
+            manual_action(&mut rt, "mcp-tool-run");
+            for (key, text) in [
+                ("integration-confirm-cancel", "Cancel"),
+                ("integration-confirm-accept", "Run tool"),
+            ] {
+                manual_action_geometry(&mut rt, key, text, size);
+            }
+            let review = node(&rt.accessibility_json(), "integration-confirmation")
+                .unwrap()
+                .to_string();
+            assert!(review.contains("Run write_file on filesystem"));
+            manual_private(&rt);
+            if outcome == "success" {
+                manual_capture(&mut rt, &format!("tc39-{label}-confirmation"));
+            }
+            let (response, expected) = match outcome {
+                "success" => {
+                    let text = format!("{}\n{MANUAL_TOKEN}\nFinal line", "UnbrokenToolResult".repeat(100));
+                    let expected = text.replace(MANUAL_TOKEN, "[private]");
+                    (json!({"result":{"content":[{"type":"text","text":text}],"isError":false}}), expected)
+                }
+                "nontext-failure" => (json!({"result":{"content":[{},{}],"isError":true}}), "2 content item(s)".to_owned()),
+                _ => (json!({"error":{"code":-32000,"message":format!("bad token={MANUAL_TOKEN}; header={MANUAL_HEADER}")}}), "The integration failed. Check that the program is installed or the service is accessible, then try again.".to_owned()),
+            };
+            assert!(server.tool_calls().is_empty());
+            server.reply(200, &response.to_string());
+            manual_action(&mut rt, "integration-confirm-accept");
+            manual_finished(&mut rt);
+            let font_size = manual_feedback_geometry(&mut rt, &expected, size);
+            if label == "desktop" {
+                desktop_fonts.insert(outcome, font_size);
+            } else {
+                assert_eq!(
+                    font_size, desktop_fonts[outcome],
+                    "phone output was shrunk to fit"
+                );
+            }
+            let tree = rt.accessibility_json().to_string();
+            assert_eq!(
+                tree.contains("The tool reported an error."),
+                outcome == "nontext-failure"
+            );
+            assert_eq!(tree.contains("Tool result"), outcome == "success");
+            manual_private(&rt);
+            let calls = server.tool_calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0]["params"],
+                json!({"name":"write_file","arguments":{"path":"/layout","note":MANUAL_ARGUMENT}})
+            );
+            manual_capture(&mut rt, &format!("tc39-{label}-{outcome}"));
         }
     }
 }
@@ -1416,16 +2190,44 @@ fn empty_acp_registry_is_not_an_agent_and_blank_prompts_do_not_start_a_session()
 
 const REPLY_FIXTURE: &str = "ANIMA_RUNE_ACP_REPLY_FIXTURE";
 
-// Re-executed only by the selection test. Hold the reply until the test answers
-// the permission so a second start attempt occurs during a real prompt.
+// Re-executed by ACP UI tests. Selection mode holds a permission; completion
+// mode emits real streamed chunks and successful terminal result variants.
 #[test]
 fn session_selection_agent() {
     use serde_json::{Value as Json, json};
     use std::io::{BufRead, Write};
 
-    if std::env::var_os(REPLY_FIXTURE).is_none() {
+    let Ok(mode) = std::env::var(REPLY_FIXTURE) else {
         return;
-    }
+    };
+    let permission_log = if mode == "null-options" {
+        Some(std::path::PathBuf::from(
+            std::env::var_os("ANIMA_RUNE_ACP_PERMISSION_LOG").unwrap(),
+        ))
+    } else {
+        None
+    };
+    let _permission_alive = permission_log.as_ref().map(|path| {
+        let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{}", std::process::id()).unwrap();
+        alive.flush().unwrap();
+        alive
+    });
+    let mode_log = if mode == "mode-apply" {
+        Some(std::path::PathBuf::from(
+            std::env::var_os("ANIMA_RUNE_ACP_MODE_LOG").unwrap(),
+        ))
+    } else {
+        None
+    };
+    let _mode_alive = mode_log.as_ref().map(|path| {
+        let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{}", std::process::id()).unwrap();
+        alive.flush().unwrap();
+        alive
+    });
     let mut out = std::io::stdout().lock();
     writeln!(out).unwrap();
     let mut lines = std::io::stdin().lock().lines();
@@ -1433,7 +2235,127 @@ fn session_selection_agent() {
         let request: Json = serde_json::from_str(&line).unwrap();
         let result = match request["method"].as_str() {
             Some("initialize") => json!({"protocolVersion": 1}),
+            Some("session/new") if mode == "mode-apply" => {
+                json!({"sessionId":"tc43-private-remote-session-71836"})
+            }
+            Some("session/set_mode") if mode == "mode-apply" => {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(mode_log.as_ref().unwrap())
+                    .unwrap();
+                writeln!(log, "{request}").unwrap();
+                log.flush().unwrap();
+                let gate = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(std::env::var_os("ANIMA_RUNE_ACP_MODE_GATE").unwrap())
+                    .unwrap();
+                gate.lock().unwrap();
+                json!({"untrusted":"tc43-private-result-field-62718"})
+            }
+            Some("session/prompt") if mode == "mode-apply" => {
+                let ask = json!({"jsonrpc":"2.0", "id":943, "method":"session/request_permission", "params":{
+                    "sessionId":request["params"]["sessionId"],
+                    "toolCall":{"title":"After mode change", "rawInput":{
+                        "body":"tc43-private-tool-input-82946",
+                        "configuration":std::env::var("ANIMA_RUNE_ACP_MODE_PRIVATE").unwrap()
+                    }},
+                    "options":[
+                        {"optionId":"tc43-allow-once", "kind":"allow_once", "name":"Allow once"},
+                        {"optionId":"tc43-reject-once", "kind":"reject_once", "name":"Reject"}
+                    ]
+                }});
+                writeln!(out, "{ask}").unwrap();
+                out.flush().unwrap();
+                let Some(Ok(answer)) = lines.next() else {
+                    return;
+                };
+                let answer: Json = serde_json::from_str(&answer).unwrap();
+                let mut log = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(mode_log.as_ref().unwrap())
+                    .unwrap();
+                writeln!(log, "{answer}").unwrap();
+                log.flush().unwrap();
+                let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                    "sessionId":request["params"]["sessionId"],
+                    "update":{"sessionUpdate":"agent_message_chunk", "content":{
+                        "type":"text", "text":"The same session remains usable after its mode change."
+                    }}
+                }});
+                writeln!(out, "{update}").unwrap();
+                json!({"stopReason":"end_turn"})
+            }
+            Some("session/new") if mode == "null-options" => {
+                json!({"sessionId": "tc42-private-remote-session-canary-76129"})
+            }
             Some("session/new") => json!({"sessionId": "external-id"}),
+            Some("session/prompt") if mode == "null-options" => {
+                let mut responses = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(permission_log.as_ref().unwrap())
+                    .unwrap();
+                for (id, title, options) in [
+                    (409, "edit_file", json!(null)),
+                    (
+                        410,
+                        "next_edit",
+                        json!([
+                            {"optionId":"tc42-permanent-option", "kind":"allow_always", "name":"Allow always"},
+                            {"optionId":"tc42-once-option", "kind":"allow_once", "name":"Allow once"},
+                            {"optionId":"tc42-reject-option", "kind":"reject_once", "name":"Reject"}
+                        ]),
+                    ),
+                ] {
+                    let ask = json!({"jsonrpc":"2.0", "id":id, "method":"session/request_permission", "params":{
+                        "sessionId":request["params"]["sessionId"],
+                        "toolCall":{"title":title, "kind":"edit", "rawInput":{
+                            "path":"tc42-private-raw-input-canary-50438",
+                            "configuration":std::env::var("ANIMA_RUNE_ACP_PRIVATE_CANARY").unwrap()
+                        }},
+                        "options":options
+                    }});
+                    writeln!(out, "{ask}").unwrap();
+                    out.flush().unwrap();
+                    let Some(Ok(answer)) = lines.next() else {
+                        return;
+                    };
+                    let answer: Json = serde_json::from_str(&answer).unwrap();
+                    writeln!(responses, "{answer}").unwrap();
+                    responses.flush().unwrap();
+                }
+                let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                    "sessionId":request["params"]["sessionId"],
+                    "update":{"sessionUpdate":"agent_message_chunk",
+                        "content":{"type":"text", "text":"Permission choices completed."}}
+                }});
+                writeln!(out, "{update}").unwrap();
+                json!({"stopReason":"end_turn"})
+            }
+            Some("session/prompt") if mode == "completion" => {
+                let variant = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                let streamed = match variant {
+                    "text" => "Actual answer wins.".to_owned(),
+                    "long-text" => prompt_long_output(),
+                    _ => String::new(),
+                };
+                if !streamed.is_empty() {
+                    writeln!(out, "{}", json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                        "sessionId":"external-id", "update":{"sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text", "text":streamed}}
+                    }})).unwrap();
+                }
+                match variant {
+                    "reason-only" => json!({"stopReason":"cancelled"}),
+                    "text" | "long-text" => {
+                        json!({"stopReason":"tc40-unselected-stop-reason-62419", "untrusted":"tc40-untrusted-terminal-field-83726"})
+                    }
+                    "long-reason" => json!({"stopReason":prompt_long_output()}),
+                    _ => json!({}),
+                }
+            }
             Some("session/prompt") => {
                 let ask = json!({"jsonrpc":"2.0", "id":409, "method":"session/request_permission", "params":{
                     "sessionId":"external-id", "toolCall":{"title":"Edit"},
@@ -1458,6 +2380,230 @@ fn session_selection_agent() {
         let reply = json!({"jsonrpc":"2.0", "id":request["id"], "result":result});
         writeln!(out, "{reply}").unwrap();
         out.flush().unwrap();
+    }
+}
+
+fn prompt_long_output() -> String {
+    format!("{}END-OF-ANSWER", "UnbrokenAgentResult".repeat(100))
+}
+
+fn prompt_result_app(size: (f32, f32)) -> (tempfile::TempDir, Runtime<State>, Vec<String>) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    for name in ["result-agent", "other-agent"] {
+        run(handle.save_acp(AcpEdit {
+            name: name.into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "session_selection_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some([(REPLY_FIXTURE.into(), "completion".into())].into()),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+    }
+    let mut rt = test_app_with_runtime("integrations", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    manual_action(&mut rt, "integrations-acp");
+    until(&mut rt, |rt| {
+        rt.find("acp-start-result-agent").is_some() && rt.find("integrations-loading").is_none()
+    });
+    let mut ids = Vec::new();
+    for name in ["result-agent", "other-agent"] {
+        let key = format!("acp-start-{name}");
+        manual_action_geometry(&mut rt, &key, "Start agent session…", size);
+        manual_action(&mut rt, &key);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        manual_action_geometry(
+            &mut rt,
+            "integration-confirm-accept",
+            "Start integration",
+            size,
+        );
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && !value(rt, "acp-session-id").is_empty()
+                && !ids.contains(&value(rt, "acp-session-id"))
+                && rt
+                    .find(&format!("acp-select-{}", value(rt, "acp-session-id")))
+                    .is_some()
+        });
+        ids.push(value(&rt, "acp-session-id"));
+    }
+    assert_ne!(
+        ids[0], ids[1],
+        "colliding remote IDs must retain distinct local owners"
+    );
+    manual_action(&mut rt, &format!("acp-select-{}", ids[0]));
+    (root, rt, ids)
+}
+
+fn prompt_result_finished(rt: &mut Runtime<State>) {
+    until(rt, |rt| {
+        rt.find("acp-cancel").is_none()
+            && rt.find("integrations-loading").is_none()
+            && rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some("acp-prompt")
+            })
+    });
+}
+
+fn prompt_result_stop(rt: &mut Runtime<State>, ids: &[String]) {
+    for id in ids {
+        manual_action(rt, &format!("acp-stop-{id}"));
+        until(rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && rt.find(&format!("acp-select-{id}")).is_none()
+        });
+    }
+}
+
+#[test]
+fn acp_prompt_session_shows_reason_or_honest_empty_completion() {
+    let mut desktop_fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (root, mut rt, ids) = prompt_result_app(size);
+        let registry = ProfilePaths::preview(root.path())
+            .unwrap()
+            .data
+            .join("acp.json");
+        let saved = std::fs::read(&registry).unwrap();
+        for (variant, expected) in [
+            ("reason-only", "cancelled"),
+            ("empty", ""),
+            ("text", "Actual answer wins."),
+        ] {
+            type_into(&mut rt, "acp-prompt-text", variant);
+            manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
+            manual_action(&mut rt, "acp-prompt");
+            prompt_result_finished(&mut rt);
+            if !expected.is_empty() {
+                let answer = rt
+                    .elements()
+                    .iter()
+                    .find(|element| {
+                        !element.exiting
+                            && !element.flying
+                            && element.key.as_deref() == Some("acp-answer")
+                    })
+                    .and_then(|element| element.text.clone());
+                assert_eq!(
+                    answer.as_deref(),
+                    Some(expected),
+                    "successful terminal output was lost for {variant}"
+                );
+                let font = manual_feedback_geometry(&mut rt, expected, size);
+                if label == "desktop" {
+                    desktop_fonts.insert(variant.to_owned(), font);
+                } else {
+                    assert_eq!(
+                        font, desktop_fonts[variant],
+                        "phone answer was shrunk to fit"
+                    );
+                }
+            } else {
+                assert!(
+                    rt.find("acp-answer").is_none(),
+                    "empty output must not manufacture an answer"
+                );
+            }
+            let notice = if expected.is_empty() {
+                "Agent finished without reply text or a stop reason."
+            } else {
+                "Agent turn finished."
+            };
+            let font = manual_feedback_geometry(&mut rt, notice, size);
+            let notice_key = format!("{variant}-notice");
+            if label == "desktop" {
+                desktop_fonts.insert(notice_key, font);
+            } else {
+                assert_eq!(
+                    font,
+                    desktop_fonts[notice_key.as_str()],
+                    "phone notice was shrunk to fit"
+                );
+            }
+            let public = rt.accessibility_json().to_string();
+            assert!(
+                !public.contains("Agent reply received."),
+                "obsolete Agent reply received. status appeared for {variant}"
+            );
+            assert!(
+                !public.contains("tc40-unselected-stop-reason-62419"),
+                "unselected tc40-unselected-stop-reason-62419 appeared for {variant}"
+            );
+            assert!(
+                !public.contains("tc40-untrusted-terminal-field-83726"),
+                "untrusted tc40-untrusted-terminal-field-83726 appeared for {variant}"
+            );
+            assert!(!public.contains("The prompt was cancelled, stopped or timed out."));
+            assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+            assert_eq!(value(&rt, "acp-prompt-text"), variant);
+            assert!(rt.find(&format!("acp-select-{}", ids[1])).is_some());
+            assert_eq!(std::fs::read(&registry).unwrap(), saved);
+            manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
+            manual_feedback_geometry(&mut rt, notice, size);
+            manual_capture(&mut rt, &format!("tc40-{label}-{variant}"));
+        }
+        manual_action(&mut rt, &format!("acp-select-{}", ids[1]));
+        assert!(
+            rt.find("acp-answer").is_none(),
+            "a completion must not relabel another session"
+        );
+        prompt_result_stop(&mut rt, &ids);
+    }
+}
+
+#[test]
+fn acp_prompt_long_results_stay_readable_at_desktop_and_phone() {
+    let expected = prompt_long_output();
+    let mut desktop_fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (_root, mut rt, ids) = prompt_result_app(size);
+        for variant in ["long-text", "long-reason"] {
+            type_into(&mut rt, "acp-prompt-text", variant);
+            manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
+            manual_action(&mut rt, "acp-prompt");
+            prompt_result_finished(&mut rt);
+            let font = manual_feedback_geometry(&mut rt, &expected, size);
+            if label == "desktop" {
+                desktop_fonts.insert(variant.to_owned(), font);
+            } else {
+                assert_eq!(
+                    font, desktop_fonts[variant],
+                    "phone answer was shrunk to fit"
+                );
+            }
+            let notice_font = manual_feedback_geometry(&mut rt, "Agent turn finished.", size);
+            let notice_key = format!("{variant}-notice");
+            if label == "desktop" {
+                desktop_fonts.insert(notice_key, notice_font);
+            } else {
+                assert_eq!(
+                    notice_font,
+                    desktop_fonts[notice_key.as_str()],
+                    "phone notice was shrunk to fit"
+                );
+            }
+            assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+            assert_eq!(value(&rt, "acp-prompt-text"), variant);
+            assert!(rt.find(&format!("acp-select-{}", ids[1])).is_some());
+            manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
+            manual_feedback_geometry(&mut rt, &expected, size);
+            manual_capture(&mut rt, &format!("tc40-{label}-{variant}"));
+        }
+        prompt_result_stop(&mut rt, &ids);
     }
 }
 
@@ -2349,23 +3495,25 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
     });
     let first = value(&rt, "acp-session-id");
     type_into(&mut rt, "acp-prompt-text", "Please check this.");
-    rt.click("acp-prompt");
+    manual_action(&mut rt, "acp-prompt");
     until(&mut rt, |rt| {
         rt.accessibility_json()
             .to_string()
             .contains("Permission requests")
     });
+    rt.update(|_, tx| tx.scroll_into_view("acp-start-second"));
+    rt.frame(DT);
     rt.click("acp-start-second");
     assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
     assert_eq!(value(&rt, "acp-session-id"), first);
     let permission = run(handle.acp_permissions()).unwrap().remove(0);
-    rt.click(&format!("permission-reject-{}", permission.id));
+    manual_action(&mut rt, &format!("permission-reject-{}", permission.id));
     until(&mut rt, |rt| {
         rt.accessibility_json()
             .to_string()
             .contains("Private reply for the first agent only.")
     });
-    rt.click("acp-start-second");
+    manual_action(&mut rt, "acp-start-second");
     rt.click("integration-confirm-accept");
     until(&mut rt, |rt| {
         value(rt, "acp-session-id") != first
@@ -2374,14 +3522,14 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
     let second = value(&rt, "acp-session-id");
     assert!(!second.is_empty());
     assert!(node(&rt.accessibility_json(), "acp-answer").is_none());
-    rt.click("acp-prompt");
+    manual_action(&mut rt, "acp-prompt");
     until(&mut rt, |rt| {
         rt.accessibility_json()
             .to_string()
             .contains("Permission requests")
     });
     let permission = run(handle.acp_permissions()).unwrap().remove(0);
-    rt.click(&format!("permission-reject-{}", permission.id));
+    manual_action(&mut rt, &format!("permission-reject-{}", permission.id));
     until(&mut rt, |rt| {
         node(&rt.accessibility_json(), "acp-answer").is_some()
     });
@@ -3186,4 +4334,3056 @@ fn discord_credentials_are_write_only_blank_keeps_them_and_unavailable_is_not_co
             .to_string()
             .contains("MT-private-discord-canary")
     );
+}
+
+#[test]
+fn acp_registry_read_failure_is_safe_and_retry_restores_saved_agents() {
+    const FEEDBACK: &str = "Couldn’t read or save integration settings. Check the local profile and refresh to try again.";
+    const PRIVATE_COMMAND: &str = "tc41-private-command-canary-62841";
+    const PRIVATE_ARGUMENT: &str = "tc41-private-argument-canary-39725";
+    const PRIVATE_ENVIRONMENT: &str = "tc41-private-environment-canary-84196";
+    const PRIVATE_ERROR: &str = "tc41-private-registry-error-canary-75308";
+    const PROMPT: &str = "Keep this unsent registry-recovery message.";
+    const SESSION: &str = "tc41-unsent-session-input";
+
+    let mut desktop_failure_font = None;
+    let mut desktop_recovered_font = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let registry = paths.data.join("acp.json");
+        let profile = Profile::open(paths).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        let document = json!({"agents": {"tc41-recovered-agent": {
+            "enabled": true,
+            "permissionPolicy": "prompt",
+            "command": PRIVATE_COMMAND,
+            "args": [PRIVATE_ARGUMENT],
+            "env": {"TC41_PRIVATE_TOKEN": PRIVATE_ENVIRONMENT}
+        }}});
+        std::fs::write(&registry, format!("{document}\n{PRIVATE_ERROR}")).unwrap();
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some()
+                && node(&rt.accessibility_json(), "integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        until(&mut rt, |rt| {
+            let tree = rt.accessibility_json();
+            node(&tree, "integration-error").is_some()
+                && node(&tree, "integrations-loading").is_none()
+        });
+        assert!(matches!(
+            run(handle.acp_peers()),
+            Err(IntegrationError::Storage)
+        ));
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, "integration-error")
+                .unwrap()
+                .to_string()
+                .contains(FEEDBACK)
+        );
+        assert!(node(&tree, "acp-empty").is_none());
+        assert!(node(&tree, "acp-peer-tc41-recovered-agent").is_none());
+        type_into(&mut rt, "acp-session-id", SESSION);
+        type_into(&mut rt, "acp-prompt-text", PROMPT);
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        manual_action_geometry(&mut rt, "integrations-refresh", "Refresh saved state", size);
+        let font = manual_feedback_geometry(&mut rt, FEEDBACK, size);
+        if label == "desktop" {
+            desktop_failure_font = Some(font);
+        } else {
+            assert_eq!(
+                Some(font),
+                desktop_failure_font,
+                "phone feedback was shrunk"
+            );
+        }
+        let visible = rt.accessibility_json().to_string();
+        let rendered = rt.elements();
+        for private in [
+            PRIVATE_COMMAND,
+            PRIVATE_ARGUMENT,
+            PRIVATE_ENVIRONMENT,
+            PRIVATE_ERROR,
+        ] {
+            assert!(
+                !visible.contains(private),
+                "supplied private ACP registry material reached the failure view"
+            );
+            assert!(
+                !rendered
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "supplied private ACP registry material reached rendered failure text"
+            );
+        }
+        manual_capture(&mut rt, &format!("tc41-{label}-read-failure"));
+
+        // A file repair emits no app invalidation: the explicit Refresh must reread it.
+        std::fs::write(&registry, serde_json::to_vec(&document).unwrap()).unwrap();
+        manual_action(&mut rt, "integrations-refresh");
+        until(&mut rt, |rt| {
+            let tree = rt.accessibility_json();
+            node(&tree, "acp-peer-tc41-recovered-agent").is_some()
+                && node(&tree, "integration-error").is_none()
+                && node(&tree, "integrations-loading").is_none()
+        });
+        assert_eq!(value(&rt, "acp-session-id"), SESSION);
+        assert_eq!(value(&rt, "acp-prompt-text"), PROMPT);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
+        let peers = run(handle.acp_peers()).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, "tc41-recovered-agent");
+        assert!(peers[0].enabled);
+        assert!(matches!(peers[0].state, PeerState::Stopped));
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        manual_action_geometry(&mut rt, "integrations-refresh", "Refresh saved state", size);
+        manual_action_geometry(
+            &mut rt,
+            "acp-start-tc41-recovered-agent",
+            "Start agent session…",
+            size,
+        );
+        let font = manual_feedback_geometry(&mut rt, "tc41-recovered-agent", size);
+        if label == "desktop" {
+            desktop_recovered_font = Some(font);
+        } else {
+            assert_eq!(
+                Some(font),
+                desktop_recovered_font,
+                "phone peer text was shrunk"
+            );
+        }
+        let visible = rt.accessibility_json().to_string();
+        let rendered = rt.elements();
+        assert!(!visible.contains(FEEDBACK));
+        for private in [PRIVATE_COMMAND, PRIVATE_ARGUMENT, PRIVATE_ENVIRONMENT] {
+            assert!(
+                !visible.contains(private),
+                "supplied private ACP registry material reached the recovered view"
+            );
+            assert!(
+                !rendered
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "supplied private ACP registry material reached rendered recovery text"
+            );
+        }
+        manual_capture(&mut rt, &format!("tc41-{label}-recovered"));
+    }
+}
+
+#[test]
+fn acp_registry_refresh_replaces_saved_peers_without_starting_agents() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let registry = paths.data.join("acp.json");
+    let profile = Profile::open(paths).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    let private = [
+        "tc41-private-old-command-canary-68147",
+        "tc41-private-old-argument-canary-91532",
+        "tc41-private-old-environment-canary-24780",
+        "tc41-private-new-command-canary-43016",
+        "tc41-private-new-argument-canary-86295",
+        "tc41-private-new-environment-canary-57923",
+    ];
+    let original = json!({"agents": {"tc41-original-agent": {
+        "enabled": true,
+        "permissionPolicy": "prompt",
+        "command": private[0],
+        "args": [private[1]],
+        "env": {"TC41_PRIVATE_TOKEN": private[2]}
+    }}});
+    std::fs::write(&registry, serde_json::to_vec(&original).unwrap()).unwrap();
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    until(&mut rt, |rt| {
+        rt.state.runtime_handle().is_some()
+            && node(&rt.accessibility_json(), "integrations-loading").is_none()
+    });
+    manual_action(&mut rt, "integrations-acp");
+    until(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "acp-peer-tc41-original-agent").is_some()
+            && node(&tree, "integrations-loading").is_none()
+    });
+    let peers = run(handle.acp_peers()).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "tc41-original-agent");
+    assert!(matches!(peers[0].state, PeerState::Stopped));
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    let visible = rt.accessibility_json().to_string();
+    let rendered = rt.elements();
+    for &marker in &private[..3] {
+        assert!(
+            !visible.contains(marker),
+            "supplied private ACP registry material reached the original peer view"
+        );
+        assert!(
+            !rendered
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(marker)),
+            "supplied private ACP registry material reached rendered original peer text"
+        );
+    }
+
+    let replacement = json!({"agents": {"tc41-replacement-agent": {
+        "enabled": true,
+        "permissionPolicy": "prompt",
+        "command": private[3],
+        "args": [private[4]],
+        "env": {"TC41_PRIVATE_TOKEN": private[5]}
+    }}});
+    // Deliberately bypass notify_changed so no event can mask a cached Refresh result.
+    std::fs::write(&registry, serde_json::to_vec(&replacement).unwrap()).unwrap();
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "acp-peer-tc41-original-agent").is_some());
+    assert!(node(&tree, "acp-peer-tc41-replacement-agent").is_none());
+    manual_action(&mut rt, "integrations-refresh");
+    until(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "acp-peer-tc41-replacement-agent").is_some()
+            && node(&tree, "acp-peer-tc41-original-agent").is_none()
+            && node(&tree, "integrations-loading").is_none()
+    });
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-error").is_none());
+    assert!(node(&tree, "integration-confirmation").is_none());
+    assert!(node(&tree, "acp-start-tc41-replacement-agent").is_some());
+    let visible = tree.to_string();
+    let rendered = rt.elements();
+    for marker in private {
+        assert!(
+            !visible.contains(marker),
+            "supplied private ACP registry material reached the replacement peer view"
+        );
+        assert!(
+            !rendered
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(marker)),
+            "supplied private ACP registry material reached rendered replacement peer text"
+        );
+    }
+    let peers = run(handle.acp_peers()).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "tc41-replacement-agent");
+    assert!(peers[0].enabled);
+    assert!(matches!(peers[0].state, PeerState::Stopped));
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_null_permission_options_are_reject_only_and_do_not_authorize_the_next_request() {
+    const EXPLANATION: &str = "No one-time approval offered. Only Reject is available.";
+    const PRIVATE_CONFIG: &str = "tc42-private-configuration-canary-89246";
+    const PRIVATE_INPUT: &str = "tc42-private-raw-input-canary-50438";
+    const REMOTE_SESSION: &str = "tc42-private-remote-session-canary-76129";
+
+    let mut desktop_first_fonts = None;
+    let mut desktop_next_fonts = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let responses = root.path().join("permission.responses");
+        let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        run(handle.save_acp(AcpEdit {
+            name: "permission-agent".into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "session_selection_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some(
+                [
+                    (REPLY_FIXTURE.into(), "null-options".into()),
+                    (
+                        "ANIMA_RUNE_ACP_PERMISSION_LOG".into(),
+                        responses.to_str().unwrap().into(),
+                    ),
+                    (
+                        "ANIMA_RUNE_ACP_PRIVATE_CANARY".into(),
+                        PRIVATE_CONFIG.into(),
+                    ),
+                ]
+                .into(),
+            ),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        manual_action(&mut rt, "integrations-acp");
+        until(&mut rt, |rt| {
+            rt.find("acp-start-permission-agent").is_some()
+                && rt.find("integrations-loading").is_none()
+        });
+        manual_action_geometry(
+            &mut rt,
+            "acp-start-permission-agent",
+            "Start agent session…",
+            size,
+        );
+        manual_action(&mut rt, "acp-start-permission-agent");
+        manual_action_geometry(
+            &mut rt,
+            "integration-confirm-accept",
+            "Start integration",
+            size,
+        );
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            !value(rt, "acp-session-id").is_empty() && rt.find("integrations-loading").is_none()
+        });
+        let session = value(&rt, "acp-session-id");
+        assert_ne!(session, REMOTE_SESSION);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, "permission-agent");
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(responses.with_extension("alive"))
+            .unwrap();
+        assert!(
+            alive.try_lock().is_err(),
+            "the started fixture must own its child lock"
+        );
+        let pid: u32 = std::fs::read_to_string(responses.with_extension("alive"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        type_into(
+            &mut rt,
+            "acp-prompt-text",
+            "Check permissions without remembering approval.",
+        );
+        manual_action(&mut rt, "acp-prompt");
+        until(&mut rt, |rt| {
+            rt.accessibility_json().to_string().contains(EXPLANATION)
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(permissions.len(), 1);
+        let first = &permissions[0];
+        assert_eq!(first.session_id, session);
+        assert_eq!(first.tool, "edit_file");
+        assert!(!first.can_allow_once);
+        let first_card = format!("permission-{}", first.id);
+        let first_allow = format!("permission-allow-{}", first.id);
+        let first_reject = format!("permission-reject-{}", first.id);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, &first_card).is_some());
+        assert!(discord_flag(&tree, &first_allow, "disabled"));
+        assert!(!discord_flag(&tree, &first_reject, "disabled"));
+        manual_action_geometry(&mut rt, &first_reject, "Reject", size);
+        rt.update(|_, tx| tx.scroll_into_view(first_allow.clone()));
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let (index, allow) = elements
+            .iter()
+            .enumerate()
+            .find(|(_, element)| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some(first_allow.as_str())
+            })
+            .unwrap();
+        assert!(allow.disabled && (allow.scale - 1.0).abs() < 0.001);
+        assert!(allow.visible[2] >= 48.0 && allow.visible[3] >= 48.0);
+        for (visible, raw) in allow.visible.into_iter().zip(allow.rect) {
+            assert!(
+                (visible - raw).abs() < 0.5,
+                "disabled Allow once is ancestor-clipped"
+            );
+        }
+        let [x, y, width, height] = allow.visible;
+        assert!(x >= 0.0 && y >= 0.0 && x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+        let allow_text = elements
+            .iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.text.as_deref() == Some("Allow once")
+                    && std::iter::successors(element.parent, |parent| elements[*parent].parent)
+                        .any(|parent| parent == index)
+            })
+            .unwrap();
+        let [width, height] = allow_text.text_size.unwrap();
+        assert!(width > 0.0 && height > 0.0 && !allow_text.text_cut && !allow_text.truncate);
+        assert!((allow_text.scale - 1.0).abs() < 0.001);
+        assert!(width <= allow_text.visible[2] + 0.5 && height <= allow_text.visible[3] + 0.5);
+        let allow_font = allow_text.text_style.as_ref().unwrap().size;
+        let reject_font = elements
+            .iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.text.as_deref() == Some("Reject")
+            })
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .size;
+        let explanation_font = manual_feedback_geometry(&mut rt, EXPLANATION, size);
+        let fonts = [allow_font, reject_font, explanation_font];
+        assert!(fonts.iter().all(|font| font.is_finite() && *font > 0.0));
+        if label == "desktop" {
+            desktop_first_fonts = Some(fonts);
+        } else {
+            assert_eq!(
+                Some(fonts),
+                desktop_first_fonts,
+                "phone permission text was shrunk"
+            );
+        }
+        rt.update(|_, tx| tx.scroll_into_view(first_allow.clone()));
+        rt.frame(DT);
+        rt.click(&first_allow);
+        rt.frame(DT);
+        assert!(node(&rt.accessibility_json(), &first_card).is_some());
+        let pending = run(handle.acp_permissions()).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, first.id);
+        assert!(std::fs::read_to_string(&responses).unwrap().is_empty());
+        let visible = rt.accessibility_json().to_string();
+        let rendered = rt.elements();
+        for private in [
+            PRIVATE_CONFIG,
+            PRIVATE_INPUT,
+            REMOTE_SESSION,
+            responses.to_str().unwrap(),
+        ] {
+            assert!(
+                !visible.contains(private),
+                "supplied private permission material reached accessibility"
+            );
+            assert!(
+                !rendered
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "supplied private permission material reached rendered text"
+            );
+        }
+        for unsupported in ["Allow for session", "Allow always"] {
+            assert!(!visible.contains(unsupported));
+        }
+        rt.update(|_, tx| tx.scroll_into_view(first_card.clone()));
+        rt.frame(DT);
+        manual_capture(&mut rt, &format!("tc42-{label}-null-options"));
+        manual_action(&mut rt, &first_reject);
+        until(&mut rt, |rt| {
+            let tree = rt.accessibility_json();
+            node(&tree, &first_card).is_none() && tree.to_string().contains("next_edit")
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(permissions.len(), 1);
+        let next = &permissions[0];
+        assert_ne!(next.id, first.id);
+        assert_eq!(next.session_id, session);
+        assert_eq!(next.tool, "next_edit");
+        assert!(next.can_allow_once);
+        let next_card = format!("permission-{}", next.id);
+        let next_allow = format!("permission-allow-{}", next.id);
+        let next_reject = format!("permission-reject-{}", next.id);
+        let received: Vec<Json> = std::fs::read_to_string(&responses)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            received,
+            [json!({"jsonrpc":"2.0", "id":409, "result":{"outcome":{"outcome":"cancelled"}}})]
+        );
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, &next_card).is_some());
+        assert!(!discord_flag(&tree, &next_allow, "disabled"));
+        assert!(!discord_flag(&tree, &next_reject, "disabled"));
+        assert!(!tree.to_string().contains(EXPLANATION));
+        manual_action_geometry(&mut rt, &next_allow, "Allow once", size);
+        manual_action_geometry(&mut rt, &next_reject, "Reject", size);
+        let elements = rt.elements();
+        let fonts = ["Allow once", "Reject"].map(|label| {
+            elements
+                .iter()
+                .find(|element| {
+                    !element.exiting && !element.flying && element.text.as_deref() == Some(label)
+                })
+                .unwrap()
+                .text_style
+                .as_ref()
+                .unwrap()
+                .size
+        });
+        assert!(fonts.iter().all(|font| font.is_finite() && *font > 0.0));
+        if label == "desktop" {
+            desktop_next_fonts = Some(fonts);
+        } else {
+            assert_eq!(
+                Some(fonts),
+                desktop_next_fonts,
+                "phone next-permission text was shrunk"
+            );
+        }
+        let visible = rt.accessibility_json().to_string();
+        for unsupported in ["Allow for session", "Allow always"] {
+            assert!(!visible.contains(unsupported));
+        }
+        for private in [
+            PRIVATE_CONFIG,
+            PRIVATE_INPUT,
+            REMOTE_SESSION,
+            responses.to_str().unwrap(),
+        ] {
+            assert!(
+                !visible.contains(private),
+                "supplied private next-permission material reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "supplied private next-permission material reached rendered text"
+            );
+        }
+        rt.update(|_, tx| tx.scroll_into_view(next_card.clone()));
+        rt.frame(DT);
+        manual_capture(&mut rt, &format!("tc42-{label}-next-permission"));
+        manual_action(&mut rt, &next_allow);
+        prompt_result_finished(&mut rt);
+        let received: Vec<Json> = std::fs::read_to_string(&responses)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            received,
+            [
+                json!({"jsonrpc":"2.0", "id":409, "result":{"outcome":{"outcome":"cancelled"}}}),
+                json!({"jsonrpc":"2.0", "id":410, "result":{"outcome":{"outcome":"selected", "optionId":"tc42-once-option"}}})
+            ]
+        );
+        assert!(node(&rt.accessibility_json(), &next_card).is_none());
+        assert!(node(&rt.accessibility_json(), "integration-error").is_none());
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("Permission choices completed.")
+        );
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        prompt_result_stop(&mut rt, std::slice::from_ref(&session));
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        alive
+            .try_lock()
+            .expect("Force stop must release the owned child lock before completing");
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "Force stop must reap the owned child before completing"
+        );
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+            std::fs::copy(
+                &responses,
+                std::path::PathBuf::from(directory)
+                    .join(format!("tc42-{label}-permission-responses.jsonl")),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_apply_is_bound_to_the_selected_session_and_waits_for_acknowledgement() {
+    const ACK: &str = "Mode change acknowledged.";
+    const REMOTE: &str = "tc43-private-remote-session-71836";
+    const PRIVATE_CONFIG: &str = "tc43-private-configuration-59327";
+    const PRIVATE_RESULT: &str = "tc43-private-result-field-62718";
+    const PRIVATE_INPUT: &str = "tc43-private-tool-input-82946";
+    let mut desktop_font = None;
+    let mut desktop_pending_font = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("mode.jsonl");
+        let gate_path = root.path().join("mode.gate");
+        let gate = std::fs::File::create(&gate_path).unwrap();
+        gate.try_lock().unwrap();
+        let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        run(handle.save_acp(AcpEdit {
+            name: "mode-agent".into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "session_selection_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some(
+                [
+                    (REPLY_FIXTURE.into(), "mode-apply".into()),
+                    (
+                        "ANIMA_RUNE_ACP_MODE_LOG".into(),
+                        log.to_str().unwrap().into(),
+                    ),
+                    (
+                        "ANIMA_RUNE_ACP_MODE_GATE".into(),
+                        gate_path.to_str().unwrap().into(),
+                    ),
+                    ("ANIMA_RUNE_ACP_MODE_PRIVATE".into(), PRIVATE_CONFIG.into()),
+                ]
+                .into(),
+            ),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        manual_action(&mut rt, "integrations-acp");
+        until(&mut rt, |rt| {
+            rt.find("acp-start-mode-agent").is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "acp-start-mode-agent");
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            !value(rt, "acp-session-id").is_empty() && rt.find("integrations-loading").is_none()
+        });
+        let session = value(&rt, "acp-session-id");
+        assert_ne!(session, REMOTE);
+        assert!(
+            rt.find("acp-mode-id").is_some() && rt.find("acp-set-mode").is_some(),
+            "retained ACP Mode id / Apply mode user action is missing from the native view"
+        );
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(log.with_extension("alive"))
+            .unwrap();
+        assert!(
+            alive.try_lock().is_err(),
+            "the fixture must own its child lock"
+        );
+        let pid: u32 = std::fs::read_to_string(log.with_extension("alive"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let receipt = format!("acp-mode-receipt-{session}");
+        rt.update(|_, tx| tx.scroll_into_view("acp-mode-id"));
+        rt.frame(DT);
+        type_into(&mut rt, "acp-mode-id", "  plan  ");
+        manual_action_geometry(&mut rt, "acp-set-mode", "Apply mode", size);
+        manual_action(&mut rt, "acp-set-mode");
+        until(&mut rt, |_| {
+            std::fs::read_to_string(&log).is_ok_and(|text| text.ends_with('\n'))
+        });
+        let requests: Vec<Json> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["jsonrpc"], "2.0");
+        assert!(requests[0]["id"].as_u64().is_some());
+        assert_eq!(requests[0]["method"], "session/set_mode");
+        assert_eq!(
+            requests[0]["params"],
+            json!({"sessionId":REMOTE, "modeId":"plan"})
+        );
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        assert_eq!(value(&rt, "acp-mode-id"), "  plan  ");
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, "mode-agent");
+        assert!(
+            sessions[0].busy,
+            "a mode request must own the existing session until its reply"
+        );
+        let pending = rt.accessibility_json().to_string();
+        assert!(
+            !pending.contains(ACK),
+            "the view reported success before the agent replied"
+        );
+        assert!(
+            !pending.contains("Current mode:"),
+            "no current-mode snapshot was returned"
+        );
+        let pending_text =
+            "Waiting for the agent to acknowledge the mode change. Force stop remains available.";
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-set-mode",
+            "disabled"
+        ));
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-prompt",
+            "disabled"
+        ));
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            &format!("acp-close-{session}"),
+            "disabled"
+        ));
+        let pending_font = manual_feedback_geometry(&mut rt, pending_text, size);
+        assert!(pending_font.is_finite() && pending_font > 0.0);
+        if label == "desktop" {
+            desktop_pending_font = Some(pending_font);
+        } else {
+            assert_eq!(
+                desktop_pending_font,
+                Some(pending_font),
+                "phone pending-mode text shrank"
+            );
+        }
+        mode_capture(&mut rt, &format!("tc43-{label}-mode-pending"), &root);
+        manual_action_geometry(
+            &mut rt,
+            &format!("acp-stop-{session}"),
+            "Force stop agent",
+            size,
+        );
+        mode_capture(
+            &mut rt,
+            &format!("tc43-{label}-mode-pending-force-stop"),
+            &root,
+        );
+        drop(gate);
+        until(&mut rt, |rt| {
+            node(&rt.accessibility_json(), &receipt)
+                .is_some_and(|node| node.to_string().contains(ACK))
+                && rt.find("integrations-loading").is_none()
+        });
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        assert_eq!(value(&rt, "acp-mode-id"), "  plan  ");
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert!(!sessions[0].busy);
+        let font = manual_feedback_geometry(&mut rt, ACK, size);
+        assert!(font.is_finite() && font > 0.0);
+        mode_capture(&mut rt, &format!("tc43-{label}-mode-success"), &root);
+        if label == "desktop" {
+            desktop_font = Some(font);
+        } else {
+            assert_eq!(
+                Some(font),
+                desktop_font,
+                "phone acknowledgement text was shrunk"
+            );
+        }
+        manual_action_geometry(&mut rt, "acp-set-mode", "Apply mode", size);
+        let visible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        assert!(!visible.contains("Current mode:"));
+        for private in [
+            REMOTE,
+            PRIVATE_CONFIG,
+            PRIVATE_RESULT,
+            log.to_str().unwrap(),
+            gate_path.to_str().unwrap(),
+        ] {
+            assert!(
+                !visible.contains(private),
+                "private mode material reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "private mode material reached rendered text"
+            );
+        }
+        type_into(&mut rt, "acp-prompt-text", "Continue in this same session.");
+        manual_action(&mut rt, "acp-prompt");
+        until(&mut rt, |rt| {
+            rt.accessibility_json()
+                .to_string()
+                .contains("After mode change")
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(
+            permissions.len(),
+            1,
+            "mode selection must not grant session permission"
+        );
+        assert_eq!(permissions[0].session_id, session);
+        assert!(permissions[0].can_allow_once);
+        let visible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for private in [REMOTE, PRIVATE_CONFIG, PRIVATE_RESULT, PRIVATE_INPUT] {
+            assert!(!visible.contains(private));
+            assert!(
+                !elements
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private))
+            );
+        }
+        manual_action(&mut rt, &format!("permission-reject-{}", permissions[0].id));
+        prompt_result_finished(&mut rt);
+        let received: Vec<Json> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0], requests[0]);
+        assert_eq!(
+            received[1],
+            json!({"jsonrpc":"2.0", "id":943,
+            "result":{"outcome":{"outcome":"selected", "optionId":"tc43-reject-once"}}})
+        );
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("The same session remains usable after its mode change.")
+        );
+        assert!(node(&rt.accessibility_json(), "integration-error").is_none());
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        prompt_result_stop(&mut rt, std::slice::from_ref(&session));
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        alive
+            .try_lock()
+            .expect("Force stop must release the mode agent child lock");
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "Force stop must reap the mode agent before temporary files are removed"
+        );
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+            std::fs::copy(
+                &log,
+                std::path::PathBuf::from(directory)
+                    .join(format!("tc43-{label}-mode-success-wire.jsonl")),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_control_agent() {
+    use std::io::{BufRead, Write};
+    let Some(path) = std::env::var_os("ANIMA_RUNE_ACP_MODE_CONTROL") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+    alive.try_lock().unwrap();
+    writeln!(alive, "{}", std::process::id()).unwrap();
+    alive.flush().unwrap();
+    let mut out = std::io::stdout().lock();
+    writeln!(out).unwrap();
+    let mut lines = std::io::stdin().lock().lines();
+    while let Some(Ok(line)) = lines.next() {
+        let request: Json = serde_json::from_str(&line).unwrap();
+        let method = request["method"].as_str().unwrap();
+        let result = match method {
+            "initialize" => json!({"protocolVersion":1}),
+            "session/new" => json!({"sessionId":"tc43-private-mode-remote-90218"}),
+            "session/set_config_option" => {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_extension("requests"))
+                    .unwrap();
+                writeln!(log, "{request}").unwrap();
+                log.flush().unwrap();
+                let config_id = request["params"]["configId"].as_str().unwrap();
+                if matches!(config_id, "unsupported" | "rejected" | "missing") {
+                    let code = match config_id {
+                        "unsupported" => -32601,
+                        "missing" => -32002,
+                        _ => -32000,
+                    };
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":request["id"],
+                        "error":{"code":code,"message":"tc44-private-config-agent-error-17493"}})
+                    )
+                    .unwrap();
+                    out.flush().unwrap();
+                    continue;
+                }
+                if config_id == "exit" {
+                    return;
+                }
+                if config_id == "permission" {
+                    writeln!(out, "{}", json!({"jsonrpc":"2.0","id":946,
+                        "method":"session/request_permission","params":{
+                            "sessionId":request["params"]["sessionId"],
+                            "toolCall":{"title":"Outside config prompt must never be offered",
+                                "rawInput":{"body":"tc44-private-config-permission-input-17493"}},
+                            "options":[
+                                {"optionId":"tc44-control-allow","kind":"allow_once","name":"Allow once"},
+                                {"optionId":"tc44-control-reject","kind":"reject_once","name":"Reject"}
+                            ]
+                        }})).unwrap();
+                    out.flush().unwrap();
+                    let Some(Ok(answer)) = lines.next() else {
+                        return;
+                    };
+                    let answer: Json = serde_json::from_str(&answer).unwrap();
+                    assert_eq!(answer["id"], 946);
+                    assert_eq!(
+                        answer["result"]["outcome"]["optionId"],
+                        "tc44-control-reject"
+                    );
+                    writeln!(log, "{answer}").unwrap();
+                    log.flush().unwrap();
+                }
+                if path.with_extension("gate").exists() {
+                    let gate = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(path.with_extension("gate"))
+                        .unwrap();
+                    gate.lock().unwrap();
+                }
+                json!({
+                    "configOptions":[{
+                        "id":"tc44-private-returned-config-id-81247",
+                        "name":"tc44-private-returned-config-name-81247",
+                        "type":"select",
+                        "currentValue":"tc44-private-returned-config-value-81247",
+                        "options":[{"value":"tc44-private-returned-option-81247"}]
+                    }],
+                    "untrusted":"tc44-private-config-result-81247"
+                })
+            }
+            "session/close"
+                if path.file_name().and_then(|name| name.to_str())
+                    == Some("tc44-config-rejections") =>
+            {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_extension("requests"))
+                    .unwrap();
+                writeln!(log, "{request}").unwrap();
+                log.flush().unwrap();
+                let gate = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path.with_extension("gate"))
+                    .unwrap();
+                gate.lock().unwrap();
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":request["id"],
+                    "error":{"code":-32000,"message":"Config close fixture refusal."}})
+                )
+                .unwrap();
+                out.flush().unwrap();
+                continue;
+            }
+            "session/prompt"
+                if path.file_name().and_then(|name| name.to_str())
+                    == Some("tc44-config-permission") =>
+            {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_extension("requests"))
+                    .unwrap();
+                writeln!(log, "{request}").unwrap();
+                log.flush().unwrap();
+                writeln!(out, "{}", json!({"jsonrpc":"2.0","id":947,
+                    "method":"session/request_permission","params":{
+                        "sessionId":request["params"]["sessionId"],
+                        "toolCall":{"title":"After config policy check",
+                            "rawInput":{"body":"tc44-private-next-prompt-input-17493"}},
+                        "options":[
+                            {"optionId":"tc44-control-allow","kind":"allow_once","name":"Allow once"},
+                            {"optionId":"tc44-control-reject","kind":"reject_once","name":"Reject"}
+                        ]
+                    }})).unwrap();
+                out.flush().unwrap();
+                let Some(Ok(answer)) = lines.next() else {
+                    return;
+                };
+                let answer: Json = serde_json::from_str(&answer).unwrap();
+                assert_eq!(answer["id"], 947);
+                assert!(matches!(
+                    answer["result"]["outcome"]["optionId"].as_str(),
+                    Some("tc44-control-allow" | "tc44-control-reject")
+                ));
+                writeln!(log, "{answer}").unwrap();
+                log.flush().unwrap();
+                writeln!(out, "{}", json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":request["params"]["sessionId"],"update":{
+                        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Config prompt permission remains explicit."}
+                    }}})).unwrap();
+                json!({"stopReason":"end_turn"})
+            }
+            "session/set_mode" | "session/prompt" => {
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_extension("requests"))
+                    .unwrap();
+                writeln!(log, "{request}").unwrap();
+                log.flush().unwrap();
+                let mode = request["params"]["modeId"].as_str().unwrap_or("");
+                if matches!(mode, "unsupported" | "rejected") {
+                    let code = if mode == "unsupported" {
+                        -32601
+                    } else {
+                        -32000
+                    };
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"jsonrpc":"2.0", "id":request["id"],
+                        "error":{"code":code,"message":"tc43-private-agent-error-49127"}})
+                    )
+                    .unwrap();
+                    out.flush().unwrap();
+                    continue;
+                }
+                if mode == "exit" {
+                    return;
+                }
+                if mode == "permission" || method == "session/prompt" {
+                    let (id, title) = if method == "session/prompt" {
+                        (945, "After mode policy check")
+                    } else {
+                        (944, "Outside prompt must never be offered")
+                    };
+                    writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,
+                        "method":"session/request_permission","params":{
+                            "sessionId":request["params"]["sessionId"],
+                            "toolCall":{"title":title,"rawInput":{"body":"tc43-private-mode-input-39124"}},
+                            "options":[
+                                {"optionId":"tc43-control-allow","kind":"allow_once","name":"Allow once"},
+                                {"optionId":"tc43-control-reject","kind":"reject_once","name":"Reject"}
+                            ]
+                        }})).unwrap();
+                    out.flush().unwrap();
+                    let Some(Ok(answer)) = lines.next() else {
+                        return;
+                    };
+                    let answer: Json = serde_json::from_str(&answer).unwrap();
+                    assert_eq!(answer["id"], id);
+                    assert_eq!(
+                        answer["result"]["outcome"]["optionId"],
+                        "tc43-control-reject"
+                    );
+                    writeln!(log, "{answer}").unwrap();
+                    log.flush().unwrap();
+                }
+                if method == "session/prompt" {
+                    writeln!(out, "{}", json!({"jsonrpc":"2.0","method":"session/update","params":{
+                        "sessionId":request["params"]["sessionId"],"update":{
+                            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Prompt policy remains explicit."}
+                        }}})).unwrap();
+                    json!({"stopReason":"end_turn"})
+                } else {
+                    if path.with_extension("gate").exists() {
+                        let gate = std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(path.with_extension("gate"))
+                            .unwrap();
+                        gate.lock().unwrap();
+                    }
+                    json!({"untrusted":"tc43-private-mode-result-74518"})
+                }
+            }
+            _ => continue,
+        };
+        writeln!(
+            out,
+            "{}",
+            json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+        )
+        .unwrap();
+        out.flush().unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mode_ui_app(
+    size: (f32, f32),
+    names: &[&str],
+) -> (
+    tempfile::TempDir,
+    anima_runtime::RuntimeHandle,
+    Runtime<State>,
+    Vec<String>,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    for name in names {
+        run(handle.save_acp(AcpEdit {
+            name: (*name).into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "acp_mode_control_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some(
+                [(
+                    "ANIMA_RUNE_ACP_MODE_CONTROL".into(),
+                    root.path().join(name).to_str().unwrap().into(),
+                )]
+                .into(),
+            ),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+    }
+    let mut rt = test_app_with_runtime("integrations", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    manual_action(&mut rt, "integrations-acp");
+    let mut ids = Vec::new();
+    for name in names {
+        until(&mut rt, |rt| {
+            rt.find(&format!("acp-start-{name}")).is_some()
+                && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, &format!("acp-start-{name}"));
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && !value(rt, "acp-session-id").is_empty()
+                && !ids.contains(&value(rt, "acp-session-id"))
+        });
+        ids.push(value(&rt, "acp-session-id"));
+    }
+    (root, handle, rt, ids)
+}
+
+#[cfg(target_os = "linux")]
+fn mode_capture(rt: &mut Runtime<State>, name: &str, root: &tempfile::TempDir) {
+    let private = ["tc43-private-", root.path().to_str().unwrap()];
+    let accessible = rt.accessibility_json().to_string();
+    let elements = rt.elements();
+    for value in private {
+        assert!(
+            !accessible.contains(value),
+            "private mode data reached accessibility"
+        );
+        assert!(
+            !elements
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(value)),
+            "private mode data reached rendered text"
+        );
+    }
+    manual_capture(rt, name);
+    if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+        let captured = std::fs::read_to_string(
+            std::path::PathBuf::from(directory).join(format!("{name}.json")),
+        )
+        .unwrap();
+        for value in private {
+            assert!(
+                !captured.contains(value),
+                "private mode data reached the captured frame"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mode_requests(root: &tempfile::TempDir, name: &str) -> Vec<Json> {
+    let path = root.path().join(name).with_extension("requests");
+    if !path.exists() {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(path).unwrap();
+    // The child can be between write_fmt calls; only newline-committed records
+    // are observable wire events. Malformed complete records still fail loudly.
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn finish_mode_test(
+    root: &tempfile::TempDir,
+    handle: &anima_runtime::RuntimeHandle,
+    rt: &mut Runtime<State>,
+    ids: &[String],
+    names: &[&str],
+    label: &str,
+    namespace: &str,
+) {
+    let live = run(handle.acp_sessions()).unwrap();
+    let remaining: Vec<String> = ids
+        .iter()
+        .filter(|id| live.iter().any(|session| &session.id == *id))
+        .cloned()
+        .collect();
+    prompt_result_stop(rt, &remaining);
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    for name in names {
+        let path = root.path().join(name);
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path.with_extension("alive"))
+            .unwrap();
+        alive
+            .try_lock()
+            .expect("mode test retained an owned agent child");
+        let pid = std::fs::read_to_string(path.with_extension("alive")).unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR")
+            && path.with_extension("requests").exists()
+        {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::copy(
+                path.with_extension("requests"),
+                std::path::PathBuf::from(directory)
+                    .join(format!("{namespace}-{label}-{name}-wire.jsonl")),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_blank_and_safe_rejections_preserve_the_live_session_and_allow_retry() {
+    let mut desktop_font = None;
+    let mut desktop_result_fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &["first"]);
+        let registry = ProfilePaths::preview(root.path())
+            .unwrap()
+            .data
+            .join("acp.json");
+        let before = std::fs::read(&registry).unwrap();
+        for blank in ["", " \t "] {
+            if !blank.is_empty() {
+                type_into(&mut rt, "acp-mode-id", blank);
+            }
+            manual_action(&mut rt, "acp-set-mode");
+            assert!(
+                rt.accessibility_json()
+                    .to_string()
+                    .contains("Enter a mode id first.")
+            );
+            assert!(mode_requests(&root, "first").is_empty());
+            assert!(!run(handle.acp_sessions()).unwrap()[0].busy);
+        }
+        let font = manual_feedback_geometry(&mut rt, "Enter a mode id first.", size);
+        if label == "desktop" {
+            desktop_font = Some(font);
+        } else {
+            assert_eq!(desktop_font, Some(font), "phone blank-mode feedback shrank");
+        }
+        mode_capture(&mut rt, &format!("tc43-{label}-mode-blank"), &root);
+        assert!(matches!(
+            run(handle.acp_set_mode(&ids[0], " \n ".into())),
+            Err(IntegrationError::Invalid)
+        ));
+        assert!(matches!(
+            run(handle.acp_set_mode("missing-handle", "plan".into())),
+            Err(IntegrationError::NotFound)
+        ));
+        for (mode, expected) in [
+            (
+                "unsupported",
+                "This agent does not support session mode changes.",
+            ),
+            (
+                "rejected",
+                "The integration failed. Check that the program is installed or the service is accessible, then try again.",
+            ),
+            ("plan", "Mode change acknowledged."),
+        ] {
+            type_into(&mut rt, "acp-mode-id", mode);
+            manual_action(&mut rt, "acp-set-mode");
+            until(&mut rt, |rt| {
+                rt.accessibility_json().to_string().contains(expected)
+                    && rt.find("integrations-loading").is_none()
+            });
+            assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+            let sessions = run(handle.acp_sessions()).unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, ids[0]);
+            assert!(!sessions[0].busy);
+            assert_eq!(std::fs::read(&registry).unwrap(), before);
+            manual_action_geometry(&mut rt, "acp-set-mode", "Apply mode", size);
+            let font = manual_feedback_geometry(&mut rt, expected, size);
+            assert!(font.is_finite() && font > 0.0);
+            if label == "desktop" {
+                desktop_result_fonts.insert(mode, font);
+            } else {
+                assert_eq!(
+                    desktop_result_fonts.get(mode),
+                    Some(&font),
+                    "phone {mode} feedback shrank"
+                );
+            }
+            let visible = rt.accessibility_json().to_string();
+            assert!(!visible.contains("tc43-private-"));
+            assert!(!visible.contains("Current mode:"));
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains("tc43-private-"))
+            );
+            if mode == "unsupported" {
+                mode_capture(&mut rt, &format!("tc43-{label}-mode-safe-rejection"), &root);
+            }
+        }
+        let requests = mode_requests(&root, "first");
+        assert_eq!(requests.len(), 3);
+        for (request, mode) in requests.iter().zip(["unsupported", "rejected", "plan"]) {
+            assert_eq!(request["method"], "session/set_mode");
+            assert_eq!(
+                request["params"],
+                json!({"sessionId":"tc43-private-mode-remote-90218","modeId":mode})
+            );
+        }
+        finish_mode_test(
+            &root,
+            &handle,
+            &mut rt,
+            &ids,
+            &["first"],
+            &format!("{label}-mode-rejections"),
+            "tc43",
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_denies_permission_during_rpc_without_changing_the_next_prompt_policy() {
+    let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &["first"]);
+    type_into(&mut rt, "acp-mode-id", "permission");
+    manual_action(&mut rt, "acp-set-mode");
+    until(&mut rt, |rt| {
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Outside prompt must never be offered")
+        );
+        rt.accessibility_json()
+            .to_string()
+            .contains("Mode change acknowledged.")
+            && rt.find("integrations-loading").is_none()
+    });
+    let requests = mode_requests(&root, "first");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1],
+        json!({"jsonrpc":"2.0","id":944,
+        "result":{"outcome":{"outcome":"selected","optionId":"tc43-control-reject"}}})
+    );
+    type_into(
+        &mut rt,
+        "acp-prompt-text",
+        "Check explicit permission after the mode acknowledgement.",
+    );
+    manual_action(&mut rt, "acp-prompt");
+    until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("After mode policy check")
+    });
+    let permissions = run(handle.acp_permissions()).unwrap();
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions[0].session_id, ids[0]);
+    assert!(
+        permissions[0].can_allow_once,
+        "mode RPC silently changed Prompt policy"
+    );
+    assert!(
+        matches!(
+            run(handle.acp_set_mode(&ids[0], "review".into())),
+            Err(IntegrationError::Busy)
+        ),
+        "a prompt's permission wait did not retain shared admission"
+    );
+    assert_eq!(
+        mode_requests(&root, "first")
+            .iter()
+            .filter(|request| request["method"] == "session/set_mode")
+            .count(),
+        1
+    );
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("tc43-private-")
+    );
+    manual_action(&mut rt, &format!("permission-reject-{}", permissions[0].id));
+    prompt_result_finished(&mut rt);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Prompt policy remains explicit.")
+    );
+    let requests = mode_requests(&root, "first");
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2]["method"], "session/prompt");
+    assert_eq!(requests[3]["id"], 945);
+    assert_eq!(
+        requests[3]["result"]["outcome"]["optionId"],
+        "tc43-control-reject"
+    );
+    finish_mode_test(
+        &root,
+        &handle,
+        &mut rt,
+        &ids,
+        &["first"],
+        "mode-permission",
+        "tc43",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn held_acp_mode_apply_cannot_follow_a_replaced_draft_target_or_visit() {
+    for route in [
+        "draft",
+        "selection",
+        "manual",
+        "visit",
+        "coalesced-visit",
+        "tab",
+        "editor",
+    ] {
+        let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &["first", "second"]);
+        manual_action(&mut rt, &format!("acp-select-{}", ids[0]));
+        type_into(&mut rt, "acp-mode-id", "plan");
+        let gate = close_gate(&root, "first");
+        rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", 0.0));
+        rt.frame(DT);
+        rt.update(|_, tx| tx.scroll_into_view("acp-set-mode"));
+        rt.frame(DT);
+        rt.settle_all();
+        let (x, y) = rt.find("acp-set-mode").unwrap();
+        let original = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("acp-set-mode")
+            })
+            .unwrap();
+        assert!(
+            !original.disabled && original.visible[2] >= 48.0 && original.visible[3] >= 48.0,
+            "held Down needs an enabled, visible touch target on {route}"
+        );
+        assert!(
+            x >= original.visible[0]
+                && x <= original.visible[0] + original.visible[2]
+                && y >= original.visible[1]
+                && y <= original.visible[1] + original.visible[3],
+            "held Down is outside the ancestor-clipped target on {route}"
+        );
+        rt.pointer_down(x, y);
+        rt.frame(DT);
+        assert!(rt.pressing());
+        match route {
+            "draft" => {
+                type_into(&mut rt, "acp-mode-id", "review");
+                type_into(&mut rt, "acp-mode-id", "plan");
+            }
+            "selection" => {
+                close_keyboard_activate(&mut rt, &format!("acp-select-{}", ids[1]));
+                close_keyboard_activate(&mut rt, &format!("acp-select-{}", ids[0]));
+            }
+            "manual" => {
+                type_into(&mut rt, "acp-session-id", &ids[1]);
+                type_into(&mut rt, "acp-session-id", &ids[0]);
+            }
+            "tab" => {
+                close_keyboard_activate(&mut rt, "integrations-mcp");
+                close_keyboard_activate(&mut rt, "integrations-acp");
+            }
+            "editor" => {
+                close_keyboard_activate(&mut rt, "acp-edit-first");
+                close_keyboard_activate(&mut rt, "integration-editor-cancel");
+            }
+            _ => {
+                rt.update(|s, _| s.navigate(Screen::Settings));
+                if route == "visit" {
+                    rt.frame(DT);
+                }
+                rt.update(|s, _| s.navigate(Screen::Integrations));
+                rt.frame(DT);
+            }
+        }
+        until(&mut rt, |rt| {
+            rt.find("acp-set-mode").is_some() && rt.find("integrations-loading").is_none()
+        });
+        rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", 0.0));
+        rt.frame(DT);
+        rt.update(|_, tx| tx.scroll_into_view("acp-set-mode"));
+        rt.frame(DT);
+        rt.settle_all();
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("acp-set-mode")
+            })
+            .unwrap();
+        assert!(
+            !button.disabled && button.visible[2] >= 48.0 && button.visible[3] >= 48.0,
+            "held replacement needs an enabled, visible touch target on {route}"
+        );
+        assert!(
+            x >= button.rect[0]
+                && x <= button.rect[0] + button.rect[2]
+                && y >= button.rect[1]
+                && y <= button.rect[1] + button.rect[3]
+                && x >= button.visible[0]
+                && x <= button.visible[0] + button.visible[2]
+                && y >= button.visible[1]
+                && y <= button.visible[1] + button.visible[3],
+            "held replacement moved outside the original point or ancestor clip on {route}"
+        );
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        assert!(
+            mode_requests(&root, "first").is_empty(),
+            "stale held Up dispatched on {route}"
+        );
+        assert!(mode_requests(&root, "second").is_empty());
+        assert!(
+            !run(handle.acp_sessions())
+                .unwrap()
+                .iter()
+                .any(|session| session.busy)
+        );
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+        );
+        assert!(!discord_flag(
+            &rt.accessibility_json(),
+            "acp-set-mode",
+            "disabled"
+        ));
+        manual_action(&mut rt, "acp-set-mode");
+        until(&mut rt, |_| !mode_requests(&root, "first").is_empty());
+        assert_eq!(mode_requests(&root, "first").len(), 1);
+        drop(gate);
+        until(&mut rt, |rt| {
+            rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+                && rt.find("integrations-loading").is_none()
+        });
+        finish_mode_test(
+            &root,
+            &handle,
+            &mut rt,
+            &ids,
+            &["first", "second"],
+            &format!("mode-held-{route}"),
+            "tc43",
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_abandoned_target_drains_without_relabeling_or_clearing_a_new_operation() {
+    let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &["first", "second"]);
+    let first = close_gate(&root, "first");
+    let second = close_gate(&root, "second");
+    manual_action(&mut rt, &format!("acp-select-{}", ids[0]));
+    type_into(&mut rt, "acp-mode-id", "plan");
+    manual_action(&mut rt, "acp-set-mode");
+    assert!(discord_flag(
+        &rt.accessibility_json(),
+        "acp-set-mode",
+        "disabled"
+    ));
+    until(&mut rt, |_| !mode_requests(&root, "first").is_empty());
+    for busy in [
+        run(handle.acp_set_config_option(
+            &ids[0],
+            "model".into(),
+            SessionConfigValue::Boolean(false),
+        )),
+        run(handle.acp_set_mode(&ids[0], "review".into())).map(|_| ()),
+        run(handle.acp_prompt(&ids[0], "must not dispatch".into())).map(|_| ()),
+        run(handle.acp_close_session(&ids[0])).map(|_| ()),
+    ] {
+        assert!(matches!(busy, Err(IntegrationError::Busy)));
+    }
+    let foreign =
+        Profile::open(ProfilePaths::preview(&root.path().join("foreign")).unwrap()).unwrap();
+    assert!(matches!(
+        run(foreign.handle().acp_set_mode(&ids[0], "plan".into())),
+        Err(IntegrationError::NotFound)
+    ));
+    run(foreign.shutdown()).unwrap();
+    drop(foreign);
+    type_into(&mut rt, "acp-mode-id", "new draft");
+    let select_second_key = format!("acp-select-{}", ids[1]);
+    until(&mut rt, |rt| {
+        rt.elements().iter().any(|element| {
+            !element.exiting
+                && !element.flying
+                && !element.disabled
+                && element.key.as_deref() == Some(select_second_key.as_str())
+        })
+    });
+    rt.update(|_, tx| {
+        tx.scroll_into_view(select_second_key.as_str());
+        tx.focus(select_second_key.as_str(), true);
+    });
+    rt.frame(DT);
+    assert!(
+        discord_flag(&rt.accessibility_json(), &select_second_key, "focused"),
+        "target B must own the sole Enter: expected={select_second_key:?}",
+    );
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert_eq!(
+        value(&rt, "acp-session-id"),
+        ids[1],
+        "selecting target B did not update the selected session before mode Apply"
+    );
+    type_into(&mut rt, "acp-mode-id", "plan");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !rt.elements().iter().any(|element| {
+        !element.exiting
+            && !element.flying
+            && !element.disabled
+            && element.key.as_deref() == Some("acp-set-mode")
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "target B Apply did not become ready: selected={:?}; expected={:?}; apply(disabled, exiting, flying, visible, rect)={:?}; runtime_sessions(id, busy)={:?}; public_view={}",
+            value(&rt, "acp-session-id"),
+            ids[1],
+            rt.elements()
+                .into_iter()
+                .filter(|element| element.key.as_deref() == Some("acp-set-mode"))
+                .map(|element| (
+                    element.disabled,
+                    element.exiting,
+                    element.flying,
+                    element.visible,
+                    element.rect,
+                ))
+                .collect::<Vec<_>>(),
+            run(handle.acp_sessions()).map(|sessions| sessions
+                .into_iter()
+                .map(|session| (session.id, session.busy))
+                .collect::<Vec<_>>()),
+            rt.accessibility_json(),
+        );
+        std::thread::yield_now();
+        rt.frame(DT);
+    }
+    manual_action(&mut rt, "acp-set-mode");
+    until(&mut rt, |_| !mode_requests(&root, "second").is_empty());
+    assert_eq!(value(&rt, "acp-session-id"), ids[1]);
+    drop(first);
+    until(&mut rt, |_| {
+        !run(handle.acp_sessions())
+            .unwrap()
+            .iter()
+            .find(|session| session.id == ids[0])
+            .unwrap()
+            .busy
+    });
+    assert!(
+        run(handle.acp_sessions())
+            .unwrap()
+            .iter()
+            .find(|session| session.id == ids[1])
+            .unwrap()
+            .busy
+    );
+    assert!(discord_flag(
+        &rt.accessibility_json(),
+        "acp-set-mode",
+        "disabled"
+    ));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("Mode change acknowledged.")
+    );
+    assert!(
+        node(
+            &rt.accessibility_json(),
+            &format!("acp-mode-receipt-{}", ids[0])
+        )
+        .is_none()
+    );
+    assert_eq!(mode_requests(&root, "first").len(), 1);
+    drop(second);
+    until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Mode change acknowledged.")
+            && rt.find("integrations-loading").is_none()
+    });
+    assert_eq!(value(&rt, "acp-session-id"), ids[1]);
+    assert_eq!(value(&rt, "acp-mode-id"), "plan");
+    finish_mode_test(
+        &root,
+        &handle,
+        &mut rt,
+        &ids,
+        &["first", "second"],
+        "mode-stale-target",
+        "tc43",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_abandoned_visit_keeps_its_draft_and_drains_before_a_fresh_apply() {
+    for route in ["visit", "coalesced-visit"] {
+        let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &["first"]);
+        let gate = close_gate(&root, "first");
+        type_into(&mut rt, "acp-mode-id", "plan");
+        type_into(
+            &mut rt,
+            "acp-prompt-text",
+            "Keep this prompt draft across the mode visit.",
+        );
+        manual_action(&mut rt, "acp-set-mode");
+        until(&mut rt, |_| !mode_requests(&root, "first").is_empty());
+        rt.update(|s, _| s.navigate(Screen::Settings));
+        if route == "visit" {
+            rt.frame(DT);
+        }
+        rt.update(|s, _| s.navigate(Screen::Integrations));
+        until(&mut rt, |rt| {
+            rt.find("acp-set-mode").is_some() && rt.find("integrations-loading").is_none()
+        });
+        assert_eq!(value(&rt, "acp-mode-id"), "plan");
+        assert_eq!(
+            value(&rt, "acp-prompt-text"),
+            "Keep this prompt draft across the mode visit."
+        );
+        assert!(run(handle.acp_sessions()).unwrap()[0].busy);
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-set-mode",
+            "disabled"
+        ));
+        assert!(
+            node(
+                &rt.accessibility_json(),
+                &format!("acp-mode-receipt-{}", ids[0])
+            )
+            .is_none()
+        );
+        drop(gate);
+        until(&mut rt, |rt| {
+            !run(handle.acp_sessions()).unwrap()[0].busy
+                && !discord_flag(&rt.accessibility_json(), "acp-set-mode", "disabled")
+        });
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+        );
+        manual_action(&mut rt, "acp-set-mode");
+        until(&mut rt, |rt| {
+            rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+                && rt.find("integrations-loading").is_none()
+        });
+        assert_eq!(mode_requests(&root, "first").len(), 2);
+        finish_mode_test(
+            &root,
+            &handle,
+            &mut rt,
+            &ids,
+            &["first"],
+            &format!("mode-abandoned-{route}"),
+            "tc43",
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_transport_failure_retires_the_session_before_safe_feedback() {
+    let mut desktop_font = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &["first"]);
+        type_into(&mut rt, "acp-mode-id", "exit");
+        manual_action(&mut rt, "acp-set-mode");
+        let error = "The integration failed. Check that the program is installed or the service is accessible, then try again.";
+        until(&mut rt, |rt| {
+            node(
+                &rt.accessibility_json(),
+                &format!("acp-mode-receipt-{}", ids[0]),
+            )
+            .is_some_and(|receipt| receipt.to_string().contains(error))
+                && rt.find("integrations-loading").is_none()
+        });
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(matches!(
+            run(handle.acp_set_mode(&ids[0], "plan".into())),
+            Err(IntegrationError::NotFound)
+        ));
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-set-mode",
+            "disabled"
+        ));
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+        );
+        assert_eq!(
+            mode_requests(&root, "first").len(),
+            1,
+            "stale handle respawned the failed agent"
+        );
+        let font = manual_feedback_geometry(&mut rt, error, size);
+        if label == "desktop" {
+            desktop_font = Some(font);
+        } else {
+            assert_eq!(
+                desktop_font,
+                Some(font),
+                "phone transport-failure feedback shrank"
+            );
+        }
+        mode_capture(
+            &mut rt,
+            &format!("tc43-{label}-mode-transport-error"),
+            &root,
+        );
+        finish_mode_test(
+            &root,
+            &handle,
+            &mut rt,
+            &ids,
+            &["first"],
+            &format!("{label}-mode-transport-error"),
+            "tc43",
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_mode_force_stop_remains_available_while_the_agent_withholds_its_reply() {
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &["first"]);
+        let gate = close_gate(&root, "first");
+        type_into(&mut rt, "acp-mode-id", "plan");
+        manual_action(&mut rt, "acp-set-mode");
+        until(&mut rt, |_| !mode_requests(&root, "first").is_empty());
+        manual_action_geometry(
+            &mut rt,
+            &format!("acp-stop-{}", ids[0]),
+            "Force stop agent",
+            size,
+        );
+        mode_capture(
+            &mut rt,
+            &format!("tc43-{label}-mode-force-stop-action"),
+            &root,
+        );
+        manual_action(&mut rt, &format!("acp-stop-{}", ids[0]));
+        until(&mut rt, |rt| {
+            rt.find(&format!("acp-select-{}", ids[0])).is_none()
+                && rt.find("integrations-loading").is_none()
+        });
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Mode change acknowledged.")
+        );
+        assert_eq!(mode_requests(&root, "first").len(), 1);
+        finish_mode_test(
+            &root,
+            &handle,
+            &mut rt,
+            &ids,
+            &["first"],
+            &format!("{label}-mode-force-stop"),
+            "tc43",
+        );
+        drop(gate);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_config_test(
+    root: &tempfile::TempDir,
+    handle: anima_runtime::RuntimeHandle,
+    mut rt: Runtime<State>,
+    ids: &[String],
+    names: &[&str],
+    label: &str,
+) {
+    finish_mode_test(root, &handle, &mut rt, ids, names, label, "tc44");
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "config test could not finish profile shutdown"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("config test could not observe profile release: {error:?}"),
+        }
+    });
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("config test retained profile ownership");
+    drop(rt);
+    assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
+    run(reopened.shutdown()).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn config_wait(rt: &mut Runtime<State>, message: &str) {
+    until(rt, |rt| {
+        rt.accessibility_json().to_string().contains(message)
+            && rt.find("integrations-loading").is_none()
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn config_capture(rt: &mut Runtime<State>, root: &tempfile::TempDir, name: &str) {
+    let private = [
+        "tc43-private-",
+        "tc44-private-",
+        root.path().to_str().unwrap(),
+    ];
+    for value in private {
+        assert!(
+            !rt.accessibility_json().to_string().contains(value),
+            "private config data reached accessibility"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(value)),
+            "private config data reached rendered text"
+        );
+    }
+    manual_capture(rt, name);
+    if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+        let captured = std::fs::read_to_string(
+            std::path::PathBuf::from(directory).join(format!("{name}.json")),
+        )
+        .unwrap();
+        for value in private {
+            assert!(
+                !captured.contains(value),
+                "private config data reached the captured frame"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn config_feedback(
+    rt: &mut Runtime<State>,
+    root: &tempfile::TempDir,
+    frame: (&str, (f32, f32)),
+    case: &str,
+    message: &str,
+    fonts: &mut std::collections::BTreeMap<String, f32>,
+) {
+    let (label, size) = frame;
+    let font = manual_feedback_geometry(rt, message, size);
+    if label == "desktop" {
+        fonts.insert(case.to_owned(), font);
+    } else {
+        assert_eq!(
+            fonts.get(case),
+            Some(&font),
+            "phone config feedback shrank for {case}"
+        );
+    }
+    config_capture(rt, root, &format!("tc44-{label}-config-{case}"));
+}
+
+#[cfg(target_os = "linux")]
+fn config_controls_geometry(rt: &mut Runtime<State>, size: (f32, f32)) {
+    for key in ["acp-config-id", "acp-config-value"] {
+        rt.update(|_, tx| tx.scroll_into_view(key));
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        let field = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+            })
+            .unwrap();
+        assert!(!field.disabled && (field.scale - 1.0).abs() < 0.001);
+        assert!(field.visible[2] >= 48.0 && field.visible[3] >= 48.0);
+        for (visible, raw) in field.visible.into_iter().zip(field.rect) {
+            assert!(
+                (visible - raw).abs() < 0.5,
+                "config editor is ancestor-clipped"
+            );
+        }
+        let [x, y, width, height] = field.visible;
+        assert!(x >= 0.0 && y >= 0.0 && x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+    }
+    manual_action_geometry(rt, "acp-config-boolean", "Boolean value", size);
+    manual_action_geometry(rt, "acp-set-config", "Apply config", size);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_apply_is_bound_to_the_selected_session_and_waits_for_acknowledgement() {
+    let mut fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &["tc44-config-first"]);
+        let controls_present = [
+            "acp-config-id",
+            "acp-config-value",
+            "acp-config-boolean",
+            "acp-set-config",
+        ]
+        .iter()
+        .all(|key| rt.find(key).is_some());
+        if !controls_present {
+            finish_config_test(
+                &root,
+                handle,
+                rt,
+                &ids,
+                &["tc44-config-first"],
+                &format!("{label}-config-missing-controls"),
+            );
+            assert!(
+                controls_present,
+                "retained ACP Config id / Config value / Apply config user action is missing from the native view"
+            );
+            return;
+        }
+
+        config_controls_geometry(&mut rt, size);
+        let gate = close_gate(&root, "tc44-config-first");
+        let mut gate = Some(gate);
+        let config_id = "\u{2003}model\u{2003}";
+        let config_value = "\u{2003}gpt-x\u{2003}";
+        assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+        type_into(&mut rt, "acp-config-id", config_id);
+        type_into(&mut rt, "acp-config-value", config_value);
+        manual_action_geometry(&mut rt, "acp-set-config", "Apply config", size);
+        manual_action(&mut rt, "acp-set-config");
+        until(&mut rt, |_| {
+            !mode_requests(&root, "tc44-config-first").is_empty()
+        });
+        let requests = mode_requests(&root, "tc44-config-first");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "session/set_config_option");
+        assert_eq!(
+            requests[0]["params"],
+            json!({
+                "sessionId":"tc43-private-mode-remote-90218",
+                "configId":"model",
+                "value":"gpt-x"
+            })
+        );
+
+        for acknowledged in [false, true] {
+            if !acknowledged {
+                for busy in [
+                    run(handle.acp_set_config_option(
+                        &ids[0],
+                        "model".into(),
+                        SessionConfigValue::Boolean(false),
+                    )),
+                    run(handle.acp_set_mode(&ids[0], "review".into())),
+                    run(handle.acp_prompt(&ids[0], "must not dispatch".into())).map(|_| ()),
+                    run(handle.acp_close_session(&ids[0])).map(|_| ()),
+                ] {
+                    assert!(matches!(busy, Err(IntegrationError::Busy)));
+                }
+                for key in [
+                    "acp-prompt".to_owned(),
+                    "acp-set-mode".to_owned(),
+                    format!("acp-close-{}", ids[0]),
+                ] {
+                    assert!(discord_flag(&rt.accessibility_json(), &key, "disabled"));
+                }
+            }
+            if acknowledged {
+                drop(gate.take());
+                until(&mut rt, |rt| {
+                    rt.accessibility_json()
+                        .to_string()
+                        .contains("Config change acknowledged.")
+                        && rt.find("integrations-loading").is_none()
+                });
+            }
+            let accessible = rt.accessibility_json().to_string();
+            assert_eq!(
+                accessible.contains("Config change acknowledged."),
+                acknowledged,
+                "config completion must wait for the agent acknowledgement"
+            );
+            assert_eq!(
+                discord_flag(&rt.accessibility_json(), "acp-set-config", "disabled"),
+                !acknowledged
+            );
+            assert!(!discord_flag(
+                &rt.accessibility_json(),
+                &format!("acp-stop-{}", ids[0]),
+                "disabled"
+            ));
+            let sessions = run(handle.acp_sessions()).unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, ids[0]);
+            assert_eq!(sessions[0].busy, !acknowledged);
+            assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+            assert_eq!(value(&rt, "acp-config-id"), config_id);
+            assert_eq!(value(&rt, "acp-config-value"), config_value);
+            let (case, message) = if acknowledged {
+                ("success", "Config change acknowledged.")
+            } else {
+                (
+                    "pending",
+                    "Waiting for the agent to acknowledge the config change. Force stop remains available.",
+                )
+            };
+            config_feedback(&mut rt, &root, (label, size), case, message, &mut fonts);
+        }
+        assert_eq!(mode_requests(&root, "tc44-config-first").len(), 1);
+        drop(gate);
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &["tc44-config-first"],
+            &format!("{label}-config-apply"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+enum ConfigValidationCase {
+    BlankId,
+    BlankValue,
+    InvalidBoolean,
+}
+
+#[cfg(target_os = "linux")]
+fn config_validation(case: ConfigValidationCase) {
+    let (name, message, inputs): (&str, &str, &[(&str, &str, bool)]) = match case {
+        ConfigValidationCase::BlankId => (
+            "blank-id",
+            "Enter a config id first.",
+            &[
+                ("", "gpt-x", false),
+                ("", "yes", true),
+                ("\u{2003}\u{2002}", "yes", true),
+                ("\u{2003}", "", true),
+            ],
+        ),
+        ConfigValidationCase::BlankValue => (
+            "blank-value",
+            "Enter a config value first.",
+            &[
+                ("model", "", false),
+                ("\u{2003}model\u{2003}", "\u{2003}\u{2002}", false),
+            ],
+        ),
+        ConfigValidationCase::InvalidBoolean => (
+            "invalid-boolean",
+            "Enter true or false for a boolean config value.",
+            &[
+                ("telemetry", "yes", true),
+                ("model", "yes", true),
+                ("model", "1", true),
+                ("model", "", true),
+                ("model", "\u{2003}\u{2002}", true),
+            ],
+        ),
+    };
+    let mut fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let names = ["tc44-config-validation"];
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &names);
+        let registry = ProfilePaths::preview(root.path())
+            .unwrap()
+            .data
+            .join("acp.json");
+        let before = std::fs::read(&registry).unwrap();
+        config_controls_geometry(&mut rt, size);
+        for &(id, value, boolean) in inputs {
+            if discord_flag(&rt.accessibility_json(), "acp-config-boolean", "checked") != boolean {
+                manual_action(&mut rt, "acp-config-boolean");
+            }
+            for (key, text) in [("acp-config-id", id), ("acp-config-value", value)] {
+                if text.is_empty() {
+                    rt.update(|_, tx| tx.scroll_into_view(key));
+                    rt.frame(DT);
+                    rt.update(|_, tx| tx.focus(key, true));
+                    rt.frame(DT);
+                    let tree = rt.accessibility_json();
+                    assert!(
+                        discord_flag(node(&tree, key).unwrap(), "input", "focused"),
+                        "{label}/{name}: {key}/input is not focused"
+                    );
+                    rt.key(KeyEvent::from(Key::Command('a')));
+                    rt.key(KeyEvent::from(Key::Backspace));
+                    rt.frame(DT);
+                } else {
+                    type_into(&mut rt, key, text);
+                }
+            }
+            manual_action(&mut rt, "acp-set-config");
+            assert!(rt.accessibility_json().to_string().contains(message));
+            assert!(mode_requests(&root, names[0]).is_empty());
+            assert!(!run(handle.acp_sessions()).unwrap()[0].busy);
+            assert_eq!(
+                value_of_config_draft(&rt),
+                (id.to_owned(), value.to_owned(), boolean)
+            );
+        }
+        config_feedback(&mut rt, &root, (label, size), name, message, &mut fonts);
+        type_into(&mut rt, "acp-config-id", "model");
+        let boolean = inputs.last().unwrap().2;
+        let corrected = if boolean { "FALSE" } else { "precise" };
+        type_into(&mut rt, "acp-config-value", corrected);
+        manual_action(&mut rt, "acp-set-config");
+        config_wait(&mut rt, "Config change acknowledged.");
+        let requests = mode_requests(&root, names[0]);
+        assert_eq!(
+            requests.len(),
+            1,
+            "local validation sent an RPC or prevented correction"
+        );
+        let expected = if boolean {
+            json!({"sessionId":"tc43-private-mode-remote-90218","configId":"model","type":"boolean","value":false})
+        } else {
+            json!({"sessionId":"tc43-private-mode-remote-90218","configId":"model","value":"precise"})
+        };
+        assert_eq!(requests[0]["params"], expected);
+        assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+        assert_eq!(std::fs::read(&registry).unwrap(), before);
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            &format!("{label}-config-{name}"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn value_of_config_draft(rt: &Runtime<State>) -> (String, String, bool) {
+    (
+        value(rt, "acp-config-id"),
+        value(rt, "acp-config-value"),
+        discord_flag(&rt.accessibility_json(), "acp-config-boolean", "checked"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_unicode_blank_id_is_local_and_precedes_value_validation() {
+    config_validation(ConfigValidationCase::BlankId);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_unicode_blank_string_value_is_local_and_correctable() {
+    config_validation(ConfigValidationCase::BlankValue);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_invalid_boolean_is_local_and_correctable() {
+    config_validation(ConfigValidationCase::InvalidBoolean);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_boolean_values_are_explicit_and_string_values_are_not_coerced() {
+    let mut fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let names = ["tc44-config-types"];
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &names);
+        type_into(&mut rt, "acp-config-id", "telemetry");
+        manual_action(&mut rt, "acp-config-boolean");
+        for (index, (input, expected)) in [("TRUE", true), ("FALSE", false)].into_iter().enumerate()
+        {
+            type_into(&mut rt, "acp-config-value", input);
+            manual_action(&mut rt, "acp-set-config");
+            config_wait(&mut rt, "Config change acknowledged.");
+            let requests = mode_requests(&root, names[0]);
+            assert_eq!(requests.len(), index + 1);
+            assert_eq!(
+                requests[index]["params"],
+                json!({"sessionId":"tc43-private-mode-remote-90218",
+                "configId":"telemetry","type":"boolean","value":expected})
+            );
+            assert_eq!(
+                value_of_config_draft(&rt),
+                ("telemetry".to_owned(), input.to_owned(), true)
+            );
+            assert_eq!(value(&rt, "acp-session-id"), ids[0]);
+            let font = manual_feedback_geometry(&mut rt, "Config change acknowledged.", size);
+            if label == "desktop" {
+                fonts.insert(input, font);
+            } else {
+                assert_eq!(fonts.get(input), Some(&font));
+            }
+            manual_action_geometry(&mut rt, "acp-config-boolean", "Boolean value", size);
+            config_capture(
+                &mut rt,
+                &root,
+                &format!("tc44-{label}-config-boolean-{expected}"),
+            );
+        }
+        manual_action(&mut rt, "acp-config-boolean");
+        for (index, input) in ["true", "123", r#"{"deep":true}"#].into_iter().enumerate() {
+            type_into(&mut rt, "acp-config-value", input);
+            manual_action(&mut rt, "acp-set-config");
+            config_wait(&mut rt, "Config change acknowledged.");
+            let requests = mode_requests(&root, names[0]);
+            assert_eq!(requests.len(), index + 3);
+            assert_eq!(
+                requests[index + 2]["params"],
+                json!({"sessionId":"tc43-private-mode-remote-90218",
+                "configId":"telemetry","value":input})
+            );
+            assert!(!discord_flag(
+                &rt.accessibility_json(),
+                "acp-config-boolean",
+                "checked"
+            ));
+            assert_eq!(value(&rt, "acp-config-value"), input);
+        }
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            &format!("{label}-config-types"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_safe_refusals_preserve_the_session_and_allow_retry() {
+    let mut fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let names = ["tc44-config-rejections"];
+        let (root, handle, mut rt, ids) = mode_ui_app(size, &names);
+        let registry = ProfilePaths::preview(root.path())
+            .unwrap()
+            .data
+            .join("acp.json");
+        let before = std::fs::read(&registry).unwrap();
+        let pid =
+            std::fs::read_to_string(root.path().join(names[0]).with_extension("alive")).unwrap();
+        let foreign =
+            Profile::open(ProfilePaths::preview(&root.path().join("foreign")).unwrap()).unwrap();
+        assert!(matches!(
+            run(foreign.handle().acp_set_config_option(
+                &ids[0],
+                "model".into(),
+                SessionConfigValue::Boolean(false)
+            )),
+            Err(IntegrationError::NotFound)
+        ));
+        run(foreign.shutdown()).unwrap();
+        drop(foreign);
+        type_into(&mut rt, "acp-config-value", "precise");
+        for (id, message, capture) in [
+            (
+                "unsupported",
+                "This agent does not support session config changes.",
+                Some("unsupported"),
+            ),
+            (
+                "rejected",
+                "The integration failed. Check that the program is installed or the service is accessible, then try again.",
+                Some("safe-refusal"),
+            ),
+            ("model", "Config change acknowledged.", None),
+        ] {
+            type_into(&mut rt, "acp-config-id", id);
+            manual_action(&mut rt, "acp-set-config");
+            config_wait(&mut rt, message);
+            assert_eq!(value(&rt, "acp-config-id"), id);
+            assert_eq!(value(&rt, "acp-config-value"), "precise");
+            let sessions = run(handle.acp_sessions()).unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, ids[0]);
+            assert!(!sessions[0].busy);
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(names[0]).with_extension("alive"))
+                    .unwrap(),
+                pid
+            );
+            assert_eq!(std::fs::read(&registry).unwrap(), before);
+            if let Some(case) = capture {
+                config_controls_geometry(&mut rt, size);
+                config_feedback(&mut rt, &root, (label, size), case, message, &mut fonts);
+            }
+        }
+        assert_eq!(mode_requests(&root, names[0]).len(), 3);
+        let gate = close_gate(&root, names[0]);
+        manual_action(&mut rt, &format!("acp-close-{}", ids[0]));
+        until(&mut rt, |_| mode_requests(&root, names[0]).len() == 4);
+        assert_eq!(mode_requests(&root, names[0])[3]["method"], "session/close");
+        assert!(matches!(
+            run(handle.acp_set_config_option(
+                &ids[0],
+                "model".into(),
+                SessionConfigValue::Boolean(false)
+            )),
+            Err(IntegrationError::Busy)
+        ));
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-set-config",
+            "disabled"
+        ));
+        drop(gate);
+        config_wait(&mut rt, "Config close fixture refusal.");
+        manual_action(&mut rt, "acp-set-config");
+        until(&mut rt, |_| mode_requests(&root, names[0]).len() == 5);
+        config_wait(&mut rt, "Config change acknowledged.");
+        assert_eq!(
+            mode_requests(&root, names[0])[4]["method"],
+            "session/set_config_option"
+        );
+        assert_eq!(std::fs::read(&registry).unwrap(), before);
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            &format!("{label}-config-refusals"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_denies_out_of_turn_permissions_without_granting_the_next_prompt() {
+    let names = ["tc44-config-permission"];
+    let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &names);
+    type_into(&mut rt, "acp-config-id", "permission");
+    type_into(&mut rt, "acp-config-value", "precise");
+    manual_action(&mut rt, "acp-set-config");
+    until(&mut rt, |rt| {
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        let public = rt.accessibility_json().to_string();
+        assert!(!public.contains("Outside config prompt must never be offered"));
+        public.contains("Config change acknowledged.") && rt.find("integrations-loading").is_none()
+    });
+    let first = mode_requests(&root, names[0]);
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        first[1],
+        json!({"jsonrpc":"2.0","id":946,"result":{"outcome":{
+        "outcome":"selected","optionId":"tc44-control-reject"}}})
+    );
+    let mut previous_permission: Option<String> = None;
+    for (index, (choice, option)) in [
+        ("allow", "tc44-control-allow"),
+        ("reject", "tc44-control-reject"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        type_into(
+            &mut rt,
+            "acp-prompt-text",
+            "Keep the next prompt explicitly approved.",
+        );
+        manual_action(&mut rt, "acp-prompt");
+        until(&mut rt, |rt| {
+            let permissions = run(handle.acp_permissions()).unwrap();
+            permissions.len() == 1
+                && permissions.first().is_some_and(|permission| {
+                    previous_permission.as_deref() != Some(permission.id.as_str())
+                        && rt
+                            .find(&format!("permission-{choice}-{}", permission.id))
+                            .is_some()
+                })
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(permissions[0].session_id, ids[0]);
+        assert!(permissions[0].can_allow_once);
+        previous_permission = Some(permissions[0].id.clone());
+        for busy in [
+            run(handle.acp_set_config_option(
+                &ids[0],
+                "model".into(),
+                SessionConfigValue::Boolean(false),
+            )),
+            run(handle.acp_set_mode(&ids[0], "plan".into())),
+            run(handle.acp_close_session(&ids[0])).map(|_| ()),
+        ] {
+            assert!(matches!(busy, Err(IntegrationError::Busy)));
+        }
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("tc44-private-")
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains("tc44-private-"))
+        );
+        manual_action(
+            &mut rt,
+            &format!("permission-{choice}-{}", permissions[0].id),
+        );
+        prompt_result_finished(&mut rt);
+        let requests = mode_requests(&root, names[0]);
+        assert_eq!(requests.len(), 4 + index * 2);
+        assert_eq!(requests[3 + index * 2]["id"], 947);
+        assert_eq!(
+            requests[3 + index * 2]["result"]["outcome"]["optionId"],
+            option
+        );
+    }
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Config prompt permission remains explicit.")
+    );
+    finish_config_test(&root, handle, rt, &ids, &names, "config-permission");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn held_acp_config_apply_cannot_follow_replaced_id_value_type_target_or_visit() {
+    for route in [
+        "id",
+        "value",
+        "type",
+        "selection",
+        "manual",
+        "visit",
+        "coalesced-visit",
+        "tab",
+        "editor",
+    ] {
+        let names = ["tc44-held-first", "tc44-held-second"];
+        let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &names);
+        manual_action(&mut rt, &format!("acp-select-{}", ids[0]));
+        type_into(&mut rt, "acp-mode-id", "Keep this unrelated mode draft.");
+        type_into(&mut rt, "acp-config-id", "model");
+        type_into(&mut rt, "acp-config-value", "true");
+        let gate = close_gate(&root, names[0]);
+        rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", 0.0));
+        rt.frame(DT);
+        rt.update(|_, tx| tx.scroll_into_view("acp-set-config"));
+        rt.frame(DT);
+        rt.settle_all();
+        let (x, y) = rt.find("acp-set-config").unwrap();
+        let original = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("acp-set-config")
+            })
+            .unwrap();
+        assert!(
+            !original.disabled && original.visible[2] >= 48.0 && original.visible[3] >= 48.0,
+            "held Down needs an enabled visible target on {route}"
+        );
+        assert!(
+            x >= original.visible[0]
+                && x <= original.visible[0] + original.visible[2]
+                && y >= original.visible[1]
+                && y <= original.visible[1] + original.visible[3],
+            "held Down is outside the ancestor clip on {route}"
+        );
+        rt.pointer_down(x, y);
+        rt.frame(DT);
+        assert!(rt.pressing());
+        match route {
+            "id" => {
+                type_into(&mut rt, "acp-config-id", "other");
+                type_into(&mut rt, "acp-config-id", "model");
+            }
+            "value" => {
+                type_into(&mut rt, "acp-config-value", "false");
+                type_into(&mut rt, "acp-config-value", "true");
+            }
+            "type" => {
+                close_keyboard_activate(&mut rt, "acp-config-boolean");
+                assert!(discord_flag(
+                    &rt.accessibility_json(),
+                    "acp-config-boolean",
+                    "checked"
+                ));
+                close_keyboard_activate(&mut rt, "acp-config-boolean");
+                assert!(!discord_flag(
+                    &rt.accessibility_json(),
+                    "acp-config-boolean",
+                    "checked"
+                ));
+            }
+            "selection" => {
+                close_keyboard_activate(&mut rt, &format!("acp-select-{}", ids[1]));
+                close_keyboard_activate(&mut rt, &format!("acp-select-{}", ids[0]));
+            }
+            "manual" => {
+                type_into(&mut rt, "acp-session-id", &ids[1]);
+                type_into(&mut rt, "acp-session-id", &ids[0]);
+            }
+            "tab" => {
+                close_keyboard_activate(&mut rt, "integrations-mcp");
+                close_keyboard_activate(&mut rt, "integrations-acp");
+            }
+            "editor" => {
+                close_keyboard_activate(&mut rt, "acp-edit-tc44-held-first");
+                close_keyboard_activate(&mut rt, "integration-editor-cancel");
+            }
+            _ => {
+                rt.update(|s, _| s.navigate(Screen::Settings));
+                if route == "visit" {
+                    rt.frame(DT);
+                }
+                rt.update(|s, _| s.navigate(Screen::Integrations));
+                rt.frame(DT);
+            }
+        }
+        until(&mut rt, |rt| {
+            rt.find("acp-set-config").is_some() && rt.find("integrations-loading").is_none()
+        });
+        rt.update(|_, tx| tx.scroll_to_y("integrations-scroll", 0.0));
+        rt.frame(DT);
+        rt.update(|_, tx| tx.scroll_into_view("acp-set-config"));
+        rt.frame(DT);
+        rt.settle_all();
+        let replacement = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("acp-set-config")
+            })
+            .unwrap();
+        assert!(
+            !replacement.disabled
+                && replacement.visible[2] >= 48.0
+                && replacement.visible[3] >= 48.0
+        );
+        assert!(
+            x >= replacement.rect[0]
+                && x <= replacement.rect[0] + replacement.rect[2]
+                && y >= replacement.rect[1]
+                && y <= replacement.rect[1] + replacement.rect[3]
+                && x >= replacement.visible[0]
+                && x <= replacement.visible[0] + replacement.visible[2]
+                && y >= replacement.visible[1]
+                && y <= replacement.visible[1] + replacement.visible[3],
+            "held replacement moved outside the original point or ancestor clip on {route}"
+        );
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        assert!(
+            mode_requests(&root, names[0]).is_empty(),
+            "held Up admitted replacement draft on {route}"
+        );
+        assert!(mode_requests(&root, names[1]).is_empty());
+        assert!(
+            !run(handle.acp_sessions())
+                .unwrap()
+                .iter()
+                .any(|session| session.busy)
+        );
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Config change acknowledged.")
+        );
+        assert_eq!(
+            value_of_config_draft(&rt),
+            ("model".to_owned(), "true".to_owned(), false)
+        );
+        assert_eq!(value(&rt, "acp-mode-id"), "Keep this unrelated mode draft.");
+        manual_action(&mut rt, "acp-set-config");
+        until(&mut rt, |_| !mode_requests(&root, names[0]).is_empty());
+        assert_eq!(mode_requests(&root, names[0]).len(), 1);
+        assert_eq!(
+            mode_requests(&root, names[0])[0]["params"],
+            json!({
+            "sessionId":"tc43-private-mode-remote-90218","configId":"model","value":"true"})
+        );
+        drop(gate);
+        config_wait(&mut rt, "Config change acknowledged.");
+        assert!(mode_requests(&root, names[1]).is_empty());
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            &format!("config-held-{route}"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_abandoned_targets_and_visits_cannot_replace_new_setting_receipts() {
+    for next_mode in [false, true] {
+        let names = ["tc44-stale-first", "tc44-stale-second"];
+        let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &names);
+        let first = close_gate(&root, names[0]);
+        let second = close_gate(&root, names[1]);
+        manual_action(&mut rt, &format!("acp-select-{}", ids[0]));
+        type_into(&mut rt, "acp-config-id", "model");
+        type_into(&mut rt, "acp-config-value", "precise");
+        manual_action(&mut rt, "acp-set-config");
+        until(&mut rt, |_| !mode_requests(&root, names[0]).is_empty());
+        type_into(&mut rt, "acp-config-value", "fresh draft");
+        close_keyboard_activate(&mut rt, &format!("acp-select-{}", ids[1]));
+        assert_eq!(value(&rt, "acp-session-id"), ids[1]);
+        let (key, ack) = if next_mode {
+            type_into(&mut rt, "acp-mode-id", "review");
+            ("acp-set-mode", "Mode change acknowledged.")
+        } else {
+            type_into(&mut rt, "acp-config-value", "precise");
+            ("acp-set-config", "Config change acknowledged.")
+        };
+        until(&mut rt, |rt| {
+            rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some(key)
+            })
+        });
+        manual_action(&mut rt, key);
+        until(&mut rt, |_| !mode_requests(&root, names[1]).is_empty());
+        assert!(
+            run(handle.acp_sessions())
+                .unwrap()
+                .iter()
+                .all(|session| session.busy)
+        );
+        drop(first);
+        until(&mut rt, |_| {
+            !run(handle.acp_sessions())
+                .unwrap()
+                .iter()
+                .find(|session| session.id == ids[0])
+                .unwrap()
+                .busy
+        });
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert!(
+            sessions
+                .iter()
+                .find(|session| session.id == ids[1])
+                .unwrap()
+                .busy
+        );
+        assert!(discord_flag(&rt.accessibility_json(), key, "disabled"));
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "acp-prompt",
+            "disabled"
+        ));
+        assert_eq!(value(&rt, "acp-session-id"), ids[1]);
+        let public = rt.accessibility_json();
+        assert!(!public.to_string().contains("Config change acknowledged."));
+        assert!(!public.to_string().contains("Mode change acknowledged."));
+        assert!(node(&public, &format!("acp-config-receipt-{}", ids[0])).is_none());
+        assert_eq!(mode_requests(&root, names[0]).len(), 1);
+        assert_eq!(mode_requests(&root, names[1]).len(), 1);
+        drop(second);
+        config_wait(&mut rt, ack);
+        assert_eq!(value(&rt, "acp-session-id"), ids[1]);
+        let public = rt.accessibility_json();
+        let receipt_key = if next_mode {
+            format!("acp-mode-receipt-{}", ids[1])
+        } else {
+            format!("acp-config-receipt-{}", ids[1])
+        };
+        assert!(
+            node(&public, &receipt_key).is_some_and(|receipt| receipt.to_string().contains(ack))
+        );
+        assert!(node(&public, &format!("acp-config-receipt-{}", ids[0])).is_none());
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            if next_mode {
+                "config-stale-target-mode"
+            } else {
+                "config-stale-target-config"
+            },
+        );
+    }
+    for route in ["visit", "coalesced-visit"] {
+        let names = ["tc44-config-visit"];
+        let (root, handle, mut rt, ids) = mode_ui_app(SIZE, &names);
+        let gate = close_gate(&root, names[0]);
+        type_into(&mut rt, "acp-config-id", "model");
+        type_into(&mut rt, "acp-config-value", "true");
+        manual_action(&mut rt, "acp-config-boolean");
+        type_into(
+            &mut rt,
+            "acp-prompt-text",
+            "Keep this prompt draft across the config visit.",
+        );
+        manual_action(&mut rt, "acp-set-config");
+        until(&mut rt, |_| !mode_requests(&root, names[0]).is_empty());
+        rt.update(|s, _| s.navigate(Screen::Settings));
+        if route == "visit" {
+            rt.frame(DT);
+        }
+        rt.update(|s, _| s.navigate(Screen::Integrations));
+        rt.frame(DT);
+        until(&mut rt, |rt| {
+            rt.find("acp-set-config").is_some() && rt.find("integrations-loading").is_none()
+        });
+        assert_eq!(
+            value_of_config_draft(&rt),
+            ("model".to_owned(), "true".to_owned(), true)
+        );
+        assert_eq!(
+            value(&rt, "acp-prompt-text"),
+            "Keep this prompt draft across the config visit."
+        );
+        assert!(run(handle.acp_sessions()).unwrap()[0].busy);
+        for key in ["acp-set-config", "acp-set-mode", "acp-prompt"] {
+            assert!(discord_flag(&rt.accessibility_json(), key, "disabled"));
+        }
+        assert!(
+            node(
+                &rt.accessibility_json(),
+                &format!("acp-config-receipt-{}", ids[0])
+            )
+            .is_none()
+        );
+        drop(gate);
+        until(&mut rt, |rt| {
+            !run(handle.acp_sessions()).unwrap()[0].busy
+                && !discord_flag(&rt.accessibility_json(), "acp-set-config", "disabled")
+        });
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Config change acknowledged.")
+        );
+        manual_action(&mut rt, "acp-set-config");
+        config_wait(&mut rt, "Config change acknowledged.");
+        assert_eq!(mode_requests(&root, names[0]).len(), 2);
+        finish_config_test(
+            &root,
+            handle,
+            rt,
+            &ids,
+            &names,
+            &format!("config-abandoned-{route}"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_config_uncertain_completion_and_force_stop_retire_the_owned_session() {
+    let mut fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        for scenario in ["exit", "missing", "stop"] {
+            let names = ["tc44-config-retirement"];
+            let (root, handle, mut rt, ids) = mode_ui_app(size, &names);
+            let gate = (scenario == "stop").then(|| close_gate(&root, names[0]));
+            type_into(
+                &mut rt,
+                "acp-config-id",
+                if scenario == "stop" {
+                    "model"
+                } else {
+                    scenario
+                },
+            );
+            type_into(&mut rt, "acp-config-value", "precise");
+            manual_action(&mut rt, "acp-set-config");
+            until(&mut rt, |_| !mode_requests(&root, names[0]).is_empty());
+            if scenario == "stop" {
+                manual_action_geometry(
+                    &mut rt,
+                    &format!("acp-stop-{}", ids[0]),
+                    "Force stop agent",
+                    size,
+                );
+                config_capture(
+                    &mut rt,
+                    &root,
+                    &format!("tc44-{label}-config-force-stop-action"),
+                );
+                manual_action(&mut rt, &format!("acp-stop-{}", ids[0]));
+                until(&mut rt, |rt| {
+                    rt.find(&format!("acp-select-{}", ids[0])).is_none()
+                        && rt.find("integrations-loading").is_none()
+                });
+            } else {
+                let message = if scenario == "exit" {
+                    "The integration failed. Check that the program is installed or the service is accessible, then try again."
+                } else {
+                    "That integration or session is no longer available. Refresh and choose it again."
+                };
+                config_wait(&mut rt, message);
+                assert!(
+                    node(
+                        &rt.accessibility_json(),
+                        &format!("acp-config-receipt-{}", ids[0])
+                    )
+                    .is_some_and(|receipt| receipt.to_string().contains(message))
+                );
+                let alive = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(root.path().join(names[0]).with_extension("alive"))
+                    .unwrap();
+                alive
+                    .try_lock()
+                    .expect("config error feedback preceded child teardown");
+                let pid =
+                    std::fs::read_to_string(root.path().join(names[0]).with_extension("alive"))
+                        .unwrap();
+                assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+                config_feedback(
+                    &mut rt,
+                    &root,
+                    (label, size),
+                    if scenario == "exit" {
+                        "transport-error"
+                    } else {
+                        "missing-session"
+                    },
+                    message,
+                    &mut fonts,
+                );
+            }
+            assert!(run(handle.acp_sessions()).unwrap().is_empty());
+            assert!(run(handle.acp_permissions()).unwrap().is_empty());
+            assert!(matches!(
+                run(handle.acp_set_config_option(
+                    &ids[0],
+                    "model".into(),
+                    SessionConfigValue::Boolean(false)
+                )),
+                Err(IntegrationError::NotFound)
+            ));
+            assert!(
+                !rt.accessibility_json()
+                    .to_string()
+                    .contains("Config change acknowledged.")
+            );
+            assert!(discord_flag(
+                &rt.accessibility_json(),
+                "acp-set-config",
+                "disabled"
+            ));
+            assert_eq!(value(&rt, "acp-config-value"), "precise");
+            assert_eq!(
+                mode_requests(&root, names[0]).len(),
+                1,
+                "retired config handle respawned an agent"
+            );
+            drop(gate);
+            finish_config_test(
+                &root,
+                handle,
+                rt,
+                &ids,
+                &names,
+                &format!("{label}-config-{scenario}"),
+            );
+        }
+    }
 }

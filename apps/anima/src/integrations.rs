@@ -10,7 +10,8 @@ use anima_core::settings::DiscordSettingsView;
 use anima_runtime::integrations::{
     AcpCloseOutcome, AcpEdit, AcpSessionView, DiscordEdit, DiscordStatus, IntegrationError,
     IntegrationKind, McpCallView, McpEdit, McpToolView, McpTransport, PeerState, PeerView,
-    PermissionDecision, PermissionView, RegistryEntry, SecretUpdate, StartConsent,
+    PermissionDecision, PermissionView, RegistryEntry, SecretUpdate, SessionConfigValue,
+    StartConsent,
 };
 use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
 use zeroize::Zeroize;
@@ -292,6 +293,14 @@ struct SessionClose {
     result: Option<Result<AcpCloseOutcome, &'static str>>,
 }
 
+struct SessionSettingChange {
+    id: String,
+    operation: u64,
+    generation: u64,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    result: Option<Result<(), &'static str>>,
+}
+
 struct RegistryListing {
     operation: u64,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
@@ -376,6 +385,296 @@ fn close_session(s: &mut State, id: String, visit: u64, expected: Option<u64>) {
             }
             close.cancel = None;
             close.result = Some(result.map_err(|error| error_message(&error)));
+            refresh(s);
+        },
+    );
+}
+
+fn set_session_mode(s: &mut State, id: String, visit: u64, generation: u64, expected: Option<u64>) {
+    if !s.ready()
+        || !acp_route(s)
+        || s.integrations.close_visit != visit
+        || s.integrations.mode_generation != generation
+        || s.integrations.session.text.trim() != id
+        || s.integrations
+            .mode_change
+            .as_ref()
+            .map(|change| change.operation)
+            != expected
+        || s.integrations.start_blocked(IntegrationKind::Acp)
+        || s.integrations.confirmation.is_some()
+        || s.integrations
+            .mode_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+        || s.integrations
+            .close
+            .as_ref()
+            .is_some_and(|close| close.id == id && close.result.is_none())
+    {
+        return;
+    }
+    let Some(session) = s
+        .integrations
+        .sessions
+        .iter()
+        .find(|session| session.id == id && !session.busy)
+    else {
+        return;
+    };
+    let id = session.id.clone();
+    s.integrations.mode_serial = s.integrations.mode_serial.wrapping_add(1);
+    let operation = s.integrations.mode_serial;
+    if s.integrations.mode_id.text.trim().is_empty() {
+        s.integrations.mode_change = Some(SessionSettingChange {
+            id,
+            operation,
+            generation,
+            cancel: None,
+            result: Some(Err("Enter a mode id first.")),
+        });
+        return;
+    }
+    let mode = s.integrations.mode_id.text.clone();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    s.integrations.mode_change = Some(SessionSettingChange {
+        id: id.clone(),
+        operation,
+        generation,
+        cancel: Some(cancel),
+        result: None,
+    });
+    s.integrations
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == id)
+        .unwrap()
+        .busy = true;
+    s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
+    s.integrations.loading = false;
+    s.integrations.poll_due = Instant::now();
+    let target = id.clone();
+    s.task(
+        move |runtime| async move {
+            let result = tokio::select! {
+                biased;
+                _ = cancelled => None,
+                result = runtime.acp_set_mode(&id, mode) => Some(result),
+            };
+            // This read follows dropping the admitted future, including when
+            // cancellation won before its first poll. No later admission can
+            // race a draining snapshot from this operation.
+            (result, runtime.acp_sessions().await)
+        },
+        move |s, (result, sessions)| {
+            if !s
+                .integrations
+                .mode_change
+                .as_ref()
+                .is_some_and(|change| change.operation == operation)
+            {
+                return;
+            }
+            let current = acp_route(s)
+                && s.integrations.close_visit == visit
+                && s.integrations.mode_generation == generation
+                && s.integrations.session.text.trim() == target;
+            if !current || result.is_none() {
+                s.integrations.mode_change = None;
+                if let Ok(sessions) = sessions {
+                    if let Some(actual) = sessions.iter().find(|session| session.id == target) {
+                        if let Some(cached) = s
+                            .integrations
+                            .sessions
+                            .iter_mut()
+                            .find(|session| session.id == target)
+                        {
+                            cached.busy = actual.busy;
+                        }
+                    } else {
+                        s.integrations
+                            .sessions
+                            .retain(|session| session.id != target);
+                    }
+                }
+                s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
+                s.integrations.loading = false;
+                s.integrations.poll_due = Instant::now();
+                refresh(s);
+                return;
+            }
+            let change = s.integrations.mode_change.as_mut().unwrap();
+            change.cancel = None;
+            change.result = Some(result.unwrap().map_err(|error| match error {
+                IntegrationError::Unavailable => {
+                    "This agent does not support session mode changes."
+                }
+                _ => error_message(&error),
+            }));
+            if let Ok(sessions) = sessions {
+                s.integrations.replace_sessions(sessions);
+            }
+            refresh(s);
+        },
+    );
+}
+
+fn set_session_config(
+    s: &mut State,
+    id: String,
+    visit: u64,
+    generation: u64,
+    expected: Option<u64>,
+) {
+    if !s.ready()
+        || !acp_route(s)
+        || s.integrations.close_visit != visit
+        || s.integrations.config_generation != generation
+        || s.integrations.session.text.trim() != id
+        || s.integrations
+            .config_change
+            .as_ref()
+            .map(|change| change.operation)
+            != expected
+        || s.integrations.start_blocked(IntegrationKind::Acp)
+        || s.integrations.confirmation.is_some()
+        || s.integrations
+            .config_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+        || s.integrations
+            .mode_change
+            .as_ref()
+            .is_some_and(|change| change.id == id && change.result.is_none())
+        || s.integrations
+            .close
+            .as_ref()
+            .is_some_and(|close| close.id == id && close.result.is_none())
+    {
+        return;
+    }
+    let Some(session) = s
+        .integrations
+        .sessions
+        .iter()
+        .find(|session| session.id == id && !session.busy)
+    else {
+        return;
+    };
+    let id = session.id.clone();
+    s.integrations.config_serial = s.integrations.config_serial.wrapping_add(1);
+    let operation = s.integrations.config_serial;
+    // Parse only at deliberate admission. The edit generation identifies the
+    // exact raw id/value/type draft, including edits away and back to its value.
+    let config_id = s.integrations.config_id.text.trim();
+    let input = if config_id.is_empty() {
+        Err("Enter a config id first.")
+    } else {
+        let raw = s.integrations.config_value.text.trim();
+        if s.integrations.config_boolean {
+            if raw.eq_ignore_ascii_case("true") {
+                Ok(SessionConfigValue::Boolean(true))
+            } else if raw.eq_ignore_ascii_case("false") {
+                Ok(SessionConfigValue::Boolean(false))
+            } else {
+                Err("Enter true or false for a boolean config value.")
+            }
+        } else if raw.is_empty() {
+            Err("Enter a config value first.")
+        } else {
+            Ok(SessionConfigValue::ValueId(raw.to_owned()))
+        }
+    };
+    let value = match input {
+        Ok(value) => value,
+        Err(error) => {
+            s.integrations.config_change = Some(SessionSettingChange {
+                id,
+                operation,
+                generation,
+                cancel: None,
+                result: Some(Err(error)),
+            });
+            return;
+        }
+    };
+    let config_id = config_id.to_owned();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    s.integrations.config_change = Some(SessionSettingChange {
+        id: id.clone(),
+        operation,
+        generation,
+        cancel: Some(cancel),
+        result: None,
+    });
+    s.integrations
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == id)
+        .unwrap()
+        .busy = true;
+    s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
+    s.integrations.loading = false;
+    s.integrations.poll_due = Instant::now();
+    let target = id.clone();
+    s.task(
+        move |runtime| async move {
+            let result = tokio::select! {
+                biased;
+                _ = cancelled => None,
+                result = runtime.acp_set_config_option(&id, config_id, value) => Some(result),
+            };
+            // Observe ownership after the admitted future has been dropped.
+            (result, runtime.acp_sessions().await)
+        },
+        move |s, (result, sessions)| {
+            if !s
+                .integrations
+                .config_change
+                .as_ref()
+                .is_some_and(|change| change.operation == operation)
+            {
+                return;
+            }
+            let current = acp_route(s)
+                && s.integrations.close_visit == visit
+                && s.integrations.config_generation == generation
+                && s.integrations.session.text.trim() == target;
+            if !current || result.is_none() {
+                s.integrations.config_change = None;
+                if let Ok(sessions) = sessions {
+                    if let Some(actual) = sessions.iter().find(|session| session.id == target) {
+                        if let Some(cached) = s
+                            .integrations
+                            .sessions
+                            .iter_mut()
+                            .find(|session| session.id == target)
+                        {
+                            cached.busy = actual.busy;
+                        }
+                    } else {
+                        s.integrations
+                            .sessions
+                            .retain(|session| session.id != target);
+                    }
+                }
+                s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
+                s.integrations.loading = false;
+                s.integrations.poll_due = Instant::now();
+                refresh(s);
+                return;
+            }
+            let change = s.integrations.config_change.as_mut().unwrap();
+            change.cancel = None;
+            change.result = Some(result.unwrap().map_err(|error| match error {
+                IntegrationError::Unavailable => {
+                    "This agent does not support session config changes."
+                }
+                _ => error_message(&error),
+            }));
+            if let Ok(sessions) = sessions {
+                s.integrations.replace_sessions(sessions);
+            }
             refresh(s);
         },
     );
@@ -553,6 +852,16 @@ pub struct Integrations {
     close: Option<SessionClose>,
     close_visit: u64,
     close_serial: u64,
+    mode_id: TextEdit,
+    mode_change: Option<SessionSettingChange>,
+    mode_generation: u64,
+    mode_serial: u64,
+    config_id: TextEdit,
+    config_value: TextEdit,
+    config_boolean: bool,
+    config_change: Option<SessionSettingChange>,
+    config_generation: u64,
+    config_serial: u64,
     mcp_loaded: bool,
     acp_loaded: bool,
     loading: bool,
@@ -598,6 +907,16 @@ impl Default for Integrations {
             close: None,
             close_visit: 0,
             close_serial: 0,
+            mode_id: TextEdit::default(),
+            mode_change: None,
+            mode_generation: 0,
+            mode_serial: 0,
+            config_id: TextEdit::default(),
+            config_value: TextEdit::default(),
+            config_boolean: false,
+            config_change: None,
+            config_generation: 0,
+            config_serial: 0,
             mcp_loaded: false,
             acp_loaded: false,
             loading: false,
@@ -661,6 +980,49 @@ impl Integrations {
     fn discard_close(&mut self) {
         self.close_visit = self.close_visit.wrapping_add(1);
         self.close = None;
+        self.discard_mode();
+        self.discard_config();
+    }
+
+    fn discard_mode(&mut self) {
+        self.mode_generation = self.mode_generation.wrapping_add(1);
+        if let Some(change) = &mut self.mode_change
+            && change.result.is_none()
+        {
+            self.load_generation = self.load_generation.wrapping_add(1);
+            self.loading = false;
+            // Keep the admission identity until its task confirms cancellation.
+            // The worker, not this receipt, owns any already-dispatched RPC.
+            change.cancel.take();
+        } else {
+            self.mode_change = None;
+        }
+    }
+
+    fn discard_config(&mut self) {
+        self.config_generation = self.config_generation.wrapping_add(1);
+        if let Some(change) = &mut self.config_change
+            && change.result.is_none()
+        {
+            self.load_generation = self.load_generation.wrapping_add(1);
+            self.loading = false;
+            change.cancel.take();
+        } else {
+            self.config_change = None;
+        }
+    }
+
+    fn replace_sessions(&mut self, mut sessions: Vec<AcpSessionView>) {
+        for change in self.mode_change.iter().chain(self.config_change.iter()) {
+            if change.result.is_none()
+                && let Some(session) = sessions.iter_mut().find(|session| session.id == change.id)
+            {
+                // A read can precede the task's first poll. Preserve each local
+                // admission until that exact task receipts or confirms cancellation.
+                session.busy = true;
+            }
+        }
+        self.sessions = sessions;
     }
 
     fn select_session(&mut self, id: String) {
@@ -678,10 +1040,17 @@ impl Integrations {
     }
 
     fn ephemeral(&self) -> bool {
-        self.prompting.is_some()
+        self.config_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+            || self.prompting.is_some()
             || !self.permissions.rows.is_empty()
-            || (self.page == Page::Acp
-                && (self.draining.is_some() || self.sessions.iter().any(|session| session.busy)))
+            || self
+                .mode_change
+                .as_ref()
+                .is_some_and(|change| change.result.is_none())
+            || self.sessions.iter().any(|session| session.busy)
+            || (self.page == Page::Acp && self.draining.is_some())
     }
 }
 
@@ -967,7 +1336,7 @@ pub(crate) fn refresh(s: &mut State) {
                         {
                             s.integrations.draining = None;
                         }
-                        s.integrations.sessions = sessions;
+                        s.integrations.replace_sessions(sessions);
                     }
                     Err(error) => s.integrations.error = Some(error_message(&error)),
                 }
@@ -1029,7 +1398,7 @@ fn manual_refresh(s: &mut State) {
     refresh(s);
 }
 
-/// Poll only while a prompt, approval, cancellation or admitted close is outstanding.
+/// Poll while a prompt, approval, cancellation or session lifecycle operation is outstanding.
 pub(crate) fn poll(s: &mut State) -> bool {
     if !s.ready()
         || !s.integrations.ephemeral()
@@ -1039,8 +1408,43 @@ pub(crate) fn poll(s: &mut State) -> bool {
         return false;
     }
     s.integrations.poll_due = Instant::now() + Duration::from_millis(500);
+    if s.integrations.page != Page::Acp
+        && (s.integrations.sessions.iter().any(|session| session.busy)
+            || s.integrations
+                .mode_change
+                .as_ref()
+                .is_some_and(|change| change.result.is_none())
+            || s.integrations
+                .config_change
+                .as_ref()
+                .is_some_and(|change| change.result.is_none()))
+    {
+        s.integrations.permission_polling = true;
+        let generation = s.integrations.load_generation;
+        s.task(
+            |runtime| async move { runtime.acp_sessions().await },
+            move |s, result| {
+                s.integrations.permission_polling = false;
+                if generation == s.integrations.load_generation
+                    && let Ok(sessions) = result
+                {
+                    s.integrations.replace_sessions(sessions);
+                }
+            },
+        );
+        return true;
+    }
     if s.integrations.page == Page::Acp
-        && (s.integrations.draining.is_some()
+        && (s
+            .integrations
+            .config_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+            || s.integrations.draining.is_some()
+            || s.integrations
+                .mode_change
+                .as_ref()
+                .is_some_and(|change| change.result.is_none())
             || s.integrations.sessions.iter().any(|session| session.busy))
     {
         if !s.integrations.loading {
@@ -1122,6 +1526,22 @@ fn change_peer(s: &mut State, change: Change) {
         return;
     };
     s.integrations.test = None;
+    if let Change::StopAcp(id) = &change
+        && s.integrations
+            .config_change
+            .as_ref()
+            .is_some_and(|config| &config.id == id)
+    {
+        s.integrations.discard_config();
+    }
+    if let Change::StopAcp(id) = &change
+        && s.integrations
+            .mode_change
+            .as_ref()
+            .is_some_and(|mode| &mode.id == id)
+    {
+        s.integrations.discard_mode();
+    }
     if let Change::StopAcp(id) = &change
         && s.integrations
             .close
@@ -1417,6 +1837,25 @@ fn prompt_session(s: &mut State) {
         s.integrations.error = Some("Enter a session id first.");
         return;
     }
+    if s.integrations
+        .sessions
+        .iter()
+        .any(|session| session.id == id && session.busy)
+        || s.integrations
+            .config_change
+            .as_ref()
+            .is_some_and(|change| change.id == id && change.result.is_none())
+        || s.integrations
+            .mode_change
+            .as_ref()
+            .is_some_and(|change| change.id == id && change.result.is_none())
+        || s.integrations
+            .close
+            .as_ref()
+            .is_some_and(|close| close.id == id && close.result.is_none())
+    {
+        return;
+    }
     if s.integrations.prompt.text.trim().is_empty() {
         s.integrations.error = Some("Enter a prompt first.");
         return;
@@ -1448,8 +1887,13 @@ fn prompt_session(s: &mut State) {
             }
             match result {
                 Ok(answer) => {
-                    s.integrations.answer = Some((session, answer));
-                    s.integrations.status = Some("Agent reply received.");
+                    if answer.is_empty() {
+                        s.integrations.status =
+                            Some("Agent finished without reply text or a stop reason.");
+                    } else {
+                        s.integrations.answer = Some((session, answer));
+                        s.integrations.status = Some("Agent turn finished.");
+                    }
                 }
                 Err(IntegrationError::Expired) => {
                     s.integrations.draining = Some(session);
@@ -2190,7 +2634,22 @@ fn acp_view(s: &State) -> El {
     let locked = s.integrations.start_blocked(IntegrationKind::Acp)
         || s.integrations.confirmation.is_some()
         || !s.ready();
+    let selected_busy = s
+        .integrations
+        .sessions
+        .iter()
+        .any(|session| session.id == s.integrations.session.text.trim() && session.busy)
+        || s.integrations.close.as_ref().is_some_and(|close| {
+            close.id == s.integrations.session.text.trim() && close.result.is_none()
+        })
+        || s.integrations.mode_change.as_ref().is_some_and(|change| {
+            change.id == s.integrations.session.text.trim() && change.result.is_none()
+        })
+        || s.integrations.config_change.as_ref().is_some_and(|change| {
+            change.id == s.integrations.session.text.trim() && change.result.is_none()
+        });
     let mut body = col()
+        .key("integrations-acp-content")
         .w_full()
         .gap(16.0)
         .child(permissions_view(s))
@@ -2316,6 +2775,197 @@ fn acp_view(s: &State) -> El {
                 ),
         );
     }
+    let mode_target = s.integrations.session.text.trim().to_owned();
+    let mode_visit = s.integrations.close_visit;
+    let mode_generation = s.integrations.mode_generation;
+    let mode_expected = s
+        .integrations
+        .mode_change
+        .as_ref()
+        .map(|change| change.operation);
+    let mode_disabled = locked
+        || selected_busy
+        || s.integrations
+            .mode_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+        || !s
+            .integrations
+            .sessions
+            .iter()
+            .any(|session| session.id == mode_target);
+    let mode_controls = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(theme::field_changed(
+            t,
+            "acp-mode-id",
+            "Mode id",
+            &s.integrations.mode_id,
+            |s| &mut s.integrations.mode_id,
+            |s, _| s.integrations.discard_mode(),
+        ))
+        .child(
+            col()
+                .key(format!(
+                    "acp-mode-action-{mode_visit}-{mode_generation}-{}",
+                    mode_expected.unwrap_or(0)
+                ))
+                .w_full()
+                .min_w(0.0)
+                .child(
+                    theme::button(t, "acp-set-mode", "Apply mode", move |s| {
+                        set_session_mode(
+                            s,
+                            mode_target.clone(),
+                            mode_visit,
+                            mode_generation,
+                            mode_expected,
+                        )
+                    })
+                    .disabled(mode_disabled),
+                ),
+        );
+    body = body.child(mode_controls);
+    if let Some(change) = s
+        .integrations
+        .mode_change
+        .as_ref()
+        .filter(|change| change.generation == s.integrations.mode_generation)
+    {
+        let (message, failed) = match &change.result {
+            None => (
+                "Waiting for the agent to acknowledge the mode change. Force stop remains available.",
+                false,
+            ),
+            Some(Ok(())) => ("Mode change acknowledged.", false),
+            Some(Err(error)) => (*error, true),
+        };
+        body = body.child(
+            col()
+                .key(format!("acp-mode-receipt-{}", change.id))
+                .w_full()
+                .min_w(0.0)
+                .padding(16.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .child(
+                    text(message)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere()
+                        .color(if failed { t.danger } else { t.muted })
+                        .role(if failed { "alert" } else { "status" }),
+                ),
+        );
+    }
+    let config_target = s.integrations.session.text.trim().to_owned();
+    let config_visit = s.integrations.close_visit;
+    let config_generation = s.integrations.config_generation;
+    let config_expected = s
+        .integrations
+        .config_change
+        .as_ref()
+        .map(|change| change.operation);
+    let config_disabled = locked
+        || selected_busy
+        || s.integrations
+            .config_change
+            .as_ref()
+            .is_some_and(|change| change.result.is_none())
+        || !s
+            .integrations
+            .sessions
+            .iter()
+            .any(|session| session.id == config_target);
+    let mut config_section = col()
+        .key("acp-config-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(theme::field_changed(
+            t,
+            "acp-config-id",
+            "Config id",
+            &s.integrations.config_id,
+            |s| &mut s.integrations.config_id,
+            |s, _| s.integrations.discard_config(),
+        ))
+        .child(theme::field_changed(
+            t,
+            "acp-config-value",
+            "Config value",
+            &s.integrations.config_value,
+            |s| &mut s.integrations.config_value,
+            |s, _| s.integrations.discard_config(),
+        ))
+        .child(toggle(
+            s,
+            "acp-config-boolean",
+            "Boolean value",
+            s.integrations.config_boolean,
+            |s| {
+                s.integrations.config_boolean = !s.integrations.config_boolean;
+                s.integrations.discard_config();
+            },
+        ))
+        .child(
+            col()
+                // Session selections/edits advance visit and generation too;
+                // bind their lifetime without putting input text in a key.
+                .key(format!(
+                    "acp-config-action-{config_visit}-{config_generation}-{}",
+                    config_expected.unwrap_or(0)
+                ))
+                .w_full()
+                .min_w(0.0)
+                .child(
+                    theme::button(t, "acp-set-config", "Apply config", move |s| {
+                        set_session_config(
+                            s,
+                            config_target.clone(),
+                            config_visit,
+                            config_generation,
+                            config_expected,
+                        )
+                    })
+                    .disabled(config_disabled),
+                ),
+        );
+    if let Some(change) = s
+        .integrations
+        .config_change
+        .as_ref()
+        .filter(|change| change.generation == s.integrations.config_generation)
+    {
+        let (message, failed) = match &change.result {
+            None => (
+                "Waiting for the agent to acknowledge the config change. Force stop remains available.",
+                false,
+            ),
+            Some(Ok(())) => ("Config change acknowledged.", false),
+            Some(Err(error)) => (*error, true),
+        };
+        config_section = config_section.child(
+            col()
+                .key(format!("acp-config-receipt-{}", change.id))
+                .w_full()
+                .min_w(0.0)
+                .padding(16.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .child(
+                    text(message)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere()
+                        .color(if failed { t.danger } else { t.muted })
+                        .role(if failed { "alert" } else { "status" }),
+                ),
+        );
+    }
+    body = body.child(config_section);
     body = body
         .child(
             theme::field_changed(
@@ -2355,7 +3005,7 @@ fn acp_view(s: &State) -> El {
                 },
                 prompt_session,
             )
-            .disabled(locked),
+            .disabled(locked || selected_busy),
         );
     if prompting {
         body = body.child(theme::hint(t, "The agent may be waiting for your permission above. Requests remain answerable while a reply is pending.").role("status"))
@@ -2364,7 +3014,7 @@ fn acp_view(s: &State) -> El {
     if let Some((session, answer)) = &s.integrations.answer
         && s.integrations.session.text.trim() == session
     {
-        body = body.child(text(answer).key("acp-answer").color(t.text).wrap());
+        body = body.child(text(answer).key("acp-answer").color(t.text).wrap_anywhere());
     }
     body
 }
@@ -2433,6 +3083,11 @@ fn tools_view(s: &State, browser: &ToolBrowser) -> El {
             );
     }
     if let Some(result) = &browser.result {
+        let result_body = if result.text.is_empty() {
+            text(format!("{} content item(s)", result.content_items))
+        } else {
+            text(&result.text)
+        };
         body = body
             .child(
                 theme::hint(
@@ -2446,10 +3101,10 @@ fn tools_view(s: &State, browser: &ToolBrowser) -> El {
                 .role(if result.is_error { "alert" } else { "status" }),
             )
             .child(
-                text(&result.text)
+                result_body
                     .key("mcp-tool-result")
                     .color(t.text)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
     }
     if let Some(error) = browser.error {

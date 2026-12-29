@@ -8,6 +8,7 @@
 //! permission; neither their configuration nor their output can grant authority.
 
 use crate::{RuntimeError, RuntimeHandle};
+pub use anima_acp::SessionConfigValue;
 use anima_core::providers::MCP_SECRET_MASK;
 use anima_core::settings::{
     DiscordSettings, DiscordSettingsView, McpServerSettings, SettingsSection,
@@ -322,6 +323,8 @@ pub struct McpToolView {
 pub struct McpCallView {
     /// Text and structured content with configured private values removed.
     pub text: String,
+    /// Exact number of returned content blocks, including non-text and unknown blocks.
+    pub content_items: usize,
     /// The tool's own error flag, distinct from transport failure.
     pub is_error: bool,
 }
@@ -333,7 +336,7 @@ pub struct AcpSessionView {
     pub id: String,
     /// Saved local peer name.
     pub peer: String,
-    /// Whether a prompt or session-close operation is awaiting completion.
+    /// Whether a prompt or session lifecycle operation is awaiting completion.
     pub busy: bool,
 }
 
@@ -1371,6 +1374,41 @@ enum McpCommand {
     },
 }
 
+enum SessionSetting {
+    Mode(String),
+    Config {
+        config_id: String,
+        value: SessionConfigValue,
+    },
+}
+
+impl SessionSetting {
+    fn request(
+        &self,
+        client: &anima_acp::AcpAgentClient,
+        remote: &str,
+    ) -> Result<(), anima_acp::AcpError> {
+        match self {
+            Self::Mode(mode) => client.set_mode(remote, mode),
+            Self::Config { config_id, value } => client
+                .set_config_option(remote, config_id, value)
+                .map(|_| ()),
+        }
+    }
+}
+
+fn trim_setting_text(value: &mut String) -> Result<(), IntegrationError> {
+    value.truncate(value.trim_end().len());
+    let leading = value.len() - value.trim_start().len();
+    if leading != 0 {
+        drop(value.drain(..leading));
+    }
+    if value.is_empty() {
+        return Err(IntegrationError::Invalid);
+    }
+    Ok(())
+}
+
 enum AgentCommand {
     Prompt {
         text: String,
@@ -1382,12 +1420,19 @@ enum AgentCommand {
         reply: Reply<()>,
     },
     Close(Reply<AcpCloseOutcome>),
+    SetSetting {
+        setting: SessionSetting,
+        reply: Reply<()>,
+    },
 }
 
-type CloseCompletion = (
-    Reply<AcpCloseOutcome>,
-    Result<AcpCloseOutcome, IntegrationError>,
-);
+enum LifecycleCompletion {
+    Close(
+        Reply<AcpCloseOutcome>,
+        Result<AcpCloseOutcome, IntegrationError>,
+    ),
+    Setting(Reply<()>, Result<(), IntegrationError>),
+}
 
 // Return ownership before initialize: HTTP may acquire a session even when its
 // handshake fails, so every caller must close the owned client on that path.
@@ -1893,6 +1938,63 @@ impl RuntimeHandle {
         receive(receiver).await
     }
 
+    /// Ask an existing session to change mode. Success acknowledges the RPC only;
+    /// it is not a current-mode snapshot or a grant of tool permissions.
+    /// An abandoned dispatched request drains while the session remains busy.
+    pub async fn acp_set_mode(
+        &self,
+        id: &str,
+        mut mode_id: String,
+    ) -> Result<(), IntegrationError> {
+        trim_setting_text(&mut mode_id)?;
+        self.acp_set_setting(id, SessionSetting::Mode(mode_id))
+            .await
+    }
+
+    /// Change one option on an existing session using the domain's typed value union.
+    /// Success acknowledges the RPC only; returned configuration is not a trusted
+    /// snapshot or a permission grant. Abandoned dispatched work drains while busy.
+    pub async fn acp_set_config_option(
+        &self,
+        id: &str,
+        mut config_id: String,
+        mut value: SessionConfigValue,
+    ) -> Result<(), IntegrationError> {
+        trim_setting_text(&mut config_id)?;
+        if let SessionConfigValue::ValueId(value) = &mut value {
+            trim_setting_text(value)?;
+        }
+        self.acp_set_setting(id, SessionSetting::Config { config_id, value })
+            .await
+    }
+
+    async fn acp_set_setting(
+        &self,
+        id: &str,
+        setting: SessionSetting,
+    ) -> Result<(), IntegrationError> {
+        let permit = self.acquire()?;
+        let (reply, receiver) = oneshot::channel();
+        {
+            let state = permit.integrations.lock()?;
+            let agent = state.acp.get(id).ok_or(IntegrationError::NotFound)?;
+            if agent.control.state() != PeerState::Running {
+                return Err(IntegrationError::NotFound);
+            }
+            if agent.busy.swap(true, Ordering::AcqRel) {
+                return Err(IntegrationError::Busy);
+            }
+            agent.control.cancel.store(false, Ordering::Release);
+            if let Err(error) =
+                enqueue(&agent.commands, AgentCommand::SetSetting { setting, reply })
+            {
+                agent.busy.store(false, Ordering::Release);
+                return Err(error);
+            }
+        }
+        receive(receiver).await
+    }
+
     /// Stop the external agent and wait until its child and reader are released.
     pub async fn acp_stop(&self, id: &str) -> Result<(), IntegrationError> {
         let permit = self.acquire()?;
@@ -2073,6 +2175,7 @@ fn run_mcp(
                     .ok_or(IntegrationError::Invalid)
                     .and_then(|raw| client.tools_call(raw, arguments).map_err(mcp_failure))
                     .map(|result| {
+                        let content_items = result.content.len();
                         let mut text = result.text();
                         if let Some(mut structured) = result.structured_content {
                             private.scrub_json(&mut structured);
@@ -2083,6 +2186,7 @@ fn run_mcp(
                         }
                         McpCallView {
                             text: private.scrub(&text),
+                            content_items,
                             is_error: result.is_error,
                         }
                     });
@@ -2167,12 +2271,17 @@ impl AgentHandle {
     }
 }
 
-fn complete_acp(closed: Option<CloseCompletion>, completion: Completion) {
-    // Routing and stop waiters settle after the child and reader are gone.
-    // In particular, Closed cannot be published before owned teardown.
+fn complete_acp(closed: Option<LifecycleCompletion>, completion: Completion) {
+    // All retiring lifecycle receipts follow child teardown and ownership release.
     drop(completion);
-    if let Some((reply, result)) = closed {
-        let _ = reply.send(result);
+    match closed {
+        Some(LifecycleCompletion::Close(reply, result)) => {
+            let _ = reply.send(result);
+        }
+        Some(LifecycleCompletion::Setting(reply, result)) => {
+            let _ = reply.send(result);
+        }
+        None => {}
     }
 }
 
@@ -2182,8 +2291,8 @@ fn run_acp(
     config: McpServerSettings,
     ready: Reply<AcpSessionView>,
     state: &Mutex<IntegrationState>,
-    close_timeout: Duration,
-) -> Option<CloseCompletion> {
+    lifecycle_timeout: Duration,
+) -> Option<LifecycleCompletion> {
     if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
         return None;
     }
@@ -2242,7 +2351,7 @@ fn run_acp(
                     agent.busy.store(false, Ordering::Release);
                     continue;
                 }
-                client.set_timeout(close_timeout);
+                client.set_timeout(lifecycle_timeout);
                 let result = client.close_session(&remote);
                 agent.clear_permissions();
                 agent.drain_permissions(&client, None);
@@ -2265,19 +2374,75 @@ fn run_acp(
                         };
                         let retired = result.is_err();
                         if retired {
-                            closed = Some((reply, result));
+                            closed = Some(LifecycleCompletion::Close(reply, result));
                             break;
                         }
                         let _ = reply.send(result);
                     }
                     result => {
-                        closed = Some((
+                        closed = Some(LifecycleCompletion::Close(
                             reply,
                             result.map(|_| AcpCloseOutcome::Closed).map_err(acp_failure),
                         ));
                         break;
                     }
                 }
+            }
+            AgentCommand::SetSetting { setting, reply } => {
+                if reply.is_closed() {
+                    agent.busy.store(false, Ordering::Release);
+                    continue;
+                }
+                client.set_timeout(lifecycle_timeout);
+                // The synchronous RPC must not strand an out-of-turn permission.
+                // Its borrowed thread is joined before the single client teardown.
+                let result = std::thread::scope(|scope| {
+                    let request = scope.spawn(|| setting.request(&client, &remote));
+                    while !request.is_finished() {
+                        agent.drain_permissions(&client, None);
+                        std::thread::park_timeout(POLL);
+                    }
+                    request.join().unwrap()
+                });
+                agent.clear_permissions();
+                agent.drain_permissions(&client, None);
+                let retire = !matches!(
+                    &result,
+                    Ok(())
+                        | Err(anima_acp::AcpError::Unsupported { .. }
+                            | anima_acp::AcpError::JsonRpc { .. })
+                );
+                let result = result.map_err(acp_failure);
+                if !retire {
+                    match state.lock() {
+                        Ok(state)
+                            if !agent.control.stop.load(Ordering::Acquire)
+                                && state
+                                    .acp
+                                    .get(&agent.id)
+                                    .is_some_and(|current| Arc::ptr_eq(current, &agent)) =>
+                        {
+                            agent.busy.store(false, Ordering::Release);
+                            let _ = reply.send(result);
+                            continue;
+                        }
+                        Ok(_) => {
+                            closed = Some(LifecycleCompletion::Setting(
+                                reply,
+                                Err(IntegrationError::Expired),
+                            ));
+                        }
+                        Err(_) => {
+                            closed = Some(LifecycleCompletion::Setting(
+                                reply,
+                                Err(IntegrationError::Runtime(RuntimeError::Worker)),
+                            ));
+                        }
+                    }
+                } else {
+                    closed = Some(LifecycleCompletion::Setting(reply, result));
+                }
+                break;
             }
             AgentCommand::Answer {
                 id,
@@ -2305,10 +2470,8 @@ fn run_acp(
     }
     agent.clear_permissions();
     client.close();
-    closed.map(|(reply, result)| {
-        // Stop, edits and shutdown use this same lock. Commit retirement only
-        // after reap, so a stop which won during cleanup yields no close success.
-        let result = match state.lock() {
+    closed.map(|mut completion| {
+        let error = match state.lock() {
             Ok(mut state) => {
                 let current = state
                     .acp
@@ -2318,15 +2481,17 @@ fn run_acp(
                 if current {
                     state.acp.remove(&agent.id);
                 }
-                if stopped || !current {
-                    Err(IntegrationError::Expired)
-                } else {
-                    result
-                }
+                (stopped || !current).then_some(IntegrationError::Expired)
             }
-            Err(_) => Err(IntegrationError::Runtime(RuntimeError::Worker)),
+            Err(_) => Some(IntegrationError::Runtime(RuntimeError::Worker)),
         };
-        (reply, result)
+        if let Some(error) = error {
+            match &mut completion {
+                LifecycleCompletion::Close(_, result) => *result = Err(error),
+                LifecycleCompletion::Setting(_, result) => *result = Err(error),
+            }
+        }
+        completion
     })
 }
 
@@ -2414,6 +2579,9 @@ fn prompt_acp(
                 AgentCommand::Close(reply) => {
                     let _ = reply.send(Err(IntegrationError::Busy));
                 }
+                AgentCommand::SetSetting { reply, .. } => {
+                    let _ = reply.send(Err(IntegrationError::Busy));
+                }
             }
         }
         match turn.recv_timeout(POLL) {
@@ -2428,8 +2596,16 @@ fn prompt_acp(
                 if reply.is_none() || stopped() || cancelled() || Instant::now() >= deadline {
                     return Err(IntegrationError::Expired);
                 }
-                result.map_err(acp_failure)?;
-                return Ok(agent.private.scrub(&text));
+                let terminal = result.map_err(acp_failure)?;
+                let selected = if text.is_empty() {
+                    terminal
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                } else {
+                    &text
+                };
+                return Ok(agent.private.scrub_with(selected, remote));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -2767,6 +2943,611 @@ mod tests {
             assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
         }
         owner.join().unwrap();
+    }
+
+    #[test]
+    fn acp_mode_lifecycle_child() {
+        use std::io::{BufRead, Write};
+        let Some(path) = std::env::var_os("ANIMA_MODE_LIFECYCLE_CHILD") else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{}", std::process::id()).unwrap();
+        alive.flush().unwrap();
+        let mut out = std::io::stdout().lock();
+        writeln!(out).unwrap();
+        for line in std::io::stdin().lock().lines() {
+            let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({"protocolVersion":1}),
+                "session/new" => json!({"sessionId":"private-mode-lifecycle-session"}),
+                "session/set_mode" | "session/set_config_option" => {
+                    assert_eq!(
+                        request["params"]["sessionId"],
+                        "private-mode-lifecycle-session"
+                    );
+                    let config = request["method"] == "session/set_config_option";
+                    if config {
+                        std::fs::write(path.with_extension("config-request"), request.to_string())
+                            .unwrap();
+                        std::fs::write(
+                            path.with_extension("received"),
+                            b"config request committed",
+                        )
+                        .unwrap();
+                    } else {
+                        std::fs::write(path.with_extension("received"), request.to_string())
+                            .unwrap();
+                    }
+                    let setting = request["params"][if config { "configId" } else { "modeId" }]
+                        .as_str()
+                        .unwrap();
+                    if config && setting == "missing" {
+                        writeln!(
+                            out,
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":request["id"],
+                            "error":{"code":-32002,"message":"private-config-missing-session"}})
+                        )
+                        .unwrap();
+                        out.flush().unwrap();
+                        continue;
+                    }
+                    match setting {
+                        "exit" => return,
+                        "malformed" => {
+                            // The domain ignores non-JSON stdout. The short
+                            // request deadline, not payload validation, retires it.
+                            writeln!(out, "{{not a JSON response").unwrap();
+                            out.flush().unwrap();
+                            loop {
+                                std::thread::park();
+                            }
+                        }
+                        "silent" => loop {
+                            std::thread::park();
+                        },
+                        _ => {}
+                    }
+                    if path.with_extension("gate").exists() {
+                        let gate = std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(path.with_extension("gate"))
+                            .unwrap();
+                        gate.lock().unwrap();
+                    }
+                    if config {
+                        json!({"configOptions":[{"id":"private-config-returned-id","value":"private-config-returned-value"}],
+                            "untrusted":"private-config-returned-result"})
+                    } else {
+                        json!({})
+                    }
+                }
+                method => panic!("unexpected mode lifecycle method: {method}"),
+            };
+            writeln!(
+                out,
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            out.flush().unwrap();
+            if request["method"] == "session/set_mode"
+                || request["method"] == "session/set_config_option"
+            {
+                std::fs::write(path.with_extension("acked"), b"mode ACK sent").unwrap();
+            }
+        }
+    }
+
+    struct ModeWorker {
+        directory: tempfile::TempDir,
+        state: Arc<Mutex<IntegrationState>>,
+        agent: Arc<AgentHandle>,
+        commands: mpsc::SyncSender<AgentCommand>,
+        owner: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ModeWorker {
+        fn start() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let config = McpServerSettings {
+                command: std::env::current_exe().unwrap().to_str().unwrap().into(),
+                args: vec![
+                    "--exact".into(),
+                    "integrations::tests::acp_mode_lifecycle_child".into(),
+                    "--nocapture".into(),
+                    "--quiet".into(),
+                ],
+                env: HashMap::from([(
+                    "ANIMA_MODE_LIFECYCLE_CHILD".into(),
+                    directory.path().join("mode").to_str().unwrap().into(),
+                )]),
+                ..Default::default()
+            };
+            let state = Arc::new(Mutex::new(IntegrationState::default()));
+            let control = Arc::new(Control::new());
+            let (commands, source) = mpsc::sync_channel(8);
+            let agent = Arc::new(AgentHandle {
+                control: Arc::clone(&control),
+                id: "local-mode-lifecycle-handle".into(),
+                peer: "test mode peer".into(),
+                busy: AtomicBool::new(false),
+                commands: commands.clone(),
+                permissions: Mutex::new(PermissionInbox::default()),
+                private: Sensitive::from_config(&config),
+            });
+            state
+                .lock()
+                .unwrap()
+                .acp
+                .insert(agent.id.clone(), Arc::clone(&agent));
+            let (ready, receiver) = oneshot::channel();
+            let owner = {
+                let state = Arc::clone(&state);
+                let agent = Arc::clone(&agent);
+                std::thread::spawn(move || {
+                    let completion = Completion(control, Arc::downgrade(&state));
+                    let retired = run_acp(
+                        agent,
+                        source,
+                        config,
+                        ready,
+                        &state,
+                        Duration::from_millis(100),
+                    );
+                    complete_acp(retired, completion);
+                })
+            };
+            receiver.blocking_recv().unwrap().unwrap();
+            Self {
+                directory,
+                state,
+                agent,
+                commands,
+                owner: Some(owner),
+            }
+        }
+        fn path(&self, extension: &str) -> std::path::PathBuf {
+            self.directory.path().join("mode").with_extension(extension)
+        }
+        fn request(&self, mode: &str) -> oneshot::Receiver<Result<(), IntegrationError>> {
+            self.setting_request(SessionSetting::Mode(mode.into()))
+        }
+        fn config_request(
+            &self,
+            config_id: &str,
+            value: SessionConfigValue,
+        ) -> oneshot::Receiver<Result<(), IntegrationError>> {
+            self.setting_request(SessionSetting::Config {
+                config_id: config_id.into(),
+                value,
+            })
+        }
+        fn setting_request(
+            &self,
+            setting: SessionSetting,
+        ) -> oneshot::Receiver<Result<(), IntegrationError>> {
+            self.agent.busy.store(true, Ordering::Release);
+            let (reply, receiver) = oneshot::channel();
+            assert!(self
+                .commands
+                .send(AgentCommand::SetSetting { setting, reply })
+                .is_ok());
+            receiver
+        }
+        fn wait_for(&self, extension: &str) {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !self.path(extension).exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "mode child never published {extension}"
+                );
+                std::thread::yield_now();
+            }
+        }
+        fn barrier(&self) {
+            let (reply, receiver) = oneshot::channel();
+            assert!(self
+                .commands
+                .send(AgentCommand::Answer {
+                    id: "missing permission".into(),
+                    decision: PermissionDecision::Reject,
+                    reply,
+                })
+                .is_ok());
+            assert!(receiver.blocking_recv().unwrap().is_err());
+        }
+        fn assert_reaped(&mut self) {
+            self.owner.take().unwrap().join().unwrap();
+            assert!(
+                *self.agent.control.done.borrow(),
+                "receipt preceded owner completion"
+            );
+            assert!(!self.state.lock().unwrap().acp.contains_key(&self.agent.id));
+            assert!(self.agent.permissions.lock().unwrap().pending.is_empty());
+            let alive = std::fs::OpenOptions::new()
+                .write(true)
+                .open(self.path("alive"))
+                .unwrap();
+            alive.try_lock().expect("mode result retained the child");
+            #[cfg(target_os = "linux")]
+            {
+                let pid = std::fs::read_to_string(self.path("alive")).unwrap();
+                assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+            }
+        }
+    }
+
+    impl Drop for ModeWorker {
+        fn drop(&mut self) {
+            self.agent.control.stop.store(true, Ordering::Release);
+            if let Some(owner) = self.owner.take() {
+                let _ = owner.join();
+            }
+        }
+    }
+
+    #[test]
+    fn acp_mode_abandoned_before_dispatch_never_reaches_the_agent() {
+        let worker = ModeWorker::start();
+        let (reply, receiver) = oneshot::channel();
+        drop(receiver);
+        worker.agent.busy.store(true, Ordering::Release);
+        assert!(worker
+            .commands
+            .send(AgentCommand::SetSetting {
+                setting: SessionSetting::Mode("plan".into()),
+                reply
+            })
+            .is_ok());
+        worker.barrier();
+        assert!(!worker.path("received").exists());
+        assert!(!worker.agent.busy.load(Ordering::Acquire));
+        assert!(worker
+            .state
+            .lock()
+            .unwrap()
+            .acp
+            .contains_key(&worker.agent.id));
+    }
+
+    #[test]
+    fn acp_mode_abandoned_after_dispatch_drains_before_the_handle_is_reused() {
+        let worker = ModeWorker::start();
+        let gate = std::fs::File::create(worker.path("gate")).unwrap();
+        gate.try_lock().unwrap();
+        let receiver = worker.request("plan");
+        worker.wait_for("received");
+        drop(receiver);
+        assert!(worker.agent.busy.load(Ordering::Acquire));
+        assert!(worker
+            .state
+            .lock()
+            .unwrap()
+            .acp
+            .contains_key(&worker.agent.id));
+        drop(gate);
+        worker.barrier();
+        assert!(!worker.agent.busy.load(Ordering::Acquire));
+        assert!(worker.request("plan").blocking_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn acp_mode_uncertain_completion_reaps_before_receipt_and_retires_the_handle() {
+        for mode in ["silent", "exit", "malformed"] {
+            let mut worker = ModeWorker::start();
+            let receiver = worker.request(mode);
+            let result = receiver.blocking_recv().unwrap();
+            if mode == "exit" {
+                assert!(matches!(result, Err(IntegrationError::Failed)));
+            } else {
+                assert!(matches!(result, Err(IntegrationError::Expired)));
+            }
+            assert!(
+                worker.path("received").exists(),
+                "initialization failure masqueraded as a mode failure"
+            );
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn acp_mode_stop_wins_before_acknowledgement_is_committed() {
+        let mut worker = ModeWorker::start();
+        let gate = std::fs::File::create(worker.path("gate")).unwrap();
+        gate.try_lock().unwrap();
+        let receiver = worker.request("plan");
+        worker.wait_for("received");
+        {
+            let _state = worker.state.lock().unwrap();
+            drop(gate);
+            worker.wait_for("acked");
+            worker.agent.control.stop.store(true, Ordering::Release);
+        }
+        assert!(matches!(
+            receiver.blocking_recv().unwrap(),
+            Err(IntegrationError::Expired)
+        ));
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn acp_mode_old_owner_cannot_clear_or_remove_a_replacement() {
+        let mut worker = ModeWorker::start();
+        let gate = std::fs::File::create(worker.path("gate")).unwrap();
+        gate.try_lock().unwrap();
+        let receiver = worker.request("plan");
+        worker.wait_for("received");
+        let (commands, _source) = mpsc::sync_channel(8);
+        let replacement = Arc::new(AgentHandle {
+            control: Arc::new(Control::new()),
+            id: worker.agent.id.clone(),
+            peer: "replacement peer".into(),
+            busy: AtomicBool::new(true),
+            commands,
+            permissions: Mutex::new(PermissionInbox::default()),
+            private: Sensitive::default(),
+        });
+        {
+            let mut state = worker.state.lock().unwrap();
+            state
+                .acp
+                .insert(replacement.id.clone(), Arc::clone(&replacement));
+            drop(gate);
+            worker.wait_for("acked");
+        }
+        assert!(matches!(
+            receiver.blocking_recv().unwrap(),
+            Err(IntegrationError::Expired)
+        ));
+        worker.owner.take().unwrap().join().unwrap();
+        let state = worker.state.lock().unwrap();
+        assert!(Arc::ptr_eq(
+            state.acp.get(&replacement.id).unwrap(),
+            &replacement
+        ));
+        assert!(
+            replacement.busy.load(Ordering::Acquire),
+            "old completion released the replacement's admission"
+        );
+        assert!(*worker.agent.control.done.borrow());
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(worker.path("alive"))
+            .unwrap();
+        alive.try_lock().expect("old completion retained its child");
+        #[cfg(target_os = "linux")]
+        {
+            let pid = std::fs::read_to_string(worker.path("alive")).unwrap();
+            assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+        }
+    }
+
+    #[test]
+    fn acp_config_abandonment_skips_unsent_work_and_keeps_dispatched_work_busy() {
+        let mut worker = ModeWorker::start();
+        let (reply, receiver) = oneshot::channel();
+        drop(receiver);
+        worker.agent.busy.store(true, Ordering::Release);
+        assert!(worker
+            .commands
+            .send(AgentCommand::SetSetting {
+                setting: SessionSetting::Config {
+                    config_id: "unsent".into(),
+                    value: SessionConfigValue::Boolean(false),
+                },
+                reply,
+            })
+            .is_ok());
+        worker.barrier();
+        assert!(!worker.path("received").exists());
+        assert!(!worker.agent.busy.load(Ordering::Acquire));
+        let gate = std::fs::File::create(worker.path("gate")).unwrap();
+        gate.try_lock().unwrap();
+        let receiver =
+            worker.config_request("model", SessionConfigValue::ValueId("precise".into()));
+        worker.wait_for("received");
+        drop(receiver);
+        assert!(worker.agent.busy.load(Ordering::Acquire));
+        assert!(worker
+            .state
+            .lock()
+            .unwrap()
+            .acp
+            .contains_key(&worker.agent.id));
+        drop(gate);
+        worker.barrier();
+        assert!(!worker.agent.busy.load(Ordering::Acquire));
+        worker
+            .config_request("enabled", SessionConfigValue::Boolean(false))
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let request: Value =
+            serde_json::from_slice(&std::fs::read(worker.path("config-request")).unwrap()).unwrap();
+        assert_eq!(
+            request["params"],
+            json!({"sessionId":"private-mode-lifecycle-session",
+            "configId":"enabled","type":"boolean","value":false})
+        );
+        worker.agent.control.stop.store(true, Ordering::Release);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn acp_config_uncertain_or_missing_session_reaps_before_the_error_receipt() {
+        for config_id in ["silent", "exit", "malformed", "missing"] {
+            let mut worker = ModeWorker::start();
+            let result = worker
+                .config_request(config_id, SessionConfigValue::Boolean(false))
+                .blocking_recv()
+                .unwrap();
+            match config_id {
+                "exit" => assert!(matches!(result, Err(IntegrationError::Failed))),
+                "missing" => assert!(matches!(result, Err(IntegrationError::NotFound))),
+                _ => assert!(matches!(result, Err(IntegrationError::Expired))),
+            }
+            // Non-JSON protocol output is ignored by the existing reader; its
+            // deadline, not new response-schema validation, retires that case.
+            assert!(worker.path("config-request").exists());
+            worker.assert_reaped();
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_mode_stop_edit_and_shutdown_retire_dispatched_work_before_receipt() {
+        setting_lifecycle_retirement(false).await;
+    }
+
+    #[tokio::test]
+    async fn acp_config_runtime_validation_and_stop_edit_shutdown_retire_owned_work() {
+        setting_lifecycle_retirement(true).await;
+    }
+
+    async fn setting_lifecycle_retirement(config: bool) {
+        for action in ["stop", "edit", "shutdown"] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = crate::ProfilePaths::preview(directory.path()).unwrap();
+            let profile = crate::Runtime::open(paths.clone()).unwrap();
+            let handle = profile.handle();
+            let path = directory.path().join("mode");
+            let gate = std::fs::File::create(path.with_extension("gate")).unwrap();
+            gate.try_lock().unwrap();
+            handle
+                .save_acp(AcpEdit {
+                    name: "mode lifecycle".into(),
+                    enabled: true,
+                    command: SecretUpdate::Set(
+                        std::env::current_exe().unwrap().to_str().unwrap().into(),
+                    ),
+                    args: Some(vec![
+                        "--exact".into(),
+                        "integrations::tests::acp_mode_lifecycle_child".into(),
+                        "--nocapture".into(),
+                        "--quiet".into(),
+                    ]),
+                    env: Some(BTreeMap::from([(
+                        "ANIMA_MODE_LIFECYCLE_CHILD".into(),
+                        path.to_str().unwrap().into(),
+                    )])),
+                    ..AcpEdit::default()
+                })
+                .await
+                .unwrap();
+            let consent = handle
+                .confirm_integration_start(IntegrationKind::Acp, "mode lifecycle")
+                .unwrap();
+            let session = handle.acp_start("mode lifecycle", consent).await.unwrap();
+            if config {
+                for (config_id, value) in [
+                    ("\u{2003}\t", SessionConfigValue::Boolean(false)),
+                    ("model", SessionConfigValue::ValueId("\u{2003}\n".into())),
+                    ("", SessionConfigValue::ValueId(String::new())),
+                ] {
+                    assert!(matches!(
+                        handle
+                            .acp_set_config_option(&session.id, config_id.into(), value)
+                            .await,
+                        Err(IntegrationError::Invalid)
+                    ));
+                }
+                assert!(!path.with_extension("received").exists());
+                assert!(!handle.acp_sessions().await.unwrap()[0].busy);
+                assert!(matches!(
+                    handle
+                        .acp_set_config_option(
+                            "missing-local-handle",
+                            "model".into(),
+                            SessionConfigValue::Boolean(false)
+                        )
+                        .await,
+                    Err(IntegrationError::NotFound)
+                ));
+            }
+            let boolean = action == "edit";
+            let request = {
+                let handle = handle.clone();
+                let id = session.id.clone();
+                tokio::spawn(async move {
+                    if config {
+                        let value = if boolean {
+                            SessionConfigValue::Boolean(false)
+                        } else {
+                            SessionConfigValue::ValueId("\u{2003}precise\u{2003}".into())
+                        };
+                        handle
+                            .acp_set_config_option(&id, "\u{2003}model\u{2003}".into(), value)
+                            .await
+                    } else {
+                        handle.acp_set_mode(&id, "plan".into()).await
+                    }
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !path.with_extension("received").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "mode was never dispatched before {action}"
+                );
+                tokio::task::yield_now().await;
+            }
+            if config {
+                let request: Value = serde_json::from_slice(
+                    &std::fs::read(path.with_extension("config-request")).unwrap(),
+                )
+                .unwrap();
+                let expected = if boolean {
+                    json!({"sessionId":"private-mode-lifecycle-session","configId":"model","type":"boolean","value":false})
+                } else {
+                    json!({"sessionId":"private-mode-lifecycle-session","configId":"model","value":"precise"})
+                };
+                assert_eq!(request["params"], expected);
+            }
+            let alive = std::fs::OpenOptions::new()
+                .write(true)
+                .open(path.with_extension("alive"))
+                .unwrap();
+            assert!(alive.try_lock().is_err());
+            let pid = std::fs::read_to_string(path.with_extension("alive")).unwrap();
+            match action {
+                "stop" => handle.acp_stop(&session.id).await.unwrap(),
+                "edit" => handle
+                    .save_acp(AcpEdit {
+                        name: "mode lifecycle".into(),
+                        enabled: false,
+                        ..AcpEdit::default()
+                    })
+                    .await
+                    .unwrap(),
+                _ => profile.shutdown().await.unwrap(),
+            }
+            assert!(
+                matches!(request.await.unwrap(), Err(IntegrationError::Expired)),
+                "{action} allowed an obsolete acknowledgement"
+            );
+            alive
+                .try_lock()
+                .expect("mode error receipt preceded child release");
+            #[cfg(target_os = "linux")]
+            assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+            if action != "shutdown" {
+                assert!(handle.acp_sessions().await.unwrap().is_empty());
+                assert!(handle.acp_permissions().await.unwrap().is_empty());
+                assert!(matches!(
+                    handle.acp_set_mode(&session.id, "plan".into()).await,
+                    Err(IntegrationError::NotFound)
+                ));
+            }
+            profile.shutdown().await.unwrap();
+            let reopened = crate::Runtime::open(paths)
+                .expect("mode work retained profile ownership after shutdown");
+            reopened.shutdown().await.unwrap();
+            drop(gate);
+        }
     }
 
     #[test]
