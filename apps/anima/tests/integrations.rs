@@ -2188,6 +2188,675 @@ fn empty_acp_registry_is_not_an_agent_and_blank_prompts_do_not_start_a_session()
     assert!(run(handle.acp_sessions()).unwrap().is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_new_agent_blank_command_is_local_and_correctable_without_launching() {
+    const PEER: &str = "tc47-editor-agent";
+    const FEEDBACK: &str = "Enter the external program to run first.";
+    const PRIVATE_ARGUMENT: &str = "tc47-private-argument-68312";
+    const PRIVATE_ENVIRONMENT: &str = "tc47-private-environment-92746";
+
+    fn capture(rt: &mut Runtime<State>, name: &str, size: (f32, f32), visible_text: &[&str]) {
+        let elements = rt.elements();
+        for expected in visible_text {
+            let line = elements
+                .iter()
+                .find(|element| {
+                    !element.exiting
+                        && !element.flying
+                        && element.text.as_deref() == Some(*expected)
+                })
+                .unwrap();
+            assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+            let [width, height] = line.text_size.unwrap();
+            assert!(width > 0.0 && height > 0.0);
+            assert!(width <= line.visible[2] + 0.5 && height <= line.visible[3] + 0.5);
+            let [x, y, visible_width, visible_height] = line.visible;
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + visible_width <= size.0 + 0.5 && y + visible_height <= size.1 + 0.5);
+        }
+        manual_capture(rt, name);
+    }
+
+    let mut feedback_font = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let command = program.to_str().unwrap();
+        let fixture = root.path().join(PEER);
+        let alive = fixture.with_extension("alive");
+        let arguments = format!(
+            "--exact\nsession_selection_agent\n--nocapture\n--quiet\n--skip\n{PRIVATE_ARGUMENT}"
+        );
+        let environment = format!(
+            "{REPLY_FIXTURE}=mode-apply\nANIMA_RUNE_ACP_MODE_LOG={}\nANIMA_RUNE_TC47_PRIVATE_ENV={PRIVATE_ENVIRONMENT}",
+            fixture.display()
+        );
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        until(&mut rt, |rt| {
+            rt.find("acp-empty").is_some() && rt.find("integrations-loading").is_none()
+        });
+        assert!(run(handle.acp_peers()).unwrap().is_empty());
+        assert!(!alive.exists());
+        manual_action(&mut rt, "acp-add");
+        for (key, text) in [
+            ("integration-name", PEER),
+            ("integration-command", command),
+            ("integration-args", arguments.as_str()),
+            ("integration-env", environment.as_str()),
+        ] {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(DT);
+            type_into(&mut rt, key, text);
+            let tree = rt.accessibility_json();
+            let focused = if key == "integration-name" {
+                discord_flag(node(&tree, key).unwrap(), "input", "focused")
+            } else {
+                discord_flag(&tree, key, "focused")
+            };
+            assert!(focused, "{label}: {key} is not focused");
+        }
+        manual_action(&mut rt, "integration-enabled");
+        rt.update(|_, tx| tx.scroll_into_view("integration-command"));
+        rt.frame(DT);
+        rt.update(|_, tx| tx.focus("integration-command", true));
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        assert!(
+            discord_flag(&tree, "integration-command", "focused"),
+            "{label}: external-program input is not focused before clearing"
+        );
+        // Clear with real keys: accessibility's default empty value is not evidence.
+        // The exact Save feedback below proves the entered command is now blank.
+        rt.key(KeyEvent::from(Key::Command('a')));
+        rt.frame(DT);
+        rt.key(KeyEvent::from(Key::Backspace));
+        rt.frame(DT);
+        manual_action(&mut rt, "integration-save");
+        until(&mut rt, |rt| rt.find("integration-error").is_some());
+        let tree = rt.accessibility_json();
+        let feedback = node(&tree, "integration-error").unwrap().to_string();
+        assert!(feedback.contains(FEEDBACK));
+        assert!(node(&tree, "integration-editor").is_some());
+        assert_eq!(value(&rt, "integration-name"), PEER);
+        assert!(discord_flag(&tree, "integration-enabled", "checked"));
+        for key in [
+            "integration-name",
+            "integration-command",
+            "integration-args",
+            "integration-env",
+        ] {
+            assert!(rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some(key)
+            }));
+        }
+        // Authored drafts remain in their inputs; feedback must not repeat them.
+        for private in [
+            PRIVATE_ARGUMENT,
+            PRIVATE_ENVIRONMENT,
+            REPLY_FIXTURE,
+            "ANIMA_RUNE_ACP_MODE_LOG",
+            command,
+            fixture.to_str().unwrap(),
+        ] {
+            assert!(
+                !feedback.contains(private),
+                "local feedback echoed private agent configuration"
+            );
+        }
+        let start = format!("acp-start-{PEER}");
+        assert!(node(&tree, &start).is_none());
+        assert!(node(&tree, "integration-confirmation").is_none());
+        assert!(run(handle.acp_peers()).unwrap().is_empty());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(!alive.exists(), "blank-command save launched the fixture");
+        let font = manual_feedback_geometry(&mut rt, FEEDBACK, size);
+        if label == "desktop" {
+            feedback_font = Some(font);
+        } else {
+            assert_eq!(feedback_font, Some(font), "phone feedback was shrunk");
+        }
+        manual_action_geometry(&mut rt, "integration-save", "Save integration", size);
+        capture(
+            &mut rt,
+            &format!("tc47-{label}-blank-command-feedback"),
+            size,
+            &[FEEDBACK],
+        );
+        assert!(!alive.exists());
+
+        // Repair only the command: the original name, availability, args and env survive.
+        rt.update(|_, tx| tx.scroll_into_view("integration-command"));
+        rt.frame(DT);
+        type_into(&mut rt, "integration-command", command);
+        manual_action(&mut rt, "integration-save");
+        let peer = format!("acp-peer-{PEER}");
+        until(&mut rt, |rt| {
+            rt.find("integration-editor").is_none()
+                && rt.find(&peer).is_some()
+                && rt.find("integrations-loading").is_none()
+        });
+        let peers = run(handle.acp_peers()).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, PEER);
+        assert!(peers[0].enabled && peers[0].has_secrets);
+        assert_eq!(peers[0].state, PeerState::Stopped);
+        assert!(rt.find("integration-error").is_none());
+        assert!(rt.find("integration-confirmation").is_none());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(
+            !alive.exists(),
+            "saving repaired settings launched the fixture"
+        );
+        manual_action_geometry(&mut rt, &start, "Start agent session…", size);
+        capture(
+            &mut rt,
+            &format!("tc47-{label}-saved-stopped"),
+            size,
+            &[PEER, "Stopped · Available to start"],
+        );
+        assert!(!alive.exists());
+
+        manual_action(&mut rt, &start);
+        let tree = rt.accessibility_json();
+        let confirmation = node(&tree, "integration-confirmation").unwrap();
+        assert!(confirmation.to_string().contains(PEER));
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(!alive.exists(), "Start review alone launched the fixture");
+        manual_action_geometry(
+            &mut rt,
+            "integration-confirm-accept",
+            "Start integration",
+            size,
+        );
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && run(handle.acp_sessions()).unwrap().len() == 1
+                && alive.exists()
+        });
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].peer, PEER);
+        let marker = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&alive)
+            .unwrap();
+        assert!(matches!(
+            marker.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(marker);
+        let launched = std::fs::read(&alive).unwrap();
+        let ids: Vec<String> = sessions.into_iter().map(|session| session.id).collect();
+        finish_config_test(&root, handle, rt, &ids, &[PEER], label);
+        // The fixture never unlinks its entry marker, including on transient exit.
+        assert_eq!(std::fs::read(&alive).unwrap(), launched);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
+    use std::io::{BufRead, Write};
+    use std::path::Path;
+
+    const TEST: &str = "acp_start_failure_is_safe_and_retry_requires_fresh_confirmation";
+    const FIXTURE: &str = "ANIMA_RUNE_TC45_FIXTURE_ROOT";
+    const PRIVATE_ARGUMENT: &str = "tc45-private-argument-63741";
+    const PRIVATE_ENVIRONMENT: &str = "tc45-private-environment-82916";
+    const PRIVATE_ERROR: &str = "tc45-private-initialization-error-54823";
+    const REMOTE: &str = "tc45-private-remote-session-79264";
+    const PEER: &str = "tc45-start-agent";
+    const FEEDBACK: &str = "The integration failed. Check that the program is installed or the service is accessible, then try again.";
+    const PROMPT: &str = "Keep this unsent Start-recovery message.";
+    const SESSION: &str = "tc45-unsent-session-input";
+
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        let root = std::path::PathBuf::from(root);
+        let pid = std::process::id();
+        let mut alive = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(format!("agent-{pid}.alive")))
+            .unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{pid}").unwrap();
+        alive.flush().unwrap();
+        let mut wire = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("agent-events.jsonl"))
+            .unwrap();
+        writeln!(
+            wire,
+            "{}",
+            json!({"event":"launch", "pid":pid, "repaired":root.join("repaired").exists()})
+        )
+        .unwrap();
+        wire.flush().unwrap();
+        let command = std::env::args().next().unwrap();
+        assert!(command.contains("tc45-private-command-"));
+        assert!(std::env::args().any(|argument| argument == PRIVATE_ARGUMENT));
+        let environment = std::env::var("ANIMA_RUNE_TC45_PRIVATE_ENV").unwrap();
+        assert_eq!(environment, PRIVATE_ENVIRONMENT);
+        let mut out = std::io::stdout().lock();
+        writeln!(out).unwrap();
+        for line in std::io::stdin().lock().lines() {
+            let request: Json = serde_json::from_str(&line.unwrap()).unwrap();
+            writeln!(
+                wire,
+                "{}",
+                json!({"event":"request", "method":request["method"], "params":request["params"]})
+            )
+            .unwrap();
+            wire.flush().unwrap();
+            let result = match request["method"].as_str() {
+                Some("initialize") if !root.join("repaired").exists() => {
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+                            "code":-32603,
+                            "message":format!("{PRIVATE_ERROR}: {command}; {PRIVATE_ARGUMENT}; {environment}")
+                        }})
+                    )
+                    .unwrap();
+                    out.flush().unwrap();
+                    continue;
+                }
+                Some("initialize") => json!({"protocolVersion":1}),
+                Some("session/new") => {
+                    assert!(root.join("repaired").exists());
+                    json!({"sessionId":REMOTE})
+                }
+                _ => panic!("unexpected ACP Start fixture request"),
+            };
+            writeln!(
+                out,
+                "{}",
+                json!({"jsonrpc":"2.0", "id":request["id"], "result":result})
+            )
+            .unwrap();
+            out.flush().unwrap();
+        }
+        return;
+    }
+
+    fn events(path: &Path) -> Vec<Json> {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn reaped(rt: &mut Runtime<State>, root: &Path, pid: u64) {
+        let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+        until(rt, |_| !process.exists());
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(format!("agent-{pid}.alive")))
+            .unwrap();
+        alive
+            .try_lock()
+            .expect("Start test retained an owned agent child");
+        assert!(!process.exists(), "Start test child was not reaped");
+    }
+
+    fn capture(rt: &mut Runtime<State>, root: &Path, name: &str) {
+        let private = ["tc45-private-", root.to_str().unwrap()];
+        let accessible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for value in private {
+            assert!(
+                !accessible.contains(value),
+                "private Start data reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(value)),
+                "private Start data reached rendered text"
+            );
+        }
+        manual_capture(rt, name);
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+            let captured = std::fs::read_to_string(
+                std::path::PathBuf::from(directory).join(format!("{name}.json")),
+            )
+            .unwrap();
+            for value in private {
+                assert!(
+                    !captured.contains(value),
+                    "private Start data reached the captured frame"
+                );
+            }
+        }
+    }
+
+    let mut failure_font = None;
+    let mut session_font = None;
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        let command = root.path().join("tc45-private-command-31687");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &command).unwrap();
+        let wire = root.path().join("agent-events.jsonl");
+        std::fs::write(&wire, b"").unwrap();
+        run(handle.save_acp(AcpEdit {
+            name: PEER.into(),
+            enabled: true,
+            command: SecretUpdate::Set(command.to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                TEST.into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+                "--skip".into(),
+                PRIVATE_ARGUMENT.into(),
+            ]),
+            env: Some(
+                [
+                    (FIXTURE.into(), root.path().to_str().unwrap().into()),
+                    (
+                        "ANIMA_RUNE_TC45_PRIVATE_ENV".into(),
+                        PRIVATE_ENVIRONMENT.into(),
+                    ),
+                ]
+                .into(),
+            ),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+        let registry = paths.data.join("acp.json");
+        let saved = std::fs::read(&registry).unwrap();
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        let start = format!("acp-start-{PEER}");
+        until(&mut rt, |rt| {
+            rt.find(&start).is_some() && rt.find("integrations-loading").is_none()
+        });
+        for (key, text) in [("acp-session-id", SESSION), ("acp-prompt-text", PROMPT)] {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(DT);
+            type_into(&mut rt, key, text);
+            assert_eq!(value(&rt, key), text);
+        }
+        assert!(events(&wire).is_empty());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        manual_action_geometry(&mut rt, &start, "Start agent session…", size);
+        manual_action(&mut rt, &start);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        assert!(events(&wire).is_empty(), "review alone launched the agent");
+        manual_action_geometry(
+            &mut rt,
+            "integration-confirm-accept",
+            "Start integration",
+            size,
+        );
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            node(&rt.accessibility_json(), "integration-error")
+                .is_some_and(|error| error.to_string().contains(FEEDBACK))
+                && rt.find("integrations-loading").is_none()
+        });
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(matches!(
+            run(handle.acp_peers()).unwrap()[0].state,
+            PeerState::Stopped
+        ));
+        assert_eq!(value(&rt, "acp-session-id"), SESSION);
+        assert_eq!(value(&rt, "acp-prompt-text"), PROMPT);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
+        assert!(
+            !rt.accessibility_json()
+                .to_string()
+                .contains("Integration started for this app session.")
+        );
+        let failed_events = events(&wire);
+        assert_eq!(failed_events.len(), 2);
+        assert_eq!(failed_events[0]["event"], "launch");
+        assert_eq!(failed_events[0]["repaired"], false);
+        assert_eq!(failed_events[1]["event"], "request");
+        assert_eq!(failed_events[1]["method"], "initialize");
+        reaped(
+            &mut rt,
+            root.path(),
+            failed_events[0]["pid"].as_u64().unwrap(),
+        );
+        let font = manual_feedback_geometry(&mut rt, FEEDBACK, size);
+        if label == "desktop" {
+            failure_font = Some(font);
+        } else {
+            assert_eq!(Some(font), failure_font, "phone failure text was shrunk");
+        }
+        let elements = rt.elements();
+        let feedback = elements
+            .iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.text.as_deref() == Some(FEEDBACK)
+            })
+            .unwrap();
+        let [width, height] = feedback.text_size.unwrap();
+        assert!(width <= feedback.visible[2] + 0.5 && height <= feedback.visible[3] + 0.5);
+        capture(&mut rt, root.path(), &format!("tc45-{label}-start-failure"));
+        manual_action_geometry(&mut rt, &start, "Start agent session…", size);
+        capture(
+            &mut rt,
+            root.path(),
+            &format!("tc45-{label}-start-restored"),
+        );
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(events(&wire), failed_events, "rendering retried Start");
+        manual_action(&mut rt, "integrations-refresh");
+        until(&mut rt, |rt| rt.find("integrations-loading").is_none());
+        assert_eq!(events(&wire), failed_events, "refresh retried Start");
+        manual_action(&mut rt, &start);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        manual_action_geometry(&mut rt, "integration-confirm-cancel", "Cancel", size);
+        assert_eq!(
+            events(&wire),
+            failed_events,
+            "a new review launched the agent"
+        );
+        manual_action(&mut rt, "integration-confirm-cancel");
+        until(&mut rt, |rt| {
+            node(&rt.accessibility_json(), "integration-confirmation").is_none()
+                && rt.find("integrations-loading").is_none()
+        });
+        assert_eq!(
+            events(&wire),
+            failed_events,
+            "cancelled review launched the agent"
+        );
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert_eq!(value(&rt, "acp-session-id"), SESSION);
+        assert_eq!(value(&rt, "acp-prompt-text"), PROMPT);
+        assert_eq!(std::fs::read(&registry).unwrap(), saved);
+
+        // Repair only this disposable peer, never its saved settings or authority.
+        std::fs::write(root.path().join("repaired"), b"test fixture ready").unwrap();
+        manual_action(&mut rt, "integrations-refresh");
+        until(&mut rt, |rt| rt.find("integrations-loading").is_none());
+        assert_eq!(events(&wire), failed_events, "fixture repair retried Start");
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        manual_action_geometry(&mut rt, &start, "Start agent session…", size);
+        manual_action(&mut rt, &start);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        assert_eq!(
+            events(&wire),
+            failed_events,
+            "retry review launched the agent"
+        );
+        manual_action_geometry(
+            &mut rt,
+            "integration-confirm-accept",
+            "Start integration",
+            size,
+        );
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && run(handle.acp_sessions()).unwrap().iter().any(|session| {
+                    session.peer == PEER && value(rt, "acp-session-id") == session.id
+                })
+        });
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let id = &sessions[0].id;
+        assert_eq!(sessions[0].peer, PEER);
+        assert_ne!(
+            id, REMOTE,
+            "remote identity replaced the local session handle"
+        );
+        assert_ne!(id, SESSION);
+        assert_eq!(value(&rt, "acp-session-id"), *id);
+        assert_eq!(value(&rt, "acp-prompt-text"), PROMPT);
+        assert!(node(&rt.accessibility_json(), "integration-error").is_none());
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("Integration started for this app session.")
+        );
+        assert_eq!(std::fs::read(&registry).unwrap(), saved);
+        let successful_events = events(&wire);
+        assert_eq!(successful_events.len(), 5);
+        assert_eq!(&successful_events[..2], failed_events.as_slice());
+        assert_eq!(successful_events[2]["event"], "launch");
+        assert_eq!(successful_events[2]["repaired"], true);
+        assert_eq!(successful_events[3]["event"], "request");
+        assert_eq!(successful_events[3]["method"], "initialize");
+        assert_eq!(successful_events[4]["event"], "request");
+        assert_eq!(successful_events[4]["method"], "session/new");
+        assert_ne!(successful_events[0]["pid"], successful_events[2]["pid"]);
+        let select = format!("acp-select-{id}");
+        let stop = format!("acp-stop-{id}");
+        let card = rt
+            .elements()
+            .iter()
+            .find_map(|element| {
+                element.key.as_ref().filter(|key| {
+                    !element.exiting
+                        && !element.flying
+                        && key.starts_with("acp-session-")
+                        && key.ends_with(id.as_str())
+                })
+            })
+            .unwrap()
+            .clone();
+        rt.update(|_, tx| tx.scroll_into_view(&card));
+        rt.frame(DT);
+        manual_action_geometry(&mut rt, &select, "Use this session", size);
+        manual_action_geometry(&mut rt, &stop, "Force stop agent", size);
+        let session_label = format!("{PEER} · {id}");
+        let elements = rt.elements();
+        let line = elements
+            .iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.text.as_deref() == Some(session_label.as_str())
+            })
+            .unwrap();
+        assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+        let [width, height] = line.text_size.unwrap();
+        assert!(width > 0.0 && height > 0.0);
+        assert!(width <= line.visible[2] + 0.5 && height <= line.visible[3] + 0.5);
+        let [x, y, visible_width, visible_height] = line.visible;
+        assert!(x >= 0.0 && y >= 0.0);
+        assert!(x + visible_width <= size.0 + 0.5 && y + visible_height <= size.1 + 0.5);
+        let font = line.text_style.as_ref().unwrap().size;
+        assert!(font.is_finite() && font > 0.0);
+        if label == "desktop" {
+            session_font = Some(font);
+        } else {
+            assert_eq!(Some(font), session_font, "phone session text was shrunk");
+        }
+        capture(&mut rt, root.path(), &format!("tc45-{label}-retry-success"));
+
+        manual_action(&mut rt, &stop);
+        until(&mut rt, |rt| {
+            rt.find("integrations-loading").is_none()
+                && run(handle.acp_sessions()).unwrap().is_empty()
+        });
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        for event in successful_events
+            .iter()
+            .filter(|event| event["event"] == "launch")
+        {
+            reaped(&mut rt, root.path(), event["pid"].as_u64().unwrap());
+        }
+        assert_eq!(events(&wire), successful_events);
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+            std::fs::create_dir_all(&directory).unwrap();
+            // Wire records are potentially private fixture artifacts, never UI data.
+            std::fs::copy(
+                &wire,
+                std::path::PathBuf::from(directory)
+                    .join(format!("tc45-{label}-private-agent-events.jsonl")),
+            )
+            .unwrap();
+        }
+        let ownership = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(paths.data.join("anima.lock"))
+            .unwrap();
+        assert!(matches!(
+            ownership.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(handle);
+        rt.request_quit(rune::QuitReason::User);
+        until(&mut rt, |rt| {
+            assert!(
+                rt.find("retry-close").is_none(),
+                "Start test could not finish profile shutdown"
+            );
+            if rt.state.runtime_handle().is_some() {
+                return false;
+            }
+            match ownership.try_lock() {
+                Ok(()) => true,
+                Err(std::fs::TryLockError::WouldBlock) => false,
+                Err(error) => panic!("Start test could not observe profile release: {error:?}"),
+            }
+        });
+        drop(ownership);
+        let reopened = Profile::open(paths).expect("Start test retained profile ownership");
+        drop(rt);
+        assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
+        assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
+        run(reopened.shutdown()).unwrap();
+    }
+}
+
 const REPLY_FIXTURE: &str = "ANIMA_RUNE_ACP_REPLY_FIXTURE";
 
 // Re-executed by ACP UI tests. Selection mode holds a permission; completion
