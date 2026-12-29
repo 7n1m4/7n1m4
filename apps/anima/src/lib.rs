@@ -215,6 +215,10 @@ fn launch() -> Result<App<State>, &'static str> {
             | "login-conflict"
             | "render-options"
             | "discord"
+            | "mcp-peers"
+            | "mcp-test-review"
+            | "mcp-registry-initial"
+            | "mcp-registry-results"
             | "voice-devices"
             | "providers"
             | "provider-accounts"
@@ -498,6 +502,21 @@ mod scene {
                                 h.select_provider("openai:work", WORK_MODEL).await.unwrap();
                             }
                             "session-library" | "session-export" => conversation(&h).await,
+                            "mcp-peers"
+                            | "mcp-test-review"
+                            | "mcp-registry-initial"
+                            | "mcp-registry-results" => {
+                                h.save_mcp(anima_runtime::integrations::McpEdit {
+                                    name: "Local tools".into(),
+                                    enabled: false,
+                                    command: anima_runtime::integrations::SecretUpdate::Set(
+                                        "anima-fixture-never-executed".into(),
+                                    ),
+                                    ..Default::default()
+                                })
+                                .await
+                                .unwrap();
+                            }
                             _ => stage_fixtures::seed(&h, &scene).await,
                         }
                     }
@@ -618,6 +637,10 @@ mod scene {
         "story",
         "story-rooftop",
         "integrations",
+        "mcp-peers",
+        "mcp-test-review",
+        "mcp-registry-initial",
+        "mcp-registry-results",
         "discord",
         "data",
         "voice",

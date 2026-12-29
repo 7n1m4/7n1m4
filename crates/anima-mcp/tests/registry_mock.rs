@@ -5,7 +5,7 @@
 //! [`mockito`] server. The official registry is never contacted; the
 //! `base_url` parameter always points at the mock.
 
-use anima_mcp::{list_registry_servers, McpError};
+use anima_mcp::{McpError, list_registry_servers};
 
 const CANNED_REGISTRY: &str = r#"{
     "servers": [
@@ -112,6 +112,95 @@ fn mixed_entries_preserve_transport_metadata() {
     assert_eq!(entries[1].url, "https://mcp.http.example.com");
     assert_eq!(entries[1].version.as_deref(), Some("2.0.0"));
     mock.assert();
+}
+
+#[test]
+fn registry_redirect_does_not_contact_destination() {
+    let mut origin = mockito::Server::new();
+    let mut destination = mockito::Server::new();
+    let untouched = destination
+        .mock("GET", mockito::Matcher::Any)
+        .expect(0)
+        .with_status(200)
+        .with_body(r#"{"servers":[]}"#)
+        .create();
+    let redirect = origin
+        .mock("GET", "/v0.1/servers")
+        .match_query(mockito::Matcher::Any)
+        .with_status(302)
+        .with_header(
+            "location",
+            &format!("{}/redirect-destination", destination.url()),
+        )
+        .expect(1)
+        .create();
+    assert!(matches!(
+        list_registry_servers(&format!("{}/v0.1/servers", origin.url()), "", 50),
+        Err(McpError::HttpStatus { status: 302, .. })
+    ));
+    redirect.assert();
+    untouched.assert();
+}
+
+#[test]
+fn registry_ignores_ambient_proxy_credentials() {
+    const CHILD_ENDPOINT: &str = "ANIMA_REGISTRY_PROXY_CHILD_ENDPOINT";
+    const RECEIPT: &str = "registry-origin-reached-without-proxy";
+    if let Some(endpoint) = std::env::var_os(CHILD_ENDPOINT) {
+        let entries = list_registry_servers(endpoint.to_str().unwrap(), "", 50).unwrap();
+        assert_eq!(entries[0].name, "io.example/direct-origin");
+        println!("{RECEIPT}");
+        return;
+    }
+    let mut origin = mockito::Server::new();
+    let mut proxy = mockito::Server::new();
+    let direct = origin
+        .mock("GET", "/v0.1/servers")
+        .match_query(mockito::Matcher::Any)
+        .match_header("proxy-authorization", mockito::Matcher::Missing)
+        .match_header("authorization", mockito::Matcher::Missing)
+        .with_status(200)
+        .with_body(r#"{"servers":[{"server":{"name":"io.example/direct-origin"}}]}"#)
+        .expect(1)
+        .create();
+    let untouched = proxy
+        .mock("GET", mockito::Matcher::Any)
+        .expect(0)
+        .with_status(502)
+        .with_body("proxy-credential-canary")
+        .create();
+    let proxy_url =
+        proxy
+            .url()
+            .replacen("http://", "http://proxy-user:proxy-credential-canary@", 1);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "registry_ignores_ambient_proxy_credentials",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(CHILD_ENDPOINT, format!("{}/v0.1/servers", origin.url()));
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        child.env(key, &proxy_url);
+    }
+    let output = child.output().unwrap();
+    assert!(
+        output.status.success(),
+        "isolated registry child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(RECEIPT));
+    direct.assert();
+    untouched.assert();
 }
 
 #[test]

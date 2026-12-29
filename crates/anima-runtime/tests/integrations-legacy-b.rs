@@ -10,15 +10,107 @@ use anima_core::settings::{
     DiscordSettings, GeneralSettings, McpSettings, SettingsSection, TwitterSettings,
 };
 use anima_runtime::integrations::{
-    AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit, McpTransport, PeerState,
-    PermissionDecision, SecretUpdate,
+    AcpCloseOutcome, AcpEdit, DiscordEdit, IntegrationError, IntegrationKind, McpEdit,
+    McpTransport, PeerState, PermissionDecision, SecretUpdate,
 };
 use anima_runtime::transfer::{ArchiveSelection, ImportDecision, TransferError};
 use anima_runtime::{ProfilePaths, Runtime};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
+
+#[tokio::test]
+async fn registry_source_is_loopback_once_bound_and_dropped_waiters_hold_shutdown() {
+    use anima_runtime::integrations::McpRegistrySource;
+    for address in ["192.0.2.1:1234", "[2001:db8::1]:1234", "127.0.0.1:0"] {
+        assert!(matches!(
+            McpRegistrySource::isolated(address.parse().unwrap()),
+            Err(IntegrationError::Invalid)
+        ));
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (seen, reached) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::park_timeout(Duration::from_millis(1));
+                }
+                Err(error) => panic!("registry listener: {error}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            assert_eq!(socket.read(&mut byte).unwrap(), 1);
+            request.push(byte[0]);
+        }
+        seen.send(String::from_utf8(request).unwrap()).unwrap();
+        released.recv_timeout(Duration::from_secs(3)).unwrap();
+        let body = r#"{"servers":[{"server":{"name":"io.example/shutdown-receipt"}}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    assert!(runtime.bind_mcp_registry_source(McpRegistrySource::isolated(address).unwrap()));
+    assert!(!runtime.bind_mcp_registry_source(McpRegistrySource::default()));
+    let handle = runtime.handle();
+    let request_handle = handle.clone();
+    let request = tokio::spawn(async move { request_handle.mcp_registry().await });
+    let request_line = tokio::time::timeout(Duration::from_secs(2), reached)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        request_line.lines().next(),
+        Some("GET /v0.1/servers?version=latest&limit=50 HTTP/1.1")
+    );
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(matches!(
+        handle.mcp_registry().await,
+        Err(IntegrationError::Busy)
+    ));
+    assert!(!runtime.bind_mcp_registry_source(McpRegistrySource::isolated(address).unwrap()));
+    {
+        let shutdown = runtime.shutdown();
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            result = &mut shutdown => panic!("shutdown released a live registry worker: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(matches!(
+            handle.mcp_registry().await,
+            Err(IntegrationError::Runtime(
+                anima_runtime::RuntimeError::Closed
+            ))
+        ));
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    worker.join().unwrap();
+    assert!(!runtime.bind_mcp_registry_source(McpRegistrySource::isolated(address).unwrap()));
+    assert!(matches!(
+        handle.mcp_registry().await,
+        Err(IntegrationError::Runtime(
+            anima_runtime::RuntimeError::Closed
+        ))
+    ));
+}
 
 const SECRET: &str = "MT-legacy-b-secret-never-public-4471";
 const MCP_CHILD_ENV: &str = "ANIMA_RUNTIME_LEGACY_B_MCP_CHILD";
@@ -141,6 +233,9 @@ fn mcp_child_mock_server() {
     let Ok(mode) = std::env::var(MCP_CHILD_ENV) else {
         return;
     };
+    if let Some(path) = std::env::var_os("ANIMA_RUNTIME_MCP_PROBE_PID") {
+        std::fs::write(path, std::process::id().to_string()).unwrap();
+    }
     let mut listed = false;
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out);
@@ -150,11 +245,21 @@ fn mcp_child_mock_server() {
             continue;
         };
         let Some(id) = msg.get("id") else { continue };
+        if mode == "probe-hold" && msg["method"] == "initialize" {
+            hold_child();
+        }
         let mut reply = match msg["method"].as_str().unwrap_or_default() {
+            "initialize" if mode == "probe-init-fail" => json!({"error": {
+                "code": -32000, "message": SECRET,
+            }}),
             "initialize" => json!({"result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "legacy-b", "version": "0.1.0"},
+            }}),
+            "tools/list" if mode == "probe-zero" => json!({"result": {"tools": []}}),
+            "tools/list" if mode == "probe-list-fail" => json!({"error": {
+                "code": -32000, "message": SECRET,
             }}),
             "tools/list" if mode == "withdraw" && std::mem::replace(&mut listed, true) => {
                 json!({"error": {"code": -32601, "message": "Discovery unavailable"}})
@@ -194,6 +299,372 @@ fn mcp_child_mock_server() {
             stall_after_prefix(&mut input);
             return;
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn mcp_connection_probe_counts_failures_and_running_authority_are_isolated() {
+    let (directory, runtime) = profile().await;
+    let h = runtime.handle();
+    for (index, (mode, expected)) in [
+        ("1", Some(3)),
+        ("probe-zero", Some(0)),
+        ("probe-init-fail", None),
+        ("probe-list-fail", None),
+        ("1", Some(3)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pid_file = directory.path().join(format!("probe-{index}.pid"));
+        let mut edit = mock_edit("probe");
+        edit.enabled = false;
+        edit.env = Some(BTreeMap::from([
+            (MCP_CHILD_ENV.into(), mode.into()),
+            (
+                "ANIMA_RUNTIME_MCP_PROBE_PID".into(),
+                pid_file.to_str().unwrap().into(),
+            ),
+        ]));
+        h.save_mcp(edit).await.unwrap();
+        let consent = h
+            .confirm_integration_start(IntegrationKind::Mcp, "probe")
+            .unwrap();
+        let result = h.mcp_test("probe", consent).await;
+        match expected {
+            Some(count) => assert_eq!(result.unwrap(), count),
+            None => {
+                let error = result.unwrap_err();
+                assert!(matches!(error, IntegrationError::Failed));
+                assert!(!error.to_string().contains(SECRET));
+            }
+        }
+        let pid: u32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        let peers = h.mcp_peers().await.unwrap();
+        assert_eq!(peers[0].state, PeerState::Stopped);
+        assert!(!peers[0].enabled);
+        assert_eq!(peers[0].discovered_tools, None);
+        assert!(matches!(
+            h.mcp_tools("probe").await,
+            Err(IntegrationError::NotFound)
+        ));
+        assert!(matches!(
+            h.mcp_call("probe", "read_file", json!({})).await,
+            Err(IntegrationError::NotFound)
+        ));
+    }
+    h.save_mcp(mock_edit("running")).await.unwrap();
+    let consent = h
+        .confirm_integration_start(IntegrationKind::Mcp, "running")
+        .unwrap();
+    h.mcp_start("running", consent).await.unwrap();
+    assert_eq!(h.mcp_tools("running").await.unwrap().len(), 3);
+    let consent = h
+        .confirm_integration_start(IntegrationKind::Mcp, "running")
+        .unwrap();
+    assert_eq!(h.mcp_test("running", consent).await.unwrap(), 3);
+    let peers = h.mcp_peers().await.unwrap();
+    let running = peers.iter().find(|peer| peer.name == "running").unwrap();
+    assert_eq!(running.state, PeerState::Running);
+    assert_eq!(running.discovered_tools, Some(3));
+    assert!(
+        h.mcp_call("running", "read_file", json!({"path": "still admitted"}))
+            .await
+            .unwrap()
+            .text
+            .contains("still admitted")
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mcp_connection_probe_rejects_foreign_target_and_stale_approval_before_launch() {
+    let (directory, runtime) = profile().await;
+    let (_other_directory, other) = profile().await;
+    let h = runtime.handle();
+    let foreign = other.handle();
+    let pid_file = directory.path().join("must-not-launch.pid");
+    let mut edit = mock_edit("probe");
+    edit.env.as_mut().unwrap().insert(
+        "ANIMA_RUNTIME_MCP_PROBE_PID".into(),
+        pid_file.to_str().unwrap().into(),
+    );
+    h.save_mcp(edit).await.unwrap();
+    foreign.save_mcp(mock_edit("probe")).await.unwrap();
+    let consent = foreign
+        .confirm_integration_start(IntegrationKind::Mcp, "probe")
+        .unwrap();
+    assert!(matches!(
+        h.mcp_test("probe", consent).await,
+        Err(IntegrationError::ConsentRequired)
+    ));
+    let consent = h
+        .confirm_integration_start(IntegrationKind::Mcp, "probe")
+        .unwrap();
+    assert!(matches!(
+        h.mcp_test("different", consent).await,
+        Err(IntegrationError::ConsentRequired)
+    ));
+    let consent = h
+        .confirm_integration_start(IntegrationKind::Mcp, "probe")
+        .unwrap();
+    h.save_mcp(McpEdit {
+        name: "probe".into(),
+        enabled: false,
+        ..McpEdit::default()
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        h.mcp_test("probe", consent).await,
+        Err(IntegrationError::ConsentExpired)
+    ));
+    assert!(!pid_file.exists());
+    runtime.shutdown().await.unwrap();
+    other.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn mcp_connection_probe_drop_edit_and_shutdown_reap_blocked_children() {
+    for action in ["drop", "edit", "shutdown"] {
+        let (directory, runtime) = profile().await;
+        let h = runtime.handle();
+        let barrier = directory.path().join("held");
+        let _gate = gate(&barrier);
+        let pid_file = directory.path().join("child.pid");
+        let mut edit = mock_edit("probe");
+        edit.env = Some(BTreeMap::from([
+            (MCP_CHILD_ENV.into(), "probe-hold".into()),
+            (BARRIER.into(), barrier.to_str().unwrap().into()),
+            (
+                "ANIMA_RUNTIME_MCP_PROBE_PID".into(),
+                pid_file.to_str().unwrap().into(),
+            ),
+        ]));
+        h.save_mcp(edit).await.unwrap();
+        let consent = h
+            .confirm_integration_start(IntegrationKind::Mcp, "probe")
+            .unwrap();
+        let handle = h.clone();
+        let task = tokio::spawn(async move { handle.mcp_test("probe", consent).await });
+        wait_for(&barrier).await;
+        let pid: u32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+        if action == "drop" {
+            task.abort();
+        } else if action == "edit" {
+            h.save_mcp(McpEdit {
+                name: "probe".into(),
+                enabled: false,
+                ..McpEdit::default()
+            })
+            .await
+            .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(3), runtime.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let result = task.await;
+        if action == "drop" {
+            assert!(result.unwrap_err().is_cancelled());
+        } else {
+            assert!(matches!(
+                result.unwrap(),
+                Err(IntegrationError::Expired | IntegrationError::ConsentExpired)
+            ));
+        }
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "{action} left a temporary child behind"
+        );
+    }
+}
+
+// Real loopback HTTP transport: every response closes its connection, making
+// the exact initialize/notification/list/DELETE sequence observable.
+fn probe_http_server(
+    mode: &'static str,
+) -> (
+    String,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<String>>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let listed = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reached = listed.clone();
+    let (release, released) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut methods = Vec::new();
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing HTTP probe cleanup: {methods:?}"
+            );
+            let (mut socket, _) = match listener.accept() {
+                Ok(socket) => socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::park_timeout(Duration::from_millis(1));
+                    continue;
+                }
+                Err(error) => panic!("HTTP fixture accept failed: {error}"),
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                header.push(byte[0]);
+            }
+            let header = String::from_utf8(header).unwrap();
+            if header.starts_with("DELETE ") {
+                assert!(
+                    header
+                        .to_ascii_lowercase()
+                        .contains("mcp-session-id: fixture-session")
+                );
+                methods.push("DELETE".into());
+                if mode == "delete-timeout" {
+                    let start = std::time::Instant::now();
+                    let mut byte = [0];
+                    assert_eq!(
+                        socket.read(&mut byte).unwrap(),
+                        0,
+                        "DELETE must time out independently of the work budget"
+                    );
+                    assert!(start.elapsed() < Duration::from_secs(2));
+                } else {
+                    socket
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                }
+                return methods;
+            }
+            let length: usize = header
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse().unwrap())
+                })
+                .unwrap();
+            let mut body = vec![0; length];
+            socket.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let method = request["method"].as_str().unwrap();
+            methods.push(method.into());
+            let result = match method {
+                "initialize" if mode == "init-fail" => {
+                    json!({"error": {"code": -32000, "message": SECRET}})
+                }
+                "initialize" => json!({"result": {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "serverInfo": {"name": "fixture", "version": "1"},
+                }}),
+                "notifications/initialized" => {
+                    let status = if mode == "notification-fail" {
+                        "500 Internal Server Error"
+                    } else {
+                        "202 Accepted"
+                    };
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                "tools/list" => {
+                    reached.notify_one();
+                    if mode == "cancel" {
+                        released.recv_timeout(Duration::from_secs(2)).unwrap();
+                    }
+                    if mode == "list-fail" {
+                        json!({"error": {"code": -32000, "message": SECRET}})
+                    } else {
+                        json!({"result": {"tools": []}})
+                    }
+                }
+                _ => panic!("probe must never execute a tool: {method}"),
+            };
+            let mut result = result;
+            result["jsonrpc"] = json!("2.0");
+            result["id"] = request["id"].clone();
+            let body = result.to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: fixture-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (url, listed, release, worker)
+}
+
+#[tokio::test]
+async fn mcp_connection_probe_http_closes_failed_and_cancelled_sessions_with_finite_delete() {
+    for mode in [
+        "init-fail",
+        "notification-fail",
+        "list-fail",
+        "cancel",
+        "delete-timeout",
+    ] {
+        let (_directory, runtime) = profile().await;
+        let h = runtime.handle();
+        let (url, listed, release, server) = probe_http_server(mode);
+        h.save_mcp(McpEdit {
+            name: "http-probe".into(),
+            enabled: false,
+            transport: McpTransport::Http,
+            url: SecretUpdate::Set(url),
+            token: SecretUpdate::Set(SECRET.into()),
+            ..McpEdit::default()
+        })
+        .await
+        .unwrap();
+        let consent = h
+            .confirm_integration_start(IntegrationKind::Mcp, "http-probe")
+            .unwrap();
+        let handle = h.clone();
+        let task = tokio::spawn(async move { handle.mcp_test("http-probe", consent).await });
+        if mode == "cancel" {
+            tokio::time::timeout(Duration::from_secs(3), listed.notified())
+                .await
+                .unwrap();
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            release.send(()).unwrap();
+        } else {
+            let result = task.await.unwrap();
+            if mode == "delete-timeout" {
+                assert_eq!(result.unwrap(), 0);
+            } else {
+                let error = result.unwrap_err();
+                assert!(matches!(error, IntegrationError::Failed));
+                assert!(!error.to_string().contains(SECRET));
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(3), runtime.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let methods = server.join().unwrap();
+        let expected: &[&str] = match mode {
+            "init-fail" => &["initialize", "DELETE"],
+            "notification-fail" => &["initialize", "notifications/initialized", "DELETE"],
+            _ => &[
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "DELETE",
+            ],
+        };
+        assert_eq!(methods.as_slice(), expected, "{mode}");
     }
 }
 
@@ -440,9 +911,11 @@ async fn mcp_masks_keep_only_the_selected_peers_saved_token_header_and_environme
     assert!(saved["local"]["env"]["API_KEY"] == "private-env");
     let peers = handle.mcp_peers().await.unwrap();
     assert_eq!(peers.len(), 2);
-    assert!(peers
-        .iter()
-        .all(|peer| peer.has_secrets && peer.state == PeerState::Stopped));
+    assert!(
+        peers
+            .iter()
+            .all(|peer| peer.has_secrets && peer.state == PeerState::Stopped)
+    );
     let projection = format!("{peers:?}");
     for marker in [
         SECRET,
@@ -663,12 +1136,14 @@ async fn failed_rediscovery_revokes_previously_listed_tools_on_the_same_peer() {
         .confirm_integration_start(IntegrationKind::Mcp, "filesystem")
         .unwrap();
     handle.mcp_start("filesystem", consent).await.unwrap();
-    assert!(handle
-        .mcp_tools("filesystem")
-        .await
-        .unwrap()
-        .iter()
-        .any(|tool| tool.name == "read_file"));
+    assert!(
+        handle
+            .mcp_tools("filesystem")
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "read_file")
+    );
     assert_eq!(
         handle.mcp_peers().await.unwrap()[0].discovered_tools,
         Some(3)
@@ -1089,6 +1564,502 @@ async fn acp_prompt_accumulates_streamed_chunks_without_event_buffer() {
     assert!(!first.contains("permission"));
     handle.acp_stop(&session.id).await.unwrap();
     runtime.shutdown().await.unwrap();
+}
+
+const CLOSE_CHILD: &str = "ANIMA_RUNTIME_CLOSE_CHILD";
+const CLOSE_PATH: &str = "ANIMA_RUNTIME_CLOSE_PATH";
+const CLOSE_REMOTE: &str = "private-remote-session-4471";
+
+#[test]
+fn acp_close_owned_agent() {
+    let Ok(mode) = std::env::var(CLOSE_CHILD) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(std::env::var_os(CLOSE_PATH).unwrap());
+    let remote = match mode.as_str() {
+        "contains-remote" => "token",
+        "remote-contains" => "prefix-token-suffix",
+        "overlap" => "defghi",
+        "self-overlap" | "empty-remote" | "empty-blank" => "",
+        _ => CLOSE_REMOTE,
+    };
+    let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+    alive.try_lock().unwrap();
+    writeln!(alive, "{}", std::process::id()).unwrap();
+    let mut transcript = std::fs::File::create(path.with_extension("requests")).unwrap();
+    let mut input = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    writeln!(out).unwrap();
+    while let Some(Ok(line)) = (&mut input).lines().next() {
+        let request: Value = serde_json::from_str(&line).unwrap();
+        writeln!(transcript, "{request}").unwrap();
+        transcript.flush().unwrap();
+        let mut send = |value| {
+            writeln!(out, "{value}").unwrap();
+            out.flush().unwrap();
+        };
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => json!({"protocolVersion":1}),
+            "session/new" => json!({"sessionId":remote}),
+            "session/close" => {
+                assert_eq!(request["params"]["sessionId"], remote);
+                std::fs::write(path.with_extension("closing"), b"closing").unwrap();
+                if mode == "eof" {
+                    return;
+                }
+                if mode == "hold" {
+                    await_release(&path);
+                }
+                if mode == "refuse"
+                    || mode == "blank"
+                    || mode == "unsupported"
+                    || mode == "boundary"
+                    || matches!(
+                        mode.as_str(),
+                        "contains-remote"
+                            | "remote-contains"
+                            | "overlap"
+                            | "self-overlap"
+                            | "empty-remote"
+                            | "empty-blank"
+                    )
+                {
+                    let reason = match mode.as_str() {
+                        "blank" | "empty-blank" => " \n\t".into(),
+                        "contains-remote" | "remote-contains" => {
+                            "agent is busy prefix-token-suffix".into()
+                        }
+                        "overlap" => "agent is busy abcdefghi".into(),
+                        "self-overlap" => "agent is busy ababa".into(),
+                        "empty-remote" => "agent is busy".into(),
+                        "boundary" => "界".repeat(512),
+                        _ => format!(
+                            "agent is busy {remote} {SECRET} {}{SECRET}",
+                            "界".repeat(470)
+                        ),
+                    };
+                    send(json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+                        "code":if mode == "unsupported" { -32601 } else { -32000 }, "message":reason
+                    }}));
+                    continue;
+                }
+                json!({})
+            }
+            "session/prompt" => {
+                send(
+                    json!({"jsonrpc":"2.0", "id":9901, "method":"session/request_permission", "params":{
+                        "sessionId":remote, "toolCall":{"title":"Read a test file"},
+                        "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]
+                    }}),
+                );
+                let choice: Value =
+                    serde_json::from_str(&(&mut input).lines().next().unwrap().unwrap()).unwrap();
+                let choice = choice["result"]["outcome"]["optionId"].as_str().unwrap();
+                send(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":remote,"update":{"sessionUpdate":"agent_message_chunk", "content":{
+                        "type":"text","text":format!("choice:{choice}")
+                    }}
+                }}));
+                json!({"stopReason":"end_turn"})
+            }
+            method => panic!("unexpected lifecycle method {method}"),
+        };
+        send(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+    }
+}
+
+async fn close_agent(
+    handle: &anima_runtime::RuntimeHandle,
+    path: &std::path::Path,
+    mode: &str,
+) -> String {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    handle
+        .save_acp(AcpEdit {
+            name: name.into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "acp_close_owned_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some(BTreeMap::from([
+                (CLOSE_CHILD.into(), mode.into()),
+                (CLOSE_PATH.into(), path.to_str().unwrap().into()),
+                (
+                    "PRIVATE_TOKEN".into(),
+                    match mode {
+                        "contains-remote" => "prefix-token-suffix",
+                        "remote-contains" => "token",
+                        "overlap" => "abcdef",
+                        "self-overlap" => "aba",
+                        _ => SECRET,
+                    }
+                    .into(),
+                ),
+            ])),
+            ..AcpEdit::default()
+        })
+        .await
+        .unwrap();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Acp, name)
+        .unwrap();
+    handle.acp_start(name, consent).await.unwrap().id
+}
+
+fn assert_close_reaped(path: &std::path::Path) {
+    let alive = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path.with_extension("alive"))
+        .unwrap();
+    alive.try_lock().expect("terminal close retained its child");
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(path.with_extension("alive")).unwrap();
+        assert!(
+            !std::path::Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            "terminal close did not reap its child"
+        );
+    }
+}
+
+async fn close_permission(
+    handle: &anima_runtime::RuntimeHandle,
+) -> anima_runtime::integrations::PermissionView {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(permission) = handle.acp_permissions().await.unwrap().into_iter().next() {
+                return permission;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn acp_close_refusal_scrubs_before_bounding_and_preserves_same_child_permission_policy() {
+    for mode in ["refuse", "blank", "unsupported", "boundary"] {
+        let (directory, runtime) = profile().await;
+        let handle = runtime.handle();
+        let path = directory.path().join("refusing");
+        let id = close_agent(&handle, &path, mode).await;
+        let paths = ProfilePaths::preview(directory.path()).unwrap();
+        let saved = std::fs::read(paths.data.join("acp.json")).unwrap();
+        let pid = std::fs::read(path.with_extension("alive")).unwrap();
+        let pending_approval = handle
+            .confirm_integration_start(IntegrationKind::Acp, "refusing")
+            .unwrap();
+        let AcpCloseOutcome::Refused { reason } = handle.acp_close_session(&id).await.unwrap()
+        else {
+            panic!("refusal became success");
+        };
+        assert!(!reason.contains(SECRET) && !reason.contains(CLOSE_REMOTE));
+        assert!(
+            !reason.contains("MT-legacy-b-secret"),
+            "truncation exposed a partial secret"
+        );
+        assert!(reason.chars().count() <= 512);
+        match mode {
+            "refuse" => {
+                assert!(reason.starts_with("agent is busy [private] [private]"));
+                assert_eq!(reason.chars().count(), 512);
+                assert_eq!(
+                    reason,
+                    format!(
+                        "agent is busy [private] [private] {}[privat…",
+                        "界".repeat(470)
+                    )
+                );
+            }
+            "blank" => assert_eq!(reason, "The agent did not provide a reason."),
+            "unsupported" => assert!(reason.contains("does not support")),
+            _ => assert_eq!(
+                reason,
+                "界".repeat(512),
+                "an exactly bounded reason must not be truncated"
+            ),
+        }
+        assert_eq!(std::fs::read(paths.data.join("acp.json")).unwrap(), saved);
+        let sessions = handle.acp_sessions().await.unwrap();
+        assert_eq!(sessions[0].id, id);
+        assert!(!sessions[0].busy);
+        for _ in 0..2 {
+            let task = {
+                let handle = handle.clone();
+                let id = id.clone();
+                tokio::spawn(async move { handle.acp_prompt(&id, "Test permission".into()).await })
+            };
+            let permission = close_permission(&handle).await;
+            assert!(matches!(
+                handle.acp_close_session(&id).await,
+                Err(IntegrationError::Busy)
+            ));
+            handle
+                .acp_answer(&permission.id, PermissionDecision::AllowOnce)
+                .await
+                .unwrap();
+            assert_eq!(task.await.unwrap().unwrap(), "choice:yes");
+        }
+        assert_eq!(std::fs::read(path.with_extension("alive")).unwrap(), pid);
+        // A close never revokes a separate saved start approval.
+        assert!(matches!(
+            handle.acp_start("refusing", pending_approval).await,
+            Err(IntegrationError::Busy)
+        ));
+        let methods = std::fs::read_to_string(path.with_extension("requests")).unwrap();
+        assert!(!methods.contains("session/delete"));
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn acp_close_refusal_masks_original_overlaps_and_preserves_empty_remote_semantics() {
+    for (mode, expected, fragments) in [
+        (
+            "contains-remote",
+            "agent is busy [private]",
+            &["prefix", "suffix", "token"][..],
+        ),
+        (
+            "remote-contains",
+            "agent is busy [private]",
+            &["prefix", "suffix", "token"][..],
+        ),
+        (
+            "overlap",
+            "agent is busy [private]",
+            &["abc", "def", "ghi"][..],
+        ),
+        (
+            "self-overlap",
+            "agent is busy [private]",
+            &["aba", "ba"][..],
+        ),
+        ("empty-remote", "agent is busy", &[][..]),
+        (
+            "empty-blank",
+            "The agent did not provide a reason.",
+            &[][..],
+        ),
+    ] {
+        let (directory, runtime) = profile().await;
+        let handle = runtime.handle();
+        let path = directory.path().join("private-refusal");
+        let id = close_agent(&handle, &path, mode).await;
+        let AcpCloseOutcome::Refused { reason } = handle.acp_close_session(&id).await.unwrap()
+        else {
+            panic!("a refusal became close success");
+        };
+        assert_eq!(reason, expected, "wrong visible reason for {mode}");
+        for fragment in fragments {
+            assert!(
+                !reason.contains(fragment),
+                "private fragment escaped for {mode}: {fragment}"
+            );
+        }
+        assert_eq!(handle.acp_sessions().await.unwrap()[0].id, id);
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn acp_close_admission_is_per_session_foreign_safe_and_drop_drains_owned_child() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let path = directory.path().join("closing");
+    let barrier = gate(&path);
+    let id = close_agent(&handle, &path, "hold").await;
+    let sibling = directory.path().join("sibling");
+    let other = close_agent(&handle, &sibling, "ack").await;
+    assert_ne!(id, other);
+    let (_foreign, foreign) = profile().await;
+    assert!(matches!(
+        foreign.handle().acp_close_session(&id).await,
+        Err(IntegrationError::NotFound)
+    ));
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let saved = std::fs::read(paths.data.join("acp.json")).unwrap();
+    let approval = handle
+        .confirm_integration_start(IntegrationKind::Acp, "closing")
+        .unwrap();
+    let abandoned = handle.acp_close_session(&id);
+    drop(abandoned);
+    assert!(
+        !path.with_extension("closing").exists(),
+        "an unpolled close executed"
+    );
+    let task = {
+        let handle = handle.clone();
+        let id = id.clone();
+        tokio::spawn(async move { handle.acp_close_session(&id).await })
+    };
+    wait_for(&path.with_extension("closing")).await;
+    assert!(matches!(
+        handle.acp_close_session(&id).await,
+        Err(IntegrationError::Busy)
+    ));
+    assert!(matches!(
+        handle.acp_prompt(&id, "must not execute".into()).await,
+        Err(IntegrationError::Busy)
+    ));
+    assert_eq!(
+        handle.acp_close_session(&other).await.unwrap(),
+        AcpCloseOutcome::Closed
+    );
+    assert_close_reaped(&sibling);
+    task.abort();
+    let _ = task.await;
+    assert_eq!(
+        handle
+            .acp_peers()
+            .await
+            .unwrap()
+            .iter()
+            .find(|peer| peer.name == "closing")
+            .unwrap()
+            .state,
+        PeerState::Running
+    );
+    drop(barrier);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !handle.acp_sessions().await.unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_close_reaped(&path);
+    assert_eq!(std::fs::read(paths.data.join("acp.json")).unwrap(), saved);
+    assert!(matches!(
+        handle.acp_close_session(&id).await,
+        Err(IntegrationError::NotFound)
+    ));
+    let methods = std::fs::read_to_string(path.with_extension("requests")).unwrap();
+    assert_eq!(methods.matches("session/close").count(), 1);
+    assert!(!methods.contains("session/delete") && !methods.contains("session/prompt"));
+    handle.acp_start("closing", approval).await.unwrap();
+    runtime.shutdown().await.unwrap();
+    foreign.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_close_after_a_cancelled_prompt_uses_a_fresh_admission() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let path = directory.path().join("cancelled");
+    let release = gate(&path);
+    let mut edit = mock_acp_edit("cancelled", "drain");
+    edit.env
+        .as_mut()
+        .unwrap()
+        .insert(BARRIER.into(), path.to_str().unwrap().into());
+    handle.save_acp(edit).await.unwrap();
+    let approval = handle
+        .confirm_integration_start(IntegrationKind::Acp, "cancelled")
+        .unwrap();
+    let session = handle.acp_start("cancelled", approval).await.unwrap();
+    let task = {
+        let handle = handle.clone();
+        let id = session.id.clone();
+        tokio::spawn(async move { handle.acp_prompt(&id, "first".into()).await })
+    };
+    close_permission(&handle).await;
+    handle.acp_cancel(&session.id).await.unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(IntegrationError::Expired)
+    ));
+    wait_for(&path.with_extension("denied")).await;
+    assert!(matches!(
+        handle.acp_close_session(&session.id).await,
+        Err(IntegrationError::Busy)
+    ));
+    drop(release);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while handle.acp_sessions().await.unwrap()[0].busy {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        handle.acp_close_session(&session.id).await.unwrap(),
+        AcpCloseOutcome::Closed
+    );
+    assert!(handle.acp_sessions().await.unwrap().is_empty());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_close_uncertain_eof_retires_without_success_or_saved_registry_mutation() {
+    let (directory, runtime) = profile().await;
+    let handle = runtime.handle();
+    let path = directory.path().join("eof");
+    let id = close_agent(&handle, &path, "eof").await;
+    let approval = handle
+        .confirm_integration_start(IntegrationKind::Acp, "eof")
+        .unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let saved = std::fs::read(paths.data.join("acp.json")).unwrap();
+    assert!(handle.acp_close_session(&id).await.is_err());
+    assert_close_reaped(&path);
+    assert!(handle.acp_sessions().await.unwrap().is_empty());
+    assert_eq!(std::fs::read(paths.data.join("acp.json")).unwrap(), saved);
+    handle.acp_start("eof", approval).await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_close_force_stop_edit_and_shutdown_preempt_pending_acknowledgement() {
+    for action in ["stop", "edit", "shutdown"] {
+        let (directory, runtime) = profile().await;
+        let handle = runtime.handle();
+        let path = directory.path().join("blocked");
+        let _barrier = gate(&path);
+        let id = close_agent(&handle, &path, "hold").await;
+        let task = {
+            let handle = handle.clone();
+            let id = id.clone();
+            tokio::spawn(async move { handle.acp_close_session(&id).await })
+        };
+        wait_for(&path.with_extension("closing")).await;
+        match action {
+            "shutdown" => tokio::time::timeout(Duration::from_secs(3), runtime.shutdown())
+                .await
+                .unwrap()
+                .unwrap(),
+            "edit" => tokio::time::timeout(
+                Duration::from_secs(3),
+                handle.save_acp(AcpEdit {
+                    name: "blocked".into(),
+                    enabled: false,
+                    ..AcpEdit::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+            _ => tokio::time::timeout(Duration::from_secs(3), handle.acp_stop(&id))
+                .await
+                .unwrap()
+                .unwrap(),
+        }
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(IntegrationError::Expired)
+        ));
+        assert_close_reaped(&path);
+        let methods = std::fs::read_to_string(path.with_extension("requests")).unwrap();
+        assert!(!methods.contains("session/delete"));
+        if action != "shutdown" {
+            runtime.shutdown().await.unwrap();
+        }
+    }
 }
 
 fn discord_base() -> Value {
@@ -1628,10 +2599,12 @@ async fn discord_masked_disable_preserves_the_token_without_granting_start_permi
     let handle = runtime.handle();
     let mut settings = handle.discord_settings().await.unwrap();
     assert!(!settings.has_token);
-    assert!(serde_json::to_value(&settings)
-        .unwrap()
-        .get("token")
-        .is_none());
+    assert!(
+        serde_json::to_value(&settings)
+            .unwrap()
+            .get("token")
+            .is_none()
+    );
     settings.enabled = true;
     settings.owner_username = "alice".into();
     settings.chat_mode = "steer".into();
@@ -1751,11 +2724,13 @@ async fn foreign_vault_consent_cannot_write_or_replace_private_sections() {
         handle.apply_vault(review, ImportDecision::Confirm).await,
         Err(TransferError::WrongProfile)
     ));
-    assert!(handle
-        .saved_settings::<GeneralSettings>()
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        handle
+            .saved_settings::<GeneralSettings>()
+            .await
+            .unwrap()
+            .is_none()
+    );
     for (key, value) in &originals {
         assert!(&stored_setting(&directory, key).unwrap() == value);
     }
@@ -1821,9 +2796,11 @@ async fn public_preferences_can_transfer_but_imports_cannot_install_integration_
         .collect_vault(ArchiveSelection::try_from_domains(&["chats"]).unwrap())
         .await
         .unwrap();
-    assert!(!export
-        .windows(SECRET.len())
-        .any(|part| part == SECRET.as_bytes()));
+    assert!(
+        !export
+            .windows(SECRET.len())
+            .any(|part| part == SECRET.as_bytes())
+    );
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(export)).unwrap();
     let rows: Vec<Value> =
         serde_json::from_reader(archive.by_name("settings/settings.json").unwrap()).unwrap();

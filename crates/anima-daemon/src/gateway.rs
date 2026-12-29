@@ -59,8 +59,8 @@ type RpcHandler =
     Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
 
 use anima_channel::{
-    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4, ChannelConfig, ChannelServer,
-    GatewayControlApply, GatewayControlStatus, ServerHandle,
+    ChannelConfig, ChannelServer, GatewayControlApply, GatewayControlStatus, ServerHandle,
+    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4,
 };
 
 /// How often the daemon re-tries a failed bind (e.g. while the desktop app
@@ -3901,18 +3901,22 @@ impl Gateway {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("stdio");
                             let mut client = build_mcp_client(value, transport)?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(3),
-                            ));
-                            deadline.check(client.initialize())?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(3),
-                            ));
-                            let tools = deadline.check(client.tools_list())?;
+                            let tools = (|| {
+                                client.set_timeout(bounded_client_timeout(
+                                    value,
+                                    &deadline,
+                                    Duration::from_secs(3),
+                                ));
+                                deadline.check(client.initialize().map_err(|e| e.to_string()))?;
+                                client.set_timeout(bounded_client_timeout(
+                                    value,
+                                    &deadline,
+                                    Duration::from_secs(3),
+                                ));
+                                deadline.check(client.tools_list().map_err(|e| e.to_string()))
+                            })();
+                            client.close();
+                            let tools = tools?;
                             let tools: Vec<serde_json::Value> = tools
                                 .into_iter()
                                 .map(|t| {
@@ -3923,7 +3927,6 @@ impl Gateway {
                                     })
                                 })
                                 .collect();
-                            client.close();
                             Ok(serde_json::json!({ "tools": tools }))
                         })
                     },
@@ -3959,10 +3962,14 @@ impl Gateway {
                             .cloned()
                             .unwrap_or_else(|| serde_json::json!({}));
                         let mut client = build_mcp_client(value, transport)?;
-                    client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
-                    deadline.check(client.initialize())?;
-                    client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
-                    let result = deadline.check(client.tools_call(tool_name, arguments))?;
+                    let result = (|| {
+                        client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
+                        deadline.check(client.initialize().map_err(|e| e.to_string()))?;
+                        client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
+                        deadline.check(client.tools_call(tool_name, arguments).map_err(|e| e.to_string()))
+                    })();
+                    client.close();
+                    let result = result?;
                     let text = result.text();
                     let content: Vec<serde_json::Value> = result
                         .content
@@ -3976,7 +3983,6 @@ impl Gateway {
                             }
                         })
                         .collect();
-                    client.close();
                         Ok(serde_json::json!({
                             "text": text,
                             "content": content,
@@ -4093,29 +4099,36 @@ impl Gateway {
                                 .get("transport")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("stdio");
-                            let mut client = build_mcp_client(value, transport).map_err(|_| {
+                            let client = build_mcp_client(value, transport).map_err(|_| {
                                 "mcp test failed: invalid server config".to_string()
                             })?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(3),
-                            ));
-                            // Errors from the transport can embed the URL/command, so
-                            // translate them into fixed strings instead of echoing.
-                            deadline
-                                .check(client.initialize())
-                                .map_err(|_| "mcp test failed at initialize".to_string())?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(3),
-                            ));
-                            let tool_count = deadline
-                                .check(client.tools_list())
-                                .map_err(|_| "mcp test failed at tools_list".to_string())?
-                                .len();
-                            client.close();
+                            // Keep deadline ownership and fixed public error strings here;
+                            // the domain probe owns cleanup on every handshake/list exit.
+                            let tool_count = client
+                                .probe(|_| {
+                                    if deadline.expired()
+                                        || deadline.start.elapsed() >= deadline.deadline
+                                    {
+                                        return Err(anima_mcp::McpError::Timeout {
+                                            method: "connection test".into(),
+                                            timeout: deadline.deadline,
+                                        });
+                                    }
+                                    Ok(bounded_client_timeout(
+                                        value,
+                                        &deadline,
+                                        Duration::from_secs(3),
+                                    )
+                                    .max(Duration::from_millis(1)))
+                                })
+                                .map_err(|error| match error.stage {
+                                    anima_mcp::McpProbeStage::Initialize => {
+                                        "mcp test failed at initialize".to_string()
+                                    }
+                                    anima_mcp::McpProbeStage::ToolsList => {
+                                        "mcp test failed at tools_list".to_string()
+                                    }
+                                })?;
                             // Count only: neither tool payloads nor credentials leave
                             // the daemon through this verb.
                             Ok(serde_json::json!({ "ok": true, "toolCount": tool_count }))
@@ -5293,55 +5306,7 @@ fn port_from_env() -> Option<u16> {
         .and_then(|v| v.trim().parse::<u16>().ok())
 }
 
-/// Clamp a client-supplied `limit` so one RPC cannot request an unbounded
-/// table scan. Missing/garbage limits fall back to `default`.
-/// One-shot MCP client handle used by the daemon RPC handlers. Wraps either
-/// transport behind a uniform, string-error surface.
-enum McpClient {
-    Stdio(anima_mcp::McpStdioClient),
-    Http(anima_mcp::McpHttpClient),
-}
-
-impl McpClient {
-    fn initialize(&mut self) -> Result<(), String> {
-        match self {
-            McpClient::Stdio(c) => c.initialize().map(|_| ()).map_err(|e| e.to_string()),
-            McpClient::Http(c) => c.initialize().map(|_| ()).map_err(|e| e.to_string()),
-        }
-    }
-
-    fn tools_list(&self) -> Result<Vec<anima_mcp::McpToolDescriptor>, String> {
-        match self {
-            McpClient::Stdio(c) => c.tools_list().map_err(|e| e.to_string()),
-            McpClient::Http(c) => c.tools_list().map_err(|e| e.to_string()),
-        }
-    }
-
-    fn tools_call(
-        &self,
-        name: &str,
-        arguments: serde_json::Value,
-    ) -> Result<anima_mcp::McpToolResult, String> {
-        match self {
-            McpClient::Stdio(c) => c.tools_call(name, arguments).map_err(|e| e.to_string()),
-            McpClient::Http(c) => c.tools_call(name, arguments).map_err(|e| e.to_string()),
-        }
-    }
-
-    fn set_timeout(&mut self, timeout: std::time::Duration) {
-        match self {
-            McpClient::Stdio(c) => c.set_timeout(timeout),
-            McpClient::Http(c) => c.set_timeout(timeout),
-        }
-    }
-
-    fn close(self) {
-        match self {
-            McpClient::Stdio(c) => c.close(),
-            McpClient::Http(c) => c.close(),
-        }
-    }
-}
+use anima_mcp::McpClient;
 
 /// Resolve `MCP_SECRET_MASK` (`"********"`) placeholders echoed by a client
 /// back into the real stored values from `settings/mcp` when the payload names
@@ -5524,11 +5489,7 @@ fn parse_string_pairs(value: &serde_json::Value, key: &str) -> Option<Vec<(Strin
                 out.push((k.clone(), s.to_string()));
             }
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        if out.is_empty() { None } else { Some(out) }
     } else if let Some(arr) = value.get(key).and_then(|v| v.as_array()) {
         let mut out = Vec::new();
         for item in arr {
@@ -5546,11 +5507,7 @@ fn parse_string_pairs(value: &serde_json::Value, key: &str) -> Option<Vec<(Strin
                 }
             }
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        if out.is_empty() { None } else { Some(out) }
     } else {
         None
     }
@@ -5627,7 +5584,7 @@ fn resolve_enabled_provider_for_rpc(
     explicit_model: Option<&str>,
 ) -> Result<Option<ResolvedRpcProvider>, String> {
     use anima_core::providers::{
-        is_retired_provider_id, is_supported_provider, resolve_provider, ENV_PROVIDER,
+        ENV_PROVIDER, is_retired_provider_id, is_supported_provider, resolve_provider,
     };
 
     let mut requested = explicit_provider_id.unwrap_or("").trim();
@@ -6770,8 +6727,8 @@ mod tests {
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         /// First `CHAT_MAX_CONCURRENT_TURNS` streams park on `gate`; the
         /// arrivals channel records when `stream()` is actually entered.
@@ -6869,8 +6826,8 @@ mod tests {
     #[test]
     fn chat_send_pumps_only_forward_their_own_session() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
         struct GatedMock {
@@ -6979,7 +6936,7 @@ mod tests {
         let _turn_guard = lock_chat_turns();
         use anima_channel::wire::ChatCancelReply;
         use anima_types::ChatSendReply;
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
         use std::time::Duration;
 
         struct CancelThenLeakMock {
@@ -7427,7 +7384,7 @@ mod tests {
     #[test]
     fn chat_send_gen_ui_capability_routes_to_a2ui_only_when_requested() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
 
         struct RecordingMock {
             systems: mpsc::Sender<Option<String>>,
@@ -8820,7 +8777,7 @@ mod tests {
     #[test]
     fn chat_send_uses_stored_provider_and_model() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
 
         struct SelectionCapture {
             seen: mpsc::Sender<(String, String)>,
@@ -8954,8 +8911,8 @@ mod tests {
         let reply = h("vault.secret_key_policy", &serde_json::json!({})).expect("policy Ok");
 
         use anima_core::providers::{
-            is_secret_argv_flag, SECRET_ARGV_FLAG_SUBSTRINGS, SECRET_CONFIG_KEY_SUBSTRINGS,
-            SECRET_CONFIG_KEY_SUFFIXES, SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS,
+            SECRET_ARGV_FLAG_SUBSTRINGS, SECRET_CONFIG_KEY_SUBSTRINGS, SECRET_CONFIG_KEY_SUFFIXES,
+            SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS, is_secret_argv_flag,
         };
         assert_eq!(
             reply["substrings"],
@@ -8987,16 +8944,20 @@ mod tests {
                 "argv example check for {flag}"
             );
         }
-        assert!(reply["argv_secret_flags"]["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["flag"] == "--token" && e["is_secret"] == true));
-        assert!(reply["argv_secret_flags"]["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["flag"] == "--port" && e["is_secret"] == false));
+        assert!(
+            reply["argv_secret_flags"]["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["flag"] == "--token" && e["is_secret"] == true)
+        );
+        assert!(
+            reply["argv_secret_flags"]["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["flag"] == "--port" && e["is_secret"] == false)
+        );
 
         // Only the policy itself: no stored key names, values or config blobs.
         let obj = reply.as_object().unwrap();
@@ -9081,16 +9042,20 @@ mod tests {
                 "example check for {key}"
             );
         }
-        assert!(reply["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true));
-        assert!(reply["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true));
+        assert!(
+            reply["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true)
+        );
+        assert!(
+            reply["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true)
+        );
     }
 
     #[test]
@@ -9480,7 +9445,7 @@ mod tests {
     ];
 
     fn run_acp_agent(mode: &str) {
-        use serde_json::{json, Value};
+        use serde_json::{Value, json};
         use std::io::{BufRead, Write};
 
         fn send(frame: Value) {
@@ -9936,9 +9901,11 @@ mod tests {
         let mut client = RawWs::connect(port);
         client.authenticate(&token);
         let subscribed = client.subscribe(&[anima_channel::EventTopic::AcpEvent]);
-        assert!(subscribed
-            .topics
-            .contains(&anima_channel::EventTopic::AcpEvent));
+        assert!(
+            subscribed
+                .topics
+                .contains(&anima_channel::EventTopic::AcpEvent)
+        );
 
         // Multiplexed single-socket expect: send run tagged id=1, read
         // frames until the permission event arrives, send answer tagged
@@ -12609,10 +12576,12 @@ mod tests {
             assert_eq!(rows[0].content, text);
         }
         assert_eq!(index.count().unwrap(), 2);
-        assert!(index
-            .list_for_prompt(2, None, &Default::default())
-            .unwrap()
-            .is_empty());
+        assert!(
+            index
+                .list_for_prompt(2, None, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
         let orphan = db
             .with_connection(|conn| {
                 let mut stmt = conn.prepare(
@@ -13550,9 +13519,12 @@ mod tests {
             "object": "chat.completion.chunk",
             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
         });
-        spawn_http_mock(format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"
-        ), expected_requests)
+        spawn_http_mock(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"
+            ),
+            expected_requests,
+        )
     }
 
     fn single_http_reply(status: &str, body: &str) -> TinyOpenAiMock {
@@ -13850,10 +13822,12 @@ mod tests {
         assert_eq!(reply["audio"], "AwQ=");
         local.handle.join().unwrap();
         let local_request = local.captured.lock().unwrap();
-        assert!(!local_request[0]
-            .0
-            .to_ascii_lowercase()
-            .contains("authorization:"));
+        assert!(
+            !local_request[0]
+                .0
+                .to_ascii_lowercase()
+                .contains("authorization:")
+        );
     }
 
     #[test]
@@ -13882,9 +13856,11 @@ mod tests {
         .expect_err("provider rejection must not become playable audio");
         assert_eq!(error, "speech.synthesize: saved speech service unavailable");
         server.handle.join().unwrap();
-        assert!(server.captured.lock().unwrap()[0]
-            .0
-            .contains("Bearer reflected-test-key"));
+        assert!(
+            server.captured.lock().unwrap()[0]
+                .0
+                .contains("Bearer reflected-test-key")
+        );
     }
 
     #[test]
@@ -14225,9 +14201,11 @@ mod tests {
             "Miso the cat napped near the warm radiator"
         );
         assert_eq!(entries[0]["kind"], "journal");
-        assert!(entries[0]["source_id"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
+        assert!(
+            entries[0]["source_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert!(entries[0]["score"].as_f64().is_some_and(|s| s > 0.0));
 
         // 2. Scoped retrieval isolates characterId/universeId and drops zero-score rows.
@@ -14398,9 +14376,11 @@ mod tdd_w044_tests {
         assert!(err.contains("allowActions"), "{err}");
         let write = |contents: &str| std::fs::write(&config, contents).unwrap();
         write("not json");
-        assert!(require_actions(&config, "127.0.0.1")
-            .expect_err("invalid JSON must deny")
-            .starts_with(ACTIONS_DISABLED_PREFIX));
+        assert!(
+            require_actions(&config, "127.0.0.1")
+                .expect_err("invalid JSON must deny")
+                .starts_with(ACTIONS_DISABLED_PREFIX)
+        );
         // String "true" is not literal JSON true.
         write(r#"{"allowActions": "true"}"#);
         assert!(require_actions(&config, "127.0.0.1").is_err());
@@ -14686,11 +14666,11 @@ mod tdd_w044_tests {
             base(serde_json::json!({"content": "   "})).unwrap_err(),
             "missing content"
         );
-        assert!(base(
-            serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)})
-        )
-        .unwrap_err()
-        .contains("content exceeds cap"));
+        assert!(
+            base(serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)}))
+                .unwrap_err()
+                .contains("content exceeds cap")
+        );
         assert_eq!(
             base(serde_json::json!({"character_id": "c".repeat(129)})).unwrap_err(),
             "invalid character_id"

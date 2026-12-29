@@ -83,6 +83,8 @@ pub fn list_registry_servers(
     }
 
     let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(crate::types::DEFAULT_REQUEST_TIMEOUT)
         .timeout(crate::types::DEFAULT_REQUEST_TIMEOUT)
         .build()
@@ -271,7 +273,10 @@ mod tdd_w114_tests {
 
     #[test]
     fn only_first_remote_considered_even_if_its_url_invalid() {
-        let e = parse_entry(&json!({"name":"a","remotes":[{"type":"stdio"},{"url":"https://second.example.com"}]})).unwrap();
+        let e = parse_entry(
+            &json!({"name":"a","remotes":[{"type":"stdio"},{"url":"https://second.example.com"}]}),
+        )
+        .unwrap();
         assert_eq!(e.url, "");
         let e2 = parse_entry(&json!({"name":"a","remotes":[]})).unwrap();
         assert_eq!(e2.url, "");
@@ -301,7 +306,8 @@ mod tdd_w114_tests {
 
     #[test]
     fn bare_record_full_fields() {
-        let e = parse_entry(&json!({"name":"bare/name","description":"d","version":"0.1"})).unwrap();
+        let e =
+            parse_entry(&json!({"name":"bare/name","description":"d","version":"0.1"})).unwrap();
         assert_eq!(e.name, "bare/name");
         assert_eq!(e.description, "d");
         assert_eq!(e.version.as_deref(), Some("0.1"));
@@ -316,9 +322,18 @@ mod tdd_w114_step2_tests {
 
     #[test]
     fn step2_non_string_name_types_all_skipped() {
-        for bad in [json!(42), json!(true), json!({"n":1}), json!(["a"]), json!(null)] {
+        for bad in [
+            json!(42),
+            json!(true),
+            json!({"n":1}),
+            json!(["a"]),
+            json!(null),
+        ] {
             assert!(parse_entry(&json!({"name": bad})).is_none(), "name={bad}");
-            assert!(parse_entry(&json!({"server": {"name": bad}})).is_none(), "wrapped name={bad}");
+            assert!(
+                parse_entry(&json!({"server": {"name": bad}})).is_none(),
+                "wrapped name={bad}"
+            );
         }
     }
 
@@ -352,7 +367,8 @@ mod tdd_w114_step2_tests {
             "version":false,
             "packages":123,
             "websiteUrl":12.5
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(e.name, "ok");
         assert_eq!(e.description, "");
         assert_eq!(e.version, None);
@@ -366,7 +382,8 @@ mod tdd_w114_step2_tests {
             "description":"top desc",
             "websiteUrl":"https://top.example.com",
             "version":"2.0"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(e.name, "top/level");
         assert_eq!(e.description, "top desc");
         assert_eq!(e.url, "https://top.example.com");

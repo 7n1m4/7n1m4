@@ -1712,6 +1712,7 @@ impl State {
             Screen::Voice => voice::stop(self),
             Screen::Story => story::stop(self),
             Screen::Memory => memory::leave(self),
+            Screen::Integrations => integrations::leave(self),
             Screen::Data => self.data.cancel(),
             _ => {}
         }
@@ -2371,7 +2372,13 @@ impl State {
         self.apply(snapshot, false);
         self.present_scene(scene);
         if capture || scene == "onboarding-hearing-review" {
-            self.scene_reveal = crate::stage_fixtures::model_action(scene);
+            self.scene_reveal = if scene == "mcp-peers" {
+                Some(("integrations-scroll", "mcp-test-Local tools"))
+            } else if matches!(scene, "mcp-registry-initial" | "mcp-registry-results") {
+                Some(("integrations-scroll", "mcp-registry-search"))
+            } else {
+                crate::stage_fixtures::model_action(scene)
+            };
         }
     }
     #[cfg(feature = "ui-test")]
@@ -2436,7 +2443,12 @@ impl State {
                 Screen::Voice
             }
             "story" | "story-rooftop" => Screen::Story,
-            "integrations" | "discord" => Screen::Integrations,
+            "integrations"
+            | "discord"
+            | "mcp-peers"
+            | "mcp-test-review"
+            | "mcp-registry-initial"
+            | "mcp-registry-results" => Screen::Integrations,
             "stage" | "model-ready" | "model-error" | "phone" | "tablet" | "contacts"
             | "drawer" | "caption-stage" | "sticker-stage" => Screen::Stage,
             _ => panic!("unknown scene {scene}"),
@@ -2457,6 +2469,10 @@ impl State {
             "login" | "login-conflict" => self.settings.reveal_login(),
             "voice-devices" => voice::open_devices(self),
             "discord" => integrations::show_discord(self),
+            "mcp-test-review" => integrations::fixture_review(self),
+            "mcp-registry-initial" | "mcp-registry-results" => {
+                integrations::fixture_registry(self, scene == "mcp-registry-results");
+            }
             "onboarding-tools-check" | "onboarding-vessel-library" => {
                 onboarding::preview_step(self, scene);
             }
@@ -2552,6 +2568,13 @@ impl State {
             "voice-profiles" => voice::profiles_ready(self),
             "voice-devices" => self.screen == Screen::Voice && voice::devices_ready(self),
             "discord" => self.screen == Screen::Integrations && self.integrations.discord_ready(),
+            "mcp-peers" | "mcp-test-review" => {
+                self.screen == Screen::Integrations
+                    && integrations::fixture_ready(self, scene == "mcp-test-review")
+            }
+            "mcp-registry-initial" | "mcp-registry-results" => {
+                integrations::registry_fixture_ready(self, scene == "mcp-registry-results")
+            }
             "about-notices" => settings::notices_ready(self),
             "local-health" => settings::health_ready(self),
             _ => Self::scene_page(scene).is_some_and(|page| settings::studio_ready(self, page)),
@@ -2606,6 +2629,9 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
     if s.phase != Phase::Ready {
         return false;
+    }
+    if s.screen == Screen::Integrations && integrations::back(s, tx) {
+        return true;
     }
     if s.mobile && adaptive::back(s) {
         return true;

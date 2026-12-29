@@ -61,13 +61,135 @@ mod sse;
 mod types;
 
 pub use client::McpStdioClient;
-pub use error::{McpError, JSONRPC_METHOD_NOT_FOUND};
-pub use http::{McpHttpClient, ACCEPT_HEADER_VALUE, SESSION_ID_HEADER};
-pub use registry::{list_registry_servers, RegistryEntry, DEFAULT_REGISTRY_BASE_URL};
+pub use error::{JSONRPC_METHOD_NOT_FOUND, McpError};
+pub use http::{ACCEPT_HEADER_VALUE, McpHttpClient, SESSION_ID_HEADER};
+pub use registry::{DEFAULT_REGISTRY_BASE_URL, RegistryEntry, list_registry_servers};
 pub use types::{
-    McpInitializeResult, McpServerInfo, McpToolContent, McpToolDescriptor, McpToolResult,
-    CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION, TOOL_NAME_SEPARATOR,
+    CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION, McpInitializeResult, McpServerInfo,
+    McpToolContent, McpToolDescriptor, McpToolResult, TOOL_NAME_SEPARATOR,
 };
+
+/// The connection-test step that failed. No transport configuration is exposed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpProbeStage {
+    /// Initial handshake, including the initialized notification.
+    Initialize,
+    /// Tool discovery and final publication eligibility.
+    ToolsList,
+}
+
+/// A failed connection test, retaining the typed cause for its owning service.
+#[derive(Debug)]
+pub struct McpProbeError {
+    /// The failed handshake or discovery step.
+    pub stage: McpProbeStage,
+    /// The transport or owner-supplied budget/cancellation failure.
+    pub source: McpError,
+}
+
+/// An owned, initially uninitialized MCP connection over either transport.
+/// Configuration decoding and permission to create it belong to the caller.
+pub enum McpClient {
+    /// An owned stdio child.
+    Stdio(McpStdioClient),
+    /// An owned HTTP session, which must be explicitly closed even on failure.
+    Http(McpHttpClient),
+}
+
+impl McpClient {
+    /// Negotiate the protocol and send the initialized notification.
+    pub fn initialize(&mut self) -> Result<McpInitializeResult, McpError> {
+        match self {
+            Self::Stdio(client) => client.initialize(),
+            Self::Http(client) => client.initialize(),
+        }
+    }
+
+    /// Discover tools without granting authority to call them.
+    pub fn tools_list(&self) -> Result<Vec<McpToolDescriptor>, McpError> {
+        match self {
+            Self::Stdio(client) => client.tools_list(),
+            Self::Http(client) => client.tools_list(),
+        }
+    }
+
+    /// Call a tool; admission and tool permission remain the owner's responsibility.
+    pub fn tools_call(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<McpToolResult, McpError> {
+        match self {
+            Self::Stdio(client) => client.tools_call(name, arguments),
+            Self::Http(client) => client.tools_call(name, arguments),
+        }
+    }
+
+    /// Set the next request's finite timeout.
+    pub fn set_timeout(&mut self, timeout: std::time::Duration) {
+        match self {
+            Self::Stdio(client) => client.set_timeout(timeout),
+            Self::Http(client) => client.set_timeout(timeout),
+        }
+    }
+
+    /// Interrupt stdio reads when the owner revokes the operation.
+    /// HTTP cancellation is bounded by its active request timeout instead.
+    pub fn set_stop_signal(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        if let Self::Stdio(client) = self {
+            client.set_stop_signal(stop);
+        }
+    }
+
+    /// Whether the stdio transport has closed. HTTP failures are returned by requests.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Self::Stdio(client) => client.is_closed(),
+            Self::Http(_) => false,
+        }
+    }
+
+    /// Close the connection and reap its child or attempt HTTP session deletion.
+    /// Cleanup has its own finite budget even when the work deadline has expired.
+    pub fn close(mut self) {
+        self.set_timeout(std::time::Duration::from_secs(1));
+        match self {
+            Self::Stdio(client) => client.close(),
+            Self::Http(client) => client.close(),
+        }
+    }
+
+    /// Initialize, list once, return the exact count, and close on every exit.
+    /// The owner checks permission/cancellation/deadline before each step and
+    /// before publication, supplying the remaining nonzero request budget.
+    /// Neither descriptors nor tool-call authority survive this consuming probe.
+    pub fn probe(
+        mut self,
+        mut budget: impl FnMut(McpProbeStage) -> Result<std::time::Duration, McpError>,
+    ) -> Result<usize, McpProbeError> {
+        let result: Result<usize, McpProbeError> = (|| {
+            let stage = McpProbeStage::Initialize;
+            let timeout = budget(stage).map_err(|source| McpProbeError { stage, source })?;
+            self.set_timeout(timeout);
+            self.initialize()
+                .map_err(|source| McpProbeError { stage, source })?;
+            let stage = McpProbeStage::ToolsList;
+            let timeout = budget(stage).map_err(|source| McpProbeError { stage, source })?;
+            self.set_timeout(timeout);
+            let count = self
+                .tools_list()
+                .map_err(|source| McpProbeError { stage, source })?
+                .len();
+            budget(stage).map_err(|source| McpProbeError { stage, source })?;
+            Ok(count)
+        })();
+        self.close();
+        let count = result?;
+        let stage = McpProbeStage::ToolsList;
+        budget(stage).map_err(|source| McpProbeError { stage, source })?;
+        Ok(count)
+    }
+}
 
 #[cfg(test)]
 mod tdd_w107_tests {
@@ -109,7 +231,10 @@ mod tdd_w107_tests {
         let tool = crate::McpToolDescriptor {
             name: "echo".to_string(),
             description: None,
-            input_schema: serde_json::json!({"type": "object"}).as_object().unwrap().clone(),
+            input_schema: serde_json::json!({"type": "object"})
+                .as_object()
+                .unwrap()
+                .clone(),
         };
         assert_eq!(tool.name, "echo");
         assert!(tool.description.is_none());

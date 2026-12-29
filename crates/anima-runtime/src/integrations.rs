@@ -12,11 +12,13 @@ use anima_core::providers::MCP_SECRET_MASK;
 use anima_core::settings::{
     DiscordSettings, DiscordSettingsView, McpServerSettings, SettingsSection,
 };
+use anima_mcp::McpClient;
+pub use anima_mcp::RegistryEntry;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroize;
@@ -331,8 +333,20 @@ pub struct AcpSessionView {
     pub id: String,
     /// Saved local peer name.
     pub peer: String,
-    /// Whether a prompt is awaiting completion or local approval.
+    /// Whether a prompt or session-close operation is awaiting completion.
     pub busy: bool,
+}
+
+/// A remote close acknowledgement, distinct from forcibly stopping an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AcpCloseOutcome {
+    /// The agent acknowledged closure and its owned child has been released.
+    Closed,
+    /// The agent refused; the same local session remains available for prompts.
+    Refused {
+        /// Credential- and remote-ID-scrubbed explanation, at most 512 characters.
+        reason: String,
+    },
 }
 
 /// A one-time permission requiring an explicit local decision.
@@ -381,10 +395,58 @@ impl std::fmt::Debug for StartConsent {
     }
 }
 
+/// An ephemeral, credential-free source for public registry listings.
+/// Production uses the fixed official directory; hosts may bind a literal
+/// loopback service before first use for an isolated runtime.
+pub struct McpRegistrySource {
+    endpoint: String,
+}
+
+impl Default for McpRegistrySource {
+    fn default() -> Self {
+        Self {
+            endpoint: anima_mcp::DEFAULT_REGISTRY_BASE_URL.into(),
+        }
+    }
+}
+
+impl McpRegistrySource {
+    /// Restrict isolated registry services to a literal loopback address.
+    pub fn isolated(address: std::net::SocketAddr) -> Result<Self, IntegrationError> {
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(IntegrationError::Invalid);
+        }
+        Ok(Self {
+            endpoint: format!("http://{address}/v0.1/servers"),
+        })
+    }
+}
+
+impl crate::Runtime {
+    /// Bind this profile's registry source once, before its first request.
+    /// Construction and binding never contact the directory.
+    pub fn bind_mcp_registry_source(&mut self, source: McpRegistrySource) -> bool {
+        let Ok(permit) = self.handle().acquire() else {
+            return false;
+        };
+        permit.integrations.registry_source.set(source).is_ok()
+    }
+}
+
+struct RegistryRequest(Arc<AtomicBool>);
+
+impl Drop for RegistryRequest {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Profile-owned integration lifecycle. Construction does not read files or launch peers.
 #[derive(Default)]
 pub struct Integrations {
     state: Arc<Mutex<IntegrationState>>,
+    registry_source: OnceLock<McpRegistrySource>,
+    registry_pending: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -395,6 +457,7 @@ struct IntegrationState {
     // must not invalidate another editor's base.
     discord_revision: Option<uuid::Uuid>,
     mcp: HashMap<String, Arc<McpHandle>>,
+    probes: Vec<(String, Arc<Control>)>,
     acp: HashMap<String, Arc<AgentHandle>>,
 }
 
@@ -474,6 +537,9 @@ impl Integrations {
         *revision = revision.wrapping_add(1);
         match kind {
             IntegrationKind::Mcp => {
+                for (_, control) in state.probes.iter().filter(|(peer, _)| peer == name) {
+                    control.stop.store(true, Ordering::Release);
+                }
                 if let Some(peer) = state.mcp.get(name) {
                     peer.control.stop.store(true, Ordering::Release);
                 }
@@ -494,6 +560,9 @@ impl Integrations {
             state.epoch = state.epoch.wrapping_add(1);
             for peer in state.mcp.values() {
                 peer.control.stop.store(true, Ordering::Release);
+            }
+            for (_, control) in &state.probes {
+                control.stop.store(true, Ordering::Release);
             }
             for agent in state.acp.values() {
                 agent.control.stop.store(true, Ordering::Release);
@@ -547,7 +616,7 @@ fn acp_document(services: &crate::Services) -> Result<Map<String, Value>, Integr
             return Ok(Map::from_iter([(
                 "agents".into(),
                 Value::Object(Map::new()),
-            )]))
+            )]));
         }
         Err(_) => return Err(IntegrationError::Storage),
     };
@@ -1021,6 +1090,51 @@ impl Sensitive {
         text
     }
 
+    fn scrub_with(&self, text: &str, additional: &str) -> String {
+        // Match the original input, not a previously replaced string: private
+        // values and the extra protocol identifier can partially overlap.
+        let mut ranges = Vec::new();
+        for needle in self
+            .0
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(additional))
+            .filter(|needle| !needle.is_empty())
+        {
+            let step = needle.chars().next().unwrap().len_utf8();
+            let mut offset = 0;
+            while let Some(start) = text[offset..].find(needle) {
+                let start = offset + start;
+                ranges.push((start, start + needle.len()));
+                // Include self-overlapping matches as well as distinct needles.
+                offset = start + step;
+            }
+        }
+        if ranges.is_empty() {
+            return text.to_owned();
+        }
+        ranges.sort_unstable();
+        let mut merged = 0;
+        for index in 0..ranges.len() {
+            let (start, end) = ranges[index];
+            if merged > 0 && start <= ranges[merged - 1].1 {
+                ranges[merged - 1].1 = ranges[merged - 1].1.max(end);
+            } else {
+                ranges[merged] = (start, end);
+                merged += 1;
+            }
+        }
+        let mut output = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for &(start, end) in &ranges[..merged] {
+            output.push_str(&text[cursor..start]);
+            output.push_str("[private]");
+            cursor = end;
+        }
+        output.push_str(&text[cursor..]);
+        output
+    }
+
     fn scrub_json(&self, value: &mut Value) {
         match value {
             Value::String(text) => {
@@ -1227,6 +1341,9 @@ impl Drop for Completion {
                     .mcp
                     .retain(|_, peer| !Arc::ptr_eq(&peer.control, &self.0));
                 state
+                    .probes
+                    .retain(|(_, control)| !Arc::ptr_eq(control, &self.0));
+                state
                     .acp
                     .retain(|_, agent| !Arc::ptr_eq(&agent.control, &self.0));
             }
@@ -1264,88 +1381,60 @@ enum AgentCommand {
         decision: PermissionDecision,
         reply: Reply<()>,
     },
+    Close(Reply<AcpCloseOutcome>),
 }
 
-enum McpClient {
-    Stdio(anima_mcp::McpStdioClient),
-    Http(anima_mcp::McpHttpClient),
-}
+type CloseCompletion = (
+    Reply<AcpCloseOutcome>,
+    Result<AcpCloseOutcome, IntegrationError>,
+);
 
-impl McpClient {
-    fn open(config: &McpServerSettings, stop: &Arc<AtomicBool>) -> Result<Self, IntegrationError> {
-        match transport(config)? {
-            McpTransport::Stdio => {
-                #[cfg(any(target_os = "android", target_os = "ios"))]
-                {
-                    Err(IntegrationError::Unavailable)
-                }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                {
-                    let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
-                    let env: Vec<_> = config
-                        .env
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect();
-                    let cwd = (!config.cwd.is_empty()).then(|| Path::new(&config.cwd));
-                    let mut client = anima_mcp::McpStdioClient::spawn_with_cwd(
-                        &config.command,
-                        &args,
-                        Some(&env),
-                        cwd,
-                    )
-                    .map_err(mcp_failure)?;
-                    client.set_stop_signal(Arc::clone(stop));
-                    client.initialize().map_err(mcp_failure)?;
-                    Ok(Self::Stdio(client))
-                }
+// Return ownership before initialize: HTTP may acquire a session even when its
+// handshake fails, so every caller must close the owned client on that path.
+fn open_mcp(
+    config: &McpServerSettings,
+    stop: &Arc<AtomicBool>,
+) -> Result<McpClient, IntegrationError> {
+    match transport(config)? {
+        McpTransport::Stdio => {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                Err(IntegrationError::Unavailable)
             }
-            McpTransport::Http => {
-                let headers: Vec<_> = config
-                    .headers
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
+                let env: Vec<_> = config
+                    .env
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect();
-                let token = (!config.token.is_empty()).then_some(config.token.as_str());
-                let mut client = anima_mcp::McpHttpClient::connect_with_auth_and_headers(
-                    &config.url,
-                    token,
-                    Some(&headers),
+                let cwd = (!config.cwd.is_empty()).then(|| Path::new(&config.cwd));
+                let mut client = anima_mcp::McpStdioClient::spawn_with_cwd(
+                    &config.command,
+                    &args,
+                    Some(&env),
+                    cwd,
                 )
                 .map_err(mcp_failure)?;
-                client.initialize().map_err(mcp_failure)?;
-                Ok(Self::Http(client))
+                client.set_stop_signal(Arc::clone(stop));
+                Ok(McpClient::Stdio(client))
             }
         }
-    }
-    fn tools(&self) -> Result<Vec<anima_mcp::McpToolDescriptor>, IntegrationError> {
-        match self {
-            Self::Stdio(client) => client.tools_list(),
-            Self::Http(client) => client.tools_list(),
-        }
-        .map_err(mcp_failure)
-    }
-    fn call(
-        &self,
-        tool: &str,
-        arguments: Value,
-    ) -> Result<anima_mcp::McpToolResult, IntegrationError> {
-        match self {
-            Self::Stdio(client) => client.tools_call(tool, arguments),
-            Self::Http(client) => client.tools_call(tool, arguments),
-        }
-        .map_err(mcp_failure)
-    }
-    fn closed(&self) -> bool {
-        match self {
-            Self::Stdio(client) => client.is_closed(),
-            Self::Http(_) => false,
-        }
-    }
-    fn close(self) {
-        match self {
-            Self::Stdio(client) => client.close(),
-            Self::Http(client) => client.close(),
+        McpTransport::Http => {
+            let headers: Vec<_> = config
+                .headers
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let token = (!config.token.is_empty()).then_some(config.token.as_str());
+            let client = anima_mcp::McpHttpClient::connect_with_auth_and_headers(
+                &config.url,
+                token,
+                Some(&headers),
+            )
+            .map_err(mcp_failure)?;
+            Ok(McpClient::Http(client))
         }
     }
 }
@@ -1381,6 +1470,122 @@ async fn receive<T>(
     receiver: oneshot::Receiver<Result<T, IntegrationError>>,
 ) -> Result<T, IntegrationError> {
     receiver.await.map_err(|_| IntegrationError::Failed)?
+}
+
+impl RuntimeHandle {
+    /// Read the public directory without changing peers or granting authority.
+    /// Dropping the waiter discards its receipt, not the blocking HTTP request:
+    /// admission and profile lifetime remain held until bounded work completes.
+    pub async fn mcp_registry(&self) -> Result<Vec<anima_mcp::RegistryEntry>, IntegrationError> {
+        let permit = self.acquire()?;
+        permit
+            .integrations
+            .registry_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| IntegrationError::Busy)?;
+        let pending = RegistryRequest(Arc::clone(&permit.integrations.registry_pending));
+        permit
+            .integrations
+            .registry_source
+            .get_or_init(McpRegistrySource::default);
+        tokio::task::spawn_blocking(move || {
+            let _pending = pending;
+            let source = permit
+                .integrations
+                .registry_source
+                .get_or_init(McpRegistrySource::default);
+            anima_mcp::list_registry_servers(&source.endpoint, "", 50).map_err(mcp_failure)
+        })
+        .await
+        .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?
+    }
+
+    /// Test a saved peer with fresh local approval, without starting a persistent
+    /// session or admitting any discovered tools. Dropping this future revokes
+    /// the temporary worker; profile shutdown still waits for its actual cleanup.
+    pub async fn mcp_test(
+        &self,
+        name: &str,
+        consent: StartConsent,
+    ) -> Result<usize, IntegrationError> {
+        let permit = self.acquire()?;
+        let name = name.to_owned();
+        let control = Arc::new(Control::new());
+        let _watch = StartWatch(Arc::clone(&control), false);
+        let (reply, receiver) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let completion = Completion(
+                Arc::clone(&control),
+                Arc::downgrade(&permit.integrations.state),
+            );
+            let result = (|| {
+                let config = {
+                    let _write = permit
+                        .write_gate
+                        .lock()
+                        .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?;
+                    permit
+                        .integrations
+                        .check(&consent, IntegrationKind::Mcp, &name)?;
+                    if control.stop.load(Ordering::Acquire) || reply.is_closed() {
+                        return Err(IntegrationError::Expired);
+                    }
+                    let config = decode_config(
+                        mcp_document(&permit)?
+                            .get(&name)
+                            .cloned()
+                            .ok_or(IntegrationError::NotFound)?,
+                    )?;
+                    validate_mcp_target(&config)?;
+                    let mut state = permit.integrations.lock()?;
+                    permit
+                        .integrations
+                        .validate(&consent, IntegrationKind::Mcp, &name, &state)?;
+                    state.probes.push((name.clone(), Arc::clone(&control)));
+                    config
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let client = open_mcp(&config, &control.stop)?;
+                let count = client
+                    .probe(|_| {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if control.stop.load(Ordering::Acquire)
+                            || reply.is_closed()
+                            || remaining.is_zero()
+                        {
+                            return Err(anima_mcp::McpError::Timeout {
+                                method: "connection test".into(),
+                                timeout: Duration::from_secs(10),
+                            });
+                        }
+                        Ok(remaining.min(Duration::from_secs(3)))
+                    })
+                    .map_err(|error| {
+                        if control.stop.load(Ordering::Acquire) || reply.is_closed() {
+                            IntegrationError::Expired
+                        } else {
+                            mcp_failure(error.source)
+                        }
+                    })?;
+                // Recheck after bounded cleanup too: an edit/cancel during DELETE
+                // cannot publish a successful result for an obsolete target.
+                let _write = permit
+                    .write_gate
+                    .lock()
+                    .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?;
+                permit
+                    .integrations
+                    .check(&consent, IntegrationKind::Mcp, &name)?;
+                if control.stop.load(Ordering::Acquire) || reply.is_closed() {
+                    return Err(IntegrationError::Expired);
+                }
+                Ok(count)
+            })();
+            drop(completion);
+            let _ = reply.send(result);
+        });
+        receive(receiver).await
+    }
 }
 
 impl RuntimeHandle {
@@ -1581,12 +1786,21 @@ impl RuntimeHandle {
                     state.acp.insert(id, Arc::clone(&agent));
                     Ok((config, agent, source))
                 })();
-                match setup {
-                    Ok((config, agent, source)) => run_acp(agent, source, config, ready),
+                let closed = match setup {
+                    Ok((config, agent, source)) => run_acp(
+                        agent,
+                        source,
+                        config,
+                        ready,
+                        &permit.integrations.state,
+                        anima_acp::DEFAULT_REQUEST_TIMEOUT,
+                    ),
                     Err(error) => {
                         let _ = ready.send(Err(error));
+                        None
                     }
-                }
+                };
+                complete_acp(closed, _completion);
             });
             let result = receive(receiver).await;
             watch.1 = result.is_ok();
@@ -1648,6 +1862,35 @@ impl RuntimeHandle {
             agent.control.cancel.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    /// Ask an existing agent to close its session, without deleting its history.
+    ///
+    /// Refusal preserves the same handle and approval policy. An acknowledged
+    /// close or uncertain transport outcome retires the owned child. Dropping
+    /// this waiter skips an unsent request; a dispatched RPC still drains under
+    /// the worker's profile permit. Force stop and shutdown bypass this queue.
+    pub async fn acp_close_session(&self, id: &str) -> Result<AcpCloseOutcome, IntegrationError> {
+        let permit = self.acquire()?;
+        let (reply, receiver) = oneshot::channel();
+        {
+            let state = permit.integrations.lock()?;
+            let agent = state.acp.get(id).ok_or(IntegrationError::NotFound)?;
+            if agent.control.state() != PeerState::Running {
+                return Err(IntegrationError::NotFound);
+            }
+            if agent.busy.swap(true, Ordering::AcqRel) {
+                return Err(IntegrationError::Busy);
+            }
+            // A previous cancelled prompt can have drained successfully. This
+            // admission owns a new operation, not that prompt's cancel signal.
+            agent.control.cancel.store(false, Ordering::Release);
+            if let Err(error) = enqueue(&agent.commands, AgentCommand::Close(reply)) {
+                agent.busy.store(false, Ordering::Release);
+                return Err(error);
+            }
+        }
+        receive(receiver).await
     }
 
     /// Stop the external agent and wait until its child and reader are released.
@@ -1734,7 +1977,7 @@ fn run_mcp(
         return;
     }
     let private = Sensitive::from_config(&config);
-    let client = match McpClient::open(&config, &peer.control.stop) {
+    let mut client = match open_mcp(&config, &peer.control.stop) {
         Ok(client) => client,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -1745,13 +1988,22 @@ fn run_mcp(
         client.close();
         return;
     }
+    if let Err(error) = client.initialize() {
+        client.close();
+        let _ = ready.send(Err(mcp_failure(error)));
+        return;
+    }
+    if peer.control.stop.load(Ordering::Acquire) || ready.is_closed() {
+        client.close();
+        return;
+    }
     peer.control.ready.store(true, Ordering::Release);
     if ready.send(Ok(())).is_err() {
         client.close();
         return;
     }
     let mut tools = HashMap::new();
-    while !peer.control.stop.load(Ordering::Acquire) && !client.closed() {
+    while !peer.control.stop.load(Ordering::Acquire) && !client.is_closed() {
         let command = match source.recv_timeout(POLL) {
             Ok(command) => command,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1775,7 +2027,7 @@ fn run_mcp(
                 }
                 peer.discovered_tools.store(UNLISTED, Ordering::Release);
                 tools.clear();
-                let result = client.tools().map(|descriptors| {
+                let result = client.tools_list().map_err(mcp_failure).map(|descriptors| {
                     let mut views = Vec::with_capacity(descriptors.len());
                     for descriptor in descriptors {
                         let name = private.scrub(&descriptor.name);
@@ -1819,7 +2071,7 @@ fn run_mcp(
                 let result = tools
                     .get(&tool)
                     .ok_or(IntegrationError::Invalid)
-                    .and_then(|raw| client.call(raw, arguments))
+                    .and_then(|raw| client.tools_call(raw, arguments).map_err(mcp_failure))
                     .map(|result| {
                         let mut text = result.text();
                         if let Some(mut structured) = result.structured_content {
@@ -1915,14 +2167,25 @@ impl AgentHandle {
     }
 }
 
+fn complete_acp(closed: Option<CloseCompletion>, completion: Completion) {
+    // Routing and stop waiters settle after the child and reader are gone.
+    // In particular, Closed cannot be published before owned teardown.
+    drop(completion);
+    if let Some((reply, result)) = closed {
+        let _ = reply.send(result);
+    }
+}
+
 fn run_acp(
     agent: Arc<AgentHandle>,
     source: mpsc::Receiver<AgentCommand>,
     config: McpServerSettings,
     ready: Reply<AcpSessionView>,
-) {
+    state: &Mutex<IntegrationState>,
+    close_timeout: Duration,
+) -> Option<CloseCompletion> {
     if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
-        return;
+        return None;
     }
     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
     let env: Vec<_> = config
@@ -1934,7 +2197,7 @@ fn run_acp(
         Ok(client) => client,
         Err(error) => {
             let _ = ready.send(Err(acp_failure(error)));
-            return;
+            return None;
         }
     };
     client.set_interrupts(
@@ -1945,26 +2208,27 @@ fn run_acp(
     client.set_permission_policy(anima_acp::PermissionPolicy::Prompt);
     if let Err(error) = client.initialize() {
         let _ = ready.send(Err(acp_failure(error)));
-        return;
+        return None;
     }
     if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
-        return;
+        return None;
     }
     let cwd = (!config.cwd.is_empty()).then(|| Path::new(&config.cwd));
     let remote = match client.new_session(cwd) {
         Ok(remote) => remote,
         Err(error) => {
             let _ = ready.send(Err(acp_failure(error)));
-            return;
+            return None;
         }
     };
     if agent.control.stop.load(Ordering::Acquire) || ready.is_closed() {
-        return;
+        return None;
     }
     agent.control.ready.store(true, Ordering::Release);
     if ready.send(Ok(agent.view())).is_err() {
-        return;
+        return None;
     }
+    let mut closed = None;
     while !agent.control.stop.load(Ordering::Acquire) && !client.is_closed() {
         agent.drain_permissions(&client, None);
         let command = match source.recv_timeout(POLL) {
@@ -1973,6 +2237,48 @@ fn run_acp(
             Err(_) => break,
         };
         match command {
+            AgentCommand::Close(reply) => {
+                if reply.is_closed() {
+                    agent.busy.store(false, Ordering::Release);
+                    continue;
+                }
+                client.set_timeout(close_timeout);
+                let result = client.close_session(&remote);
+                agent.clear_permissions();
+                agent.drain_permissions(&client, None);
+                match result {
+                    Ok(anima_acp::CloseSessionResult::AgentRefused(reason)) => {
+                        let reason = close_refusal(&agent.private, &remote, &reason);
+                        let result = match state.lock() {
+                            Ok(state)
+                                if !agent.control.stop.load(Ordering::Acquire)
+                                    && state
+                                        .acp
+                                        .get(&agent.id)
+                                        .is_some_and(|current| Arc::ptr_eq(current, &agent)) =>
+                            {
+                                agent.busy.store(false, Ordering::Release);
+                                Ok(AcpCloseOutcome::Refused { reason })
+                            }
+                            Ok(_) => Err(IntegrationError::Expired),
+                            Err(_) => Err(IntegrationError::Runtime(RuntimeError::Worker)),
+                        };
+                        let retired = result.is_err();
+                        if retired {
+                            closed = Some((reply, result));
+                            break;
+                        }
+                        let _ = reply.send(result);
+                    }
+                    result => {
+                        closed = Some((
+                            reply,
+                            result.map(|_| AcpCloseOutcome::Closed).map_err(acp_failure),
+                        ));
+                        break;
+                    }
+                }
+            }
             AgentCommand::Answer {
                 id,
                 decision,
@@ -1999,6 +2305,57 @@ fn run_acp(
     }
     agent.clear_permissions();
     client.close();
+    closed.map(|(reply, result)| {
+        // Stop, edits and shutdown use this same lock. Commit retirement only
+        // after reap, so a stop which won during cleanup yields no close success.
+        let result = match state.lock() {
+            Ok(mut state) => {
+                let current = state
+                    .acp
+                    .get(&agent.id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &agent));
+                let stopped = agent.control.stop.load(Ordering::Acquire);
+                if current {
+                    state.acp.remove(&agent.id);
+                }
+                if stopped || !current {
+                    Err(IntegrationError::Expired)
+                } else {
+                    result
+                }
+            }
+            Err(_) => Err(IntegrationError::Runtime(RuntimeError::Worker)),
+        };
+        (reply, result)
+    })
+}
+
+fn close_refusal(private: &Sensitive, remote: &str, reason: &str) -> String {
+    // Scrub the complete input before bounding it: truncating a secret first
+    // could leave an otherwise recognizable private prefix in the UI.
+    let mut scrubbed = private.scrub_with(reason, remote);
+    let end = scrubbed.trim_end().len();
+    scrubbed.truncate(end);
+    let leading = scrubbed.len() - scrubbed.trim_start().len();
+    if leading > 0 {
+        drop(scrubbed.drain(..leading));
+    }
+    if scrubbed.is_empty() {
+        scrubbed.push_str("The agent did not provide a reason.");
+        return scrubbed;
+    }
+    let truncate_at = {
+        let mut characters = scrubbed.char_indices();
+        match characters.nth(511) {
+            Some((end, _)) if characters.next().is_some() => Some(end),
+            _ => None,
+        }
+    };
+    if let Some(end) = truncate_at {
+        scrubbed.truncate(end);
+        scrubbed.push('…');
+    }
+    scrubbed
 }
 
 fn prompt_acp(
@@ -2052,6 +2409,9 @@ fn prompt_acp(
                     let _ = reply.send(agent.answer(client, &id, decision));
                 }
                 AgentCommand::Prompt { reply, .. } => {
+                    let _ = reply.send(Err(IntegrationError::Busy));
+                }
+                AgentCommand::Close(reply) => {
                     let _ = reply.send(Err(IntegrationError::Busy));
                 }
             }
@@ -2277,6 +2637,136 @@ mod tests {
                 .0,
             "raw-a"
         );
+    }
+
+    #[test]
+    fn acp_close_timeout_child() {
+        use std::io::{BufRead, Write};
+        let Some(path) = std::env::var_os("ANIMA_CLOSE_TIMEOUT_CHILD") else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{}", std::process::id()).unwrap();
+        let mut out = std::io::stdout().lock();
+        writeln!(out).unwrap();
+        for line in std::io::stdin().lock().lines() {
+            let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({"protocolVersion":1}),
+                "session/new" => json!({"sessionId":"private-timeout-session"}),
+                "session/close" => {
+                    assert_eq!(request["params"]["sessionId"], "private-timeout-session");
+                    std::fs::write(path.with_extension("closing"), b"close received").unwrap();
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                method => panic!("unexpected close lifecycle method: {method}"),
+            };
+            writeln!(
+                out,
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            out.flush().unwrap();
+        }
+    }
+
+    #[test]
+    fn acp_close_timeout_reaps_before_expired_receipt_and_retires_exact_handle() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("timeout");
+        let config = McpServerSettings {
+            command: std::env::current_exe().unwrap().to_str().unwrap().into(),
+            args: vec![
+                "--exact".into(),
+                "integrations::tests::acp_close_timeout_child".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ],
+            env: HashMap::from([(
+                "ANIMA_CLOSE_TIMEOUT_CHILD".into(),
+                path.to_str().unwrap().into(),
+            )]),
+            ..Default::default()
+        };
+        let state = Arc::new(Mutex::new(IntegrationState::default()));
+        let control = Arc::new(Control::new());
+        let (commands, source) = mpsc::sync_channel(8);
+        let agent = Arc::new(AgentHandle {
+            control: Arc::clone(&control),
+            id: "local-timeout-handle".into(),
+            peer: "test peer".into(),
+            busy: AtomicBool::new(false),
+            commands: commands.clone(),
+            permissions: Mutex::new(PermissionInbox::default()),
+            private: Sensitive::from_config(&config),
+        });
+        state
+            .lock()
+            .unwrap()
+            .acp
+            .insert(agent.id.clone(), Arc::clone(&agent));
+        let (ready, receiver) = oneshot::channel();
+        let owner = {
+            let state = Arc::clone(&state);
+            let control = Arc::clone(&control);
+            std::thread::spawn(move || {
+                let completion = Completion(control, Arc::downgrade(&state));
+                let closed = run_acp(
+                    agent,
+                    source,
+                    config,
+                    ready,
+                    &state,
+                    Duration::from_millis(100),
+                );
+                complete_acp(closed, completion);
+            })
+        };
+        let session = receiver.blocking_recv().unwrap().unwrap();
+        // The receiver is gone before dispatch. A following command receipts
+        // loop progress without ever asking the child to close its session.
+        let (abandoned, waiter) = oneshot::channel();
+        drop(waiter);
+        assert!(commands.send(AgentCommand::Close(abandoned)).is_ok());
+        let (barrier, processed) = oneshot::channel();
+        assert!(commands
+            .send(AgentCommand::Answer {
+                id: "missing permission".into(),
+                decision: PermissionDecision::Reject,
+                reply: barrier
+            })
+            .is_ok());
+        assert!(processed.blocking_recv().unwrap().is_err());
+        assert!(!path.with_extension("closing").exists());
+        assert!(state.lock().unwrap().acp.contains_key(&session.id));
+        let (reply, receiver) = oneshot::channel();
+        assert!(commands.send(AgentCommand::Close(reply)).is_ok());
+        assert!(matches!(
+            receiver.blocking_recv().unwrap(),
+            Err(IntegrationError::Expired)
+        ));
+        assert!(
+            path.with_extension("closing").exists(),
+            "initialize failure masqueraded as close timeout"
+        );
+        assert!(!state.lock().unwrap().acp.contains_key(&session.id));
+        assert!(*control.done.borrow(), "receipt preceded Completion");
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path.with_extension("alive"))
+            .unwrap();
+        alive.try_lock().expect("Expired receipt retained a child");
+        #[cfg(target_os = "linux")]
+        {
+            let pid = std::fs::read_to_string(path.with_extension("alive")).unwrap();
+            assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
+        }
+        owner.join().unwrap();
     }
 
     #[test]

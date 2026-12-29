@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use anima_core::providers::MCP_SECRET_MASK;
 use anima_core::settings::DiscordSettingsView;
 use anima_runtime::integrations::{
-    AcpEdit, AcpSessionView, DiscordEdit, DiscordStatus, IntegrationError, IntegrationKind,
-    McpCallView, McpEdit, McpToolView, McpTransport, PeerState, PeerView, PermissionDecision,
-    PermissionView, SecretUpdate,
+    AcpCloseOutcome, AcpEdit, AcpSessionView, DiscordEdit, DiscordStatus, IntegrationError,
+    IntegrationKind, McpCallView, McpEdit, McpToolView, McpTransport, PeerState, PeerView,
+    PermissionDecision, PermissionView, RegistryEntry, SecretUpdate, StartConsent,
 };
 use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
 use zeroize::Zeroize;
@@ -266,12 +266,177 @@ enum Change {
 
 enum Confirmation {
     Start(IntegrationKind, String),
+    Test(String, StartConsent),
     Remove(IntegrationKind, String),
     Call {
         peer: String,
         tool: String,
         arguments: serde_json::Value,
     },
+}
+
+struct ConnectionTest {
+    peer: String,
+    operation: u64,
+    // Dropping the sender wakes select!, which drops the actual mcp_test future.
+    // A discarded UI receipt alone would leave external work running.
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    result: Option<Result<usize, &'static str>>,
+}
+
+struct SessionClose {
+    id: String,
+    peer: String,
+    operation: u64,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    result: Option<Result<AcpCloseOutcome, &'static str>>,
+}
+
+struct RegistryListing {
+    operation: u64,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    result: Option<Result<Vec<RegistryEntry>, &'static str>>,
+}
+
+fn registry_route(s: &State) -> bool {
+    s.screen == crate::Screen::Integrations
+        && s.integrations.page == Page::Mcp
+        && s.integrations.editor.is_none()
+        && s.integrations.tools.is_none()
+}
+
+pub(crate) fn leave(s: &mut State) {
+    s.integrations.registry_epoch = s.integrations.registry_epoch.wrapping_add(1);
+    s.integrations.registry = None;
+    s.integrations.discard_close();
+}
+
+fn acp_route(s: &State) -> bool {
+    s.screen == crate::Screen::Integrations
+        && s.integrations.page == Page::Acp
+        && s.integrations.editor.is_none()
+        && s.integrations.tools.is_none()
+}
+
+fn close_session(s: &mut State, id: String, visit: u64, expected: Option<u64>) {
+    if !s.ready()
+        || !acp_route(s)
+        || s.integrations.close_visit != visit
+        || s.integrations.busy.is_some()
+        || s.integrations.confirmation.is_some()
+        || s.integrations.close.as_ref().map(|close| close.operation) != expected
+    {
+        return;
+    }
+    let Some(session) = s
+        .integrations
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == id && !session.busy)
+    else {
+        return;
+    };
+    let peer = session.peer.clone();
+    session.busy = true;
+    s.integrations.close_serial = s.integrations.close_serial.wrapping_add(1);
+    let operation = s.integrations.close_serial;
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    s.integrations.close = Some(SessionClose {
+        id: id.clone(),
+        peer,
+        operation,
+        cancel: Some(cancel),
+        result: None,
+    });
+    s.task(
+        move |runtime| async move {
+            tokio::select! {
+                biased;
+                _ = cancelled => None,
+                result = runtime.acp_close_session(&id) => Some(result),
+            }
+        },
+        move |s, result| {
+            if !acp_route(s)
+                || s.integrations.close_visit != visit
+                || s.integrations.close.as_ref().map(|close| close.operation) != Some(operation)
+            {
+                return;
+            }
+            let Some(result) = result else {
+                return;
+            };
+            let close = s.integrations.close.as_mut().unwrap();
+            if matches!(&result, Ok(AcpCloseOutcome::Closed)) {
+                // Closed certifies exact-handle retirement and child teardown.
+                // Publish that removal with the receipt, before async refresh.
+                s.integrations
+                    .sessions
+                    .retain(|session| session.id != close.id);
+            }
+            close.cancel = None;
+            close.result = Some(result.map_err(|error| error_message(&error)));
+            refresh(s);
+        },
+    );
+}
+
+fn search_registry(s: &mut State, epoch: u64, receipt: Option<u64>) {
+    if !s.ready()
+        || !registry_route(s)
+        || s.integrations.busy.is_some()
+        || s.integrations.registry_epoch != epoch
+        || s.integrations
+            .registry
+            .as_ref()
+            .map(|listing| listing.operation)
+            != receipt
+        || s.integrations
+            .registry
+            .as_ref()
+            .is_some_and(|listing| listing.result.is_none())
+    {
+        return;
+    }
+    s.integrations.registry_epoch = s.integrations.registry_epoch.wrapping_add(1);
+    let operation = s.integrations.registry_epoch;
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    s.integrations.registry = Some(RegistryListing {
+        operation,
+        cancel: Some(cancel),
+        result: None,
+    });
+    s.task(
+        move |runtime| async move {
+            tokio::select! {
+                biased;
+                _ = cancelled => None,
+                result = runtime.mcp_registry() => Some(result),
+            }
+        },
+        move |s, result| {
+            if !registry_route(s) {
+                return;
+            }
+            let Some(listing) = s
+                .integrations
+                .registry
+                .as_mut()
+                .filter(|listing| listing.operation == operation)
+            else {
+                return;
+            };
+            if let Some(result) = result {
+                listing.cancel = None;
+                listing.result = Some(result.map_err(|error| match error {
+                    IntegrationError::Busy => {
+                        "A registry request is still finishing. Wait, then retry."
+                    }
+                    _ => "The registry could not be read. Retry when you are ready.",
+                }));
+            }
+        },
+    );
 }
 
 struct ToolBrowser {
@@ -385,6 +550,9 @@ pub struct Integrations {
     mcp: Vec<PeerView>,
     acp: Vec<PeerView>,
     sessions: Vec<AcpSessionView>,
+    close: Option<SessionClose>,
+    close_visit: u64,
+    close_serial: u64,
     mcp_loaded: bool,
     acp_loaded: bool,
     loading: bool,
@@ -393,6 +561,12 @@ pub struct Integrations {
     busy: Option<u64>,
     editor: Option<PeerForm>,
     confirmation: Option<Confirmation>,
+    confirmation_serial: u64,
+    test: Option<ConnectionTest>,
+    registry: Option<RegistryListing>,
+    registry_epoch: u64,
+    #[cfg(feature = "ui-test")]
+    fixture_review_pending: bool,
     tools: Option<ToolBrowser>,
     permissions: PermissionQueue,
     permission_revision: u64,
@@ -421,6 +595,9 @@ impl Default for Integrations {
             mcp: Vec::new(),
             acp: Vec::new(),
             sessions: Vec::new(),
+            close: None,
+            close_visit: 0,
+            close_serial: 0,
             mcp_loaded: false,
             acp_loaded: false,
             loading: false,
@@ -429,6 +606,12 @@ impl Default for Integrations {
             busy: None,
             editor: None,
             confirmation: None,
+            confirmation_serial: 0,
+            test: None,
+            registry: None,
+            registry_epoch: 0,
+            #[cfg(feature = "ui-test")]
+            fixture_review_pending: false,
             tools: None,
             permissions: PermissionQueue::default(),
             permission_revision: 0,
@@ -475,7 +658,13 @@ impl Integrations {
         Some(self.operation)
     }
 
+    fn discard_close(&mut self) {
+        self.close_visit = self.close_visit.wrapping_add(1);
+        self.close = None;
+    }
+
     fn select_session(&mut self, id: String) {
+        self.discard_close();
         self.session.replace_text(id);
         self.answer = None;
         self.error = None;
@@ -491,8 +680,79 @@ impl Integrations {
     fn ephemeral(&self) -> bool {
         self.prompting.is_some()
             || !self.permissions.rows.is_empty()
-            || (self.page == Page::Acp && self.draining.is_some())
+            || (self.page == Page::Acp
+                && (self.draining.is_some() || self.sessions.iter().any(|session| session.busy)))
     }
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn fixture_registry(s: &mut State, results: bool) {
+    s.integrations.page = Page::Mcp;
+    s.integrations.registry_epoch = s.integrations.registry_epoch.wrapping_add(1);
+    s.integrations.registry = if results {
+        Some(RegistryListing {
+            operation: s.integrations.registry_epoch,
+            cancel: None,
+            result: Some(Ok(vec![RegistryEntry {
+                name: "io.example/community-research-library".into(),
+                description: "A public directory listing for a community research library. This deliberately long description remains plain selectable text, wraps within the card, and grants no permission to install, start, or call a server.".into(),
+                url: "https://example.invalid/community/research/library/documentation/a-deliberately-long-address-for-narrow-layout-review".into(),
+                version: Some("1.2.3".into()),
+            }])),
+        })
+    } else {
+        None
+    };
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn registry_fixture_ready(s: &State, results: bool) -> bool {
+    registry_route(s)
+        && s.integrations.mcp_loaded
+        && !s.integrations.loading
+        && s.integrations.error.is_none()
+        && if results {
+            s.integrations.registry.as_ref().is_some_and(|listing|
+                listing.cancel.is_none() && matches!(&listing.result, Some(Ok(entries))
+                    if entries.len() == 1 && entries[0].name == "io.example/community-research-library"))
+        } else {
+            s.integrations.registry.is_none()
+        }
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn fixture_review(s: &mut State) {
+    s.integrations.fixture_review_pending = true;
+    open_fixture_review(s);
+}
+
+#[cfg(feature = "ui-test")]
+fn open_fixture_review(s: &mut State) {
+    if s.integrations.fixture_review_pending && s.integrations.mcp_loaded {
+        s.integrations.fixture_review_pending = false;
+        // Exercise the real review-opening path, never the confirmation handler.
+        request_test(s, "Local tools".into());
+    }
+}
+
+#[cfg(feature = "ui-test")]
+pub(crate) fn fixture_ready(s: &State, review: bool) -> bool {
+    let ui = &s.integrations;
+    ui.mcp_loaded
+        && !ui.loading
+        && ui.error.is_none()
+        && ui.test.is_none()
+        && ui.mcp.iter().any(|peer| {
+            peer.name == "Local tools"
+                && !peer.enabled
+                && peer.state == PeerState::Stopped
+                && peer.discovered_tools.is_none()
+        })
+        && if review {
+            matches!(&ui.confirmation, Some(Confirmation::Test(name, _)) if name == "Local tools")
+        } else {
+            ui.confirmation.is_none()
+        }
 }
 
 fn private_edit() -> TextEdit {
@@ -643,6 +903,8 @@ fn select_page(s: &mut State, page: Page) {
     if s.integrations.busy.is_some() || (page != Page::Discord && discord_failed(s)) {
         return;
     }
+    leave(s);
+    s.integrations.test = None;
     s.integrations.page = page;
     s.integrations.editor = None;
     s.integrations.tools = None;
@@ -657,6 +919,7 @@ pub(crate) fn refresh(s: &mut State) {
     if !s.ready() || s.integrations.busy.is_some() || s.integrations.editor.is_some() {
         return;
     }
+    s.integrations.test = None;
     s.integrations.load_generation = s.integrations.load_generation.wrapping_add(1);
     let generation = s.integrations.load_generation;
     let revision = s.integrations.permission_revision;
@@ -669,7 +932,12 @@ pub(crate) fn refresh(s: &mut State) {
                 if generation != s.integrations.load_generation { return; }
                 s.integrations.loading = false;
                 match result {
-                    Ok(peers) => { s.integrations.mcp = peers; s.integrations.mcp_loaded = true; }
+                    Ok(peers) => {
+                        s.integrations.mcp = peers;
+                        s.integrations.mcp_loaded = true;
+                        #[cfg(feature = "ui-test")]
+                        open_fixture_review(s);
+                    }
                     Err(error) => {
                         s.integrations.mcp_loaded = false;
                         s.integrations.error = Some(error_message(&error));
@@ -761,7 +1029,7 @@ fn manual_refresh(s: &mut State) {
     refresh(s);
 }
 
-/// Poll only while a prompt, approval or cancellation is outstanding.
+/// Poll only while a prompt, approval, cancellation or admitted close is outstanding.
 pub(crate) fn poll(s: &mut State) -> bool {
     if !s.ready()
         || !s.integrations.ephemeral()
@@ -771,7 +1039,10 @@ pub(crate) fn poll(s: &mut State) -> bool {
         return false;
     }
     s.integrations.poll_due = Instant::now() + Duration::from_millis(500);
-    if s.integrations.page == Page::Acp && s.integrations.draining.is_some() {
+    if s.integrations.page == Page::Acp
+        && (s.integrations.draining.is_some()
+            || s.integrations.sessions.iter().any(|session| session.busy))
+    {
         if !s.integrations.loading {
             refresh(s);
         }
@@ -797,6 +1068,9 @@ fn open_form(s: &mut State, kind: IntegrationKind, name: Option<String>) {
     if s.integrations.busy.is_some() {
         return;
     }
+    leave(s);
+    s.integrations.test = None;
+    s.integrations.confirmation = None;
     let peer = name.as_deref().and_then(|name| {
         let peers = match kind {
             IntegrationKind::Mcp => &s.integrations.mcp,
@@ -847,6 +1121,15 @@ fn change_peer(s: &mut State, change: Change) {
     let Some(operation) = s.integrations.begin() else {
         return;
     };
+    s.integrations.test = None;
+    if let Change::StopAcp(id) = &change
+        && s.integrations
+            .close
+            .as_ref()
+            .is_some_and(|close| &close.id == id)
+    {
+        s.integrations.close = None;
+    }
     let http = matches!(&change, Change::Mcp(edit) if edit.transport == McpTransport::Http);
     s.task(
         move |runtime| async move {
@@ -883,10 +1166,75 @@ fn request_start(s: &mut State, kind: IntegrationKind, name: String) {
     if !s.ready() || s.integrations.start_blocked(kind) {
         return;
     }
+    s.integrations.confirmation_serial = s.integrations.confirmation_serial.wrapping_add(1);
     s.integrations.confirmation = Some(Confirmation::Start(kind, name));
 }
 
-fn confirm(s: &mut State) {
+fn request_test(s: &mut State, name: String) {
+    if !s.ready() || s.integrations.busy.is_some() {
+        return;
+    }
+    let Some(runtime) = s.runtime_handle() else {
+        return;
+    };
+    // Bind the review to this saved revision. Confirmation consumes this exact
+    // token, never a freshly minted approval for settings changed behind it.
+    let consent = match runtime.confirm_integration_start(IntegrationKind::Mcp, &name) {
+        Ok(consent) => consent,
+        Err(error) => {
+            s.integrations.error = Some(error_message(&error));
+            return;
+        }
+    };
+    s.integrations.test = None;
+    s.integrations.confirmation_serial = s.integrations.confirmation_serial.wrapping_add(1);
+    s.integrations.confirmation = Some(Confirmation::Test(name, consent));
+}
+
+fn test_connection(s: &mut State, name: String, consent: StartConsent) {
+    s.integrations.operation = s.integrations.operation.wrapping_add(1);
+    let operation = s.integrations.operation;
+    let http = s
+        .integrations
+        .mcp
+        .iter()
+        .any(|peer| peer.name == name && peer.transport == Some(McpTransport::Http));
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    s.integrations.test = Some(ConnectionTest {
+        peer: name.clone(),
+        operation,
+        cancel: Some(cancel),
+        result: None,
+    });
+    s.task(
+        move |runtime| async move {
+            tokio::select! {
+                biased;
+                _ = cancelled => None,
+                result = runtime.mcp_test(&name, consent) => Some(result),
+            }
+        },
+        move |s, result| {
+            let Some(test) = s
+                .integrations
+                .test
+                .as_mut()
+                .filter(|test| test.operation == operation)
+            else {
+                return;
+            };
+            if let Some(result) = result {
+                test.result = Some(result.map_err(|error| peer_error(&error, http)));
+                test.cancel = None;
+            }
+        },
+    );
+}
+
+fn confirm(s: &mut State, review: u64) {
+    if s.integrations.confirmation_serial != review {
+        return;
+    }
     if !s.ready() || s.integrations.busy.is_some() {
         return;
     }
@@ -894,6 +1242,7 @@ fn confirm(s: &mut State) {
         return;
     };
     match confirmation {
+        Confirmation::Test(name, consent) => test_connection(s, name, consent),
         Confirmation::Remove(kind, name) => change_peer(s, Change::Remove(kind, name)),
         Confirmation::Call {
             peer,
@@ -961,6 +1310,7 @@ fn discover_tools(s: &mut State, peer: String) {
     if !s.ready() || s.integrations.busy.is_some() {
         return;
     }
+    leave(s);
     s.integrations.operation = s.integrations.operation.wrapping_add(1);
     let generation = s.integrations.operation;
     s.integrations.tools = Some(ToolBrowser {
@@ -1009,6 +1359,7 @@ fn prepare_tool(s: &mut State) {
     };
     match tool_arguments(&browser.arguments.text) {
         Ok(arguments) => {
+            s.integrations.confirmation_serial = s.integrations.confirmation_serial.wrapping_add(1);
             s.integrations.confirmation = Some(Confirmation::Call {
                 peer: browser.peer.clone(),
                 tool: tool.clone(),
@@ -1460,6 +1811,89 @@ fn form_view(s: &State, form: &PeerForm) -> El {
     )
 }
 
+fn registry_view(s: &State) -> El {
+    let t = &s.theme;
+    let listing = s.integrations.registry.as_ref();
+    let receipt = listing.map(|listing| listing.operation);
+    let epoch = s.integrations.registry_epoch;
+    let pending = listing.is_some_and(|listing| listing.result.is_none());
+    let failed = listing.is_some_and(|listing| matches!(listing.result, Some(Err(_))));
+    let mut body = col().key(format!("mcp-registry-lifetime-{epoch}")).w_full().gap(12.0)
+        .child(theme::title(t, "Registry"))
+        .child(theme::hint(t, "Search contacts the public MCP registry for its latest listings. It does not add or start servers."))
+        .child(theme::button(t,
+            if failed { "mcp-registry-retry" } else { "mcp-registry-search" },
+            if failed { "Retry" } else { "Search" },
+            move |s| search_registry(s, epoch, receipt))
+            .disabled(pending || !s.ready() || s.integrations.busy.is_some()));
+    match listing.and_then(|listing| listing.result.as_ref()) {
+        None if pending => {
+            body = body.child(
+                theme::hint(t, "Reading the public registry…")
+                    .key("mcp-registry-pending")
+                    .role("status"),
+            )
+        }
+        None => {
+            body = body.child(
+                theme::hint(t, "No registry request has been made.")
+                    .key("mcp-registry-not-requested"),
+            )
+        }
+        Some(Err(error)) => {
+            body = body.child(
+                text(*error)
+                    .wrap()
+                    .color(t.danger)
+                    .key("mcp-registry-error")
+                    .role("alert"),
+            )
+        }
+        Some(Ok(entries)) if entries.is_empty() => {
+            body = body.child(
+                theme::hint(t, "The registry returned no listings.")
+                    .key("mcp-registry-empty")
+                    .role("status"),
+            )
+        }
+        Some(Ok(entries)) => {
+            let mut results = col().key("mcp-registry-results").w_full().gap(12.0);
+            for (index, entry) in entries.iter().enumerate() {
+                let mut card = col()
+                    .key(format!("mcp-registry-entry-{index}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .padding(16.0)
+                    .radius(16.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border);
+                for (field, value) in [
+                    ("name", entry.name.as_str()),
+                    ("description", entry.description.as_str()),
+                    ("url", entry.url.as_str()),
+                    ("version", entry.version.as_deref().unwrap_or("")),
+                ] {
+                    if !value.is_empty() {
+                        card = card.child(
+                            text(value.to_owned())
+                                .key(format!("mcp-registry-entry-{index}-{field}"))
+                                .wrap_anywhere()
+                                .selectable(true)
+                                .w_full()
+                                .min_w(0.0)
+                                .color(t.text),
+                        );
+                    }
+                }
+                results = results.child(card);
+            }
+            body = body.child(results);
+        }
+    }
+    body
+}
+
 fn peer_list(s: &State, kind: IntegrationKind) -> El {
     let t = &s.theme;
     let mcp = matches!(kind, IntegrationKind::Mcp);
@@ -1559,6 +1993,8 @@ fn peer_list(s: &State, kind: IntegrationKind) -> El {
                     &format!("{prefix}-remove-{name}"),
                     "Remove…",
                     move |s| {
+                        s.integrations.confirmation_serial =
+                            s.integrations.confirmation_serial.wrapping_add(1);
                         s.integrations.confirmation =
                             Some(Confirmation::Remove(kind, remove_name.clone()));
                     },
@@ -1586,6 +2022,73 @@ fn peer_list(s: &State, kind: IntegrationKind) -> El {
                 })
                 .disabled(locked),
             );
+        }
+        if mcp {
+            let test_name = name.clone();
+            let test = s
+                .integrations
+                .test
+                .as_ref()
+                .filter(|test| test.peer == name);
+            let testing = test.is_some_and(|test| test.result.is_none());
+            card = card.child(
+                theme::button(
+                    t,
+                    &format!("mcp-test-{name}"),
+                    if test.is_some_and(|test| matches!(test.result, Some(Err(_)))) {
+                        "Retry test…"
+                    } else {
+                        "Test connection…"
+                    },
+                    move |s| request_test(s, test_name.clone()),
+                )
+                .min_h(48.0)
+                .min_w(48.0)
+                .disabled(locked || testing),
+            );
+            if let Some(test) = test {
+                match &test.result {
+                    None => {
+                        let operation = test.operation;
+                        card = card.child(
+                            col()
+                                .key(format!("mcp-test-attempt-{operation}"))
+                                .w_full()
+                                .gap(8.0)
+                                .child(
+                                    theme::hint(t, "Testing connection…")
+                                        .key(format!("mcp-testing-{name}"))
+                                        .role("status"),
+                                )
+                                .child(theme::button(
+                                    t,
+                                    &format!("mcp-test-cancel-{name}"),
+                                    "Cancel test",
+                                    move |s| {
+                                        if s.integrations
+                                            .test
+                                            .as_ref()
+                                            .is_some_and(|test| test.operation == operation)
+                                        {
+                                            s.integrations.test = None;
+                                        }
+                                    },
+                                )),
+                        );
+                    }
+                    Some(result) => {
+                        let label = match result {
+                            Ok(count) => format!("OK · {count} tool(s)"),
+                            Err(error) => format!("Connection test failed. {error}"),
+                        };
+                        card = card.child(
+                            theme::hint(t, &label)
+                                .key(format!("mcp-test-result-{name}"))
+                                .role(if result.is_ok() { "status" } else { "alert" }),
+                        );
+                    }
+                }
+            }
         }
         if mcp && matches!(peer.state, PeerState::Running) {
             let tools_name = name.clone();
@@ -1696,8 +2199,18 @@ fn acp_view(s: &State) -> El {
     for session in &s.integrations.sessions {
         let id = session.id.clone();
         let stop_id = id.clone();
+        let close_id = id.clone();
+        let visit = s.integrations.close_visit;
+        let expected = s.integrations.close.as_ref().map(|close| close.operation);
+        let closing = s
+            .integrations
+            .close
+            .as_ref()
+            .is_some_and(|close| close.id == id && close.result.is_none());
         let mut card = col()
+            .key(format!("acp-session-{visit}-{id}"))
             .w_full()
+            .min_w(0.0)
             .gap(8.0)
             .padding(16.0)
             .radius(16.0)
@@ -1720,16 +2233,88 @@ fn acp_view(s: &State) -> El {
                 )
                 .disabled(locked),
             );
-        card = card.child(
-            theme::button(
-                t,
-                &format!("acp-stop-{stop_id}"),
-                "Stop and close agent session",
-                move |s| change_peer(s, Change::StopAcp(stop_id.clone())),
+        card = card
+            .child(
+                col()
+                    .key(format!("acp-close-action-{}", expected.unwrap_or(0)))
+                    .w_full()
+                    .min_w(0.0)
+                    .child(
+                        theme::button(
+                            t,
+                            &format!("acp-close-{close_id}"),
+                            if closing {
+                                "Closing session…"
+                            } else {
+                                "Close session"
+                            },
+                            move |s| close_session(s, close_id.clone(), visit, expected),
+                        )
+                        .disabled(
+                            closing
+                                || session.busy
+                                || s.integrations.busy.is_some()
+                                || s.integrations.confirmation.is_some()
+                                || !s.ready(),
+                        ),
+                    ),
             )
-            .disabled(s.integrations.busy.is_some() || !s.ready()),
-        );
+            .child(
+                theme::button(
+                    t,
+                    &format!("acp-stop-{stop_id}"),
+                    "Force stop agent",
+                    move |s| change_peer(s, Change::StopAcp(stop_id.clone())),
+                )
+                .disabled(s.integrations.busy.is_some() || !s.ready()),
+            );
         body = body.child(card);
+    }
+    if let Some(close) = &s.integrations.close {
+        let (message, error) = match &close.result {
+            None => (
+                format!(
+                    "Waiting for {} to acknowledge session closure. Force stop remains available.",
+                    close.peer
+                ),
+                false,
+            ),
+            Some(Ok(AcpCloseOutcome::Closed)) => {
+                (format!("Closed session for {}.", close.peer), false)
+            }
+            Some(Ok(AcpCloseOutcome::Refused { reason })) => (
+                format!(
+                    "The agent {} refused to close its session: {reason}",
+                    close.peer
+                ),
+                true,
+            ),
+            Some(Err(error)) => (
+                format!(
+                    "Session closure for {} was not confirmed. {error}",
+                    close.peer
+                ),
+                true,
+            ),
+        };
+        body = body.child(
+            col()
+                .key("acp-close-receipt")
+                .w_full()
+                .min_w(0.0)
+                .padding(16.0)
+                .radius(16.0)
+                .fill(t.surface)
+                .child(
+                    text(message)
+                        .key("acp-close-result")
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere()
+                        .color(if error { t.danger } else { t.muted })
+                        .role(if error { "alert" } else { "status" }),
+                ),
+        );
     }
     body = body
         .child(
@@ -1740,6 +2325,7 @@ fn acp_view(s: &State) -> El {
                 &s.integrations.session,
                 |s| &mut s.integrations.session,
                 |s, _| {
+                    s.integrations.discard_close();
                     s.integrations.answer = None;
                     s.integrations.status = None;
                 },
@@ -2136,9 +2722,50 @@ fn discord_view(s: &State) -> El {
     }
 }
 
-fn confirmation_view(s: &State, confirmation: &Confirmation) -> El {
+pub(crate) fn back(s: &mut State, tx: &mut rune::Tx) -> bool {
+    let Some(confirmation) = s.integrations.confirmation.take() else {
+        return false;
+    };
+    let focus = review_focus(&confirmation);
+    tx.return_focus(focus, tx.focus_visible());
+    true
+}
+
+fn review_focus(confirmation: &Confirmation) -> String {
+    match confirmation {
+        Confirmation::Test(name, _) => format!("mcp-test-{name}"),
+        Confirmation::Start(kind, name) => format!(
+            "{}-start-{name}",
+            if *kind == IntegrationKind::Mcp {
+                "mcp"
+            } else {
+                "acp"
+            }
+        ),
+        Confirmation::Remove(kind, name) => format!(
+            "{}-remove-{name}",
+            if *kind == IntegrationKind::Mcp {
+                "mcp"
+            } else {
+                "acp"
+            }
+        ),
+        Confirmation::Call { .. } => "mcp-tool-run".into(),
+    }
+}
+
+fn confirmation_view(s: &State, confirmation: &Confirmation, height: f32) -> El {
     let t = &s.theme;
+    let review = s.integrations.confirmation_serial;
+    let focus = review_focus(confirmation);
     let (title, detail, action) = match confirmation {
+        Confirmation::Test(name, _) => (
+            "Test this connection?",
+            format!(
+                "Test {name} using its saved external program or service and stored credentials? This performs one initialize and tool-list request, then closes the temporary connection. It does not keep the server started, admit discovered tools, or grant tool-call permission. HTTP cancellation waits for the current bounded request to finish. Only continue if you trust this peer."
+            ),
+            "Test connection",
+        ),
         Confirmation::Start(_, name) => (
             "Start this integration?",
             format!(
@@ -2165,28 +2792,40 @@ fn confirmation_view(s: &State, confirmation: &Confirmation) -> El {
         .label(title)
         .w_full()
         .max_w(440.0)
+        .max_h((height - 32.0).max(48.0))
         .padding(24.0)
         .gap(16.0)
         .radius(24.0)
         .fill(t.surface)
         .border(1.0, t.border)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_unmount(move |s: &mut State, tx| {
+            if s.integrations.confirmation_serial == review && s.integrations.confirmation.is_none()
+            {
+                tx.return_focus(focus.clone(), tx.focus_visible());
+            }
+        })
         .modal_tx(true, |s: &mut State, _| s.integrations.confirmation = None)
         .on_escape(|s: &mut State, _| s.integrations.confirmation = None)
         .child(theme::title(t, title))
         .child(theme::hint(t, &detail))
-        .child(theme::button(
-            t,
-            "integration-confirm-cancel",
-            "Cancel",
-            |s| s.integrations.confirmation = None,
-        ))
-        .child(theme::primary(
-            t,
-            "integration-confirm-accept",
-            action,
-            confirm,
-        ));
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            theme::button(t, "integration-confirm-cancel", "Cancel", |s| {
+                s.integrations.confirmation = None
+            })
+            .min_h(48.0)
+            .min_w(48.0),
+        )
+        .child(
+            theme::primary(t, "integration-confirm-accept", action, move |s| {
+                confirm(s, review)
+            })
+            .min_h(48.0)
+            .min_w(48.0),
+        );
+    el().key(format!("integration-review-{review}"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .padding(16.0)
         .center()
         .fill(rune::Color::BLACK.alpha(0.35))
@@ -2262,7 +2901,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
         body = body.child(match s.integrations.page {
-            Page::Mcp => peer_list(s, IntegrationKind::Mcp),
+            Page::Mcp => col()
+                .w_full()
+                .gap(24.0)
+                .child(peer_list(s, IntegrationKind::Mcp))
+                .child(registry_view(s)),
             Page::Acp => acp_view(s),
             Page::Discord => discord_view(s),
         });
@@ -2282,6 +2925,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut root = col()
         .key("integrations-page")
+        .on_unmount(|s: &mut State, _| {
+            leave(s);
+            s.integrations.test = None;
+            s.integrations.confirmation = None;
+        })
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -2292,11 +2940,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .padding(16.0)
+                .key("integrations-scroll")
                 .scroll(ScrollSpec::default())
                 .child(body),
         );
     if let Some(confirmation) = &s.integrations.confirmation {
-        root = root.child(confirmation_view(s, confirmation));
+        root = root.child(confirmation_view(s, confirmation, cx.window_size().1));
     }
     root
 }
