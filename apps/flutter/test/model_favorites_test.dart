@@ -110,8 +110,8 @@ Future<_FavoritesClient> _pump(
             'enabled': true,
           },
           <String, dynamic>{
-            'id': 'p-anthropic',
-            'kind': 'anthropic',
+            'id': 'p-router',
+            'kind': 'open-ai-compatible',
             'model': 'claude',
             'enabled': true,
           },
@@ -250,14 +250,14 @@ void main() {
     final client = await _pump(
       tester,
       active: <String, dynamic>{
-        'activeProvider': 'p-anthropic',
+        'activeProvider': 'p-router',
         'activeModel': 'claude-3',
       },
       favoritesBlob: <String, dynamic>{
         'favorites': <Map<String, dynamic>>[],
         'deletedKeys': <String>[
-          'p-anthropic::claude-3',
-          'p-anthropic:claude-3',
+          'p-router::claude-3',
+          'p-router:claude-3',
         ],
       },
     );
@@ -271,14 +271,14 @@ void main() {
     final favorites = settings['favorites']! as List<dynamic>;
     expect(favorites, hasLength(1));
     final record = favorites.single as Map<String, dynamic>;
-    expect(record['provider'], 'p-anthropic');
+    expect(record['provider'], 'p-router');
     expect(record['model'], 'claude-3');
     // TS shape: "<Provider> (<model>)" with the model short name after '/'.
-    expect(record['name'], 'p-anthropic (claude-3)');
+    expect(record['name'], 'p-router (claude-3)');
     expect(record['id'], isNotEmpty);
     // Saving re-favorites the pair: its tombstones are dropped.
     expect(settings['deletedKeys'], isEmpty);
-    expect(find.textContaining('Favorite saved: p-anthropic'), findsOneWidget);
+    expect(find.textContaining('Favorite saved: p-router'), findsOneWidget);
   });
 
   testWidgets('saving an existing favorite preserves opaque fields verbatim', (
@@ -363,7 +363,7 @@ void main() {
     await _pump(
       tester,
       active: <String, dynamic>{
-        'activeProvider': 'p-anthropic',
+        'activeProvider': 'p-router',
         'activeModel': 'claude-3',
       },
       failFavoritesWrite: true,
@@ -386,8 +386,8 @@ void main() {
         'favorites': <Map<String, dynamic>>[
           <String, dynamic>{
             'id': 'fav-1',
-            'name': 'Anthropic (claude-3)',
-            'provider': 'p-anthropic',
+            'name': 'Router (claude-3)',
+            'provider': 'p-router',
             'model': 'claude-3',
           },
         ],
@@ -408,9 +408,9 @@ void main() {
     );
     final settings =
         selectionWrite.payload!['settings']! as Map<String, dynamic>;
-    expect(settings['activeProvider'], 'p-anthropic');
+    expect(settings['activeProvider'], 'p-router');
     expect(settings['activeModel'], 'claude-3');
-    expect(find.textContaining('Chat provider: p-anthropic'), findsOneWidget);
+    expect(find.textContaining('Chat provider: p-router'), findsOneWidget);
   });
 
   testWidgets('removing one favorite preserves the other after reload', (
@@ -429,8 +429,8 @@ void main() {
           },
           <String, dynamic>{
             'id': 'fav-b',
-            'name': 'Anthropic (claude-3)',
-            'provider': 'p-anthropic',
+            'name': 'Router (claude-3)',
+            'provider': 'p-router:missing',
             'model': 'claude-3',
           },
         ],
@@ -452,7 +452,11 @@ void main() {
       'fav-b',
     );
     expect(persisted['deletedKeys'], contains('p-openai::gpt-4o'));
-    expect(find.text('Anthropic (claude-3)'), findsOneWidget);
+    expect(remaining.single['provider'], 'p-router:missing');
+    final stale = tester.widget<ListTile>(find.byKey(const Key('favorite-fav-b')));
+    expect(stale.onTap, isNull);
+    expect(firstClient.calls.where((c) => c.action == 'providers.models'), isEmpty);
+    expect(find.text('Router (claude-3)'), findsOneWidget);
     expect(find.text('OpenAI (gpt-4o)'), findsNothing);
 
     // Reload: pump a fresh screen seeded with the persisted blob.
@@ -461,8 +465,8 @@ void main() {
       active: const <String, dynamic>{},
       favoritesBlob: persisted,
     );
-    expect(find.text('Anthropic (claude-3)'), findsOneWidget);
-    expect(find.text('p-anthropic · claude-3'), findsOneWidget);
+    expect(find.text('Router (claude-3)'), findsOneWidget);
+    expect(find.text('p-router:missing · claude-3'), findsOneWidget);
     expect(find.text('OpenAI (gpt-4o)'), findsNothing);
     expect(find.text('p-openai · gpt-4o'), findsNothing);
     expect(tester.takeException(), isNull);

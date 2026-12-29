@@ -12,7 +12,7 @@ Start at `apps/anima/src/chat/mod.rs::stop` and `crates/anima-runtime/src/chat.r
 
 ## Separate lifetimes
 
-`apps/anima/src/voice.rs` owns capture tickets, playback and Live. Sending or switching invalidates draft dictation, not arbitrary Live work. `RuntimeHandle::stop_speech` is not a generation cancellation. `apps/anima/src/shell.rs::apply_events` handles terminal speech effects for the selected conversation. Do not replay them from history. The old empty-ID cancel echo and socket acknowledgments are not native state transitions.
+`apps/anima/src/voice.rs` owns capture tickets and playback. Sending or switching invalidates draft dictation; a late transcript must not populate a replacement draft. `RuntimeHandle::stop_speech` is not a generation cancellation. `apps/anima/src/shell.rs::apply_events` handles terminal speech effects for the selected conversation. Do not replay them from history. The old empty-ID cancel echo and socket acknowledgments are not native state transitions.
 
 ## Coordinator checks
 

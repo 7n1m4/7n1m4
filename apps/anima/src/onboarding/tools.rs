@@ -6,7 +6,7 @@ use crate::providers::{find_selection, identity};
 use anima_runtime::RuntimeHandle;
 use anima_runtime::integrations::PeerState;
 use anima_runtime::provider_tools::Availability;
-use anima_types::ProviderInfo;
+use anima_runtime::providers::ProviderListing;
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -46,7 +46,6 @@ async fn catalog_support(
     };
     let platform = match adapter.id {
         "cloudflare-workers-ai" => "cloudflare",
-        "google-generative-ai" => "google",
         "mistral-ai" => "mistral",
         "openrouter-ai" => "openrouter",
         id => id,
@@ -70,7 +69,7 @@ async fn catalog_support(
 
 async fn account(
     runtime: &RuntimeHandle,
-    rows: Option<&[ProviderInfo]>,
+    rows: Option<&ProviderListing>,
     selection: &(String, String),
     step: Step,
 ) -> Result<&'static str, &'static str> {
@@ -79,7 +78,13 @@ async fn account(
         return Ok("No explicit account chosen. Defaults were not checked.");
     }
     let rows = rows.ok_or("Could not read saved accounts. Try again.")?;
-    let Some(row) = find_selection(rows, provider) else {
+    if is_reserved_on_device(provider) {
+        return Ok("This on-device engine is unavailable in this build.");
+    }
+    if is_retired_provider_id(provider) || rows.blocked_families.contains(provider) {
+        return Ok("This provider is unavailable. Choose another before launching.");
+    }
+    let Some(row) = find_selection(&rows.accounts, &rows.blocked_families, provider) else {
         return Ok("No matching saved account. Check Provider settings.");
     };
     if !row.enabled {
@@ -177,9 +182,9 @@ pub(in crate::onboarding) fn inspect(s: &mut State, step: Step) {
             let rows = if chat.0.is_empty() && image.as_ref().is_none_or(|pair| pair.0.is_empty()) {
                 None
             } else {
-                runtime.providers().await.ok()
+                runtime.provider_listing().await.ok()
             };
-            let chat_status = account(&runtime, rows.as_deref(), &chat, step).await;
+            let chat_status = account(&runtime, rows.as_ref(), &chat, step).await;
             let mut failed = chat_status.is_err();
             let mut report = format!(
                 "Conversation: {}\n",
@@ -189,7 +194,7 @@ pub(in crate::onboarding) fn inspect(s: &mut State, step: Step) {
                 let preference = if image == chat {
                     chat_status
                 } else {
-                    account(&runtime, rows.as_deref(), &image, step).await
+                    account(&runtime, rows.as_ref(), &image, step).await
                 };
                 failed |= preference.is_err();
                 report.push_str("Image preference only: ");
@@ -304,6 +309,20 @@ pub(super) fn vision(s: &State) -> El {
         .child(theme::hint(t, "These are saved preferences. Chat currently uses the conversation model to describe attachments. Changing the image preference does not reroute them."))
         .child(theme::hint(t, "Switching providers with a shortcut clears the image model. If you type a provider:account below, review the model too."));
     let current = s.setup.fields[10].text.trim();
+    if is_retired_provider_id(current) {
+        body = body.child(
+            theme::hint(
+                t,
+                "This image provider is unavailable. Choose another before launching.",
+            )
+            .role("alert"),
+        );
+    } else if is_reserved_on_device(current) {
+        body = body.child(theme::hint(
+            t,
+            "This on-device engine is unavailable in this build.",
+        ));
+    }
     let family = current.split_once(':').map_or(current, |(id, _)| id);
     for (key, label, id, help) in [
         (
@@ -314,8 +333,8 @@ pub(super) fn vision(s: &State) -> El {
         ),
         (
             "setup-vision-cloud",
-            "Cloud · Google",
-            "google-generative-ai",
+            "Cloud · Groq",
+            "groq",
             "A cloud conversation provider can receive your pictures. Only attach images you’re comfortable sending to that service.",
         ),
     ] {

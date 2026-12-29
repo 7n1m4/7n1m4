@@ -368,7 +368,7 @@ fn edits_and_step_reentry_cancel_held_checks_and_disabled_accounts_cannot_probe(
     until(&mut ui, |tree| {
         account.calls.load(Ordering::SeqCst) == 3 && disabled(tree)
     });
-    press(&mut ui, "setup-provider-anthropic");
+    press(&mut ui, "setup-provider-groq");
     until(&mut ui, |tree| {
         selection.is_closed()
             && shows(

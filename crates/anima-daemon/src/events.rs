@@ -261,24 +261,6 @@ impl EventPublisher {
         );
     }
 
-    /// Publish one verbatim `live_session.*` relay frame (daemon→client).
-    ///
-    /// The payload is one upstream Gemini Bidi message, forwarded
-    /// unchanged; upstream socket errors travel here too as
-    /// `{"error": "..."}` text so clients see one uniform shape.
-    pub fn live_session_frame(&self, session_id: impl Into<String>, message: impl Into<String>) {
-        self.publish(
-            EventTopic::LiveSessionFrame,
-            EventPayload::LiveSessionFrame(anima_channel::LiveSessionFrameData {
-                session_id: session_id.into(),
-                message: message.into(),
-                seq: 0,
-                ts_ms: 0,
-            }),
-            None,
-        );
-    }
-
     /// Publish one ACP permission request for the gateway (wave61 F2
     /// wiring) on the dedicated `acp.event` topic. Clients answer with the
     /// gated `acp.answer_permission` verb.
@@ -323,32 +305,6 @@ impl EventPublisher {
                 options: None,
                 update_kind: Some(kind.to_string()),
                 text: text.map(str::to_string),
-                seq: 0,
-                ts_ms: 0,
-            }),
-            None,
-        );
-    }
-
-    /// Publish one `stt_session.*` transcript frame (daemon→client).
-    ///
-    /// Interim/final frames carry provider text (already byte-capped by
-    /// the session registry); error frames carry a scrubbed message and
-    /// empty text, so clients see one uniform shape.
-    pub fn stt_session_frame(
-        &self,
-        session_id: impl Into<String>,
-        kind: anima_channel::wire::SttSessionFrameKind,
-        text: impl Into<String>,
-        error: Option<String>,
-    ) {
-        self.publish(
-            EventTopic::SttSessionFrame,
-            EventPayload::SttSessionFrame(anima_channel::wire::SttSessionFrameData {
-                session_id: session_id.into(),
-                kind,
-                text: text.into(),
-                error,
                 seq: 0,
                 ts_ms: 0,
             }),
@@ -792,72 +748,6 @@ mod tdd_w046_tests {
         lane.subscribe(topics);
         bus.register_lane(&lane);
         (EventPublisher::new(bus), lane)
-    }
-
-    #[test]
-    fn live_session_frame_is_verbatim_and_bus_sequenced() {
-        let (publisher, lane) = subscribed_publisher(&[EventTopic::LiveSessionFrame]);
-        let message = r#"{"serverContent":{"modelTurn":{"parts":[{"text":"hi"}]}}}"#;
-        publisher.live_session_frame("sess-9", message);
-        let drained = lane.drain();
-        assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].topic, EventTopic::LiveSessionFrame);
-        assert!(drained[0].id.is_none());
-        let EventPayload::LiveSessionFrame(data) = &drained[0].data else {
-            panic!("expected LiveSessionFrame, got {:?}", drained[0].data);
-        };
-        assert_eq!(data.session_id, "sess-9");
-        assert_eq!(data.message, message, "upstream frame must pass verbatim");
-        assert_eq!(data.seq, 0);
-        assert!(data.ts_ms > 0);
-    }
-
-    #[test]
-    fn stt_session_frame_kinds_and_error_presence() {
-        let (publisher, lane) = subscribed_publisher(&[EventTopic::SttSessionFrame]);
-        use anima_channel::wire::SttSessionFrameKind;
-        publisher.stt_session_frame("s1", SttSessionFrameKind::Interim, "hel", None);
-        publisher.stt_session_frame("s1", SttSessionFrameKind::Final, "hello", None);
-        publisher.stt_session_frame(
-            "s1",
-            SttSessionFrameKind::Error,
-            "",
-            Some("upstream closed".into()),
-        );
-        let drained = lane.drain();
-        assert_eq!(drained.len(), 3);
-        let kinds: Vec<_> = drained
-            .iter()
-            .map(|e| match &e.data {
-                EventPayload::SttSessionFrame(d) => {
-                    (d.kind, d.text.clone(), d.error.clone(), d.seq)
-                }
-                other => panic!("expected SttSessionFrame, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            kinds[0],
-            (SttSessionFrameKind::Interim, "hel".into(), None, 0)
-        );
-        assert_eq!(
-            kinds[1],
-            (SttSessionFrameKind::Final, "hello".into(), None, 1)
-        );
-        assert_eq!(
-            kinds[2],
-            (
-                SttSessionFrameKind::Error,
-                String::new(),
-                Some("upstream closed".into()),
-                2
-            )
-        );
-        // Error frame carries the scrubbed message; interim omits the key.
-        let wire = serde_json::to_value(&drained[2].data).unwrap();
-        assert_eq!(wire["error"], "upstream closed");
-        assert_eq!(wire["kind"], "error");
-        let wire0 = serde_json::to_value(&drained[0].data).unwrap();
-        assert!(!wire0.as_object().unwrap().contains_key("error"));
     }
 
     #[test]

@@ -29,17 +29,28 @@ const ACTIONS: [(&str, &str); 9] = [
 pub(super) const DEFAULT: [&str; 2] = ["mic", "chat"];
 
 pub(super) fn compact(settings: &ControlStripSettings) -> bool {
-    settings.buttons.len() == CONTROL_STRIP_BUTTON_CATALOG.len()
-        && settings
-            .buttons
-            .iter()
-            .zip(CONTROL_STRIP_BUTTON_CATALOG)
-            .all(|(row, default)| {
-                row.id == default.id
-                    && row.enabled == default.enabled
-                    && row.label == default.label
-                    && row.icon == default.icon
-            })
+    // Ignore retired controls only for this comparison. A saved default dock
+    // must stay compact without altering any stored row or its extensions.
+    let mut rows = settings.buttons.iter().filter(|row| {
+        !matches!(
+            row.id.as_str(),
+            "gemini-session"
+                | "gemini-witness"
+                | "gemini-frequency"
+                | "gemini-tts"
+                | "gemini-voice"
+                | "gemini-schedule"
+                | "gemini-grounding"
+        )
+    });
+    CONTROL_STRIP_BUTTON_CATALOG.iter().all(|default| {
+        rows.next().is_some_and(|row| {
+            row.id == default.id
+                && row.enabled == default.enabled
+                && row.label == default.label
+                && row.icon == default.icon
+        })
+    }) && rows.next().is_none()
 }
 
 fn index(id: &str) -> Option<usize> {

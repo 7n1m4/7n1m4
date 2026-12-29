@@ -46,8 +46,19 @@ originals and assets. Coordinate any inventory changes; `--baseline APP PLUGIN`
 
 `scripts/rune_cargo.py` groups by package and features, adds `ui-test` to app
 targets, and matches Cargo listing and execution to the same binary and exact
-case. Retirement alone cannot pass a feature/final gate. For checker changes,
-`scripts/test_check_rune_parity.py` is its own test module.
+case. Only `ported`, `changed` and `existing` mappings can earn execution
+credit. A feature or final gate with no executable replacement cases fails.
+For checker changes, `scripts/test_check_rune_parity.py` is its own test module.
+
+Keep the two no-credit outcomes distinct:
+
+- `retired` covers transport or toolkit behavior only, with a matching audit
+  and retirement reason.
+- `withdrawn` is limited to the complete, explicitly reviewed provider-removal
+  cohort for `openai-compatible-and-local-only`. Preserve the frozen original,
+  feature, audit, skip review and corrections. Record `current: null`, the
+  decision and a `ProviderCut: ` explanation, with no target, coverage or
+  retirement. An absent source or an unavailable adapter alone is not approval.
 
 If a credited test does not assert the original outcome, preserve the original
 and audit. Record why the credit was wrong in the append-only `corrections`

@@ -4,10 +4,10 @@
 // persistence from `anima-store`.
 
 use anima_core::providers::{
-    clean_instance_infix, is_secret_config_key, merge_config_preserving_secrets,
-    merge_config_rotating_secrets, mask_argv, mask_secret_arg, resolve_provider,
-    resolve_provider_selection, strip_secret_config_keys, ENV_API_KEY,
-    ENV_MODEL, ENV_PROVIDER, MCP_SECRET_MASK, PRIMARY_INSTANCE_INFIX,
+    clean_instance_infix, is_secret_config_key, mask_argv, mask_secret_arg,
+    merge_config_preserving_secrets, merge_config_rotating_secrets, resolve_provider,
+    resolve_provider_selection, strip_secret_config_keys, ENV_API_KEY, ENV_MODEL, ENV_PROVIDER,
+    MCP_SECRET_MASK, PRIMARY_INSTANCE_INFIX,
 };
 use anima_core::AppCore;
 use anima_store::{Database, ProviderKind, StoredProvider};
@@ -31,7 +31,12 @@ fn empty_env(_: &str) -> Option<String> {
 }
 
 fn env_fn(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-    move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+    move |key| {
+        pairs
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    }
 }
 
 fn temp_db() -> (tempfile::TempDir, Database) {
@@ -97,15 +102,19 @@ fn secret_stripping_on_list_reply_removes_credentials_everywhere() {
 fn primary_provider_selection_env_then_rows_then_active() {
     // Env override wins over stored rows.
     let env = env_fn(&[
-        (ENV_PROVIDER, "anthropic"),
+        (ENV_PROVIDER, "openrouter-ai"),
         (ENV_API_KEY, "sk-test"),
-        (ENV_MODEL, "claude-x"),
+        (ENV_MODEL, "anthropic/claude-x"),
     ]);
-    let rows = [row("openai", true, serde_json::json!({ "model": "stored-model" }))];
+    let rows = [row(
+        "openai",
+        true,
+        serde_json::json!({ "model": "stored-model" }),
+    )];
     let r = resolve_provider(env, &rows).unwrap();
-    assert_eq!(r.id, "anthropic");
+    assert_eq!(r.id, "openrouter-ai");
     assert_eq!(r.config.api_key.as_deref(), Some("sk-test"));
-    assert_eq!(r.model, "claude-x");
+    assert_eq!(r.model, "anthropic/claude-x");
 
     // Blank env id falls through to stored rows.
     let env = env_fn(&[(ENV_PROVIDER, "   ")]);
@@ -249,7 +258,10 @@ fn missing_and_unknown_instances_return_none_or_false() {
 #[test]
 fn clean_instance_infix_normalizes_dirty_keys() {
     assert_eq!(clean_instance_infix("openai", None), PRIMARY_INSTANCE_INFIX);
-    assert_eq!(clean_instance_infix("openai", Some("")), PRIMARY_INSTANCE_INFIX);
+    assert_eq!(
+        clean_instance_infix("openai", Some("")),
+        PRIMARY_INSTANCE_INFIX
+    );
     assert_eq!(
         clean_instance_infix("openai", Some("*")),
         PRIMARY_INSTANCE_INFIX
@@ -293,6 +305,9 @@ fn argv_masker_scrubs_secrets_and_passes_env_refs() {
         masked(&["--port=8080", "--port", "8080", "--verbose", "server.js"]),
         ["--port=8080", "--port", "8080", "--verbose", "server.js"]
     );
-    assert_eq!(mask_secret_arg("--bearer abc123"), format!("--bearer {MCP_SECRET_MASK}"));
+    assert_eq!(
+        mask_secret_arg("--bearer abc123"),
+        format!("--bearer {MCP_SECRET_MASK}")
+    );
     assert_eq!(mask_secret_arg("server.js"), "server.js");
 }

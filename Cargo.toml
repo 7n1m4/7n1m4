@@ -98,7 +98,6 @@ png = "0.17"
 ort = "2.0.0-rc.15"
 
 sha2 = { version = "0.11", features = [ "zeroize" ] }
-hmac = "0.13"
 
 # Desktop integration
 dbus = "0.9"

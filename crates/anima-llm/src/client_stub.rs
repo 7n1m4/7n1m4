@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-//! Stub client for providers that are not chat-ready yet.
+//! Non-HTTP boundary for on-device engines.
 //!
-//! Used for registry rows whose wire is not (or not yet) implemented:
-//! AWS Bedrock (SigV4), on-device engines (Laya, OpenJev), and the TypeSafe
-//! System-1 decision engine. `build_client` succeeds so the UI can render the
+//! `build_client` succeeds so the UI can render the
 //! row with its declared credential schema; `models()` and `stream()` return
 //! [`LlmError::UnsupportedProvider`] describing exactly what is missing.
 //! Nothing here fakes a wire protocol.
@@ -63,38 +61,26 @@ impl ChatProvider for UnsupportedChatClient {
 #[cfg(test)]
 mod tdd_w030_tests {
     use super::*;
-    use crate::registry::{CompatFlags, CredentialSchema, LlmProviderKind};
+    use crate::ProviderRegistry;
 
     fn def_with_note(note: Option<&'static str>) -> ProviderDef {
-        ProviderDef {
-            id: "aws-bedrock-stub",
-            label: "AWS Bedrock stub",
-            kind: LlmProviderKind::AwsBedrock,
-            base_url: None,
-            credential: CredentialSchema { fields: &[] },
-            compat: CompatFlags {
-                chat: false,
-                streaming: false,
-                tools: false,
-                models_endpoint: false,
-                note,
-            },
-            alias_of: None,
-        }
+        let mut def = *ProviderRegistry::new().get("laya-local").unwrap();
+        def.compat.note = note;
+        def
     }
 
     #[test]
     fn id_returns_def_id() {
-        let client = UnsupportedChatClient::new(&def_with_note(Some("SigV4 not wired")));
-        assert_eq!(client.id(), "aws-bedrock-stub");
+        let client = UnsupportedChatClient::new(&def_with_note(Some("on-device engine")));
+        assert_eq!(client.id(), "laya-local");
     }
 
     #[tokio::test]
     async fn models_returns_unsupported_with_note() {
-        let client = UnsupportedChatClient::new(&def_with_note(Some("SigV4 not wired")));
+        let client = UnsupportedChatClient::new(&def_with_note(Some("on-device engine")));
         match client.models().await {
             Err(LlmError::UnsupportedProvider(msg)) => {
-                assert_eq!(msg, "aws-bedrock-stub: SigV4 not wired");
+                assert_eq!(msg, "laya-local: on-device engine");
             }
             _ => panic!("expected UnsupportedProvider"),
         }
@@ -102,10 +88,10 @@ mod tdd_w030_tests {
 
     #[tokio::test]
     async fn stream_returns_unsupported_with_note() {
-        let client = UnsupportedChatClient::new(&def_with_note(Some("SigV4 not wired")));
+        let client = UnsupportedChatClient::new(&def_with_note(Some("on-device engine")));
         match client.stream(ChatRequest::new("model-x", vec![])).await {
             Err(LlmError::UnsupportedProvider(msg)) => {
-                assert_eq!(msg, "aws-bedrock-stub: SigV4 not wired");
+                assert_eq!(msg, "laya-local: on-device engine");
             }
             _ => panic!("expected UnsupportedProvider"),
         }
@@ -116,7 +102,7 @@ mod tdd_w030_tests {
         let client = UnsupportedChatClient::new(&def_with_note(None));
         match client.models().await {
             Err(LlmError::UnsupportedProvider(msg)) => {
-                assert_eq!(msg, "aws-bedrock-stub: no chat client wired yet");
+                assert_eq!(msg, "laya-local: no chat client wired yet");
             }
             _ => panic!("expected UnsupportedProvider"),
         }
@@ -127,7 +113,7 @@ mod tdd_w030_tests {
         let client = UnsupportedChatClient::new(&def_with_note(None));
         match client.stream(ChatRequest::new("model-x", vec![])).await {
             Err(LlmError::UnsupportedProvider(msg)) => {
-                assert_eq!(msg, "aws-bedrock-stub: no chat client wired yet");
+                assert_eq!(msg, "laya-local: no chat client wired yet");
             }
             _ => panic!("expected UnsupportedProvider"),
         }

@@ -865,6 +865,42 @@ fn reselecting_a_displayed_default_overrides_a_saved_forward_strategy_only_at_la
 }
 
 #[test]
+fn a_retired_image_primary_cannot_fall_through_to_its_compatible_default() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"vision", "modules":{"vision":true},
+            "llmProvider":"custom:*", "visionProvider":"custom"
+        }),
+    );
+    w.db.execute_batch(
+        "INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+         VALUES ('custom', 'open-ai-compatible', '{}', 1, 10, '', '', 0),
+                ('custom', 'google-gemini', '{}', 1, 11, 'private-account', 'private-name', 1);",
+    )
+    .unwrap();
+    w.press("setup-capability-check");
+    w.wait("setup-capability-result");
+    let tree = w.ui.accessibility_json();
+    let result = node(&tree, "setup-capability-result").unwrap().to_string();
+    assert!(result.contains("Conversation: Enabled chat account"));
+    assert!(result.contains("Image preference only: This provider is unavailable"));
+    assert!(!result.contains("private-"));
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-vision").is_some());
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    assert_eq!(w.section(SETUP)[DRAFT]["visionProvider"], "custom");
+    w.replace("setup-vision-provider", "custom:*");
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    assert_eq!(w.section("settings/vision")["activeProvider"], "custom:*");
+    assert_eq!(w.count("SELECT count(*) FROM providers WHERE is_primary = 1 AND instance_id = 'private-account'"), 1);
+}
+
+#[test]
 fn dismissing_all_steps_drops_the_check_but_preserves_unsaved_vision_edits() {
     let mut w = Wizard::open(SIZE, json!({"currentStep":"vision"}));
     w.replace("setup-vision-provider", "edited-provider");
@@ -904,6 +940,94 @@ fn malformed_hidden_pitch_can_be_cleared_before_retrying_launch() {
     w.press("setup-launch");
     w.wait("stage-chat");
     assert_eq!(w.count("SELECT count(*) FROM cards"), 1);
+}
+
+#[test]
+fn unavailable_local_setup_requires_a_choice_without_probing_or_replacing_the_draft() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"finale", "quickStart":true,
+            "llmProvider":"webllm:work", "llmModel":"local-model", "userName":"Ada"
+        }),
+    );
+    assert!(
+        w.ui.accessibility_json()
+            .to_string()
+            .contains("on-device engine is unavailable")
+    );
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-consciousness").is_some());
+    assert!(w.element("setup-test-connection").disabled);
+    assert!(
+        node(&w.ui.accessibility_json(), "setup-connection-status")
+            .unwrap()
+            .to_string()
+            .contains("No connection will be made")
+    );
+    let saved = w.section(SETUP);
+    assert_eq!(saved[DRAFT]["llmProvider"], "webllm:work");
+    assert_eq!(saved[DRAFT]["llmModel"], "local-model");
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    w.press("setup-provider-ollama");
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let chat = w.section("settings/chat-provider");
+    assert_eq!(chat["activeProvider"], "ollama");
+    assert_eq!(chat["activeModel"], "default");
+    assert_eq!(w.section(PROFILE)["name"], "Ada");
+}
+
+#[test]
+fn retired_setup_choices_stay_unavailable_until_explicit_replacement() {
+    let mut w = Wizard::open(
+        SIZE,
+        json!({
+            "currentStep":"finale", "quickStart":true,
+            "llmProvider":"google-generative-ai:private-chat", "llmModel":"private-model",
+            "speechProvider":"elevenlabs-native:private-voice", "ttsVoiceId":"old-voice",
+            "modules":{"speech":true}, "userName":"Ada"
+        }),
+    );
+    let review = w.ui.accessibility_json().to_string();
+    assert!(review.contains("Reasoning: this provider is unavailable"));
+    assert!(review.contains("Speech: this provider is unavailable"));
+    assert!(!review.contains("private-"));
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-consciousness").is_some());
+    assert!(w.ui.find("setup-provider-google-generative-ai").is_none());
+    assert!(w.ui.find("setup-provider-anthropic").is_none());
+    assert!(w.element("setup-test-connection").disabled);
+    assert_eq!(
+        w.section(SETUP)[DRAFT]["llmProvider"],
+        "google-generative-ai:private-chat"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    w.press("setup-provider-ollama");
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("setup-error");
+    assert!(w.ui.find("setup-step-speech").is_some());
+    assert!(w.ui.find("setup-tts-preview").is_none());
+    assert!(w.ui.find("setup-tts-elevenlabs").is_none());
+    assert!(w.ui.find("setup-tts-azure").is_none());
+    assert_eq!(w.count("SELECT count(*) FROM cards"), 0);
+    w.press("setup-tts-off");
+    w.jump("finale");
+    w.press("setup-launch");
+    w.wait("stage-chat");
+    let card = w.single_card();
+    let generation = &card["data"]["extensions"]["airi"]["generation"];
+    assert_eq!(generation["provider"], "ollama");
+    assert_eq!(generation["model"], "default");
+    let voice = w.section("settings/speech");
+    assert_eq!(voice["activeProvider"], "speech-noop");
+    assert_eq!(voice["enabled"], false);
+    assert_ne!(voice["voice"], "old-voice");
+    assert_eq!(w.section(PROFILE)["name"], "Ada");
 }
 
 #[test]

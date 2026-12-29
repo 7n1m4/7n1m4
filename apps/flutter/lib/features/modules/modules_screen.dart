@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../providers/provider_policy.dart';
 import 'acp_status_screen.dart';
 import 'discord_settings_patch.dart';
 import 'mcp_config_screen.dart';
@@ -419,7 +420,19 @@ class _ModulesScreenState extends State<ModulesScreen> {
       final id = fieldId(section.key, field);
       switch (field.kind) {
         case _FieldKind.text:
-          updated[field.key] = _controllers[id]!.text.trim();
+          final raw = _controllers[id]!.text;
+          if (field.key == 'activeProvider' && raw == draft.values[field.key]) {
+            break;
+          }
+          final text = raw.trim();
+          if (field.key == 'activeProvider' &&
+              text.isNotEmpty &&
+              text != draft.values[field.key] &&
+              (!isProviderSelector(text) ||
+                  (section.key == 'hearing' && !supportsTranscription(text)))) {
+            validationError = 'Choose a supported provider for ${section.label}.';
+          }
+          updated[field.key] = text;
         case _FieldKind.number:
           final value = double.tryParse(_controllers[id]!.text.trim());
           if (value == null) {
@@ -466,6 +479,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
       setState(() => _error = validationError);
       return;
     }
+    prepareProviderPatch(section.key, draft.values, updated);
     setState(() {
       _busy = true;
       _error = null;
@@ -476,7 +490,15 @@ class _ModulesScreenState extends State<ModulesScreen> {
       if (!mounted) return;
       setState(() {
         if (saved) {
-          _drafts[section.key] = _SectionDraft(updated);
+          draft.values.addAll(updated);
+          if (updated.containsKey('activeProvider') || section.key == 'consciousness') {
+            for (final field in section.fields) {
+              if (_isTextLike(field.kind)) {
+                _controllers[fieldId(section.key, field)]!.text =
+                    draft.values[field.key]?.toString() ?? '';
+              }
+            }
+          }
           _status = '${section.label} settings saved.';
         } else {
           _status = '${section.label} settings were not saved.';
@@ -1546,11 +1568,10 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
         _view = view;
         _choices = <String, String>{
           for (final entry in discordChoiceValues.entries)
-            entry.key:
-                view[entry.key] is String &&
-                    entry.value.contains(view[entry.key])
-                ? view[entry.key] as String
-                : entry.value.first,
+            if (entry.value.contains(view[entry.key]))
+              entry.key: view[entry.key] as String
+            else if (!view.containsKey(entry.key))
+              entry.key: entry.value.first,
         };
         _loading = false;
       });
@@ -1755,6 +1776,7 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
                     key: Key('modules-discord-${entry.key}'),
                     // ignore: deprecated_member_use — initialValue cannot track edits.
                     value: _choices[entry.key],
+                    hint: const Text('Unavailable'),
                     decoration: InputDecoration(labelText: _label(entry.key)),
                     items: <DropdownMenuItem<String>>[
                       for (final option in entry.value)

@@ -2,11 +2,11 @@
 
 # anima-speech
 
-AIRI text-to-speech (TTS) lane — Rust port of the AIRI speech provider registry.
+Text-to-speech synthesis for OpenAI-compatible services and local engines.
+Use `openai-compatible-audio-speech` with an explicit base URL and model for a
+custom `/audio/speech` endpoint. OpenRouter audio uses streamed OpenAI chat
+completions. VOICEVOX, AivisSpeech and Player2 accept loopback endpoints only.
+Synthesis requests do not follow redirects.
 
-The crate contract — the provider trait and pipeline, the 26-id catalog with
-per-provider port status, the configuration example, known gaps and the test
-story — lives in the rustdoc for [`src/lib.rs`](src/lib.rs) and the per-family
-client docs (`client_openai`, `client_elevenlabs`, `client_unspeech`,
-`client_voicevox`, `client_polly`, `client_kokoro`, …)
-(`cargo doc -p anima-speech --open`).
+See the [crate documentation](src/lib.rs) for configuration and the
+[provider catalog](src/config.rs) for defaults and engine availability.

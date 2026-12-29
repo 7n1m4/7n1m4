@@ -181,18 +181,18 @@ void main() {
       addTearDown(client.dispose);
       final doc = _commit(client, {
         'personaCardId': 'lupin',
-        'llmProvider': 'anthropic',
+        'llmProvider': 'openrouter',
         'llmModel': 'claude-sonnet-4',
       }).buildDocument();
       final airi = airiOf(doc);
       final generation =
           airi['generation'] as Map<String, dynamic>;
-      expect(generation['provider'], 'anthropic');
+      expect(generation['provider'], 'openrouter');
       expect(generation['model'], 'claude-sonnet-4');
       final consciousness =
           (airi['modules'] as Map<String, dynamic>)['consciousness']
               as Map<String, dynamic>;
-      expect(consciousness['provider'], 'anthropic');
+      expect(consciousness['provider'], 'openrouter');
       expect(consciousness['model'], 'claude-sonnet-4');
     });
 

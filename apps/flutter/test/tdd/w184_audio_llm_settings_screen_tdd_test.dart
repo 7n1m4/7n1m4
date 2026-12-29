@@ -495,8 +495,23 @@ void main() {
     testWidgets('trims provider/model fields and preserves unknown keys', (
       tester,
     ) async {
-      final client = await pumpLoaded(tester, _Client());
-      await enter(tester, 'Active provider ID', '  prov-2 ');
+      final client = _Client();
+      client.sections['consciousness']!['activeProvider'] = 'anthropic:old';
+      await pumpLoaded(tester, client);
+      await enter(tester, 'Active model ID', 'changed');
+      await tapSave(tester, 'Save consciousness');
+      expect(client.setCalls.single.$2.containsKey('activeProvider'), isFalse);
+      expect(client.setCalls.single.$2['activeModel'], 'changed');
+      expect(client.setCalls.single.$2['activeCustomModel'], isEmpty);
+      expect(client.setCalls.single.$2['unknownConscious'], 'keep-conscious');
+      expect(fieldText(tester, 'Active provider ID'), 'anthropic:old');
+      expect(fieldText(tester, 'Custom model name'), isEmpty);
+      client.setCalls.clear();
+      await enter(tester, 'Active provider ID', 'openai:openai:team:eu');
+      await tapSave(tester, 'Save consciousness');
+      expect(client.setCalls, isEmpty);
+      expect(find.text('Choose a local or OpenAI-compatible provider.'), findsOneWidget);
+      await enter(tester, 'Active provider ID', '  prov-2:team:eu ');
       await enter(tester, 'Active model ID', ' model-2  ');
       await enter(tester, 'Custom model name', ' custom-2 ');
 
@@ -504,7 +519,7 @@ void main() {
 
       expect(client.setCalls.single.$1, 'consciousness');
       expect(client.setCalls.single.$2, <String, dynamic>{
-        'activeProvider': 'prov-2',
+        'activeProvider': 'prov-2:team:eu',
         'activeModel': 'model-2',
         'activeCustomModel': 'custom-2',
         'unknownConscious': 'keep-conscious',
@@ -522,6 +537,7 @@ void main() {
       await tapSave(tester, 'Save consciousness');
 
       expect(client.setCalls, hasLength(1));
+      expect(fieldText(tester, 'Custom model name'), 'custom-1');
       await scrollToText(tester, 'Could not save consciousness settings.');
       expect(
         find.text('Could not save consciousness settings.'),

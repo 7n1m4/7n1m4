@@ -9,14 +9,9 @@
 //!
 //! Module map:
 //!
-//! - [`stt`]: the whole-blob [`stt::SttClient`] trait plus streaming
-//!   [`stt::SttStream`] sessions over the shared [`stt::SttEvent`] vocabulary.
+//! - [`stt`]: the whole-utterance [`stt::SttClient`] trait and [`stt::SttRequest`].
 //! - [`stt::openai`]: [`stt::OpenAiTranscribeClient`] — OpenAI-compatible
 //!   multipart transcription (also Groq).
-//! - [`stt::deepgram`]: [`stt::DeepgramStreamingClient`] — Deepgram WS
-//!   streaming.
-//! - [`stt::aliyun`]: [`stt::AliyunNlsClient`] — Alibaba Cloud NLS
-//!   `SpeechTranscriber` WS streaming.
 //! - `stt::whisper_local`: `stt::WhisperLocalClient` — on-device
 //!   whisper.cpp whole-blob transcription (requires `whisper-local`).
 //!
@@ -30,11 +25,8 @@
 //! # Deliberately out of scope
 //!
 //! - Echo cancellation / duplex self-listening.
-//! - Composer transcript injection (bridge wiring, later phase).
-//! - Resampling: non-16 kHz devices error out.
-//! - Aliyun AK/SK token exchange — [`stt::AliyunNlsConfig::token`] is
-//!   pre-issued.
-//! - Hot-swapping streaming providers mid-session.
+//! - Inserting transcripts into the composer.
+//! - Resampling: local Whisper requires 16 kHz mono PCM.
 
 pub mod stt;
 
@@ -43,10 +35,7 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 
 #[cfg(feature = "whisper-local")]
 pub use stt::WhisperLocalClient;
-pub use stt::{
-    AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, OpenAiTranscribeClient, SttClient,
-    SttError, SttEvent, SttRequest, SttStream,
-};
+pub use stt::{OpenAiTranscribeClient, SttClient, SttError, SttRequest};
 
 #[cfg(test)]
 mod tdd_w035_tests {
@@ -107,10 +96,6 @@ mod tdd_w035_tests {
             "provider returned HTTP 429: slow down"
         );
         assert_eq!(
-            SttError::WebSocket("socket closed".to_string()).to_string(),
-            "websocket error: socket closed"
-        );
-        assert_eq!(
             SttError::Config("bad key".to_string()).to_string(),
             "configuration: bad key"
         );
@@ -118,7 +103,6 @@ mod tdd_w035_tests {
             SttError::Protocol("missing text".to_string()).to_string(),
             "protocol: missing text"
         );
-        assert_eq!(SttError::Finished.to_string(), "stream is already finished");
     }
 
     #[test]
@@ -131,28 +115,6 @@ mod tdd_w035_tests {
         assert_eq!(err.to_string(), "io: disk gone");
         let source = err.source().expect("io variant carries a source error");
         assert_eq!(source.to_string(), "disk gone");
-    }
-
-    #[test]
-    fn stt_event_clone_equality_and_variant_distinction() {
-        let interim = SttEvent::Interim {
-            text: "hello".to_string(),
-        };
-        assert_eq!(interim, interim.clone());
-        // Same text in a different variant is a different event.
-        assert_ne!(
-            interim,
-            SttEvent::Final {
-                text: "hello".to_string()
-            }
-        );
-        assert_ne!(
-            interim,
-            SttEvent::Error {
-                message: "hello".to_string()
-            }
-        );
-        assert!(format!("{interim:?}").contains("\"hello\""));
     }
 
     #[test]
@@ -185,178 +147,6 @@ mod tdd_w035_tests {
         assert!(format!("{client:?}").contains("whisper-large-v3-turbo"));
         let boxed: Box<dyn SttClient> = Box::new(client);
         assert_eq!(boxed.id(), "openai-compatible");
-    }
-
-    #[test]
-    fn root_deepgram_builder_chain_builds_exact_listen_url() {
-        let client = DeepgramStreamingClient::new(Some("dg-key".to_string()))
-            .expect("non-empty key constructs")
-            .with_base_url("ws://127.0.0.1:40123///")
-            .with_model("nova-2")
-            .with_language("de");
-        assert_eq!(
-            client.listen_url(),
-            "ws://127.0.0.1:40123/v1/listen?model=nova-2&interim_results=true\
-             &encoding=linear16&sample_rate=16000&channels=1&language=de"
-        );
-    }
-
-    #[test]
-    fn root_deepgram_blank_key_is_config_error_with_message() {
-        match DeepgramStreamingClient::new(Some("   ".to_string())) {
-            Err(SttError::Config(message)) => {
-                assert!(message.contains("api_key"), "unexpected message: {message}");
-            }
-            Err(other) => panic!("expected Config error, got {other:?}"),
-            Ok(_) => panic!("blank api key must not construct a client"),
-        }
-    }
-
-    #[test]
-    fn client_debug_output_redacts_secrets() {
-        let deepgram = DeepgramStreamingClient::new(Some("dg-top-secret".to_string())).unwrap();
-        let debug = format!("{deepgram:?}");
-        assert!(debug.contains("api_key_configured: true"), "{debug}");
-        assert!(
-            !debug.contains("dg-top-secret"),
-            "debug leaked key: {debug}"
-        );
-
-        let config = AliyunNlsConfig {
-            app_key: "app-secret".to_string(),
-            token: "token-secret".to_string(),
-            ..AliyunNlsConfig::default()
-        };
-        let aliyun = AliyunNlsClient::new(config).unwrap();
-        let debug = format!("{aliyun:?}");
-        assert!(debug.contains("cn-shanghai"), "{debug}");
-        assert!(debug.contains("app_key_configured: true"), "{debug}");
-        assert!(debug.contains("token_configured: true"), "{debug}");
-        assert!(
-            !debug.contains("app-secret"),
-            "debug leaked app key: {debug}"
-        );
-        assert!(
-            !debug.contains("token-secret"),
-            "debug leaked token: {debug}"
-        );
-    }
-
-    #[test]
-    fn aliyun_default_config_values() {
-        let config = AliyunNlsConfig::default();
-        assert_eq!(config.region, "cn-shanghai");
-        assert!(config.app_key.is_empty());
-        assert!(config.token.is_empty());
-        assert!(config.enable_intermediate_result);
-        assert_eq!(config.max_sentence_silence_ms, None);
-        assert!(config.enable_punctuation_prediction);
-        assert!(config.enable_inverse_text_normalization);
-        assert_eq!(config, config.clone());
-    }
-
-    #[test]
-    fn aliyun_unknown_and_internal_region_urls_via_client() {
-        let base = AliyunNlsConfig {
-            app_key: "app".to_string(),
-            token: "tok".to_string(),
-            ..AliyunNlsConfig::default()
-        };
-        // Unknown regions keep the public gateway pattern (occurrence not in
-        // the sibling module mapping test, which only covers known regions).
-        let unknown = AliyunNlsClient::new(AliyunNlsConfig {
-            region: "eu-west-1".to_string(),
-            ..base.clone()
-        })
-        .unwrap();
-        assert_eq!(
-            unknown.ws_url(),
-            "wss://nls-gateway-eu-west-1.aliyuncs.com/ws/v1"
-        );
-        assert_eq!(
-            unknown.handshake_url(),
-            "wss://nls-gateway-eu-west-1.aliyuncs.com/ws/v1?token=tok"
-        );
-
-        let internal = AliyunNlsClient::new(AliyunNlsConfig {
-            region: "cn-beijing-internal".to_string(),
-            ..base
-        })
-        .unwrap();
-        assert_eq!(
-            internal.ws_url(),
-            "wss://nls-gateway-cn-beijing-internal.aliyuncs.com:80/ws/v1"
-        );
-        // The stt-root re-export of the URL helper agrees with the client.
-        assert_eq!(
-            stt::parse_aliyun_ws_url("eu-west-1"),
-            "wss://nls-gateway-eu-west-1.aliyuncs.com/ws/v1"
-        );
-    }
-
-    #[test]
-    fn aliyun_whitespace_credentials_rejected_and_lower_silence_bound_ok() {
-        let whitespace_app = AliyunNlsConfig {
-            app_key: "   ".to_string(),
-            token: "tok".to_string(),
-            ..AliyunNlsConfig::default()
-        };
-        match AliyunNlsClient::new(whitespace_app) {
-            Err(SttError::Config(message)) => {
-                assert!(message.contains("app_key"), "unexpected message: {message}");
-            }
-            other => panic!("whitespace app_key must be a Config error, got {other:?}"),
-        }
-
-        let whitespace_token = AliyunNlsConfig {
-            app_key: "app".to_string(),
-            token: "  ".to_string(),
-            ..AliyunNlsConfig::default()
-        };
-        match AliyunNlsClient::new(whitespace_token) {
-            Err(SttError::Config(message)) => {
-                assert!(message.contains("token"), "unexpected message: {message}");
-            }
-            other => panic!("whitespace token must be a Config error, got {other:?}"),
-        }
-
-        // Lower boundary of the documented 200..=2000 ms range is accepted.
-        let lower_bound = AliyunNlsConfig {
-            app_key: "app".to_string(),
-            token: "tok".to_string(),
-            max_sentence_silence_ms: Some(200),
-            ..AliyunNlsConfig::default()
-        };
-        assert!(AliyunNlsClient::new(lower_bound).is_ok());
-    }
-
-    #[test]
-    fn aliyun_start_payload_omits_silence_when_none_and_propagates_false_flags() {
-        let config = AliyunNlsConfig {
-            app_key: "my-app".to_string(),
-            token: "my-token".to_string(),
-            enable_intermediate_result: false,
-            max_sentence_silence_ms: None,
-            enable_punctuation_prediction: false,
-            enable_inverse_text_normalization: false,
-            ..AliyunNlsConfig::default()
-        };
-        let client = AliyunNlsClient::new(config).unwrap();
-        let payload = client.start_payload("task-1", "msg-1");
-        assert_eq!(payload["payload"]["enable_intermediate_result"], false);
-        assert_eq!(payload["payload"]["enable_punctuation_prediction"], false);
-        assert_eq!(
-            payload["payload"]["enable_inverse_text_normalization"],
-            false
-        );
-        assert!(
-            payload["payload"].get("max_sentence_silence").is_none(),
-            "silence key must be omitted when unset: {payload}"
-        );
-        let stop = client.stop_payload("task-1", "msg-2");
-        assert_eq!(stop["header"]["appkey"], "my-app");
-        assert_eq!(stop["header"]["task_id"], "task-1");
-        assert_eq!(stop["header"]["message_id"], "msg-2");
     }
 
     #[tokio::test]
@@ -411,42 +201,5 @@ mod tdd_w035_tests {
         assert!(debug.contains("/models/ggml-base.en.bin"), "{debug}");
         assert!(debug.contains("\"en\""), "{debug}");
         assert!(debug.contains("model_loaded: false"), "{debug}");
-    }
-
-    #[tokio::test]
-    async fn stream_lifecycle_send_finish_and_finished_errors() {
-        use std::time::Duration;
-
-        let mut channels = stt::stream_channels(false);
-        assert!(
-            channels.started_rx.is_none(),
-            "ungated channels carry no start gate"
-        );
-        let stream: SttStream = channels.stream;
-        assert!(format!("{stream:?}").contains("SttStream"));
-
-        stream.send_pcm(&[7, -8]).await.expect("send before finish");
-        stream.finish().await.expect("first finish");
-
-        assert!(matches!(
-            stream.send_pcm(&[1]).await,
-            Err(SttError::Finished)
-        ));
-        assert!(matches!(stream.finish().await, Err(SttError::Finished)));
-
-        // The queued frames arrive in order: PCM first, then the close command.
-        let first = tokio::time::timeout(Duration::from_secs(2), channels.audio_rx.recv())
-            .await
-            .expect("pcm command arrives promptly")
-            .expect("audio receiver stays open");
-        match first {
-            stt::StreamCommand::Pcm(samples) => assert_eq!(samples, vec![7, -8]),
-            stt::StreamCommand::Close => panic!("close must follow the pcm frame"),
-        }
-        let second = tokio::time::timeout(Duration::from_secs(2), channels.audio_rx.recv())
-            .await
-            .expect("close command arrives promptly")
-            .expect("audio receiver stays open");
-        assert!(matches!(second, stt::StreamCommand::Close));
     }
 }

@@ -298,7 +298,11 @@ fn current(s: &State, generation: u64) -> bool {
 // itself emits ProvidersChanged: retain its receipt only for the same snapshot.
 pub(in crate::onboarding) fn provider_changed(s: &mut State) {
     let selected = s.setup.fields[5].text.trim();
-    if !active(s, Step::Consciousness) || selected.is_empty() {
+    if !active(s, Step::Consciousness)
+        || selected.is_empty()
+        || is_retired_provider_id(selected)
+        || is_reserved_on_device(selected)
+    {
         return;
     }
     let selected = selected.to_owned();
@@ -385,9 +389,24 @@ fn connection(s: &State) -> El {
     let t = &s.theme;
     let preview = &s.setup.account;
     let generation = s.setup.preview_generation;
-    let selected = !s.setup.fields[5].text.trim().is_empty();
-    let enabled = active(s, Step::Consciousness);
-    let status = if !selected {
+    let provider = s.setup.fields[5].text.trim();
+    let selected = !provider.is_empty();
+    let retired = is_retired_provider_id(provider);
+    let local_only = is_reserved_on_device(provider);
+    let enabled = !retired && !local_only && active(s, Step::Consciousness);
+    let status = if local_only {
+        theme::hint(
+            t,
+            "This on-device engine is unavailable in this build. No connection will be made.",
+        )
+        .role("status")
+    } else if retired {
+        theme::hint(
+            t,
+            "This provider is unavailable. Choose another before launching.",
+        )
+        .role("alert")
+    } else if !selected {
         theme::hint(t, "Choose a saved provider to test its connection.").role("status")
     } else if preview.cancel.is_some() {
         theme::hint(t, "Testing the saved account…").role("status")
@@ -445,12 +464,7 @@ pub(super) fn reasoning(s: &State) -> El {
         (
             "cloud",
             "Cloud providers",
-            &[
-                "google-generative-ai",
-                "openrouter-ai",
-                "openai",
-                "anthropic",
-            ][..],
+            &["openai", "openai-compatible", "openrouter-ai", "groq"][..],
             "Configure the account in Provider settings before chatting.",
         ),
         (

@@ -300,7 +300,7 @@ void main() {
       client.gets[2].complete(newest);
       await tester.pumpAndSettle();
       expect(find.text('steer'), findsOneWidget);
-      expect(find.text('gemini'), findsOneWidget);
+      expect(find.text('Unavailable'), findsOneWidget);
 
       final stale = _discordView()
         ..['chatMode'] = 'collect'
@@ -309,9 +309,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('steer'), findsOneWidget);
-      expect(find.text('gemini'), findsOneWidget);
+      expect(find.text('Unavailable'), findsOneWidget);
       expect(find.text('collect'), findsNothing);
       expect(find.text('classic'), findsNothing);
+      await tester.tap(find.byKey(const Key('modules-discord-save')));
+      await tester.pumpAndSettle();
+      expect(client.lastSettingsWritten!['chatMode'], 'steer');
+      expect(client.lastSettingsWritten!.containsKey('voiceCall'), isFalse);
     });
   });
 

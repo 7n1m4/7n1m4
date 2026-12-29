@@ -238,19 +238,19 @@ void main() {
     });
 
     test('constructor stores all fields verbatim', () {
-      const err = RpcError(code: 'x', message: 'relay disabled');
+      const err = RpcError(code: 'x', message: 'transcription disabled');
       const reply = RpcReply(
-        action: 'live_session.connect',
+        action: 'stt.transcribe',
         ok: false,
         data: <String, dynamic>{'partial': 1},
         error: err,
         id: 'r9',
       );
-      expect(reply.action, 'live_session.connect');
+      expect(reply.action, 'stt.transcribe');
       expect(reply.data, <String, dynamic>{'partial': 1});
       expect(reply.error, same(err));
       expect(reply.error!.code, 'x');
-      expect(reply.error!.message, 'relay disabled');
+      expect(reply.error!.message, 'transcription disabled');
       expect(reply.id, 'r9');
       expect(reply.isFailure, isTrue);
     });

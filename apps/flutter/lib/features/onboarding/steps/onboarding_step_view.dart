@@ -242,7 +242,7 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
     description: OnboardingStrings.instance.stepsConsciousnessDescription,
     controls: <OnboardingControl>[
       OnboardingTextFieldControl(
-        label: OnboardingStrings.instance.stepsConsciousnessTabsCloud,
+        label: OnboardingStrings.instance.stepsConsciousnessProviderId,
         field: 'llmProvider',
       ),
       OnboardingTextFieldControl(
@@ -279,7 +279,7 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
     greeting: OnboardingStrings.instance.stepsHearingAssistantMessage,
     controls: <OnboardingControl>[
       OnboardingChoiceControl(
-        label: OnboardingStrings.instance.stepsHearingLocalWhisper,
+        label: OnboardingStrings.instance.stepsHearingSpeechRecognition,
         field: 'sttProvider',
         options: <({String value, String label})>[
           (
@@ -287,13 +287,13 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
             label: OnboardingStrings.instance.stepsHearingLocalWhisper,
           ),
           (
-            value: 'browser',
-            label: OnboardingStrings.instance.stepsHearingWebSpeechApi,
+            value: 'openai-audio-transcription',
+            label: OnboardingStrings.instance.stepsHearingOpenaiTranscription,
           ),
         ],
       ),
       OnboardingTextFieldControl(
-        label: OnboardingStrings.instance.stepsHearingWhisperWebgpuModel,
+        label: OnboardingStrings.instance.stepsHearingProviderModelLabel,
         field: 'sttModel',
       ),
       OnboardingChoiceControl(
@@ -324,7 +324,7 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
     description: OnboardingStrings.instance.stepsSpeechDescription,
     controls: <OnboardingControl>[
       OnboardingChoiceControl(
-        label: OnboardingStrings.instance.stepsSpeechVoiceCardsKokoro,
+        label: OnboardingStrings.instance.stepsSpeechLabel,
         field: 'ttsProvider',
         options: <({String value, String label})>[
           (
@@ -332,8 +332,8 @@ final List<OnboardingStepSpec> onboardingStepSpecs = <OnboardingStepSpec>[
             label: OnboardingStrings.instance.stepsSpeechVoiceCardsKokoro,
           ),
           (
-            value: 'pocket-tts-local',
-            label: OnboardingStrings.instance.stepsSpeechVoiceCardsEdge,
+            value: 'openai-audio-speech',
+            label: OnboardingStrings.instance.stepsSpeechVoiceCardsOpenai,
           ),
         ],
       ),
@@ -680,8 +680,11 @@ class OnboardingStepView extends StatelessWidget {
                       label: option.label,
                       selected: draft[field] == option.value,
                       onSelected: () {
+                        if (busy) return;
                         if (field == 'experienceArchetype') {
                           draft.setExperienceArchetype(option.value);
+                        } else if (field == 'sttProvider' || field == 'ttsProvider') {
+                          draft.chooseAudioProvider(field, option.value);
                         } else {
                           draft[field] = option.value;
                         }

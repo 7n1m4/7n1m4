@@ -83,7 +83,8 @@ It is not the approved comparison pin. Recheck these behaviors after an update.
   model error and navigation even when no model can render.
 - **Voice:** narrow Hearing pointed to **Add → Voice call** instead of showing
   the desktop continuous-listening controls. Do not infer microphone consent,
-  provider readiness or Gemini Live equivalence from visible controls.
+  provider readiness or a two-way call from visible controls. Gemini Live is
+  retired by the [provider policy](../../../ARCHITECTURE.md), not a parity gap.
 - **Source-only differences:** the pinned [chat interruption logic](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-layouts/src/composables/use-chat-interruption.ts#L44-L80)
   can interrupt and send a replacement; [model selection](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-pages/src/pages/settings/modules/consciousness.vue#L44-L58)
   can trigger discovery. Keep native Stop separate from sending a draft and

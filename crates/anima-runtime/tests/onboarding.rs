@@ -1123,15 +1123,21 @@ async fn provider_fallback_respects_saved_order_aliases_and_explicit_values() {
         (&[], None, None, "openai", "default"),
         (&["groq", "kilo"], None, None, "kilo", "default"),
         (
-            &["groq", "webllm", "kilo"],
+            &["webllm", "ollama", "kilo"],
+            Some("ollama:work"),
+            Some("local-model"),
+            "ollama:work",
+            "local-model",
+        ),
+        (
+            &["web-llm", "lm-studio"],
             None,
             None,
-            "web-llm",
+            "lm-studio",
             "default",
         ),
-        (&["groq", "web-llm"], None, None, "web-llm", "default"),
         (&["groq", "WEB-LLM"], None, None, "groq", "default"),
-        (&["", "later"], None, None, "openai", "default"),
+        (&["", "later"], None, None, "later", "default"),
         (&[" padded "], None, None, " padded ", "default"),
         (
             &["groq"],
@@ -1157,7 +1163,7 @@ async fn provider_fallback_respects_saved_order_aliases_and_explicit_values() {
             database.with_connection(|connection| {
                 for (index, id) in available.iter().enumerate() {
                     connection.execute(
-                        "INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) VALUES (?1, 'openai-compatible', '{}', 1, ?2, '', '', 0)",
+                        "INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) VALUES (?1, 'open-ai-compatible', '{}', 1, ?2, '', '', 0)",
                         params![id, 1000 - index as i64],
                     )?;
                 }
@@ -1348,7 +1354,8 @@ async fn rejected_speech_preference_defers_every_choice_until_one_successful_lau
     seed(
         &paths,
         json!({"onboarding/v3-draft":{
-            "themeMode":"light", "language":"en", "ttsProvider":"kokoro-local", "sttProvider":"browser"
+            "themeMode":"light", "language":"en", "ttsProvider":"kokoro-local",
+            "sttProvider":"openai-compatible-audio-transcription:work"
         }}),
     );
     SettingsRepo::new(database(&paths))
@@ -1390,7 +1397,7 @@ async fn rejected_speech_preference_defers_every_choice_until_one_successful_lau
     );
     assert_eq!(
         section(&db, "settings/hearing").unwrap()["activeProvider"],
-        "browser"
+        "openai-compatible-audio-transcription:work"
     );
     assert_eq!(
         section(&db, "settings/onboarding").unwrap()["onboarding/v3-completed"],

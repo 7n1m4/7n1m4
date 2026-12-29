@@ -57,8 +57,8 @@ fn build_client_unknown_provider_with_explicit_config_builds() {
 fn build_client_missing_api_key_rejected_for_hosted_providers() {
     for (id, expected) in [
         ("openai", "openai: api_key is required"),
-        ("anthropic", "anthropic: api_key is required"),
-        ("google-generative-ai", "google-generative-ai: api_key is required"),
+        ("deepseek", "deepseek: api_key is required"),
+        ("openrouter-ai", "openrouter-ai: api_key is required"),
     ] {
         let err = match build_client(def(id), ProviderConfig::default()) {
             Ok(_) => panic!("{id}: expected InvalidConfig for missing api_key"),
@@ -86,7 +86,10 @@ fn build_client_blank_api_key_counts_as_missing() {
 #[test]
 fn build_client_openai_compatible_requires_base_url() {
     let d = def("openai-compatible");
-    assert_eq!(d.base_url, None, "openai-compatible has no default base_url");
+    assert_eq!(
+        d.base_url, None,
+        "openai-compatible has no default base_url"
+    );
 
     // Missing base_url is InvalidConfig.
     let err = match build_client(d, cfg(Some("sk-test"), None)) {
@@ -123,9 +126,8 @@ fn build_client_valid_construction_no_network() {
 
 #[test]
 fn build_client_stub_for_non_chat_rows() {
-    // chat == false rows (Bedrock, on-device engines, TypeSafe) build a stub
-    // that reports UnsupportedProvider at call time, never at build time.
-    for id in ["amazon-bedrock", "laya-local", "openjev-local", "typesafe-ai"] {
+    // On-device rows report UnsupportedProvider at call time, never at build time.
+    for id in ["laya-local", "openjev-local", "llama-cpp-local"] {
         let client = build_client(def(id), ProviderConfig::default())
             .unwrap_or_else(|e| panic!("{id}: stub must build, got {e:?}"));
         assert_eq!(client.id(), id);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! Internal helpers shared by the client implementations.
+//! Endpoint resolution, credential validation and OpenAI-compatible payloads.
 
 use crate::registry::{ProviderConfig, ProviderDef};
 use crate::types::{ChatMessage, ChatRequest, Role, ToolSpec};
@@ -82,35 +82,6 @@ pub(crate) fn parse_tool_schema(spec: &ToolSpec) -> Result<serde_json::Value, Ll
     })
 }
 
-/// Extract the effective system prompt: explicit `req.system` wins, otherwise
-/// any leading (or interleaved) system messages are joined.
-pub(crate) fn effective_system(req: &ChatRequest) -> Option<String> {
-    if let Some(s) = &req.system {
-        if !s.trim().is_empty() {
-            return Some(s.clone());
-        }
-    }
-    let joined: Vec<&str> = req
-        .messages
-        .iter()
-        .filter(|m| m.role == Role::System)
-        .map(|m| m.content.as_str())
-        .collect();
-    if joined.is_empty() {
-        None
-    } else {
-        Some(joined.join("\n\n"))
-    }
-}
-
-/// Messages with system entries removed (for APIs with a dedicated system field).
-pub(crate) fn non_system_messages(req: &ChatRequest) -> Vec<&ChatMessage> {
-    req.messages
-        .iter()
-        .filter(|m| m.role != Role::System)
-        .collect()
-}
-
 /// Serialize messages for OpenAI-wire payloads, prepending the effective system
 /// prompt as a leading system message when present.
 ///
@@ -171,72 +142,6 @@ pub(crate) fn openai_messages(
         out.push(serde_json::Value::Object(obj));
     }
     out
-}
-
-/// Native object-valued tool inputs. Preserve malformed model output for
-/// the next round alongside the tool executor's validation error.
-pub(crate) fn tool_input(arguments: &str) -> serde_json::Value {
-    if arguments.trim().is_empty() {
-        return serde_json::json!({});
-    }
-    serde_json::from_str::<serde_json::Value>(arguments)
-        .ok()
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({"raw_arguments":arguments}))
-}
-
-/// Anthropic-wire content blocks for one message.
-///
-/// Text-only messages keep the legacy plain-string shape byte-identically;
-/// image parts become `image` blocks with base64 source data.
-pub(crate) fn anthropic_content(m: &ChatMessage) -> serde_json::Value {
-    if !m.has_images() && m.tool_calls.is_empty() {
-        return m.content.clone().into();
-    }
-    let mut blocks = Vec::with_capacity(m.images.len() + 1);
-    if !m.content.is_empty() {
-        blocks.push(serde_json::json!({ "type": "text", "text": m.content }));
-    }
-    for image in &m.images {
-        blocks.push(serde_json::json!({
-            "type": "image",
-            "source": { "type": "base64", "media_type": image.mime_type, "data": image.data_b64 },
-        }));
-    }
-    for call in &m.tool_calls {
-        blocks.push(serde_json::json!({
-            "type": "tool_use", "id": call.id, "name": call.name,
-            "input": tool_input(&call.arguments),
-        }));
-    }
-    serde_json::Value::Array(blocks)
-}
-
-/// Gemini-wire `parts` array for one message.
-///
-/// Text-only messages keep the legacy single-text-part shape; image parts
-/// become `inline_data` parts after the text part.
-pub(crate) fn gemini_parts(m: &ChatMessage) -> Vec<serde_json::Value> {
-    if !m.has_images() && m.tool_calls.is_empty() {
-        return vec![serde_json::json!({ "text": m.content })];
-    }
-    let mut parts = Vec::with_capacity(m.images.len() + 1);
-    if !m.content.is_empty() {
-        parts.push(serde_json::json!({ "text": m.content }));
-    }
-    for image in &m.images {
-        parts.push(serde_json::json!({
-            "inline_data": { "mime_type": image.mime_type, "data": image.data_b64 },
-        }));
-    }
-    for call in &m.tool_calls {
-        let mut function = serde_json::json!({"name":call.name,"args":tool_input(&call.arguments)});
-        if let Some(id) = &call.id {
-            function["id"] = id.as_str().into();
-        }
-        parts.push(serde_json::json!({"functionCall":function}));
-    }
-    parts
 }
 
 /// Hosted OpenRouter web-search tool name.
@@ -425,18 +330,6 @@ mod tdd_w023_tests {
         serde_json::from_value(json).unwrap()
     }
 
-    fn request(system: Option<&str>, messages: Vec<ChatMessage>) -> ChatRequest {
-        ChatRequest {
-            model: "m".into(),
-            messages,
-            system: system.map(str::to_owned),
-            temperature: None,
-            top_p: None,
-            max_tokens: None,
-            tools: Vec::new(),
-        }
-    }
-
     #[test]
     fn blank_base_url_override_falls_back_to_registry_default() {
         let cfg = config(serde_json::json!({"base_url": "  "}));
@@ -448,8 +341,8 @@ mod tdd_w023_tests {
 
     #[test]
     fn missing_base_url_and_invalid_cloudflare_account_are_errors() {
-        let err = effective_base_url(def("openai-compatible"), &ProviderConfig::default())
-            .unwrap_err();
+        let err =
+            effective_base_url(def("openai-compatible"), &ProviderConfig::default()).unwrap_err();
         assert!(matches!(&err, LlmError::InvalidConfig(m) if m.contains("base_url is required")));
         let cfg = config(serde_json::json!({"account_id": "bad id!"}));
         let err = effective_base_url(def("cloudflare-workers-ai"), &cfg).unwrap_err();
@@ -473,61 +366,27 @@ mod tdd_w023_tests {
 
     #[test]
     fn tool_schema_parse_success_and_invalid_json_error() {
-        let ok = ToolSpec::new("t", "d", r#"{"type":"object"}"#);
-        assert_eq!(parse_tool_schema(&ok).unwrap(), serde_json::json!({"type":"object"}));
-        let bad = ToolSpec::new("badtool", "d", "{not json");
-        let err = parse_tool_schema(&bad).unwrap_err();
-        assert!(matches!(&err, LlmError::InvalidConfig(m)
-            if m.contains("badtool") && m.contains("parameters_schema")));
-    }
-
-    #[test]
-    fn effective_system_explicit_wins_blank_falls_back_to_joined_messages() {
-        let msgs = vec![
-            ChatMessage::text(Role::System, "one"),
-            ChatMessage::text(Role::User, "hi"),
-            ChatMessage::text(Role::System, "two"),
-        ];
-        assert_eq!(
-            effective_system(&request(Some("explicit"), msgs.clone())),
-            Some("explicit".to_string())
-        );
-        assert_eq!(
-            effective_system(&request(Some("  "), msgs.clone())),
-            Some("one\n\ntwo".to_string())
-        );
-        assert_eq!(effective_system(&request(None, vec![ChatMessage::text(Role::User, "hi")])), None);
-        let req = request(None, msgs);
-        let kept = non_system_messages(&req);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].content, "hi");
-    }
-
-    #[test]
-    fn tool_input_preserves_object_and_wraps_malformed_or_nonobject() {
-        assert_eq!(tool_input(""), serde_json::json!({}));
-        assert_eq!(tool_input("  "), serde_json::json!({}));
-        assert_eq!(tool_input(r#"{"x":1}"#), serde_json::json!({"x": 1}));
-        assert_eq!(tool_input("[1,2]"), serde_json::json!({"raw_arguments": "[1,2]"}));
-        assert_eq!(tool_input("{bad"), serde_json::json!({"raw_arguments": "{bad"}));
-    }
-
-    #[test]
-    fn anthropic_and_gemini_tool_call_blocks_use_tool_input() {
-        let mut msg = ChatMessage::text(Role::Assistant, "");
-        msg.tool_calls.push(crate::types::ToolCall {
-            id: Some("c1".into()),
-            name: "echo".into(),
-            arguments: r#"{"text":"hi"}"#.into(),
-        });
-        assert_eq!(
-            anthropic_content(&msg)[0],
-            serde_json::json!({"type":"tool_use","id":"c1","name":"echo","input":{"text":"hi"}})
-        );
-        let gemini = gemini_parts(&msg);
-        assert_eq!(gemini[0]["functionCall"]["name"], "echo");
-        assert_eq!(gemini[0]["functionCall"]["args"], serde_json::json!({"text": "hi"}));
-        assert_eq!(gemini[0]["functionCall"]["id"], "c1");
+        for (name, description) in [("t", "d"), ("f", "desc")] {
+            let ok = ToolSpec::new(name, description, r#"{"type":"object"}"#);
+            assert_eq!(
+                parse_tool_schema(&ok).unwrap(),
+                serde_json::json!({"type":"object"})
+            );
+        }
+        for (name, description, schema) in [
+            ("badtool", "d", "{not json"),
+            ("t2", "d", "{oops"),
+            ("f", "desc", "not-json"),
+        ] {
+            let bad = ToolSpec::new(name, description, schema);
+            let err = parse_tool_schema(&bad).unwrap_err();
+            let LlmError::InvalidConfig(message) = err else {
+                panic!("{name}: expected InvalidConfig, got {err:?}");
+            };
+            assert!(message.contains(&format!("`{name}`")), "{message}");
+            assert!(message.contains("parameters_schema"), "{message}");
+            assert!(message.contains("not valid JSON"), "{message}");
+        }
     }
 
     #[test]
@@ -536,7 +395,10 @@ mod tdd_w023_tests {
             Some("sys".into()),
             vec![ChatMessage::text(Role::User, "hi")],
         );
-        assert_eq!(wire[0], serde_json::json!({"role": "system", "content": "sys"}));
+        assert_eq!(
+            wire[0],
+            serde_json::json!({"role": "system", "content": "sys"})
+        );
         let deduped = openai_messages(
             Some("sys".into()),
             vec![

@@ -27,6 +27,9 @@ class _FakeMicRecorder implements MicRecorder {
       hasPermissionResult;
 
   @override
+  Future<List<InputDevice>> listInputDevices() async => const [];
+
+  @override
   Future<Stream<Uint8List>> startStream(RecordConfig config) async {
     startStreamCalls++;
     lastConfig = config;

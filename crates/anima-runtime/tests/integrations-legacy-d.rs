@@ -288,7 +288,7 @@ fn enabled_patch(settings: &mut DiscordSettingsView) {
     settings.owner_user_id = "123456789".into();
     settings.last_registered_version = 7;
     settings.voice_mode = "voicenote".into();
-    settings.voice_call = "gemini".into();
+    settings.voice_call = "classic".into();
     settings.vision_enabled = true;
     settings.dms_enabled = true;
 }
@@ -301,7 +301,7 @@ fn assert_enabled_roundtrip(view: &DiscordSettingsView) {
     assert_eq!(view.owner_user_id, "123456789");
     assert_eq!(view.last_registered_version, 7);
     assert_eq!(view.voice_mode, "voicenote");
-    assert_eq!(view.voice_call, "gemini");
+    assert_eq!(view.voice_call, "classic");
     assert!(view.vision_enabled);
     assert!(view.dms_enabled);
 }

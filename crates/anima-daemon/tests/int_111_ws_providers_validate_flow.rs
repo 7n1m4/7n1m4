@@ -47,7 +47,10 @@ async fn ws_providers_save_and_list_strip_secrets() {
     // providers.list must never carry the secret on the wire.
     let listed = client.rpc_expect_ok("providers.list", json!({})).await;
     let list_str = listed.to_string();
-    assert!(!list_str.contains(PRIMARY_SECRET), "providers.list leaked apiKey: {list_str}");
+    assert!(
+        !list_str.contains(PRIMARY_SECRET),
+        "providers.list leaked apiKey: {list_str}"
+    );
 
     let providers = listed["providers"].as_array().expect("providers array");
     let row = providers
@@ -60,7 +63,10 @@ async fn ws_providers_save_and_list_strip_secrets() {
     assert_eq!(row["enabled"], true);
     assert_eq!(row["isPrimary"], true);
     // `config` must be present but free of secret-shaped keys.
-    assert!(row.get("config").is_some(), "row.config must be present: {row}");
+    assert!(
+        row.get("config").is_some(),
+        "row.config must be present: {row}"
+    );
     assert!(
         !row.to_string().contains(PRIMARY_SECRET),
         "row.config leaked apiKey: {row}"
@@ -94,10 +100,19 @@ async fn ws_providers_get_instance_secret_free_and_unknown_errors() {
     let inst_composite = client
         .rpc_expect_ok(
             "providers.get_instance",
-            json!({ "providerId": "openai:" }),
+            json!({ "providerId": "openai:*" }),
         )
         .await;
     assert_eq!(inst_composite["id"], "openai");
+    for malformed in ["openai:", "openai:openai:*"] {
+        client
+            .rpc_expect_err(
+                "providers.get_instance",
+                json!({ "providerId": malformed }),
+                "rpc_handler_error",
+            )
+            .await;
+    }
 
     // Unknown provider fails with a typed handler error, never a leak.
     client
@@ -205,7 +220,10 @@ async fn ws_providers_partial_patch_preserves_state_and_secret() {
         .iter()
         .find(|p| p["id"] == "openai")
         .expect("provider must still be listed");
-    assert_eq!(row_after["model"], "gpt-4o-int111-v2", "a credential-only PATCH must not drop non-secret fields");
+    assert_eq!(
+        row_after["model"], "gpt-4o-int111-v2",
+        "a credential-only PATCH must not drop non-secret fields"
+    );
     assert_eq!(row_after["enabled"], false);
 
     client.close().await;
@@ -319,7 +337,10 @@ async fn ws_providers_list_empty_on_fresh_daemon() {
 
     let listed = client.rpc_expect_ok("providers.list", json!({})).await;
     let providers = listed["providers"].as_array().expect("providers array");
-    assert!(providers.is_empty(), "fresh daemon must list no providers: {listed}");
+    assert!(
+        providers.is_empty(),
+        "fresh daemon must list no providers: {listed}"
+    );
 
     client.close().await;
 }

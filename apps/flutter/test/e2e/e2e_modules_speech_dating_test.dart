@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Stateful cross-screen E2E journeys for MCP/ACP live agent flows, Dating Sim
-// + Stickers, and Streaming STT / Gemini Live Relay controllers wired directly
-// to MockDaemonServer through real DaemonClient.
+// + Stickers, and one-shot dictation through the real DaemonClient.
 
 import 'dart:async';
 import 'dart:convert';
@@ -12,16 +11,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/daemon_client/live_session_client.dart';
-import 'package:anima_control/daemon_client/stt_session_client.dart';
 import 'package:anima_control/features/dating_sim/dating_screen.dart';
 import 'package:anima_control/features/modules/acp_status_screen.dart';
 import 'package:anima_control/features/modules/mcp_config_screen.dart';
-import 'package:anima_control/features/speech/live_session_controller.dart';
-import 'package:anima_control/features/speech/stt_session_controller.dart';
+import 'package:anima_control/features/speech/dictation_controller.dart';
 import 'package:anima_control/legacy/stickers/sticker_manager_screen.dart';
 import 'package:anima_control/speech/mic_input.dart';
-import 'package:anima_control/speech/pcm_player.dart';
 
 import '../support/mock_daemon_server.dart';
 
@@ -514,247 +509,135 @@ void main() {
     );
   });
 
-  group('Journey 6 — Streaming STT & Gemini Live Relay Controllers E2E', () {
+  group('Journey 6 — One-shot dictation', () {
     test(
-      'SttSessionController connects, streams mic PCM chunks, receives interim/final frames, and closes cleanly',
+      'submits exact PCM to the saved provider only after consent and finish',
       () async {
-        final mic = _FakeMicInput();
-        final sttClient = SttSessionClient(client: client);
-        final transcripts = <SttTranscriptLine>[];
-        final states = <SttSessionState>[];
-        final controller = SttSessionController(
-          client: sttClient,
-          mic: mic,
-          onStateChanged: states.add,
-          onTranscript: transcripts.add,
-        );
-        addTearDown(() async {
-          await controller.dispose();
-          await sttClient.dispose();
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const provider = 'openai-compatible-audio-transcription';
+        await client.providersSave(<String, dynamic>{
+          'id': provider,
+          'instanceId': 'desk',
+          'setPrimary': true,
+          'kind': 'open-ai-compatible',
+          'baseUrl': 'https://voice.example.invalid/v1',
+          'apiKey': 'mock-transcription-key',
         });
+        final account = (await client.providersList()).singleWhere((row) => row['id'] == provider);
+        final revision = account['updatedAt'] as int;
+        await client.settingsSet('audio-device', <String, dynamic>{
+          'inputEnabled': true,
+          'selectedInputDevice': '',
+        });
+        final saved = Completer<void>();
+        final detach = client.onEvent((event) {
+          if (event.topic == EventTopic.settingsChanged &&
+              event.data['section'] == 'hearing') {
+            saved.complete();
+          }
+        });
+        await client.settingsSet('hearing', <String, dynamic>{
+          'activeProvider': provider,
+          'activeModel': 'whisper-1',
+          'detectionMode': 'manual',
+        });
+        await saved.future;
+        detach();
 
-        // 1. Start session -> subscribes to stt_session.frame & calls stt_session.connect.
-        final state = await controller.start(
-          providerId: 'deepgram',
-          model: 'nova-2',
-          language: 'en',
+        final mic = _FakeMicInput();
+        final transcripts = <String>[];
+        final phases = <DictationPhase>[];
+        late final DictationController controller;
+        controller = DictationController(
+          client: client,
+          mic: mic,
+          onChanged: () => phases.add(controller.phase),
         );
-        await Future<void>.delayed(Duration.zero);
+        addTearDown(controller.dispose);
+        final submissions = server.recordedCalls.where((c) => c.action == 'stt.transcribe');
 
-        expect(state, SttSessionState.connected);
-        expect(controller.state, SttSessionState.connected);
-        expect(controller.micActive, isTrue);
+        await controller.request(transcripts.add);
+        expect(controller.phase, DictationPhase.consent);
+        expect(mic.startCalls, 0);
+        final review = server.recordedCalls.singleWhere((c) => c.action == 'providers.get_instance');
+        expect(review.payload, <String, dynamic>{'providerId': provider, 'dictationReview': true});
+        controller.allow();
         expect(mic.startCalls, 1);
-        final sessionId = sttClient.sessionId!;
-        expect(sessionId, startsWith('stt-'));
-        expect(sttClient.providerId, 'deepgram');
-        expect(sttClient.model, 'nova-2');
-        expect(server.subscribedTopics, contains('stt_session.frame'));
-
-        // Connect reply schedules an initial interim frame ('listening...').
-        expect(
-          transcripts.any(
-            (t) =>
-                t.kind == SttTranscriptKind.interim &&
-                t.text == 'listening...',
-          ),
-          isTrue,
-        );
-        expect(controller.interimText, 'listening...');
-
-        // 2. Push a partial interim frame directly from MockDaemonServer.
-        final emitted = server.emitEvent('stt_session.frame', <String, dynamic>{
-          'sessionId': sessionId,
-          'kind': 'interim',
-          'text': 'hello mock',
-        });
-        expect(emitted, isTrue);
+        expect(controller.phase, DictationPhase.opening);
+        mic.emitPcm(<int>[1, 2, 3, 4]);
+        mic.emitPcm(<int>[5, 6, 7, 8]);
         await Future<void>.delayed(Duration.zero);
-        expect(controller.interimText, 'hello mock');
+        expect(controller.recording, isTrue);
+        expect(submissions, isEmpty);
+        expect(transcripts, isEmpty);
 
-        // 3. Emit a mic PCM16 chunk -> controller calls stt_session.send ->
-        // MockDaemonServer emits final transcript frame.
-        mic.emitPcm(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await controller.finish();
+        expect(mic.stopCalls, 1);
+        expect(submissions.single.payload, <String, dynamic>{
+          'audio': base64Encode(<int>[1, 2, 3, 4, 5, 6, 7, 8]),
+          'sample_rate': 16000,
+          'providerId': provider,
+          'expectedProviderId': '$provider:desk',
+          'expectedUpdatedAt': revision,
+          'model': 'whisper-1',
+        });
+        expect(transcripts, <String>['mock transcript']);
+        expect(phases, containsAllInOrder(<DictationPhase>[
+          DictationPhase.recording,
+          DictationPhase.transcribing,
+          DictationPhase.idle,
+        ]));
 
-        expect(
-          server.recordedCalls.any(
-            (c) =>
-                c.action == 'stt_session.send' &&
-                c.payload['sessionId'] == sessionId &&
-                c.payload['audio'] == base64Encode(<int>[1, 2, 3, 4, 5, 6, 7, 8]),
-          ),
-          isTrue,
-        );
-        expect(
-          transcripts.any(
-            (t) =>
-                t.kind == SttTranscriptKind.finalLine &&
-                t.text == 'hello mock stt',
-          ),
-          isTrue,
-        );
-        expect(controller.interimText, '');
-
-        // 4. Stop -> stops mic, calls stt_session.close, unsubscribes, lands in closed.
-        await controller.stop();
-        expect(controller.state, SttSessionState.closed);
-        expect(controller.micActive, isFalse);
-        expect(mic.stopCalls, greaterThanOrEqualTo(1));
-        expect(
-          server.recordedCalls.any(
-            (c) =>
-                c.action == 'stt_session.close' &&
-                c.payload['sessionId'] == sessionId,
-          ),
-          isTrue,
-        );
-
-        // 5. Fail-soft unavailable state when allowActions is disabled.
+        // A second take needs its own grant. A denied upload must not deliver
+        // a transcript or leave the microphone running.
         server.setAllowActions(false);
-        final failedState = await controller.start();
-        expect(failedState, SttSessionState.unavailable);
-        expect(controller.unavailableReason, isNotNull);
-      },
-    );
-
-    test(
-      'LiveSessionController connects, sends text & mic audio, plays decoded PCM, parses transcripts, and sends audioStreamEnd before close',
-      () async {
-        final mic = _FakeMicInput();
-        final playedWavs = <Uint8List>[];
-        final player = PcmPlayer(
-          queuedPlay: (wav) async {
-            playedWavs.add(wav);
-          },
-        );
-        final liveClient = LiveSessionRelayClient(client: client);
-        final transcripts = <LiveTranscriptLine>[];
-        final controller = LiveSessionController(
-          client: liveClient,
-          player: player,
-          mic: mic,
-          onTranscript: transcripts.add,
-        );
-        addTearDown(() async {
-          await controller.dispose();
-          await liveClient.dispose();
-        });
-
-        // 1. Connect -> subscribes to live_session.frame & sends setup with AUDIO modality.
-        final state = await controller.start();
+        await controller.request(transcripts.add);
+        expect(controller.phase, DictationPhase.consent);
+        expect(mic.startCalls, 1);
+        controller.allow();
+        mic.emitPcm(<int>[9, 10]);
         await Future<void>.delayed(Duration.zero);
+        await controller.finish();
+        expect(controller.phase, DictationPhase.idle);
+        expect(controller.error, contains('actions are disabled'));
+        expect(mic.stopCalls, 2);
+        expect(transcripts, <String>['mock transcript']);
 
-        expect(state, LiveSessionState.connected);
-        expect(controller.state, LiveSessionState.connected);
-        expect(controller.micActive, isTrue);
-        final sessionId = liveClient.sessionId!;
-        expect(sessionId, startsWith('live-'));
-        expect(server.subscribedTopics, contains('live_session.frame'));
-
-        final connectCall = server.recordedCalls.lastWhere(
-          (c) => c.action == 'live_session.connect',
-        );
-        expect(connectCall.payload['sessionId'], sessionId);
-        final setup =
-            (connectCall.payload['setup'] as Map<String, dynamic>)['setup']
-                as Map<String, dynamic>;
-        expect(
-          (setup['generationConfig']
-              as Map<String, dynamic>)['responseModalities'],
-          contains('AUDIO'),
-        );
-
-        // 2. Send text turn -> MockDaemonServer responds with live_session.frame
-        // containing 24 kHz inlineData PCM -> decoded & routed to PcmPlayer.
-        final sent = await controller.sendText('Hello Gemini');
-        expect(sent, isTrue);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-
-        expect(
-          server.recordedCalls.any(
-            (c) =>
-                c.action == 'live_session.send' &&
-                c.payload['sessionId'] == sessionId &&
-                (c.payload['message'] as String).contains('Hello Gemini'),
-          ),
-          isTrue,
-        );
-        expect(playedWavs, isNotEmpty);
-        // PcmPlayer wraps decoded PCM in a RIFF/WAVE header.
-        expect(utf8.decode(playedWavs.first.sublist(0, 4)), 'RIFF');
-
-        // 3. Emit mic audio chunk -> forwarded as 16 kHz realtimeInput.audio.
-        mic.emitPcm(<int>[10, 20, 30, 40]);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(
-          server.recordedCalls.any(
-            (c) =>
-                c.action == 'live_session.send' &&
-                (c.payload['message'] as String).contains('audio/pcm;rate=16000'),
-          ),
-          isTrue,
-        );
-
-        // 4. Push live transcript + audio + turnComplete frame from MockDaemonServer.
-        final wavCountBefore = playedWavs.length;
-        server.emitEvent('live_session.frame', <String, dynamic>{
-          'sessionId': sessionId,
-          'message': jsonEncode(<String, dynamic>{
-            'serverContent': <String, dynamic>{
-              'inputTranscription': <String, dynamic>{
-                'text': 'What is the weather?',
-              },
-              'outputTranscription': <String, dynamic>{
-                'text': 'Clear skies tonight.',
-              },
-              'modelTurn': <String, dynamic>{
-                'parts': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'inlineData': <String, dynamic>{
-                      'mimeType': 'audio/pcm;rate=24000',
-                      'data': base64Encode(<int>[4, 5, 6, 7]),
-                    },
-                  },
-                ],
-              },
-              'turnComplete': true,
-            },
-          }),
+        // An older host may return the right row while ignoring the review
+        // request. Without the marker, it cannot enforce a grant on Finish.
+        server.setAllowActions(true);
+        server.overrideHandler('providers.get_instance', (_, __) => <String, dynamic>{
+          'id': provider,
+          'instanceId': 'desk',
+          'enabled': true,
+          'updatedAt': revision,
         });
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await controller.request(transcripts.add);
+        controller.allow();
+        expect(controller.phase, DictationPhase.idle);
+        expect(controller.error, contains('update the host'));
+        expect(mic.startCalls, 2);
+        expect(submissions, hasLength(2));
+        server.overrideHandler('providers.get_instance', null);
 
-        expect(
-          transcripts.any(
-            (t) => t.role == 'user' && t.text == 'What is the weather?',
-          ),
-          isTrue,
-        );
-        expect(
-          transcripts.any(
-            (t) => t.role == 'assistant' && t.text == 'Clear skies tonight.',
-          ),
-          isTrue,
-        );
-        expect(playedWavs.length, greaterThan(wavCountBefore));
-
-        // 5. Stop -> sends audioStreamEnd BEFORE live_session.close, lands in closed.
-        await controller.stop();
-        expect(controller.state, LiveSessionState.closed);
-        expect(controller.micActive, isFalse);
-
-        final endIndex = server.recordedCalls.indexWhere(
-          (c) =>
-              c.action == 'live_session.send' &&
-              (c.payload['message'] as String).contains('audioStreamEnd'),
-        );
-        final closeIndex = server.recordedCalls.indexWhere(
-          (c) =>
-              c.action == 'live_session.close' &&
-              c.payload['sessionId'] == sessionId,
-        );
-        expect(endIndex, greaterThanOrEqualTo(0));
-        expect(closeIndex, greaterThan(endIndex));
+        // A change after consent cannot silently retarget recorded speech.
+        await controller.request(transcripts.add);
+        expect(controller.phase, DictationPhase.consent);
+        controller.allow();
+        mic.emitPcm(<int>[11, 12]);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.recording, isTrue);
+        await client.providersSave(<String, dynamic>{
+          'id': provider,
+          'instanceId': 'desk',
+          'baseUrl': 'https://replacement.example.invalid/v1',
+        });
+        await controller.finish();
+        expect(mic.stopCalls, 3);
+        expect(controller.phase, DictationPhase.idle);
+        expect(controller.error, contains('Review the account'));
+        expect(controller.error, isNot(contains('Account review unavailable.')));
+        expect(transcripts, <String>['mock transcript']);
       },
     );
   });

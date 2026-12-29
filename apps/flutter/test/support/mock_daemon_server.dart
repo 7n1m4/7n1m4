@@ -4,17 +4,18 @@
 // [DaemonTransport] for Flutter E2E and contract tests.
 //
 // Ground truth:
-// - 117 WS RPC verbs (6 built-in in dispatch.rs + 111 registered in gateway.rs)
-// - 76 gated verbs + 1 conditional H4 gate (`settings.get` for mcp/discord/twitter)
+// - Built-in WS RPC verbs in dispatch.rs and registered handlers in gateway.rs
+// - Gated verbs + a conditional H4 gate (`settings.get` for mcp/discord/twitter)
 // - 5 WS handshake & control frame families (`auth`, `module:authenticate`,
 //   `ping`/`pong`, `transport:connection:heartbeat`, `error`)
-// - 9 EventTopic push streams (`EventTopic` in protocol.dart / wire.rs)
+// - 9 wire topics, including two historical subscriptions without producers
 
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:anima_control/connection/connection_settings.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/providers/provider_policy.dart';
 
 /// Recorded RPC invocation captured by [MockDaemonServer].
 class RecordedRpcCall {
@@ -98,7 +99,7 @@ class MockDaemonServer implements DaemonTransport {
     _seedDefaults();
   }
 
-  /// All 117 daemon WS RPC verbs (6 built-in + 111 registered handlers).
+  /// Built-in and registered daemon WS RPC verbs.
   static const Set<String> supportedActions = <String>{
     // Built-in (6)
     'runtime.ping',
@@ -181,15 +182,9 @@ class MockDaemonServer implements DaemonTransport {
     'sessions.character.set',
     'sessions.auto_title',
     'sessions.create',
-    // Speech / STT / Live relay (8)
+    // Speech / whole-clip transcription (2)
     'speech.synthesize',
     'stt.transcribe',
-    'live_session.connect',
-    'live_session.send',
-    'live_session.close',
-    'stt_session.connect',
-    'stt_session.send',
-    'stt_session.close',
     // MCP / Discord / ACP (23)
     'mcp.list_servers',
     'mcp.tools_list',
@@ -229,7 +224,7 @@ class MockDaemonServer implements DaemonTransport {
     'vision.describe',
   };
 
-  /// All 76 unconditionally action-gated RPC verbs (require `allowActions=true`).
+  /// Unconditionally action-gated RPC verbs (require `allowActions=true`).
   static const Set<String> gatedActions = <String>{
     'providers.save',
     'providers.delete',
@@ -300,12 +295,6 @@ class MockDaemonServer implements DaemonTransport {
     'acp.set_config_option',
     'speech.synthesize',
     'stt.transcribe',
-    'live_session.connect',
-    'live_session.send',
-    'live_session.close',
-    'stt_session.connect',
-    'stt_session.send',
-    'stt_session.close',
     'vision.describe',
   };
 
@@ -325,6 +314,7 @@ class MockDaemonServer implements DaemonTransport {
     'presence.changed',
     'status.changed',
     'settings.changed',
+    // Still valid subscription names, not active session producers.
     'live_session.frame',
     'stt_session.frame',
     'acp.event',
@@ -413,6 +403,7 @@ class MockDaemonServer implements DaemonTransport {
       <String, Map<String, dynamic>>{};
   final Map<String, Map<String, dynamic>> _providers =
       <String, Map<String, dynamic>>{};
+  int _lastProviderRevision = 0;
   final Map<String, List<Map<String, dynamic>>> _voiceDesigns =
       <String, List<Map<String, dynamic>>>{};
   final Map<String, Map<String, dynamic>> _cards =
@@ -439,10 +430,6 @@ class MockDaemonServer implements DaemonTransport {
   final Map<String, String> _datingSimStates = <String, String>{};
 
   bool _discordRunning = false;
-  final Map<String, Map<String, dynamic>> _liveSessions =
-      <String, Map<String, dynamic>>{};
-  final Map<String, Map<String, dynamic>> _sttSessions =
-      <String, Map<String, dynamic>>{};
   final Map<String, Map<String, dynamic>> _acpSessions =
       <String, Map<String, dynamic>>{};
   final Map<String, Map<String, dynamic>> _acpPendingPermissions =
@@ -483,14 +470,13 @@ class MockDaemonServer implements DaemonTransport {
       'voices': <String, dynamic>{'designs': <String, dynamic>{}},
     });
 
-    final now = _nowMs();
     _providers['openai'] = <String, dynamic>{
       'id': 'openai',
       'kind': 'open-ai-compatible',
       'model': 'gpt-4o',
       'baseUrl': 'https://api.openai.com/v1',
       'enabled': true,
-      'updatedAt': now,
+      'updatedAt': _nextProviderRevision(),
       'instanceId': '',
       'label': 'OpenAI',
       'isPrimary': true,
@@ -747,7 +733,7 @@ class MockDaemonServer implements DaemonTransport {
       return;
     }
 
-    // Action gate check (76 gated verbs)
+    // Action gate check
     if (gatedActions.contains(action) && !allowActions) {
       _pushRpcError(
         action,
@@ -768,7 +754,7 @@ class MockDaemonServer implements DaemonTransport {
     }
   }
 
-  // --- Action dispatch (all 117 verbs) --------------------------------------
+  // --- Action dispatch ------------------------------------------------------
 
   Object? _dispatchAction(String action, Map<String, dynamic> p) {
     switch (action) {
@@ -936,17 +922,25 @@ class MockDaemonServer implements DaemonTransport {
               'requiresApiKey': false,
             },
             <String, dynamic>{
-              'id': 'deepgram',
-              'label': 'Deepgram',
+              'id': 'whisper-local',
+              'label': 'Whisper (Local)',
               'category': 'transcription',
-              'kind': 'deepgram',
-              'requiresApiKey': true,
+              'baseUrl': null,
+              'compat': <String, dynamic>{'chat': false, 'streaming': false},
             },
           ],
         };
       case 'providers.models':
-        final pid =
-            (p['providerId'] ?? p['definitionId'] ?? 'openai').toString();
+        final String pid;
+        if (p['definitionId'] is String) {
+          pid = _reqStr(p, 'definitionId');
+        } else {
+          final row = _providerRow(_reqStr(p, 'providerId'));
+          if (row == null || row['enabled'] != true) {
+            throw const MockRpcFailure('rpc_handler_error', 'provider not found');
+          }
+          pid = row['id'] as String;
+        }
         return <String, dynamic>{
           'providerId': pid,
           'models': <Map<String, dynamic>>[
@@ -1158,7 +1152,7 @@ class MockDaemonServer implements DaemonTransport {
       case 'sessions.create':
         return _handleSessionsCreate(p);
 
-      // --- Speech / STT / Live relay (8) ------------------------------------
+      // --- Speech / whole-clip transcription (2) -----------------------------
       case 'speech.synthesize':
         final bytes = utf8.encode('MOCK-PCM-AUDIO');
         return <String, dynamic>{
@@ -1167,23 +1161,25 @@ class MockDaemonServer implements DaemonTransport {
         };
       case 'stt.transcribe':
         _rejectClientCredentials('stt.transcribe', p);
+        final provider = p['provider_id'] ?? p['providerId'];
+        if (p.keys.any((key) => key.startsWith('expected'))) {
+          if (p.containsKey('provider_id') || p.containsKey('instanceId') ||
+              p.containsKey('instance_id') || p.keys.any((key) =>
+                  key.startsWith('expected') && key != 'expectedProviderId' && key != 'expectedUpdatedAt')) {
+            throw _invalidReview;
+          }
+          final row = _dictationRow(provider);
+          final instance = row['instanceId'] as String;
+          final exact = '${row['id']}:${instance.isEmpty ? '*' : instance}';
+          if (p['expectedProviderId'] != exact || !_matchesReview(p, row)) {
+            throw _invalidReview;
+          }
+        } else if (provider != null && provider != 'whisper-local' &&
+            (provider is! String || !supportsTranscription(provider) ||
+                _providerRow(provider)?['enabled'] != true)) {
+          throw const MockRpcFailure('rpc_handler_error', 'transcription provider unavailable');
+        }
         return <String, dynamic>{'text': 'mock transcript'};
-      case 'live_session.connect':
-        return _handleLiveSessionConnect(p);
-      case 'live_session.send':
-        return _handleLiveSessionSend(p);
-      case 'live_session.close':
-        final sid = _reqStr(p, 'sessionId');
-        final existed = _liveSessions.remove(sid) != null;
-        return <String, dynamic>{'sessionId': sid, 'existed': existed};
-      case 'stt_session.connect':
-        return _handleSttSessionConnect(p);
-      case 'stt_session.send':
-        return _handleSttSessionSend(p);
-      case 'stt_session.close':
-        final sid = _reqStr(p, 'sessionId');
-        final existed = _sttSessions.remove(sid) != null;
-        return <String, dynamic>{'sessionId': sid, 'existed': existed};
 
       // --- MCP / Discord / ACP (23) -----------------------------------------
       case 'mcp.list_servers':
@@ -1647,45 +1643,151 @@ class MockDaemonServer implements DaemonTransport {
     };
   }
 
-  String _providerKey(String id, String? instanceId) =>
-      (instanceId == null || instanceId.isEmpty) ? id : '$id:$instanceId';
+  // Keep the floor across deletes: a replacement under the same key must not
+  // inherit a grant even if both writes occur in one clock tick.
+  int _nextProviderRevision() {
+    final now = _nowMs();
+    return _lastProviderRevision = now > _lastProviderRevision ? now : _lastProviderRevision + 1;
+  }
+
+  static const _invalidReview = MockRpcFailure('rpc_handler_error', 'Account review unavailable.');
+
+  bool _matchesReview(Map<String, dynamic> p, Map<String, dynamic>? row) {
+    final revision = p['expectedUpdatedAt'];
+    return revision is int && revision > 0 && revision == row?['updatedAt'];
+  }
+
+  Map<String, dynamic> _dictationRow(Object? selector) {
+    if (selector is! String || selector == 'whisper-local' || !supportsTranscription(selector)) {
+      throw _invalidReview;
+    }
+    final row = _providerRow(selector);
+    final revision = row?['updatedAt'];
+    if (row == null || row['enabled'] != true || revision is! int || revision <= 0) {
+      throw _invalidReview;
+    }
+    return row;
+  }
+
+  String _providerKey(String id, String instanceId) {
+    if (id.contains(':') || instanceId.startsWith('$id:') || instanceId != instanceId.trim()) {
+      throw const MockRpcFailure('rpc_handler_error', 'invalid provider selector');
+    }
+    return instanceId.isEmpty || instanceId == '*' ? id : '$id:$instanceId';
+  }
+
+  // Only an unqualified family follows the primary. Explicit instances never
+  // borrow the default's credentials, even when the selected row is missing.
+  Map<String, dynamic>? _providerRow(String selector, [String? instanceId]) {
+    if (!isProviderSelector(selector)) {
+      throw const MockRpcFailure('rpc_handler_error', 'invalid provider selector');
+    }
+    final separator = selector.indexOf(':');
+    if (separator >= 0) {
+      final family = selector.substring(0, separator);
+      final key = _providerKey(family, selector.substring(separator + 1));
+      if (instanceId != null && key != _providerKey(family, instanceId)) {
+        throw const MockRpcFailure('rpc_handler_error', 'conflicting provider selectors');
+      }
+      return _providers[key];
+    }
+    if (instanceId != null) return _providers[_providerKey(selector, instanceId)];
+    for (final row in _providers.values) {
+      if (row['id'] == selector && row['isPrimary'] == true) return row;
+    }
+    return _providers[selector];
+  }
 
   Map<String, dynamic> _handleProvidersSave(Map<String, dynamic> p) {
     final id = (p['id'] ?? p['providerId'] ?? _nextId('provider')).toString();
     final instanceId = (p['instanceId'] ?? '').toString();
     final key = _providerKey(id, instanceId);
-    final config = p['config'] is Map<String, dynamic>
-        ? Map<String, dynamic>.from(p['config'] as Map<String, dynamic>)
-        : <String, dynamic>{};
-    if (p['apiKey'] is String) config['apiKey'] = p['apiKey'];
+    final previous = _providers[key];
+    final kind = p['kind'] ?? previous?['kind'] ?? 'open-ai-compatible';
+    if (!supportsChatAccount(id, kind)) {
+      throw const MockRpcFailure('rpc_handler_error', 'unsupported provider');
+    }
+    final config = previous?['config'] as Map<String, dynamic>? ?? <String, dynamic>{};
+    if (p['config'] case final Map<String, dynamic> fields) config.addAll(fields);
+    if (p['apiKey'] is String && (p['rotateSecrets'] == true || !config.containsKey('apiKey'))) {
+      config['apiKey'] = p['apiKey'];
+    }
     if (p['baseUrl'] is String) config['base_url'] = p['baseUrl'];
     if (p['model'] is String) config['model'] = p['model'];
+    final primary = p['setPrimary'] ?? p['isPrimary'] ?? previous?['isPrimary'] ?? false;
+    if (primary == true) {
+      for (final row in _providers.values) {
+        if (row['id'] == id && row['isPrimary'] == true && row != previous) {
+          row['isPrimary'] = false;
+          row['updatedAt'] = _nextProviderRevision();
+        }
+      }
+    }
     _providers[key] = <String, dynamic>{
       'id': id,
-      'kind': (p['kind'] ?? 'open-ai-compatible').toString(),
-      'model': (p['model'] ?? config['model'] ?? '').toString(),
-      'baseUrl': (p['baseUrl'] ?? config['base_url'] ?? '').toString(),
-      'enabled': p['enabled'] != false,
-      'updatedAt': _nowMs(),
-      'instanceId': instanceId,
-      'label': (p['label'] ?? id).toString(),
-      'isPrimary': p['isPrimary'] == true,
+      'kind': kind,
+      'model': (config['model'] ?? '').toString(),
+      'baseUrl': (config['base_url'] ?? '').toString(),
+      'enabled': p['enabled'] ?? previous?['enabled'] ?? true,
+      'updatedAt': _nextProviderRevision(),
+      'instanceId': key == id ? '' : instanceId,
+      'label': (p['label'] ?? previous?['label'] ?? id).toString(),
+      'isPrimary': primary,
       'config': config,
     };
     return <String, dynamic>{'ok': true, 'id': id};
   }
 
+  // As in the gateway, an extra alias or misspelled guard must not turn an
+  // exact, reviewed action into an unguarded one.
+  (String, String?) _accountSelector(Map<String, dynamic> p, [String? guard]) {
+    final id = p['id'] ?? p['providerId'] ?? p['provider_id'];
+    final instance = p['instanceId'] ?? p['instance_id'];
+    final fields = 1 + (instance == null ? 0 : 1) + (guard != null && p.containsKey(guard) ? 1 : 0);
+    if (p.length != fields || id is! String || id.isEmpty) throw _invalidReview;
+    if (instance == null) return (id, null);
+    if (instance is! String) throw _invalidReview;
+    return (id, instance);
+  }
+
   Map<String, dynamic> _handleProvidersDelete(Map<String, dynamic> p) {
-    final id = _reqStr(p, 'id');
-    final instanceId = p['instanceId']?.toString();
-    final key = _providerKey(id, instanceId);
-    return <String, dynamic>{'ok': true, 'deleted': _providers.remove(key) != null};
+    final before = _providers.length;
+    if (p.containsKey('expectedProviderId') || p.containsKey('expectedUpdatedAt')) {
+      // A guarded request has no selector understood by a pre-guard host.
+      final exact = p['expectedProviderId'];
+      if (p.length != 2 || exact is! String || !isProviderSelector(exact)) throw _invalidReview;
+      final separator = exact.indexOf(':');
+      if (separator < 0) throw _invalidReview;
+      final key = _providerKey(exact.substring(0, separator), exact.substring(separator + 1));
+      if (!_matchesReview(p, _providers[key])) throw _invalidReview;
+      _providers.remove(key);
+    } else {
+      final (id, instance) = _accountSelector(p);
+      if (instance == null) {
+        _providers.removeWhere((_, row) => row['id'] == id);
+      } else {
+        _providers.remove(_providerKey(id, instance));
+      }
+    }
+    return <String, dynamic>{'ok': true, 'deleted': _providers.length != before};
   }
 
   Map<String, dynamic> _handleProvidersGetInstance(Map<String, dynamic> p) {
-    final id = _reqStr(p, 'providerId');
-    final instanceId = p['instanceId']?.toString();
-    final row = _providers[_providerKey(id, instanceId)] ?? _providers[id];
+    final (id, instanceId) = _accountSelector(p, 'dictationReview');
+    if (p.containsKey('dictationReview')) {
+      if (instanceId != null || p['dictationReview'] != true || !p.containsKey('providerId')) {
+        throw _invalidReview;
+      }
+      final row = _dictationRow(id);
+      return <String, dynamic>{
+        'id': row['id'],
+        'instanceId': row['instanceId'],
+        'enabled': row['enabled'],
+        'updatedAt': row['updatedAt'],
+        'guardedTranscription': true,
+      };
+    }
+    final row = _providerRow(id, instanceId);
     if (row == null) {
       throw MockRpcFailure('rpc_handler_error', 'provider not found: $id');
     }
@@ -1708,7 +1810,7 @@ class MockDaemonServer implements DaemonTransport {
   Map<String, dynamic> _handleProvidersValidate(Map<String, dynamic> p) {
     final defId = (p['definitionId'] ?? '').toString();
     final instId = p['instanceId']?.toString();
-    final row = _providers[_providerKey(defId, instId)] ?? _providers[defId];
+    final row = _providerRow(defId, instId);
     final config = row?['config'];
     final hasCreds =
         config is Map &&
@@ -2349,90 +2451,6 @@ class MockDaemonServer implements DaemonTransport {
     final title = first.length > 40 ? first.substring(0, 40) : first;
     sess['title'] = title;
     return <String, dynamic>{'ok': true, 'session_id': sid, 'title': title};
-  }
-
-  Map<String, dynamic> _handleLiveSessionConnect(Map<String, dynamic> p) {
-    _rejectClientCredentials('live_session.connect', p);
-    final sid = _reqStr(p, 'sessionId');
-    _liveSessions[sid] = <String, dynamic>{'connectedAt': _nowMs()};
-    scheduleMicrotask(() {
-      emitEvent('live_session.frame', <String, dynamic>{
-        'sessionId': sid,
-        'message': jsonEncode(<String, dynamic>{
-          'setupComplete': <String, dynamic>{},
-        }),
-      });
-    });
-    return <String, dynamic>{'sessionId': sid, 'connected': true};
-  }
-
-  Map<String, dynamic> _handleLiveSessionSend(Map<String, dynamic> p) {
-    final sid = _reqStr(p, 'sessionId');
-    final msg = _reqStr(p, 'message');
-    if (!_liveSessions.containsKey(sid)) {
-      throw MockRpcFailure('rpc_handler_error', 'live session not found: $sid');
-    }
-    scheduleMicrotask(() {
-      emitEvent('live_session.frame', <String, dynamic>{
-        'sessionId': sid,
-        'message': jsonEncode(<String, dynamic>{
-          'serverContent': <String, dynamic>{
-            'modelTurn': <String, dynamic>{
-              'parts': <Map<String, dynamic>>[
-                <String, dynamic>{'text': 'echo:$msg'},
-                <String, dynamic>{
-                  'inlineData': <String, dynamic>{
-                    'mimeType': 'audio/pcm;rate=24000',
-                    'data': base64Encode(const <int>[0, 1, 2, 3]),
-                  },
-                },
-              ],
-            },
-          },
-        }),
-      });
-    });
-    return <String, dynamic>{'sessionId': sid, 'sent': true};
-  }
-
-  Map<String, dynamic> _handleSttSessionConnect(Map<String, dynamic> p) {
-    _rejectClientCredentials('stt_session.connect', p);
-    final sid = _nextId('stt');
-    final providerId = (p['providerId'] ?? 'deepgram').toString();
-    final model = (p['model'] ?? 'nova-2').toString();
-    _sttSessions[sid] = <String, dynamic>{
-      'providerId': providerId,
-      'model': model,
-    };
-    scheduleMicrotask(() {
-      emitEvent('stt_session.frame', <String, dynamic>{
-        'sessionId': sid,
-        'kind': 'interim',
-        'text': 'listening...',
-      });
-    });
-    return <String, dynamic>{
-      'sessionId': sid,
-      'connected': true,
-      'providerId': providerId,
-      'model': model,
-    };
-  }
-
-  Map<String, dynamic> _handleSttSessionSend(Map<String, dynamic> p) {
-    final sid = _reqStr(p, 'sessionId');
-    _reqStr(p, 'audio');
-    if (!_sttSessions.containsKey(sid)) {
-      throw MockRpcFailure('rpc_handler_error', 'stt session not found: $sid');
-    }
-    scheduleMicrotask(() {
-      emitEvent('stt_session.frame', <String, dynamic>{
-        'sessionId': sid,
-        'kind': 'final',
-        'text': 'hello mock stt',
-      });
-    });
-    return <String, dynamic>{'sessionId': sid, 'sent': true};
   }
 
   Map<String, dynamic> _handleAcpCreateSession(Map<String, dynamic> p) {

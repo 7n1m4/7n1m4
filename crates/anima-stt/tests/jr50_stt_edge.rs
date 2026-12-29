@@ -6,17 +6,14 @@
 //! env-var races with the crate's own unit tests (integration tests run in a
 //! separate target).
 
+use anima_stt::stt::wav_bytes;
 #[cfg(feature = "whisper-local")]
 use anima_stt::stt::whisper_local::{
     check_request, resolve_model_path, WhisperModelError, WhisperRunConfig,
 };
-use anima_stt::stt::{s16le_bytes, wav_bytes};
-use anima_stt::{
-    AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, SttError, SttEvent, SttRequest,
-    SAMPLE_RATE_HZ,
-};
 #[cfg(feature = "whisper-local")]
-use anima_stt::{SttClient, WhisperLocalClient};
+use anima_stt::{SttClient, SttError, WhisperLocalClient};
+use anima_stt::{SttRequest, SAMPLE_RATE_HZ};
 #[cfg(feature = "whisper-local")]
 use std::path::PathBuf;
 
@@ -87,20 +84,8 @@ fn empty_wav_has_valid_header() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Missing credentials / missing local model path fail loudly.
+// 3. A missing local model path fails loudly.
 // ---------------------------------------------------------------------------
-
-#[test]
-fn missing_credentials_fail_loudly() {
-    // Deepgram requires a non-empty API key.
-    let err = DeepgramStreamingClient::new(None).unwrap_err();
-    assert!(matches!(err, SttError::Config(_)));
-    assert!(err.to_string().contains("api_key"));
-
-    // Aliyun requires both app_key and a pre-issued token.
-    let err = AliyunNlsClient::new(AliyunNlsConfig::default()).unwrap_err();
-    assert!(matches!(err, SttError::Config(_)));
-}
 
 #[cfg(feature = "whisper-local")]
 #[tokio::test]
@@ -203,32 +188,17 @@ fn whisper_language_and_sample_rate_option_handling_matches_source() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. s16le_bytes exact byte layout; SttError / SttEvent display & equality.
+// 6. Exact signed PCM payload in the uploaded WAV.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn s16le_exact_bytes_and_event_equality() {
-    let bytes = s16le_bytes(&[i16::MIN, i16::MAX, 0, -1, 1]);
+fn wav_payload_uses_signed_little_endian_samples() {
+    let wav = wav_bytes(&[i16::MIN, i16::MAX, 0, -1, 1], SAMPLE_RATE_HZ);
     assert_eq!(
-        &bytes[..],
+        &wav[44..],
         &[0x00u8, 0x80, 0xFF, 0x7F, 0x00, 0x00, 0xFF, 0xFF, 0x01, 0x00]
     );
-    assert_eq!(s16le_bytes(&[]).len(), 0);
-
-    assert_eq!(
-        SttError::Config("missing key".to_string()).to_string(),
-        "configuration: missing key"
-    );
-    assert_eq!(SttError::Finished.to_string(), "stream is already finished");
-
-    let interim = SttEvent::Interim {
-        text: "same".to_string(),
-    };
-    let final_ev = SttEvent::Final {
-        text: "same".to_string(),
-    };
-    assert_ne!(interim, final_ev);
-    assert_eq!(interim.clone(), interim);
+    assert!(wav_bytes(&[], SAMPLE_RATE_HZ)[44..].is_empty());
 }
 
 // ---------------------------------------------------------------------------

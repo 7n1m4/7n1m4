@@ -654,10 +654,30 @@ fn discord_loads_on_selection_and_offers_the_exact_ordered_local_choices() {
             ("discord-voice-voicenote", "voicenote"),
             ("discord-voice-none", "none"),
             ("discord-call-classic", "classic"),
-            ("discord-call-gemini", "gemini"),
             ("discord-call-off", "off"),
         ]
     );
+}
+
+#[test]
+fn discord_retired_call_mode_is_preserved_until_an_explicit_choice() {
+    let legacy = json!({"voiceCall":"gemini", "extra":{"keep":true}});
+    let (_root, db, mut rt) = seeded_discord(&legacy);
+    open_discord(&mut rt);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "discord-call-invalid").is_some());
+    assert!(node(&tree, "discord-call-gemini").is_none());
+    for key in ["discord-call-off", "discord-call-classic"] {
+        assert!(!discord_flag(&tree, key, "checked"));
+    }
+    assert!(discord_flag(&tree, "discord-save", "disabled"));
+    assert_eq!(discord_row(&db), legacy);
+    rt.click("discord-call-off");
+    assert_eq!(discord_row(&db), legacy);
+    save_discord(&mut rt);
+    let saved = discord_row(&db);
+    assert_eq!(saved["voiceCall"], "off");
+    assert_eq!(saved["extra"], legacy["extra"]);
 }
 
 #[test]
@@ -687,11 +707,11 @@ fn discord_blank_keeps_the_local_token_then_replacement_clears_the_private_edito
     assert!(node(&tree, "discord-token").is_some());
     assert_eq!(value(&rt, "discord-token"), "");
     rt.click("discord-execution-remote");
-    rt.click("discord-call-gemini");
+    rt.click("discord-call-classic");
     save_discord(&mut rt);
     let saved = run(rt.state.runtime_handle().unwrap().discord_settings()).unwrap();
     assert_eq!(saved.execution_mode, "remote");
-    assert_eq!(saved.voice_call, "gemini");
+    assert_eq!(saved.voice_call, "classic");
     assert_eq!(saved.chat_mode, "followup");
     assert_eq!(saved.voice_mode, "puppet");
 }
@@ -1195,7 +1215,7 @@ fn discord_refreshes_local_changes_without_discarding_an_unsaved_edit() {
             .contains("private-discord-replacement")
     );
     rt.click("discord-execution-remote");
-    rt.click("discord-call-gemini");
+    rt.click("discord-call-classic");
     rt.click("discord-save");
     until(&mut rt, |rt| {
         node(&rt.accessibility_json(), "discord-saved").is_some()
@@ -1203,7 +1223,7 @@ fn discord_refreshes_local_changes_without_discarding_an_unsaved_edit() {
     let saved = run(handle.discord_settings()).unwrap();
     assert_eq!(saved.owner_username, "my unsaved edit");
     assert_eq!(saved.execution_mode, "remote");
-    assert_eq!(saved.voice_call, "gemini");
+    assert_eq!(saved.voice_call, "classic");
     assert!(saved.has_token);
     assert!(!run(handle.discord_status()).unwrap().running);
 }

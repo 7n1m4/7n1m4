@@ -38,14 +38,10 @@ anima-store = { path = "../anima-store" }
 tokio = { workspace = true }
 futures-util = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["json"] }
-# Same tokio-tungstenite 0.24 line as anima-stt (single workspace
-# tungstenite major); used by the live_session Bidi relay.
-tokio-tungstenite = { version = "0.24", default-features = false, features = [
-  "rustls-tls-webpki-roots",
-  "connect"
-] }
 
 [dev-dependencies]
+# The gateway test client connects over plain WebSocket on loopback.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
 png = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros","rt-multi-thread","time"] }

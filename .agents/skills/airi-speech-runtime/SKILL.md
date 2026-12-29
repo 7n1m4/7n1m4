@@ -15,10 +15,10 @@ for shared changes. Do not create another sink, daemon player or local media rel
 
 ## Manage a voice profile
 
-- **Voice → Profiles** opens [`voice/profiles.rs`](../../../apps/anima/src/voice/profiles.rs). Edit the ID when creating a new profile. Save the draft and select playback explicitly; typing a sample previews transformed **text** without opening the microphone, starting synthesis or changing the selected profile. Cancel an edit or back out of a deletion without writing.
+- **Voice → Voice profiles** opens [`voice/profiles.rs`](../../../apps/anima/src/voice/profiles.rs). Edit the ID when creating a new profile. Save the draft and select playback explicitly; typing a sample previews transformed **text** without opening the microphone, starting synthesis or changing the selected profile. Cancel an edit or back out of a deletion without writing.
 - Follow `RuntimeHandle::voice_profiles` and `voice_profile_settings` in [`settings/voice_profiles.rs`](../../../crates/anima-runtime/src/settings/voice_profiles.rs). `create_voice_profile` admits a new ID; edit, selection and deletion check the reviewed row and playback selection. An unrelated volume edit must not revert a newer selection. Reject stale changes, ambiguous names and deletion of a profile referenced by [Your profile](../airi-settings/SKILL.md).
 - Edit individual speech rules without replacing an entire array. Existing replacement lists are read-only. Keep private options out of the UI but include them in the row revision, so an old draft cannot overwrite an unseen change. A successful save invalidates the old playback route; a rejected save must not.
-- A local voice ID is not an engine voice or a Gemini voice. Check the selected base provider, instance, model and voice before synthesis. Switching from a virtual voice during setup must not send the old ID to a direct provider. Check the transformed sample separately from the production speech request: seeing the expected text is not evidence of playback.
+- A local voice profile ID is not an engine voice. Check the selected base provider, instance, model and voice before synthesis. Switching from a virtual voice during setup must not send the old ID to a direct provider. Check the transformed sample separately from the production speech request: seeing the expected text is not evidence of playback.
 - If the primary account disappears during an edit, the saved route must still identify that missing account, not an available sibling. `update_speech` compares the original provider, model and voice under the writer lock. A conflict leaves the edit visible until the user discards it and successfully reloads the current route.
 
 ## Identify the path first
@@ -32,9 +32,9 @@ for shared changes. Do not create another sink, daemon player or local media rel
 - `speak_intent` accepts `IntentOptions` and returns a `SpeechIntent`. Keep the
   ticket alive until `wait` completes. Drop cancels that exact job, not a later
   job reusing its ID. `speak` waits and translates aborted playback to cancellation.
-- The playground explicitly calls `synthesize` then `play_pcm`; [Gemini Live](../airi-gemini-live-api/SKILL.md)
-  supplies already decoded `Pcm`. Both use the same output queue. Explicit PCM
-  ignores automatic speech opt-in, **not** mute, pause or device failure.
+- The playground explicitly calls `synthesize` then `play_pcm` on the same
+  output queue. Explicit PCM ignores automatic speech opt-in, **not** mute,
+  pause or device failure.
 
 [Caption progress](../airi-caption-subsystem/SKILL.md) is private to one
 utterance. `Off` preserves ordinary chunking; `Sentences` tracks visible source
@@ -68,8 +68,8 @@ ID, and ignore callbacks for earlier clips.
    starts, an aborted `SpeechReceipt` counts only completed clips. `interrupt`
    affects the active job, `clear_pending` only the tail. **Stop all audio**
    revokes pending input, host preparation and playback; `pause_speech` also
-   blocks new submissions until `resume_speech` without replay. **Stop Live**
-   drops only Live work. Do not wait behind synthesis before cancelling.
+   blocks new submissions until `resume_speech` without replay. Do not wait
+   behind synthesis before cancelling.
 
 `apps/flutter/lib/speech/speech_intent_queue.dart` and `pcm_player.dart` are
 historical behavior references, not alternate owners. The Rust queue serializes

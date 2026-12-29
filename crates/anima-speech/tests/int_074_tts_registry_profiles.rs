@@ -23,13 +23,32 @@ fn cfg_for(id: &str) -> TtsProviderConfig {
 }
 
 #[test]
-fn catalog_has_26_unique_ids() {
-    assert_eq!(TTS_PROVIDER_DEFS.len(), 26);
+fn catalog_has_unique_ids() {
+    let expected = [
+        "speech-noop",
+        "virtual-audio-studio",
+        "kokoro-local",
+        "moss-nano-local",
+        "pocket-tts-local",
+        "ming3-local",
+        "airi-audio-server",
+        "chatterbox",
+        "openai-audio-speech",
+        "openai-compatible-audio-speech",
+        "comet-api-speech",
+        "xai-audio-speech",
+        "index-tts-vllm",
+        "voicevox",
+        "aivis-speech",
+        "player2-speech",
+        "openrouter-audio-speech",
+    ];
+    assert_eq!(TTS_PROVIDER_DEFS.len(), expected.len());
     let mut seen = HashSet::new();
     for def in TTS_PROVIDER_DEFS {
         assert!(seen.insert(def.id), "duplicate catalog id {}", def.id);
     }
-    assert_eq!(seen.len(), 26);
+    assert_eq!(seen, HashSet::from(expected));
 }
 
 #[test]
@@ -117,14 +136,9 @@ fn find_tts_provider_is_exact_case_sensitive_no_trim() {
 fn tts_provider_kind_serde_kebab_round_trip() {
     let cases = [
         TtsProviderKind::OpenAiCompatible,
-        TtsProviderKind::ElevenLabsNative,
         TtsProviderKind::VoicevoxFamily,
         TtsProviderKind::Player2,
-        TtsProviderKind::Minimax,
-        TtsProviderKind::MimoAudio,
-        TtsProviderKind::GeminiNative,
         TtsProviderKind::OpenRouterAudio,
-        TtsProviderKind::Polly,
         TtsProviderKind::KokoroLocal,
         TtsProviderKind::Unsupported,
         TtsProviderKind::Noop,
@@ -133,17 +147,6 @@ fn tts_provider_kind_serde_kebab_round_trip() {
         let encoded = serde_json::to_string(&kind).expect("serialize kind");
         let decoded: TtsProviderKind = serde_json::from_str(&encoded).expect("deserialize kind");
         assert_eq!(decoded, kind, "round trip for {kind:?}");
-    }
-    // Catalog rows with UnspeechProxy kind must round-trip serde too (covered
-    // by unspeech backend serialization in unit tests); here we just confirm
-    // those rows exist and their kind deserializes round-trip through JSON.
-    for def in TTS_PROVIDER_DEFS {
-        if matches!(def.kind, TtsProviderKind::UnspeechProxy(_)) {
-            let encoded = serde_json::to_string(&def.kind).expect("serialize unspeech kind");
-            let decoded: TtsProviderKind =
-                serde_json::from_str(&encoded).expect("deserialize unspeech kind");
-            assert_eq!(decoded, def.kind, "unspeech round trip for {}", def.id);
-        }
     }
     assert!(serde_json::from_str::<TtsProviderKind>("\"banana\"").is_err());
     assert!(serde_json::from_str::<TtsProviderKind>("\"openai-compatible\"").is_err());
@@ -167,6 +170,66 @@ fn build_rejects_unknown_id_invalid_config() {
         }
         Err(other) => panic!("expected InvalidConfig for empty id, got {other:?}"),
         Ok(_) => panic!("expected InvalidConfig for empty id, got Ok"),
+    }
+}
+
+#[test]
+fn retired_accounts_cannot_be_reinterpreted_as_custom_speech_endpoints() {
+    for id in [
+        "elevenlabs",
+        "google-gemini-audio-speech",
+        "aws-polly-tts",
+        "minimax-speech",
+        "mimo-audio-speech",
+        "microsoft-speech",
+        "deepgram-tts",
+        "alibaba-cloud-model-studio",
+        "volcengine",
+        "  ELEVENLABS ",
+        "ELEVENLABS:work",
+        "elevenlabs-native",
+        " ElevenLabs-Native :work",
+        "azure-speech",
+        "AZURE-SPEECH:*",
+        "microsoft-speech:account:subaccount",
+    ] {
+        for kind in [
+            None,
+            Some(TtsProviderKind::OpenAiCompatible),
+            Some(TtsProviderKind::OpenRouterAudio),
+        ] {
+            let cfg = TtsProviderConfig {
+                id: id.into(),
+                kind,
+                api_key: Some("old-secret".into()),
+                base_url: Some("https://example.invalid/v1/".into()),
+                ..Default::default()
+            };
+            assert!(
+                matches!(build_tts_client(cfg), Err(SpeechError::InvalidConfig(message))
+                if message.contains("unknown speech provider") && !message.contains("old-secret")),
+                "{id}: {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_speech_identity_is_not_blocked_by_substrings_instance_or_model() {
+    for id in [
+        "custom-elevenlabs-native",
+        "azure-speech-proxy",
+        "custom:elevenlabs",
+    ] {
+        let client = build_tts_client(TtsProviderConfig {
+            id: id.into(),
+            kind: Some(TtsProviderKind::OpenAiCompatible),
+            base_url: Some("http://127.0.0.1:9/v1/".into()),
+            model: Some("elevenlabs-native/voice".into()),
+            ..Default::default()
+        })
+        .expect("explicit compatible endpoint");
+        assert_eq!(client.id(), id);
     }
 }
 
@@ -227,12 +290,6 @@ fn build_requires_base_url_for_openai_compatible_byo() {
 #[test]
 fn build_dispatches_every_catalog_id() {
     for def in TTS_PROVIDER_DEFS {
-        let mut extra = serde_json::Map::new();
-        extra.insert(
-            "secret_access_key".to_owned(),
-            serde_json::json!("test-secret"),
-        );
-        extra.insert("region".to_owned(), serde_json::json!("us-east-1"));
         let cfg = TtsProviderConfig {
             id: def.id.to_owned(),
             kind: None,
@@ -240,7 +297,7 @@ fn build_dispatches_every_catalog_id() {
             base_url: Some("http://127.0.0.1:9/v1/".to_owned()),
             model: None,
             voice: None,
-            extra,
+            extra: Default::default(),
         };
         let res = build_tts_client(cfg);
         match def.kind {

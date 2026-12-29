@@ -11,6 +11,7 @@ library;
 
 import '../../daemon_client/daemon_client.dart';
 import '../../features/onboarding/draft_store.dart';
+import '../../features/providers/provider_policy.dart';
 import 'onboarding_rules.dart';
 import 'starter_cards.dart';
 
@@ -39,15 +40,21 @@ final class StarterCardCommit {
 
   /// Preserve explicitly empty provider/model values; only absent choices
   /// use the platform and registry defaults.
-  Map<String, dynamic> buildDocument() => buildStarterCardDocument(
-    starter: starter,
-    companionName: draft.companionName,
-    userName: draft.userName,
-    providerId: draft.llmProvider ??
-        initialLlmProvider(null, nativePlatform, availableProviders),
-    model: draft.llmModel ?? 'default',
-    pacing: (enabled: draft.moduleEnabled('thinking'), preset: draft.pacingPreset),
-  );
+  Map<String, dynamic> buildDocument() {
+    final provider = draft.llmProvider ??
+        initialLlmProvider(null, nativePlatform, availableProviders);
+    if (isRetiredProvider(provider)) {
+      throw StateError('The selected chat provider is unavailable.');
+    }
+    return buildStarterCardDocument(
+      starter: starter,
+      companionName: draft.companionName,
+      userName: draft.userName,
+      providerId: provider,
+      model: draft.llmModel ?? 'default',
+      pacing: (enabled: draft.moduleEnabled('thinking'), preset: draft.pacingPreset),
+    );
+  }
 
   /// Create the starter card and mark onboarding completed atomically.
   Future<CardWriteResult> commit() async => _client.onboardingCommitStarter(

@@ -423,6 +423,12 @@ fn external_analysis(s: &State) -> El {
         .gap(8.0);
     body = if s.setup.fields[10].text.trim().is_empty() {
         body.child(status("Unconfigured. Choose an image provider in Vision."))
+    } else if is_retired_provider_id(&s.setup.fields[10].text)
+        || is_reserved_on_device(&s.setup.fields[10].text)
+    {
+        body.child(status(
+            "The saved image provider is unavailable. Choose another in Vision.",
+        ))
     } else {
         match &s.setup.tools {
             Preview::Idle => body
@@ -566,6 +572,14 @@ fn hearing_review(s: &State) -> El {
     // Disclose only the family, never the account qualifier or model path.
     let provider = s.setup.draft["sttProvider"].as_str().unwrap_or_default();
     let engine = anima_runtime::onboarding::hearing_engine(provider);
+    if is_retired_provider_id(engine) {
+        return theme::hint(
+            &s.theme,
+            "Hearing: this transcription provider is unavailable. Choose another in Hearing before launching.",
+        )
+        .key("setup-review-hearing")
+        .role("alert");
+    }
     let heading = match (s.setup.enabled("hearing"), engine) {
         (true, "whisper-local") => {
             "Hearing: local Whisper selected. Dictation requires separate microphone access."
@@ -573,9 +587,6 @@ fn hearing_review(s: &State) -> El {
         (false, "whisper-local") => "Hearing: setup skipped. Local Whisper is still selected.",
         (false, "openai-audio-transcription") => {
             "Hearing: setup skipped, but OpenAI transcription is still selected."
-        }
-        (false, "deepgram-transcription") => {
-            "Hearing: setup skipped, but Deepgram is still selected."
         }
         (false, "") => "Hearing: setup skipped.",
         (false, _) => "Hearing: setup skipped. The transcription provider is still selected.",
@@ -602,12 +613,6 @@ fn hearing_review(s: &State) -> El {
         }
         "comet-api-transcription" => {
             "Audio goes to Comet API or its configured endpoint. A setup test requires a saved API key."
-        }
-        "deepgram-transcription" => {
-            "Streaming dictation can send audio to Deepgram or its configured endpoint. A saved API key is required."
-        }
-        "browser" | "browser-web-speech-api" => {
-            "Browser speech recognition is unavailable here. Choose a native transcription engine."
         }
         "" => "No engine selected in setup. Check your saved provider in Voice settings.",
         _ => {
@@ -643,7 +648,13 @@ fn finale(s: &State) -> El {
     } else {
         "with a model checked against the catalog at launch"
     };
-    let reasoning = if s.setup.fields[5].text.is_empty() {
+    let reasoning = if is_reserved_on_device(&s.setup.fields[5].text) {
+        "Reasoning: this on-device engine is unavailable in this build. Choose another to chat."
+    } else if is_retired_provider_id(&s.setup.fields[5].text) {
+        "Reasoning: this provider is unavailable. Choose another before launching."
+    } else if cfg!(target_os = "ios") && s.setup.fields[5].text.is_empty() {
+        "Reasoning: Anima will choose a default provider for this device. The on-device engine is unavailable in this build. Choose another to chat."
+    } else if s.setup.fields[5].text.is_empty() {
         "Reasoning: Anima will choose a default provider. Check Provider settings before chatting."
     } else if s.setup.fields[5].text.trim().is_empty() {
         "Reasoning: the provider ID contains spaces only. Clear it to use the default."
@@ -654,16 +665,21 @@ fn finale(s: &State) -> El {
         .as_str()
         .map(anima_runtime::onboarding::speech_engine);
     let speech = match (s.setup.enabled("speech"), tts) {
-        (false, _) => "Speech: automatic playback will be off.",
+        (_, Some(id)) if is_retired_provider_id(id) => {
+            "Speech: this provider is unavailable. Choose another or No speech before launching."
+        }
+        (false, _) | (_, Some("speech-noop")) => "Speech: automatic playback will be off.",
         (true, Some("kokoro-local")) => {
             "Speech: local Kokoro selected. Playback needs an installed model and an enabled voice."
         }
         (true, Some("pocket-tts-local" | "moss-nano-local")) => {
             "Speech: preference only. Pocket TTS and Moss Nano playback is unavailable."
         }
-        (true, Some("elevenlabs")) => "Speech: ElevenLabs can receive reply text for playback.",
-        (true, Some("microsoft-speech")) => {
-            "Speech: Azure Speech can receive reply text through the configured Unspeech proxy."
+        (true, Some("openai-audio-speech")) => {
+            "Speech: OpenAI or its configured endpoint can receive reply text for playback."
+        }
+        (true, Some("openai-compatible-audio-speech")) => {
+            "Speech: the configured OpenAI-compatible endpoint can receive reply text for playback."
         }
         (true, _) => {
             "Speech: review the saved account and voice in Voice settings. Cloud speech services can receive reply text."
@@ -694,6 +710,15 @@ fn finale(s: &State) -> El {
             "Your microphone stays off during setup unless you explicitly allow a test.",
         ))
         .child(theme::hint(t, speech));
+    if s.setup.enabled("vision") && is_retired_provider_id(&s.setup.fields[10].text) {
+        review = review.child(
+            theme::hint(
+                t,
+                "Vision: this image provider is unavailable. Choose another before launching.",
+            )
+            .role("alert"),
+        );
+    }
     if !quiet && let Some(summary) = vessel::summary(s) {
         review = review.child(
             theme::hint(t, &summary)
@@ -728,6 +753,7 @@ fn finale(s: &State) -> El {
             Step::Persona => ("setup-edit-persona", "Edit your companion"),
             Step::Hearing => ("setup-edit-hearing", "Edit hearing"),
             Step::Speech => ("setup-edit-speech", "Edit speech"),
+            Step::Vision => ("setup-edit-vision", "Edit Vision"),
             Step::Screen => ("setup-edit-screen", "Edit screen preferences"),
             Step::Proactivity => ("setup-edit-check-ins", "Edit check-ins and quiet hours"),
             Step::Tools => ("setup-edit-tools", "Edit tool interests"),

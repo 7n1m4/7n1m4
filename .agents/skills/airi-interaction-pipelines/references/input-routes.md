@@ -6,7 +6,7 @@ Begin in `apps/anima/src/chat/mod.rs`. Ask which explicit action the user took b
 | --- | --- | --- |
 | Type, paste, recall, select suggestion or Reply | `TextEdit` → `poll` → `RuntimeHandle::set_draft` | Edit one session's draft, never submit implicitly. |
 | Suggest | `suggest` → `crates/anima-runtime/src/composer.rs::suggest_replies` | One structured completion; no transcript insertion, tool permission or automatic send. |
-| Dictate | `apps/anima/src/voice.rs::listen` → explicit mic permission → `dictation_event` → `chat::dictated` | Eligible finals edit the target draft; interim text is not a sent turn. Live microphone input is separate. |
+| Dictate | `apps/anima/src/voice.rs::listen` → explicit mic permission → whole-utterance transcription → `finish_dictation` → `chat::dictated` | Edit only the unchanged target draft. The user reviews and sends it separately. |
 | Add images | `pick_images` → `SavedDraft::add_files` | Validate decoded images and the combined selection for the originating draft. |
 | Send | `composer_key` or `send` button → `send(s, false)` → `RuntimeHandle::send` | Save one user row; start an independently cancellable reply. |
 | Try reply again | `chat-retry-reply` → `send(s, true)` | Reuse history without another user row or fresh image description. Leave the current draft intact. |

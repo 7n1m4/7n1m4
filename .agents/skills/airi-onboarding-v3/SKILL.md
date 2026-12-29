@@ -52,10 +52,11 @@ historical comparison material, not a client to invoke.
   Distinguish a format icon from availability or permission to ship the file.
   Recheck routing, interests and the reviewed model on Launch.
 - Clearing a provider or model control removes its draft override. Match exact
-  account IDs, never engine names embedded in custom IDs. `initial_provider`
-  in `onboarding/selection.rs`
-  considers iOS, web aliases, `kilo`, then the first registered ID or `openai`;
-  it does not contact a provider. Keep credentials in provider settings.
+  account IDs, never engine names embedded in custom IDs. In
+  `onboarding/selection.rs`, distinguish an explicit `llmProvider` in a restored
+  draft from `initial_provider` choosing for a fresh setup. An old selection
+  does not authorize a different provider. Check [adapter support](../airi-provider-core-registry/SKILL.md)
+  separately for chat, hearing and speech. Keep credentials in provider settings.
 - `stage_preferences` maps the old Kokoro `q4` and Whisper
   `onnx-community/whisper-tiny` factory hints to native defaults, not file
   paths. `crates/anima-runtime/src/engines.rs` resolves configured assets.

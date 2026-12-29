@@ -1,9 +1,9 @@
 ---
 name: airi-provider-core-registry
 description: >-
-  Define and inspect the in-process provider catalog, credential schemas,
-  adapter capabilities, and client construction used by the Rune runtime;
-  saved accounts and UI state are separate typed surfaces.
+  Trace OpenAI-compatible chat, speech and transcription routes, local engines,
+  credential schemas and unavailable adapters from the Rune provider catalog to
+  client construction. Distinguish protocol support from saved account identity.
 ---
 
 # Provider definitions and adapters
@@ -14,25 +14,42 @@ missing from the Rune picker. Compiled definitions are not account rows or
 health results. The underlying chat catalog is `crates/anima-llm/src/registry.rs`:
 `ProviderDef`, `ProviderRegistry`, `ProviderConfig`, `CredentialSchema`,
 `CredentialField`, `LlmProviderKind`, and `CompatFlags` live there. Client
-construction is `crates/anima-llm/src/lib.rs::build_client`, which dispatches
-OpenAI-compatible/local-server rows to the OpenAI-compatible client and uses
-dedicated Anthropic/Gemini clients. A row with `compat.chat == false` must remain
-an honest `UnsupportedChatClient`; never make a nonimplemented backend look
-usable by adding an id-specific HTTP branch.
+construction is `crates/anima-llm/src/lib.rs::build_client`. Trace the actual
+request and response for each operation, not the vendor name or model prefix:
+
+- **Chat:** `OpenAiCompatible` rows and compatible local servers such as Ollama
+  and LM Studio share a client. Keep a namespaced model ID intact on an
+  explicitly configured compatible endpoint. A model prefix neither selects a
+  different provider nor restores a retired adapter. Reject an unsupported
+  family rather than guessing a generic endpoint.
+- **Speech:** follow `crates/anima-runtime/src/engines.rs` into `anima-speech`.
+  Besides `/audio/speech`, `client_openrouter.rs` uses Chat Completions audio
+  deltas for synthesis. That is not a microphone session. MiMo speech and
+  proprietary remote adapters, including proxy wrappers, are retired.
+- **Transcription:** `anima-stt` handles whole utterances through the compatible
+  `/audio/transcriptions` API or local Whisper. A chat account alone does not
+  establish audio support.
+- **Local engines and services:** check the actual local implementation,
+  configured endpoint or model files and build features. Local inference is
+  not limited to the OpenAI protocol. See [engine readiness](../airi-local-inference-engines/SKILL.md).
 
 The Rune-facing projection and capability decisions are in
 `crates/anima-runtime/src/provider_tools.rs`:
 
 - `RuntimeHandle::provider_definitions` projects chat, TTS and transcription
   definitions without reading accounts or probing a network;
-- `definition`, `definition_for_row`, `capabilities` and `definition_view`
-  translate registry rows into `ProviderDefinition` and `ProviderCapabilities`;
+- `definition_for_identity` checks both ID and stored kind before resolving
+  an adapter. Retired IDs cannot become custom endpoints. Reserved on-device
+  preferences without an adapter report unavailable and `definition_view`
+  omits them from new account choices;
+- `chat_eligible` checks adapter capability, not whether the account is enabled.
+  Resolve the exact account first, then require both before chat dispatch;
 - `Availability::Supported`, `FeatureDisabled` and `Unavailable` describe build
   capability, not remote connectivity or credential validity;
 - `ProviderCapabilities::tools` reports what an adapter can implement. It does
   not grant a model permission to call a tool;
-- `ProviderCatalog` is the bundled `free-ai-catalog-baseline.json` display
-  document. It is decoded on explicit request and is not a live provider probe;
+- `ProviderCatalog` supplies curated display metadata on explicit request.
+  An entry neither registers an adapter nor probes a provider;
 - `provider_capabilities` may inspect a known family or a saved custom row;
   `provider_models` is the separate explicit discovery operation for one exact,
   enabled account.
@@ -55,8 +72,8 @@ and active selection belong to [`airi-provider-store-instances`](../airi-provide
   at the storage/adapter boundary.
 - Vision and tool support are model/adapter capabilities, not authority. Do not
   add provider-level flags that imply a model can execute local actions.
-- Local rows such as `llama-cpp-local` need their real in-process engine path;
-  the generic `build_client` stub must remain an honest unsupported boundary.
+- `llama-cpp-local` uses its in-process engine path. A missing engine must
+  report unavailability, not dispatch to a remote service.
 - Validation and discovery are explicit actions. Catalog/definition reads never
   construct clients or make network calls; saving an account does not silently
   validate credentials or discover models.
@@ -75,6 +92,6 @@ cargo test --locked -p anima-runtime --test provider_tools
 cargo test --locked -p anima-runtime --test providers-legacy
 ```
 
-When editing a registry definition, the canonical adapter checks remain in the
-existing `crates/anima-llm` test targets; keep their exact provider-count and
-manifest-id assertions rather than replacing them with a UI snapshot.
+Check the affected adapter's request path, response decoding and rejection of
+unsupported selections before any network call. A catalog count, historical
+manifest or UI snapshot does not prove a working provider.

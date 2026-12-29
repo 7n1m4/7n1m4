@@ -3,34 +3,28 @@
 // Contract test suite for [MockDaemonServer] + real [DaemonClient].
 //
 // Verifies:
-// 1. 117/117 daemon WS RPC verbs registered & exercised through DaemonClient
-//    (every typed DaemonClient + ProvidersEngineClient wrapper, relay clients,
-//    and direct call() for unwrapped/built-in verbs).
-// 2. allowActions=false rejects all 76 gated verbs + 3 H4 secret settings.get
+// 1. Registered WS RPC verbs exercised through DaemonClient, with removed
+//    streaming calls rejected directly and through the renderer namespace.
+// 2. allowActions=false rejects all gated verbs + 3 H4 secret settings.get
 //    sections with `rpc_actions_disabled` while public reads succeed.
 // 3. Handshake auth failure, module:authenticate, ping/pong, heartbeat,
 //    rpc_bad_payload, rpc_unknown_method, rpc_not_implemented, rpc_bad_topic.
-// 4. All 9 EventTopic push streams round-trip with subscription filtering.
+// 4. All 9 wire topics round-trip as fixtures with subscription filtering.
 // 5. Stateful cross-verb consistency (cards+outfits, settings+events+masking,
 //    chat streaming+ACT cues+history, providers secret stripping, fault hooks).
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:anima_control/connection/connection_settings.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/daemon_client/live_session_client.dart';
-import 'package:anima_control/daemon_client/stt_session_client.dart';
 import 'package:anima_control/features/providers/providers_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/mock_daemon_server.dart';
 
 void main() {
-  group('MockDaemonServer static contract', () {
-    test('registers exact counts: 117 verbs, 76 gated, 9 event topics', () {
-      expect(MockDaemonServer.supportedActions.length, 117);
-      expect(MockDaemonServer.gatedActions.length, 76);
+  group('MockDaemonServer contract', () {
+    test('rejects retired streaming RPCs and protects whole-clip transcription', () async {
       expect(
         MockDaemonServer.gatedActions.every(
           MockDaemonServer.supportedActions.contains,
@@ -43,6 +37,111 @@ void main() {
         'discord',
         'twitter',
       });
+
+      final env = await createConnectedMockClient(allowActions: false);
+      addTearDown(env.client.dispose);
+      const payload = <String, dynamic>{
+        'sessionId': 'ghost',
+        'apiKey': 'private-credential',
+      };
+      final denied = await env.client.call('stt.transcribe', payload: payload);
+      expect(denied.ok, isFalse);
+      expect(denied.error?.code, 'rpc_actions_disabled');
+
+      env.server.setAllowActions(true);
+      for (final action in const [
+        'live_session.connect',
+        'live_session.send',
+        'live_session.close',
+        'stt_session.connect',
+        'stt_session.send',
+        'stt_session.close',
+      ]) {
+        final direct = await env.client.call(action, payload: payload);
+        expect(direct.ok, isFalse, reason: action);
+        expect(direct.error?.code, 'rpc_unknown_method', reason: action);
+        expect(direct.error?.message, "unknown rpc method: '$action'");
+        final renderer = await env.client.call('renderer.$action', payload: payload);
+        expect(renderer.ok, isFalse, reason: 'renderer.$action');
+        expect(renderer.error?.code, 'rpc_not_implemented', reason: action);
+      }
+
+      final invalid = await env.client.call('stt.transcribe', payload: payload);
+      expect(invalid.ok, isFalse);
+      expect(invalid.error?.code, 'rpc_handler_error');
+      expect(invalid.error?.message, contains('client-supplied credentials'));
+      expect(invalid.error?.message, isNot(contains('private-credential')));
+
+      const family = 'openai-compatible-audio-transcription';
+      final client = env.client;
+      await client.providersSave(<String, dynamic>{
+        'id': family,
+        'kind': 'open-ai-compatible',
+        'baseUrl': 'https://speech.example.invalid/v1',
+        'apiKey': 'private-credential',
+      });
+      final review = await client.call('providers.get_instance', payload: <String, dynamic>{
+        'providerId': family,
+        'dictationReview': true,
+      });
+      expect(review.ok, isTrue);
+      final revision = (review.data as Map)['updatedAt'] as int;
+      expect(revision, greaterThan(0));
+      expect(review.data, <String, dynamic>{
+        'id': family,
+        'instanceId': '',
+        'enabled': true,
+        'updatedAt': revision,
+        'guardedTranscription': true,
+      });
+      for (final badReview in <Map<String, dynamic>>[
+        {'providerId': family, 'dictationReview': 'true'},
+        {'providerId': family, 'dictationReview': true, 'instanceId': '*'},
+        {'providerId': family, 'dictation_review': true},
+      ]) {
+        final refused = await client.call('providers.get_instance', payload: badReview);
+        expect(refused.ok, isFalse);
+        expect(refused.error?.code, 'rpc_handler_error');
+      }
+      final clip = <String, dynamic>{
+        'providerId': family,
+        'audio': base64Encode(<int>[1, 0]),
+        'sample_rate': 16000,
+      };
+      final guarded = <String, dynamic>{
+        ...clip,
+        'expectedProviderId': '$family:*',
+        'expectedUpdatedAt': revision,
+      };
+      for (final bad in <Map<String, dynamic>>[
+        {...clip, 'expectedProviderId': '$family:*'},
+        {...clip, 'expectedUpdatedAt': revision},
+        {...guarded, 'provider_id': family},
+        {...guarded, 'expectedUpdatedAt': null},
+        {...guarded, 'expectedUpdatedAt': revision.toDouble()},
+        {...guarded, 'expectedUpdatedAt': 0},
+        {...guarded, 'expectedProviderId': family},
+        {...guarded, 'expectedProviderId': '$family:other'},
+        {...guarded, 'expectedUpdatedAt': revision + 1},
+      ]) {
+        final reply = await client.call('stt.transcribe', payload: bad);
+        expect(reply.ok, isFalse);
+        expect(reply.error?.code, 'rpc_handler_error');
+      }
+      expect((await client.call('stt.transcribe', payload: guarded)).ok, isTrue);
+      // The reviewed default still exists, but the original selector now
+      // resolves to a different primary. Neither may receive this clip.
+      await client.providersSave(<String, dynamic>{
+        'id': family,
+        'kind': 'open-ai-compatible',
+        'instanceId': 'other',
+        'setPrimary': true,
+        'baseUrl': 'https://other.example.invalid/v1',
+      });
+      final moved = await client.call('stt.transcribe', payload: guarded);
+      expect(moved.ok, isFalse);
+      expect(moved.error?.code, 'rpc_handler_error');
+      expect((await client.call('stt.transcribe', payload: clip)).ok, isTrue);
     });
   });
 
@@ -165,11 +264,11 @@ void main() {
   });
 
   group('allowActions gate & H4 secret settings sections', () {
-    test('allowActions=false rejects all 76 gated verbs + 3 H4 sections while public reads pass', () async {
+    test('allowActions=false rejects gated verbs and secret sections while public reads pass', () async {
       final env = await createConnectedMockClient(allowActions: false);
       addTearDown(env.client.dispose);
 
-      // Every one of the 76 gated verbs must fail with rpc_actions_disabled.
+      // Every gated verb must fail with rpc_actions_disabled.
       for (final action in MockDaemonServer.gatedActions) {
         final reply = await env.client.call(
           action,
@@ -244,7 +343,8 @@ void main() {
         containsAll(MockDaemonServer.supportedEventTopics),
       );
 
-      // Emit one valid wire payload on each of the 9 EventTopics.
+      // Inject wire fixtures, including both historical frame formats. Neither
+      // historical topic has a session producer in the daemon or the mock.
       final payloads = <String, Map<String, dynamic>>{
         'lip_sync.rms': <String, dynamic>{
           'actor_id': 'char-1',
@@ -331,8 +431,8 @@ void main() {
     });
   });
 
-  group('All 117/117 verbs execute cleanly through real DaemonClient', () {
-    test('exercises every typed wrapper + relay + direct built-in verb', () async {
+  group('DaemonClient RPC contract', () {
+    test('exercises all supported verbs through typed wrappers and direct calls', () async {
       final env = await createConnectedMockClient();
       final client = env.client;
       final server = env.server;
@@ -409,27 +509,45 @@ void main() {
 
       // 3. Providers & LLM (16)
       final savedId = await client.providersSave(<String, dynamic>{
-        'id': 'anthropic',
-        'kind': 'anthropic',
-        'model': 'claude-3-5-sonnet',
-        'apiKey': 'sk-ant-secret-value',
+        'id': 'openai-compatible',
+        'instanceId': '*',
+        'kind': 'open-ai-compatible',
+        'model': 'gpt-4o-mini',
+        'baseUrl': 'https://chat.example.invalid/v1',
+        'apiKey': 'sk-mock-secret-value',
       });
-      expect(savedId, 'anthropic');
+      expect(savedId, 'openai-compatible');
 
       final provList = await client.providersList();
-      final anthRow = provList.firstWhere((p) => p['id'] == 'anthropic');
-      expect((anthRow['config'] as Map).containsKey('apiKey'), isFalse);
+      final savedRow = provList.firstWhere((p) => p['id'] == savedId);
+      expect((savedRow['config'] as Map).containsKey('apiKey'), isFalse);
 
-      final inst = await client.providersGetInstance('anthropic');
-      expect(inst.id, 'anthropic');
+      // A named primary must not take over an explicit default selection.
+      await client.providersSave(<String, dynamic>{
+        'id': savedId,
+        'kind': 'open-ai-compatible',
+        'instanceId': 'desk',
+        'model': 'desk-model',
+        'setPrimary': true,
+      });
+      final deskAccount = await client.providersGetInstance(savedId);
+      expect(deskAccount.instanceId, 'desk');
+      final inst = await client.providersGetInstance(savedId, instanceId: '*');
+      expect(inst.id, savedId);
+      expect(inst.instanceId, isEmpty);
+      expect(inst.config['model'], 'gpt-4o-mini');
       expect(inst.config.containsKey('apiKey'), isFalse);
 
       final valid = await client.providersValidate(
-        definitionId: 'anthropic',
+        definitionId: savedId,
+        instanceId: '*',
         force: true,
       );
       expect(valid.valid, isTrue);
       expect(valid.hasCredentials, isTrue);
+      final (family, defaultModels) = await client.providersModels('$savedId:*');
+      expect(family, savedId);
+      expect(defaultModels, isNotEmpty);
 
       final (voiceProv, voices) = await client.providersVoices('kokoro-local');
       expect(voiceProv, 'kokoro-local');
@@ -474,7 +592,128 @@ void main() {
       );
       expect(llmRes.json, <String, dynamic>{'ok': true});
 
-      expect(await client.providersDelete('anthropic'), isTrue);
+      final reviewedDelete = <String, dynamic>{
+        'expectedProviderId': '$savedId:*',
+        'expectedUpdatedAt': inst.updatedAtMs,
+      };
+      // A pre-guard host requires a plain id and ignores unknown fields. In
+      // particular, adding a revision to the old shape would still delete.
+      // The list projection omits the default's empty suffix; keep the raw
+      // instance IDs from the two account reads for legacy deletion.
+      final oldRows = [inst, deskAccount];
+      server.overrideHandler('providers.delete', (_, payload) {
+        final id = payload['id'] ?? payload['providerId'] ?? payload['provider_id'];
+        if (id is! String || id.isEmpty) {
+          throw const MockRpcFailure('rpc_handler_error', 'missing id');
+        }
+        final rawInstance = payload['instanceId'] ?? payload['instance_id'];
+        final instance = rawInstance is String ? rawInstance.trim() : null;
+        final before = oldRows.length;
+        oldRows.removeWhere((row) => row.id == id &&
+            (instance == null || row.instanceId == instance));
+        return <String, dynamic>{'ok': true, 'deleted': oldRows.length != before};
+      });
+      final start = server.recordedCalls.length;
+      await expectLater(
+        client.providersDelete(savedId, instanceId: '*', expectedUpdatedAt: inst.updatedAtMs),
+        throwsA(isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.rpc)
+            .having((e) => e.code, 'code', 'rpc_handler_error')),
+      );
+      expect(
+        server.recordedCalls.skip(start).where((c) => c.action == 'providers.delete').map((c) => c.payload),
+        [reviewedDelete],
+      );
+      expect(oldRows.map((row) => row.instanceId), unorderedEquals(['', 'desk']));
+      // The old host looks up '*' literally, not as the empty default suffix.
+      final literalStar = <String, dynamic>{
+        'id': savedId,
+        'instanceId': '*',
+        'expectedUpdatedAt': inst.updatedAtMs + 1,
+      };
+      final miss = await client.call('providers.delete', payload: literalStar);
+      expect(miss.ok, isTrue);
+      expect((miss.data as Map)['deleted'], isFalse);
+      final unsafeLegacyShape = <String, dynamic>{
+        'id': savedId,
+        'instanceId': 'desk',
+        'expectedUpdatedAt': deskAccount.updatedAtMs - 1,
+      };
+      final unsafe = await client.call('providers.delete', payload: unsafeLegacyShape);
+      expect(unsafe.ok, isTrue);
+      expect((unsafe.data as Map)['deleted'], isTrue);
+      expect(oldRows.single.instanceId, '');
+      server.overrideHandler('providers.delete', null);
+
+      for (final malformed in <Map<String, dynamic>>[
+        literalStar,
+        unsafeLegacyShape,
+        {'id': savedId, 'instanceId': '*', 'expectedUpdatedAt': inst.updatedAtMs},
+        {'id': savedId, 'expectedUpdatedAt': inst.updatedAtMs},
+        {'id': savedId, 'instanceId': '*', 'expected_updated_at': inst.updatedAtMs},
+        {'expectedProviderId': '$savedId:*'},
+        {'expectedUpdatedAt': inst.updatedAtMs},
+        for (final alias in ['id', 'providerId', 'provider_id']) {...reviewedDelete, alias: savedId},
+        for (final alias in ['instanceId', 'instance_id']) {...reviewedDelete, alias: '*'},
+        {...reviewedDelete, 'extra': true},
+        for (final selector in [savedId, '$savedId:', '$savedId: *', '$savedId:$savedId:*', '$savedId:desk'])
+          {...reviewedDelete, 'expectedProviderId': selector},
+        {...reviewedDelete, 'expectedUpdatedAt': null},
+        {...reviewedDelete, 'expectedUpdatedAt': inst.updatedAtMs.toDouble()},
+        {...reviewedDelete, 'expectedUpdatedAt': 0},
+        {...reviewedDelete, 'expectedUpdatedAt': inst.updatedAtMs + 1},
+      ]) {
+        final refusal = await client.call('providers.delete', payload: malformed);
+        expect(refusal.ok, isFalse);
+        expect(refusal.error?.code, 'rpc_handler_error');
+      }
+      expect(await client.providersDelete(
+        savedId,
+        instanceId: '*',
+        expectedUpdatedAt: inst.updatedAtMs,
+      ), isTrue);
+      final missing = await client.call('providers.delete', payload: reviewedDelete);
+      expect(missing.ok, isFalse);
+      expect(missing.error?.code, 'rpc_handler_error');
+      await expectLater(
+        client.providersModels('$savedId:*'),
+        throwsA(isA<DaemonClientException>().having((e) => e.code, 'code', 'rpc_handler_error')),
+      );
+      await client.providersSave(<String, dynamic>{
+        'id': savedId,
+        'kind': 'open-ai-compatible',
+        'instanceId': '*',
+        'model': 'replacement-model',
+      });
+      await expectLater(
+        client.providersDelete(savedId, instanceId: '*', expectedUpdatedAt: inst.updatedAtMs),
+        throwsA(isA<DaemonClientException>().having((e) => e.code, 'code', 'rpc_handler_error')),
+      );
+      final replacement = await client.providersGetInstance(savedId, instanceId: '*');
+      expect(replacement.updatedAtMs, greaterThan(inst.updatedAtMs));
+      expect(replacement.config['model'], 'replacement-model');
+      // Only the first colon separates the family. Deleting desk:mic must
+      // not truncate it to the named primary desk or select the default.
+      await client.providersSave(<String, dynamic>{
+        'id': savedId,
+        'kind': 'open-ai-compatible',
+        'instanceId': 'desk:mic',
+        'model': 'mic-model',
+      });
+      final mic = await client.providersGetInstance(savedId, instanceId: 'desk:mic');
+      expect(await client.providersDelete(
+        savedId,
+        instanceId: 'desk:mic',
+        expectedUpdatedAt: mic.updatedAtMs,
+      ), isTrue);
+      await expectLater(
+        client.providersGetInstance(savedId, instanceId: 'desk:mic'),
+        throwsA(isA<DaemonClientException>().having((e) => e.code, 'code', 'rpc_handler_error')),
+      );
+      final sibling = await client.providersGetInstance(savedId, instanceId: 'desk');
+      expect(sibling.config['model'], 'desk-model');
+      expect((await client.providersGetInstance(savedId, instanceId: '*')).updatedAtMs, replacement.updatedAtMs);
+      expect(await client.providersDelete(savedId), isTrue);
 
       // 4. Display models / Stickers / Cards (17)
       final dmList = await client.displayModelList();
@@ -657,7 +896,7 @@ void main() {
       expect(await client.retrievalStatus(), isTrue);
       expect(await client.retrievalSearch('balcony'), isEmpty);
 
-      // 7. Speech / STT / LiveSession / SttSession (8)
+      // 7. Speech and whole-clip transcription (2)
       final tts = await client.speechSynthesize(
         providerId: 'kokoro-local',
         text: 'Hello',
@@ -665,41 +904,11 @@ void main() {
       expect(tts['bytes'], greaterThan(0));
 
       final sttText = await client.sttTranscribe(
+        providerId: 'whisper-local',
         audio: base64Encode(const <int>[0, 1, 2, 3]),
+        sampleRate: 16000,
       );
       expect(sttText, 'mock transcript');
-
-      final liveClient = LiveSessionRelayClient(client: client);
-      addTearDown(liveClient.dispose);
-      final liveFrames = <LiveSessionFrame>[];
-      final livePcm = <LivePcmChunk>[];
-      addTearDown(liveClient.frames.listen(liveFrames.add).cancel);
-      addTearDown(liveClient.pcmChunks.listen(livePcm.add).cancel);
-
-      expect(
-        await liveClient.connect(setup: buildLiveSetupMessage()),
-        LiveSessionState.connected,
-      );
-      expect(await liveClient.send('{"clientContent":{}}'), isTrue);
-      await Future<void>.delayed(Duration.zero);
-      expect(liveFrames.length, greaterThanOrEqualTo(2));
-      expect(livePcm, isNotEmpty);
-      await liveClient.close();
-
-      final sttClient = SttSessionClient(client: client);
-      addTearDown(sttClient.dispose);
-      final sttFrames = <SttSessionFrame>[];
-      addTearDown(sttClient.frames.listen(sttFrames.add).cancel);
-
-      expect(
-        await sttClient.connect(providerId: 'deepgram', model: 'nova-2'),
-        SttSessionState.connected,
-      );
-      expect(await sttClient.sendChunk(Uint8List.fromList(<int>[0, 1, 2, 3])), isTrue);
-      await Future<void>.delayed(Duration.zero);
-      expect(sttFrames.any((f) => f.isInterim), isTrue);
-      expect(sttFrames.any((f) => f.isFinal && f.text == 'hello mock stt'), isTrue);
-      await sttClient.close();
 
       // 8. MCP / Discord / ACP (23)
       expect(await client.mcpListServers(), isNotEmpty);
@@ -820,11 +1029,8 @@ void main() {
       );
       expect(vision.caption, isNotEmpty);
 
-      // Final completeness proof: EVERY ONE of the 117 verbs was called!
       final exercised = server.recordedCalls.map((c) => c.action).toSet();
-      final missing = MockDaemonServer.supportedActions.difference(exercised);
-      expect(missing, isEmpty, reason: 'Unexercised verbs: $missing');
-      expect(exercised.length, 117);
+      expect(exercised, MockDaemonServer.supportedActions);
     });
   });
 

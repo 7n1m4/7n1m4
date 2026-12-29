@@ -1,5 +1,5 @@
 # Provider & Local Model Catalog
-> **RETIRED (wave58, 2026-12-14):** index of the deleted TS provider definitions (`packages/stage-ui/src/libs/providers/*` + registries); retained as history only. Live provider definitions/state are daemon-owned (`crates/anima-daemon`, Flutter `apps/flutter/lib/features/providers/`); treat the tables below as the historical catalogue, not the live registry.
+> **RETIRED (wave58, 2026-12-14):** index of the deleted TS provider definitions (`packages/stage-ui/src/libs/providers/*` + registries); retained as history only. For current OpenAI-compatible routes and local engines see the [provider registry guide](../.agents/skills/airi-provider-core-registry/SKILL.md), not the tables below.
 
 A living, comprehensive index of every inference provider, modality engine, cloud storage adapter, and on-device neural model cached in AIRI.
 

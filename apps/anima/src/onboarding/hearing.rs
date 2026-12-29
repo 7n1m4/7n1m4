@@ -42,11 +42,8 @@ impl Engine {
             "openrouter-audio-transcription" => Self::Cloud("OpenRouter"),
             "xai-audio-transcription" => Self::Cloud("xAI"),
             "comet-api-transcription" => Self::Cloud("Comet API"),
-            "deepgram-transcription" => Self::Unsupported(
-                "Deepgram streams audio to the cloud. This one-phrase test can’t test streaming. Try dictation in Voice after setup.",
-            ),
-            "browser" | "browser-web-speech-api" => Self::Unsupported(
-                "Web Speech API needs a browser and is unavailable here. Choose a native transcription engine.",
+            _ if is_retired_provider_id(provider) => Self::Unsupported(
+                "This transcription provider is unavailable. Choose another before launching.",
             ),
             "" => Self::Unsupported("No engine selected. Choose a transcription engine to test."),
             _ => Self::Unsupported(
@@ -750,7 +747,7 @@ pub(super) fn view(s: &State) -> El {
         .child(theme::hint(t, "Dictation uses in-app controls only. Choose Dictate in Chat, then Allow and listen for one recording or Not now to cancel.").key("setup-dictation-guide"))
         .child(guided(s, "setup-stt-local", choice(s, "setup-stt-local", "Local Whisper", "sttProvider", "whisper-local"), "Transcribe on this device with an installed Whisper engine and a local GGML file. No API key is needed. Choosing this does not check or download a model."))
         .child(guided(s, "setup-stt-openai", choice(s, "setup-stt-openai", "OpenAI transcription", "sttProvider", "openai-audio-transcription"), "Cloud transcription sends the audio you submit to OpenAI or its configured endpoint. OpenAI requires an API key in Provider settings. Charges may apply. Use a model ID, not a file path."))
-        .child(guided(s, "setup-stt-deepgram", choice(s, "setup-stt-deepgram", "Deepgram Nova", "sttProvider", "deepgram-transcription"), "Streaming dictation sends audio to the cloud. A Deepgram account and API key are required."))
+        .child(guided(s, "setup-stt-compatible", choice(s, "setup-stt-compatible", "OpenAI-compatible transcription", "sttProvider", "openai-compatible-audio-transcription"), "Send audio to your configured OpenAI-compatible endpoint. Check its address and credentials in Provider settings. Charges may apply."))
         .child(model_choice(s, engine));
     if !matches!(engine, Engine::Unsupported(_)) {
         let selection = if s.setup.draft["sttProvider"]
@@ -877,13 +874,19 @@ mod tests {
     }
 
     #[test]
-    fn restored_browser_and_streaming_choices_explain_native_limits_without_auto_listening() {
-        let mut ui = hearing("browser-web-speech-api");
+    fn restored_retired_choices_require_a_native_engine_before_listening() {
+        let mut ui = hearing("deepgram-transcription:private-listener");
         shows(
             &ui,
             "setup-stt-unavailable",
-            "Web Speech API needs a browser",
+            "This transcription provider is unavailable",
         );
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("private-listener")
+        );
+        assert!(ui.find("setup-stt-deepgram").is_none());
         assert!(ui.find("setup-mic-test").is_none());
         shows(&ui, "setup-mic-list", "List audio devices");
         shows(&ui, "setup-stt-local-guide", "Transcribe on this device");
@@ -892,18 +895,11 @@ mod tests {
             "setup-stt-openai-guide",
             "sends the audio you submit to OpenAI",
         );
-        shows(
-            &ui,
-            "setup-stt-deepgram-guide",
-            "Deepgram account and API key",
-        );
-        press(&mut ui, "setup-stt-deepgram");
-        shows(
-            &ui,
-            "setup-stt-unavailable",
-            "Deepgram streams audio to the cloud",
-        );
         assert!(ui.find("setup-stt-check").is_none());
+        press(&mut ui, "setup-stt-compatible");
+        shows(&ui, "setup-stt-selected", "OpenAI-compatible");
+        assert!(ui.find("setup-stt-check").is_some());
+        assert!(ui.find("setup-mic-allow").is_none());
         press(&mut ui, "setup-stt-local");
         press(&mut ui, "setup-mic-sensitivity-high");
         shows(

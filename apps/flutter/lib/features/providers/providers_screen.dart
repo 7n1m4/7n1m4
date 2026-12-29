@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../connection/connection_error.dart';
 import '../../ui/loading_placeholder.dart';
 import '../../legacy/timestamps.dart';
+import 'provider_policy.dart';
 import 'providers_engine.dart';
 import '../speech/speech_engine_status.dart';
 
@@ -65,7 +68,12 @@ class _ProviderRow {
     model: (json['model'] ?? '').toString(),
     baseUrl: (json['baseUrl'] ?? json['base_url'] ?? '').toString(),
     enabled: json['enabled'] == true,
-    updatedAt: parseWireTimestamp(json['updatedAt'] ?? json['updated_at']),
+    // This timestamp also identifies the reviewed revision for deletion.
+    // Never round a malformed revision into an account we can delete.
+    updatedAt: switch (json['updatedAt'] ?? json['updated_at']) {
+      int value => parseWireTimestamp(value),
+      _ => null,
+    },
     instanceId: (json['instanceId'] ?? json['instance_id'] ?? '').toString(),
     label: (json['label'] ?? '').toString(),
     isPrimary: json['isPrimary'] == true || json['is_primary'] == true,
@@ -83,6 +91,9 @@ class _ProviderRow {
   final String instanceId;
   final String label;
   final bool isPrimary;
+
+  String get exactInstance => instanceId.isEmpty ? '*' : instanceId;
+  String get selector => '$id:$exactInstance';
 }
 
 class _ModelFavorite {
@@ -174,12 +185,14 @@ class ProvidersScreen extends StatefulWidget {
 
 class _ProvidersScreenState extends State<ProvidersScreen> {
   String _kind = '';
+  _ProviderRow? _editing;
   final TextEditingController _id = TextEditingController();
   final TextEditingController _model = TextEditingController();
   final TextEditingController _baseUrl = TextEditingController();
   final TextEditingController _apiKey = TextEditingController();
 
   List<_ProviderRow> _providers = const <_ProviderRow>[];
+  Set<String> _chatSelectors = const <String>{};
   bool _loading = true;
   bool _busy = false;
   bool _enabled = true;
@@ -188,6 +201,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   String? _modelsProviderId;
   int _modelsGeneration = 0;
   int _listGeneration = 0;
+  late StreamSubscription<DaemonStatus> _statusSub;
+  late DaemonStatus _connection;
+  int _connectionGeneration = 0;
   Map<String, List<_ProviderModel>> _modelsByProvider = const {};
   bool _modelsLoading = false;
   String? _modelsError;
@@ -248,11 +264,49 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   @override
   void initState() {
     super.initState();
+    _watchConnection();
     _load();
+  }
+
+  void _watchConnection() {
+    _connection = widget.client.snapshot;
+    _statusSub = widget.client.statusStream.listen((next) {
+      final previous = _connection;
+      _connection = next;
+      if (previous.isConnected &&
+          (!next.isConnected || next.host != previous.host)) {
+        setState(_expireReviews);
+      }
+    });
+  }
+
+  // A new connection can serve another profile with identical IDs and
+  // timestamps. Only an explicit refresh can supply rows to review again.
+  void _expireReviews() {
+    ++_connectionGeneration;
+    ++_listGeneration;
+    _resetModelRequest();
+    _providers = const [];
+    _chatSelectors = const {};
+    _loading = false;
+    _busy = false;
+    _clearForm();
+    _error = 'Connection changed. Refresh providers and review the account again.';
+  }
+
+  @override
+  void didUpdateWidget(ProvidersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.client != oldWidget.client) {
+      _statusSub.cancel();
+      _expireReviews();
+      _watchConnection();
+    }
   }
 
   @override
   void dispose() {
+    _statusSub.cancel();
     _id.dispose();
     _model.dispose();
     _baseUrl.dispose();
@@ -265,13 +319,34 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     setState(() => _error = null);
     try {
       final providers = await widget.client.providersList();
+      if (!mounted || generation != _listGeneration) return;
       final rows = <_ProviderRow>[];
-      for (final item in providers) {
+      for (final item in providers.where(isChatAccount)) {
         rows.add(_ProviderRow.fromJson(item));
       }
+      // A bare family follows its primary, not an arbitrary enabled sibling.
+      // Explicit named selections must keep their exact account identity.
+      // Include unsupported primaries in this check: filtering one out must
+      // not make a surviving default account take over its selection.
+      final primaryFamilies = {
+        for (final row in providers)
+          if (row['isPrimary'] == true || row['is_primary'] == true) row['id'],
+      };
+      final selectors = <String>{
+        for (final row in rows)
+          if (row.enabled) ...[
+            // The daemon may omit a retired primary entirely. Always offer
+            // the exact default, distinct from a bare lookup that can fail.
+            row.selector,
+            if (row.isPrimary ||
+                (row.instanceId.isEmpty && !primaryFamilies.contains(row.id)))
+              row.id,
+          ],
+      };
       // F-14 host leg: read the daemon-owned chat-provider selection through
       // the typed wrapper only. No raw `client.call`, no local decoding.
       final active = await widget.client.settingsGet(_activeSection);
+      if (!mounted || generation != _listGeneration) return;
       // Favorites are fail-soft: a missing/malformed section or a down daemon
       // leg here must not block the providers list from rendering.
       Map<String, dynamic> favoritesBlob = const <String, dynamic>{};
@@ -283,6 +358,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       if (mounted && generation == _listGeneration) {
         setState(() {
           _providers = rows;
+          _chatSelectors = selectors;
           _expandedProviderKey = null;
           _engineError = null;
           _instances = const {};
@@ -301,11 +377,15 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           _favorites = _parseFavorites(favoritesBlob['favorites']);
           _deletedKeys = _parseDeletedKeys(favoritesBlob['deletedKeys']);
         });
-        if (_activeProvider.isNotEmpty) _loadActiveModels(_activeProvider);
+        if (_canSelect(_activeProvider)) _loadActiveModels(_activeProvider);
         final target = widget.initialProviderId;
         if (!_initialTargetApplied && target != null && target.isNotEmpty) {
           for (final row in rows) {
-            if (row.id == target) {
+            if (row.selector == target ||
+                (row.id == target &&
+                    (row.isPrimary ||
+                        (row.instanceId.isEmpty &&
+                            !primaryFamilies.contains(row.id))))) {
               _edit(row);
               _initialTargetApplied = true;
               break;
@@ -338,6 +418,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     // Debounce: a second mutation while one is in flight is dropped, so a
     // double-tap on Save cannot double-write the same row.
     if (_busy) return;
+    final generation = _connectionGeneration;
+    bool current() => mounted && generation == _connectionGeneration;
     setState(() {
       _busy = true;
       _error = null;
@@ -345,18 +427,20 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     });
     try {
       final data = await action();
-      if (mounted) setState(() => onSuccess(data));
-      await _load();
-    } on DaemonClientException catch (e) {
-      if (mounted) {
-        setState(() => _error = userSafeConnectionError(e, context: context));
+      if (!current()) return;
+      // providers.delete can succeed as an RPC without removing a row.
+      if (data == false) {
+        _providerUnavailable();
+        return;
       }
+      setState(() => onSuccess(data));
+      await _load();
     } catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() => _error = userSafeConnectionError(e, context: context));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (current()) setState(() => _busy = false);
     }
   }
 
@@ -370,11 +454,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       });
       return;
     }
+    final editing = _editing;
+    if (!supportsChatAccount(id, kind) || (editing != null && id != editing.id)) {
+      setState(() {
+        _error = 'Choose a local or OpenAI-compatible provider.';
+        _status = null;
+      });
+      return;
+    }
     final payload = <String, dynamic>{
       'id': id,
+      if (editing != null) 'instanceId': editing.exactInstance,
       'kind': kind,
       'model': _model.text.trim(),
-      'baseUrl': _baseUrl.text.trim(),
+      if (editing == null || _baseUrl.text != editing.baseUrl)
+        'baseUrl': _baseUrl.text.trim(),
       'enabled': _enabled,
     };
     // Write-only: never prefill this field from a list reply, never echo it.
@@ -391,7 +485,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         // A save that the daemon cannot resolve into a usable model is not a
         // success: surface the validation error rather than an optimistic
         // 'Saved' message on top of a broken row.
-        await widget.client.providersModels(savedId);
+        if (payload['enabled'] == true) {
+          await widget.client.providersModels(
+            '$savedId:${editing?.exactInstance ?? '*'}',
+          );
+        }
         return savedId;
       },
       (data) {
@@ -400,6 +498,13 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         _apiKey.clear();
       },
     );
+  }
+
+  void _providerUnavailable() {
+    setState(() {
+      _error = 'That provider is unavailable.';
+      _status = null;
+    });
   }
 
   Future<void> _delete() async {
@@ -411,14 +516,12 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       });
       return;
     }
-    await _mutate(
-      'providers.delete:',
-      () => widget.client.providersDelete(id),
-      (_) {
-        _status = 'Deleted provider $id';
-        _clearForm();
-      },
-    );
+    final editing = _editing;
+    if (editing == null || id != editing.id) {
+      _providerUnavailable();
+      return;
+    }
+    await _deleteInstance(editing, fromEditor: true);
   }
 
   /// Partial update: the daemon keeps stored credentials when a save omits
@@ -429,6 +532,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       'providers.save:',
       () => widget.client.providersSave(<String, dynamic>{
         'id': row.id,
+        'instanceId': row.exactInstance,
         'kind': row.kind,
         'enabled': enabled,
       }),
@@ -443,7 +547,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       'providers.save:',
       () => widget.client.providersSave(<String, dynamic>{
         'id': row.id,
-        'instanceId': row.instanceId,
+        'instanceId': row.exactInstance,
         'setPrimary': true,
       }),
       (_) {
@@ -453,15 +557,33 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     );
   }
 
-  Future<void> _deleteInstance(_ProviderRow row) async {
+  Future<void> _deleteInstance(_ProviderRow row, {bool fromEditor = false}) async {
+    final revision = row.updatedAt?.millisecondsSinceEpoch;
+    // A refresh can replace the row while the confirmation is open. Never
+    // transfer approval to a new row, even one with the same name and ID.
+    bool current() {
+      final status = widget.client.snapshot;
+      return status.isConnected &&
+          status.host == _connection.host &&
+          _providers.contains(row) &&
+          (!fromEditor || (_editing == row && _id.text.trim() == row.id));
+    }
+    if (revision == null || !current()) {
+      _providerUnavailable();
+      return;
+    }
+    setState(() {
+      _error = null;
+      _status = null;
+    });
+    final target = row.label.isEmpty
+        ? row.selector
+        : '${_sanitizeDaemonText(row.label)} (${row.selector})';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Delete instance?'),
-        content: Text(
-          'Delete instance ${row.label.isEmpty ? row.instanceId : row.label}? '
-          'This cannot be undone.',
-        ),
+        content: Text('Delete instance $target? This cannot be undone.'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -475,15 +597,22 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    if (!current()) {
+      _providerUnavailable();
+      return;
+    }
     await _mutate(
       'providers.delete:',
       () => widget.client.providersDelete(
         row.id,
-        instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+        instanceId: row.exactInstance,
+        expectedUpdatedAt: revision,
       ),
       (_) {
-        _status =
-            'Deleted instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
+        if (_editing?.selector == row.selector) _clearForm();
+        _status = fromEditor
+            ? 'Deleted provider ${row.selector}'
+            : 'Deleted instance ${row.selector}';
       },
     );
   }
@@ -510,8 +639,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         ],
       ),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (label == null || label.isEmpty || !mounted) return;
-    final instanceId = '${row.id}:${DateTime.now().microsecondsSinceEpoch}';
+    final instanceId = DateTime.now().microsecondsSinceEpoch.toString();
     await _mutate(
       'providers.save:',
       () => widget.client.providersSave(<String, dynamic>{
@@ -534,7 +664,13 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     _modelsError = null;
   }
 
+  bool _canSelect(String? id) => _chatSelectors.contains(id);
+
+  bool get _selectionUnavailable =>
+      _activeProviderId != null && !_canSelect(_activeProviderId);
+
   void _onActiveProviderChanged(String? id) {
+    if (id != null && !_canSelect(id)) return;
     setState(() {
       _activeProviderId = id;
       _activeModelId = null;
@@ -576,6 +712,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   }
 
   Future<void> _saveActiveSelection() async {
+    if (_selectionUnavailable) return;
     final providerId = _activeProviderId ?? '';
     final model = _activeModelId ?? '';
     setState(() {
@@ -636,18 +773,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   /// mirroring the deleted TS `provider-model-browser.vue:74-88`: an existing pair keeps its
   /// id and opaque fields, only the display name refreshes; a new pair gets
   /// `{id, name: "<Provider> (<model>)"}` and its tombstones are dropped.
-  /// Returns whether the daemon write landed. The read leg is fail-soft
-  /// (empty blob on failure); a write failure returns `false` rather than
-  /// throwing, so the caller can surface it without masking a crash.
+  /// Do not overwrite unrelated favorites when the current set is unreadable.
   Future<bool> _upsertFavorite(String providerId, String model) async {
     if (providerId.isEmpty || model.isEmpty || model == '*') return false;
     try {
-      Map<String, dynamic> blob = const <String, dynamic>{};
-      try {
-        blob = await widget.client.settingsGet(_favoritesSection);
-      } on Object {
-        blob = const <String, dynamic>{};
-      }
+      final blob = await widget.client.settingsGet(_favoritesSection);
       final favorites = _parseFavorites(blob['favorites']);
       final deletedKeys = _parseDeletedKeys(blob['deletedKeys']);
       final nextDeleted = deletedKeys
@@ -688,9 +818,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   /// surfaced so the user knows the favorite did not stick; the screen stays
   /// usable either way.
   Future<void> _saveCurrentAsFavorite() async {
-    final providerId = _activeProviderId ?? _activeProvider;
-    final model = _activeModelId ?? _activeModel;
-    if (providerId.isEmpty || model.isEmpty) {
+    final providerId = _activeProviderId ?? '';
+    final model = _activeModelId ?? '';
+    if (!_canSelect(providerId) || model.isEmpty) {
       setState(() {
         _error = 'Pick a provider and model first.';
         _status = null;
@@ -776,6 +906,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   /// `settings.set` on `chat-provider` plus the fail-soft card consciousness
   /// stamp. Tapping a row only stages the selection; the caller presses apply.
   void _stageFavorite(_ModelFavorite favorite) {
+    if (!_canSelect(favorite.provider)) return;
     setState(() {
       _activeProviderId = favorite.provider;
       _activeModelId = favorite.model;
@@ -859,6 +990,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   void _clearForm() {
     _id.clear();
+    _editing = null;
     _kind = '';
     _selectedDefinition = null;
     _model.clear();
@@ -869,6 +1001,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   void _edit(_ProviderRow row) {
     setState(() {
+      _editing = row;
       _id.text = row.id;
       _kind = row.kind;
       _selectedDefinition = null;
@@ -899,7 +1032,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       try {
         instance = await widget.client.providersGetInstance(
           row.id,
-          instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+          instanceId: row.exactInstance,
         );
       } on DaemonClientException catch (e) {
         if (current()) {
@@ -978,7 +1111,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     try {
       final verdict = await widget.client.providersValidate(
         definitionId: row.id,
-        instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+        instanceId: row.exactInstance,
       );
       if (mounted && _providers.contains(row)) {
         setState(() {
@@ -1236,7 +1369,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           // merged speech/transcription rows are configured on their own
           // surfaces and cannot be saved as provider instances here.
           final definitions = registry.providers
-              .where((entry) => entry.category == 'chat')
+              .where(
+                (entry) => entry.category == 'chat' &&
+                    supportsChatAccount(entry.id, entry.kind),
+              )
               .toList(growable: false);
           _registryDefinitions = definitions;
           if (_selectedDefinition != null &&
@@ -1277,6 +1413,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   /// follow the definition; the credential fields stay below for the user.
   void _applyDefinition(ProviderRegistryEntry definition) {
     setState(() {
+      if (_editing != null) _clearForm();
       _selectedDefinition = definition;
       _kind = definition.kind;
       // Prefill the id from the definition, but never clobber an id the
@@ -1452,6 +1589,14 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
+                          if (_editing case final row?)
+                            ListTile(
+                              title: Text('Editing ${row.selector}'),
+                              trailing: TextButton(
+                                onPressed: _busy ? null : () => setState(_clearForm),
+                                child: const Text('New account'),
+                              ),
+                            ),
                           TextField(
                             controller: _id,
                             decoration: const InputDecoration(
@@ -1574,29 +1719,22 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             decoration: const InputDecoration(
                               labelText: 'Provider for chat',
                             ),
-                            hint: const Text('Automatic (first enabled)'),
+                            hint: const Text('No provider selected'),
                             items: <DropdownMenuItem<String>>[
                               const DropdownMenuItem<String>(
                                 value: null,
-                                child: Text('Automatic (first enabled)'),
+                                child: Text('No provider selected'),
                               ),
-                              if (_activeProviderId != null &&
-                                  !_providers.any(
-                                    (p) =>
-                                        p.enabled && p.id == _activeProviderId,
-                                  ))
+                              if (_selectionUnavailable)
                                 DropdownMenuItem<String>(
                                   value: _activeProviderId,
-                                  child: Text(
-                                    '$_activeProviderId (unavailable)',
-                                  ),
+                                  enabled: false,
+                                  child: Text('$_activeProviderId (unavailable)'),
                                 ),
-                              for (final row in _providers.where(
-                                (p) => p.enabled,
-                              ))
+                              for (final selector in _chatSelectors)
                                 DropdownMenuItem<String>(
-                                  value: row.id,
-                                  child: Text(row.id),
+                                  value: selector,
+                                  child: Text(selector),
                                 ),
                             ],
                             onChanged: _busy ? null : _onActiveProviderChanged,
@@ -1628,7 +1766,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                   child: Text(model.id),
                                 ),
                             ],
-                            onChanged: _busy || _activeProviderId == null
+                            onChanged: _busy || !_canSelect(_activeProviderId)
                                 ? null
                                 : (value) =>
                                       setState(() => _activeModelId = value),
@@ -1650,7 +1788,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             ),
                           const SizedBox(height: 8),
                           FilledButton(
-                            onPressed: _busy || _activeSaving
+                            onPressed: _busy || _activeSaving || _selectionUnavailable
                                 ? null
                                 : _saveActiveSelection,
                             child: const Text('Use for chat'),
@@ -1685,7 +1823,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                 subtitle: Text(
                                   '${favorite.provider} · ${favorite.model}',
                                 ),
-                                onTap: _busy
+                                onTap: _busy || !_canSelect(favorite.provider)
                                     ? null
                                     : () => _stageFavorite(favorite),
                                 trailing: TextButton(
@@ -1699,7 +1837,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                           const SizedBox(height: 8),
                           OutlinedButton(
                             key: const Key('save-current-favorite'),
-                            onPressed: _busy || _favoritesSaving
+                            onPressed: _busy || _favoritesSaving || _selectionUnavailable
                                 ? null
                                 : _saveCurrentAsFavorite,
                             child: const Text(
@@ -1751,7 +1889,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             overflowAlignment: OverflowBarAlignment.end,
                             children: <Widget>[
                               TextButton(
-                                onPressed: () => _edit(row),
+                                onPressed: _busy ? null : () => _edit(row),
                                 child: const Text('Edit'),
                               ),
                               TextButton(
@@ -1791,24 +1929,25 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             ],
                           ),
                           OutlinedButton(
-                            onPressed: _busy || _modelsLoading
+                            onPressed: _busy || _modelsLoading || !row.enabled
                                 ? null
-                                : () => _loadActiveModels(row.id),
+                                : () => _loadActiveModels(row.selector),
                             child: const Text('Models'),
                           ),
-                          if (_modelsError != null && _modelsProviderId == row.id)
+                          if (_modelsError != null &&
+                              _modelsProviderId == row.selector)
                             Text(
                               _modelsError!,
                               style: TextStyle(color: colorScheme.error),
                             ),
-                          if (_modelsLoading && _modelsProviderId == row.id)
+                          if (_modelsLoading && _modelsProviderId == row.selector)
                             const Padding(
                               padding: EdgeInsets.all(8),
                               child: Center(child: CircularProgressIndicator()),
                             )
                           else
                             for (final model
-                                in _modelsByProvider[row.id] ??
+                                in _modelsByProvider[row.selector] ??
                                     const <_ProviderModel>[])
                               ListTile(
                                 title: Text(model.id),

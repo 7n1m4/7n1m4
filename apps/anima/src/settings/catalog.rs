@@ -291,7 +291,7 @@ pub(super) const DESTINATIONS: &[Destination] = &[
     Destination {
         id: "area-voice",
         title: "Voice & Hearing",
-        description: "Choose speech, microphone and live conversation settings.",
+        description: "Choose speech and microphone settings.",
         keywords: &[
             "tts",
             "stt",
@@ -301,7 +301,6 @@ pub(super) const DESTINATIONS: &[Destination] = &[
             "speech",
             "microphone",
             "voice designs",
-            "live",
         ],
         target: Target::Screen(Screen::Voice),
     },

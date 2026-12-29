@@ -83,6 +83,7 @@ Map<String, dynamic> _row({String? instanceId, String? label}) =>
       'model': 'gpt',
       'baseUrl': 'https://api.openai.com/v1',
       'enabled': true,
+      'updatedAt': 17,
       if (instanceId != null) 'instanceId': instanceId,
       if (label != null) 'label': label,
     };
@@ -102,7 +103,7 @@ Future<_Client> _pump(
   Map<String, Map<String, dynamic>> settings =
       const <String, Map<String, dynamic>>{},
 }) async {
-  final client = _Client();
+  final client = _Client()..emitStatus(DaemonConnectionState.connected);
   addTearDown(client.dispose);
   client.providersReply = providers;
   client.settingsBySection = Map<String, Map<String, dynamic>>.from(settings);
@@ -188,6 +189,13 @@ Future<void> _openAddInstance(WidgetTester tester, String keyId) async {
   expect(find.byType(AlertDialog), findsOneWidget);
 }
 
+Future<void> _deleteFromEditor(WidgetTester tester) async {
+  final button = find.widgetWithText(OutlinedButton, 'Delete');
+  await _revealTop(tester, button);
+  tester.widget<OutlinedButton>(button).onPressed!();
+  await tester.pumpAndSettle();
+}
+
 Future<void> _openDeleteInstance(WidgetTester tester, String keyId) async {
   final button = find.byKey(Key('delete-instance-$keyId'));
   await _reveal(tester, button);
@@ -253,10 +261,10 @@ void main() {
     expect(saves.single.payload?['kind'], 'open-ai-compatible');
     expect(saves.single.payload?['label'], 'Work');
     expect(saves.single.payload?['enabled'], isTrue);
-    expect(
-      (saves.single.payload?['instanceId'] as String).startsWith('p-openai:'),
-      isTrue,
-    );
+    final suffix = saves.single.payload!['instanceId'] as String;
+    expect(suffix, isNotEmpty);
+    expect(suffix, isNot(contains(':')));
+    expect(suffix, isNot('*'));
     final status = find.text('Added instance Work');
     await _revealTop(tester, status);
     expect(status, findsOneWidget);
@@ -302,7 +310,7 @@ void main() {
       providers: <Map<String, dynamic>>[_row(instanceId: 'inst-2', label: 'Second')],
     );
     await _openDeleteInstance(tester, 'inst-2');
-    expect(find.textContaining('Delete instance Second'), findsOneWidget);
+    expect(find.textContaining('Delete instance Second (p-openai:inst-2)'), findsOneWidget);
 
     tester
         .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
@@ -336,8 +344,8 @@ void main() {
     final deletes = client.of('providers.delete');
     expect(deletes, hasLength(1));
     expect(deletes.single.payload, <String, dynamic>{
-      'id': 'p-openai',
-      'instanceId': 'inst-2',
+      'expectedProviderId': 'p-openai:inst-2',
+      'expectedUpdatedAt': 17,
     });
     final error = find.text('The daemon could not complete the request.');
     await _revealTop(tester, error);
@@ -367,12 +375,199 @@ void main() {
         .onPressed!();
     await tester.pumpAndSettle();
 
-    expect(client.of('providers.delete'), hasLength(1));
+    expect(client.of('providers.delete').single.payload, {
+      'expectedProviderId': 'p-openai:inst-3',
+      'expectedUpdatedAt': 17,
+    });
     final error = find.text('Connection failed. Check the daemon and retry.');
     await _revealTop(tester, error);
     expect(error, findsOneWidget);
     expect(find.textContaining('SECRETLEAK'), findsNothing);
     expect(find.textContaining('Deleted instance'), findsNothing);
+  });
+
+  testWidgets('editor cancellation preserves the named draft and confirmation deletes only that revision', (
+    tester,
+  ) async {
+    final client = await _pump(tester, providers: [
+      _row(instanceId: 'team:eu', label: 'Work'),
+    ]);
+    await _editFirstRow(tester);
+    final model = find.widgetWithText(TextField, 'Model');
+    await _revealTop(tester, model);
+    await tester.enterText(model, 'unsaved');
+    await _deleteFromEditor(tester);
+    expect(find.textContaining('Work (p-openai:team:eu)'), findsOneWidget);
+    expect(client.of('providers.delete'), isEmpty);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete'), isEmpty);
+    expect(tester.widget<TextField>(model).controller!.text, 'unsaved');
+    expect(find.textContaining('Deleted provider'), findsNothing);
+
+    await _deleteFromEditor(tester);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete').single.payload, {
+      'expectedProviderId': 'p-openai:team:eu',
+      'expectedUpdatedAt': 17,
+    });
+    final status = find.text('Deleted provider p-openai:team:eu');
+    await _revealTop(tester, status);
+    expect(status, findsOneWidget);
+    expect(tester.widget<TextField>(model).controller!.text, isEmpty);
+  });
+
+  testWidgets('typed or unversioned accounts cannot be deleted', (tester) async {
+    final client = await _pump(tester, providers: [
+      {..._row(), 'updatedAt': 0},
+      {..._row(instanceId: 'bad'), 'updatedAt': 17.5},
+    ]);
+    await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'unknown');
+    await _deleteFromEditor(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(client.of('providers.delete'), isEmpty);
+    final error = find.text('That provider is unavailable.');
+    await _revealTop(tester, error);
+    expect(error, findsOneWidget);
+    for (final key in ['p-openai', 'bad']) {
+      final button = find.byKey(Key('delete-instance-$key'));
+      await _reveal(tester, button);
+      tester.widget<TextButton>(button).onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    }
+    expect(client.of('providers.delete'), isEmpty);
+  });
+
+  testWidgets('a refresh during confirmation cannot delete a replacement account', (
+    tester,
+  ) async {
+    final client = await _pump(tester, providers: [_row(instanceId: 'work')]);
+    final pending = Completer<RpcReply>();
+    client.asyncHandler = (action, payload) async => action == 'providers.list'
+        ? pending.future
+        : client.handler(action, payload);
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pump();
+    await _openDeleteInstance(tester, 'work');
+    pending.complete(_ok('providers.list', {
+      'providers': [
+        {..._row(instanceId: 'work'), 'updatedAt': 18},
+      ],
+    }));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete'), isEmpty);
+    final error = find.text('That provider is unavailable.');
+    await _revealTop(tester, error);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('Deleted instance'), findsNothing);
+
+    await _openDeleteInstance(tester, 'work');
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete').single.payload, {
+      'expectedProviderId': 'p-openai:work',
+      'expectedUpdatedAt': 18,
+    });
+  });
+
+  testWidgets('reconnecting cannot reuse a provider review even with the same id and revision', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final row = _row(instanceId: 'work');
+    final client = await _pump(tester, providers: [row]);
+    final refresh = find.byIcon(Icons.refresh);
+    final confirm = find.widgetWithText(FilledButton, 'Delete');
+    final deleteRow = find.byKey(const Key('delete-instance-work'));
+    final listing = Completer<RpcReply>();
+    client.asyncHandler = (action, payload) async {
+      if (action == 'providers.list') return listing.future;
+      return client.handler(action, payload);
+    };
+    await tester.tap(refresh);
+    await tester.pump();
+    await _openDeleteInstance(tester, 'work');
+    client.emitStatus(DaemonConnectionState.connecting);
+    client.emitStatus(DaemonConnectionState.connected);
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete'), isEmpty);
+    expect(find.text('That provider is unavailable.'), findsOneWidget);
+    listing.complete(_ok('providers.list', {'providers': [row]}));
+    await tester.pumpAndSettle();
+    expect(deleteRow, findsNothing, reason: 'ignore pre-reconnect listing');
+    expect(client.of('providers.list'), hasLength(2));
+
+    // A fresh review permits the same ID and stamp. Routine connected health
+    // reports must not invalidate it or trigger another lookup.
+    client.asyncHandler = null;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    await _editFirstRow(tester);
+    await _deleteFromEditor(tester);
+    client.emitStatus(DaemonConnectionState.connected);
+    await tester.pumpAndSettle();
+    final deletion = Completer<RpcReply>();
+    client.asyncHandler = (action, payload) async {
+      if (action == 'providers.delete') return deletion.future;
+      return client.handler(action, payload);
+    };
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete').single.payload, {
+      'expectedProviderId': 'p-openai:work',
+      'expectedUpdatedAt': 17,
+    });
+
+    client.emitStatus(DaemonConnectionState.disconnected);
+    client.emitStatus(DaemonConnectionState.connected);
+    await tester.pumpAndSettle();
+    client.asyncHandler = null;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    await _editFirstRow(tester);
+    final model = find.widgetWithText(TextField, 'Model');
+    await tester.enterText(model, 'new-profile-draft');
+    deletion.complete(_ok('providers.delete', {'ok': true, 'deleted': true}));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(model).controller!.text, 'new-profile-draft');
+    expect(find.textContaining('Deleted provider'), findsNothing);
+    expect(client.of('providers.delete'), hasLength(1));
+    expect(client.of('providers.list'), hasLength(4));
+  });
+
+  testWidgets('a rejected deletion keeps the editor draft without a success notice', (
+    tester,
+  ) async {
+    final client = await _pump(tester, providers: [_row()]);
+    final original = client.handler;
+    client.handler = (action, payload) => action == 'providers.delete'
+        ? _ok(action, {'ok': true, 'deleted': false})
+        : original(action, payload);
+    await _editFirstRow(tester);
+    final model = find.widgetWithText(TextField, 'Model');
+    await _revealTop(tester, model);
+    await tester.enterText(model, 'unsaved');
+    await _deleteFromEditor(tester);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(client.of('providers.delete').single.payload, {
+      'expectedProviderId': 'p-openai:*',
+      'expectedUpdatedAt': 17,
+    });
+    final error = find.text('That provider is unavailable.');
+    await _revealTop(tester, error);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('Deleted provider'), findsNothing);
+    expect(tester.widget<TextField>(model).controller!.text, 'unsaved');
   });
 
   // ---- Form guards ---------------------------------------------------------
@@ -414,7 +609,7 @@ void main() {
   testWidgets('Save is disabled while a save is in flight (busy guard)', (
     tester,
   ) async {
-    final client = await _pump(tester, providers: <Map<String, dynamic>>[_row()]);
+    final client = await _pump(tester, providers: [_row(instanceId: 'work')]);
     await _editFirstRow(tester);
     client.heldSave = Completer<RpcReply>();
     addTearDown(() {
@@ -443,10 +638,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(client.of('providers.save'), hasLength(1));
+    expect(client.of('providers.save').single.payload!['instanceId'], 'work');
+    expect(client.of('providers.models').single.payload!['providerId'], 'p-openai:work');
     final status = find.text('Saved provider p-openai');
     await _revealTop(tester, status);
     expect(status, findsOneWidget);
     expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+
+    final disable = find.widgetWithText(TextButton, 'Disable');
+    await _reveal(tester, disable);
+    tester.widget<TextButton>(disable).onPressed!();
+    await tester.pumpAndSettle();
+    expect(client.of('providers.save').last.payload, {
+      'id': 'p-openai',
+      'instanceId': 'work',
+      'kind': 'open-ai-compatible',
+      'enabled': false,
+    });
   });
 
   // ---- Use for chat: settings.set failures --------------------------------

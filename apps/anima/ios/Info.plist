@@ -26,7 +26,7 @@
     <key>MinimumOSVersion</key>
     <string>15.0</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Anima uses the microphone only when you start voice input or a live conversation. Audio is processed by the speech provider you choose.</string>
+    <string>Anima uses the microphone only when you start voice input. Your chosen transcription provider converts your speech to text.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>

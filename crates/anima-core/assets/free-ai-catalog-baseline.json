@@ -3,18 +3,18 @@
   "generatedAt": "2026-11-07T09:16:54.589Z",
   "tier": "monthly",
   "counts": {
-    "platforms": 46,
-    "models": 450,
-    "enabledModels": 450,
-    "embeddings": 30,
-    "enabledEmbeddings": 30,
-    "transcriptionModels": 13,
-    "videoModels": 1,
+    "platforms": 43,
+    "models": 414,
+    "enabledModels": 414,
+    "embeddings": 21,
+    "enabledEmbeddings": 21,
+    "transcriptionModels": 9,
+    "videoModels": 0,
     "searchEngines": 4,
     "enabledSearchEngines": 4,
     "decisionModels": 2,
     "enabledDecisionModels": 2,
-    "quirks": 136
+    "quirks": 47
   },
   "platforms": [
     {
@@ -40,10 +40,6 @@
     {
       "id": "cohere",
       "name": "Cohere"
-    },
-    {
-      "id": "google",
-      "name": "Google AI Studio"
     },
     {
       "id": "groq",
@@ -80,10 +76,6 @@
     {
       "id": "ovh",
       "name": "OVH AI Endpoints"
-    },
-    {
-      "id": "pinecone",
-      "name": "Pinecone"
     },
     {
       "id": "radeon",
@@ -128,10 +120,6 @@
     {
       "id": "clod",
       "name": "CLōD"
-    },
-    {
-      "id": "speechify",
-      "name": "Speechify"
     },
     {
       "id": "blaze",
@@ -203,33 +191,6 @@
     }
   ],
   "models": [
-    {
-      "platform": "google",
-      "modelId": "gemini-3.5-flash",
-      "displayName": "Gemini 3.5 Flash",
-      "intelligenceRank": 41,
-      "speedRank": 5,
-      "sizeLabel": "Frontier",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ]
-    },
     {
       "platform": "ovh",
       "modelId": "Qwen3.5-397B-A17B",
@@ -485,33 +446,6 @@
       ]
     },
     {
-      "platform": "google",
-      "modelId": "gemini-3-flash-preview",
-      "displayName": "Gemini 3 Flash Preview",
-      "intelligenceRank": 71,
-      "speedRank": 5,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ]
-    },
-    {
       "platform": "cloudflare",
       "modelId": "@cf/meta/llama-4-scout-17b-16e-instruct",
       "displayName": "Llama 4 Scout (CF)",
@@ -673,26 +607,6 @@
       ]
     },
     {
-      "platform": "google",
-      "modelId": "gemini-3.1-flash-lite",
-      "displayName": "Gemini 3.1 Flash-Lite",
-      "intelligenceRank": 75,
-      "speedRank": 3,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 15,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": []
-    },
-    {
       "platform": "groq",
       "modelId": "openai/gpt-oss-20b",
       "displayName": "GPT-OSS 20B (Groq)",
@@ -786,26 +700,6 @@
       "quirks": []
     },
     {
-      "platform": "google",
-      "modelId": "gemma-4-31b-it",
-      "displayName": "Gemma 4 31B IT",
-      "intelligenceRank": 69,
-      "speedRank": 4,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 15,
-        "rpd": 1000,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~30M",
-      "contextWindow": 32768,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": false,
-      "quirks": []
-    },
-    {
       "platform": "nvidia",
       "modelId": "google/gemma-4-31b-it",
       "displayName": "Gemma 4 31B (NV)",
@@ -858,46 +752,6 @@
           "severity": "info"
         }
       ]
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-2.5-flash",
-      "displayName": "Gemini 2.5 Flash",
-      "intelligenceRank": 81,
-      "speedRank": 5,
-      "sizeLabel": "Medium",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": []
-    },
-    {
-      "platform": "google",
-      "modelId": "gemma-4-26b-a4b-it",
-      "displayName": "Gemma 4 26B IT",
-      "intelligenceRank": 73,
-      "speedRank": 4,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 15,
-        "rpd": 1000,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~30M",
-      "contextWindow": 32768,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": false,
-      "quirks": []
     },
     {
       "platform": "zhipu",
@@ -1055,26 +909,6 @@
       "quirks": []
     },
     {
-      "platform": "google",
-      "modelId": "gemini-2.5-flash-lite",
-      "displayName": "Gemini 2.5 Flash-Lite",
-      "intelligenceRank": 89,
-      "speedRank": 3,
-      "sizeLabel": "Medium",
-      "limits": {
-        "rpm": 15,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": []
-    },
-    {
       "platform": "cohere",
       "modelId": "command-a-03-2025",
       "displayName": "Command-A (03-2025)",
@@ -1199,211 +1033,6 @@
       "enabled": true,
       "supportsVision": true,
       "supportsTools": true,
-      "quirks": []
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/black-forest-labs/flux-1-schnell",
-      "displayName": "FLUX.1 [schnell]",
-      "modality": "image",
-      "intelligenceRank": 203,
-      "speedRank": 203,
-      "sizeLabel": "12B",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Shared 10k neurons/day",
-      "quirks": []
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-      "displayName": "Stable Diffusion XL",
-      "modality": "image",
-      "intelligenceRank": 204,
-      "speedRank": 204,
-      "sizeLabel": "SDXL",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Shared 10k neurons/day",
-      "quirks": []
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/black-forest-labs/flux-2-klein-9b",
-      "displayName": "FLUX.2 [klein] 9B",
-      "modality": "image",
-      "intelligenceRank": 205,
-      "speedRank": 205,
-      "sizeLabel": "9B",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "requestStyle": "multipart",
-      "mediaNote": "Workers AI free allocation · resets daily",
-      "quirks": [],
-      "premiumSince": "2026-08-18T15:51:00.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/black-forest-labs/flux-2-klein-4b",
-      "displayName": "FLUX.2 [klein] 4B",
-      "modality": "image",
-      "intelligenceRank": 206,
-      "speedRank": 206,
-      "sizeLabel": "4B",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "requestStyle": "multipart",
-      "mediaNote": "Workers AI free allocation · resets daily",
-      "quirks": [],
-      "premiumSince": "2026-08-18T15:51:00.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/myshell-ai/melotts",
-      "displayName": "MeloTTS",
-      "modality": "audio",
-      "intelligenceRank": 211,
-      "speedRank": 211,
-      "sizeLabel": "Small",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "WAV output - multilingual",
-      "quirks": []
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/deepgram/aura-1",
-      "displayName": "Deepgram Aura 1 (Cloudflare Workers AI)",
-      "modality": "audio",
-      "intelligenceRank": 212,
-      "speedRank": 212,
-      "sizeLabel": "TTS",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "MP3 output - English - shared 10k neurons/day",
-      "quirks": [],
-      "premiumSince": "2026-08-18T11:02:42.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/deepgram/aura-2-en",
-      "displayName": "Deepgram Aura 2 English (Cloudflare Workers AI)",
-      "modality": "audio",
-      "intelligenceRank": 212,
-      "speedRank": 212,
-      "sizeLabel": "TTS",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "MP3 output - English - shared 10k neurons/day",
-      "quirks": [],
-      "premiumSince": "2026-08-18T11:02:42.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/deepgram/aura-2-es",
-      "displayName": "Deepgram Aura 2 Spanish (Cloudflare Workers AI)",
-      "modality": "audio",
-      "intelligenceRank": 212,
-      "speedRank": 212,
-      "sizeLabel": "TTS",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "MP3 output - Spanish - shared 10k neurons/day",
-      "quirks": [],
-      "premiumSince": "2026-08-18T11:02:42.000Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-2.5-flash-preview-tts",
-      "displayName": "Gemini 2.5 Flash TTS",
-      "modality": "audio",
-      "intelligenceRank": 214,
-      "speedRank": 214,
-      "sizeLabel": "Flash",
-      "limits": {
-        "rpm": 3,
-        "rpd": 15,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "WAV/PCM - 30+ voices",
       "quirks": []
     },
     {
@@ -2722,62 +2351,6 @@
       "premiumSince": "2026-07-19T18:44:22.000Z"
     },
     {
-      "platform": "google",
-      "modelId": "gemini-3.6-flash",
-      "displayName": "Gemini 3.6 Flash",
-      "intelligenceRank": 39,
-      "speedRank": 5,
-      "sizeLabel": "Frontier",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-07-22T09:39:29.000Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.5-flash-lite",
-      "displayName": "Gemini 3.5 Flash Lite",
-      "intelligenceRank": 63,
-      "speedRank": 3,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 15,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-07-22T09:39:29.000Z"
-    },
-    {
       "platform": "groq",
       "modelId": "meta-llama/llama-prompt-guard-2-22m",
       "displayName": "Llama Prompt Guard 2 22M (Groq)",
@@ -2817,29 +2390,6 @@
       "supportsVision": false,
       "supportsTools": false,
       "quirks": [],
-      "premiumSince": "2026-07-22T09:39:29.000Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.1-flash-tts-preview",
-      "displayName": "Gemini 3.1 Flash TTS Preview",
-      "intelligenceRank": 213,
-      "speedRank": 213,
-      "sizeLabel": "Flash",
-      "limits": {
-        "rpm": 3,
-        "rpd": 15,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "quirks": [],
-      "modality": "audio",
-      "mediaNote": "WAV/PCM · 30+ voices",
       "premiumSince": "2026-07-22T09:39:29.000Z"
     },
     {
@@ -4071,27 +3621,6 @@
       "premiumSince": "2026-08-01T10:40:27.000Z"
     },
     {
-      "platform": "google",
-      "modelId": "gemini-robotics-er-2-preview",
-      "displayName": "Gemini Robotics-ER 2 Preview",
-      "intelligenceRank": 57,
-      "speedRank": 5,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 131072,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": false,
-      "quirks": [],
-      "premiumSince": "2026-08-05T15:29:52.000Z"
-    },
-    {
       "platform": "cloudflare",
       "modelId": "@cf/google/gemma-2b-it-lora",
       "displayName": "Gemma 2B IT LoRA (CF)",
@@ -4466,80 +3995,6 @@
       "premiumSince": "2026-08-14T16:57:07.000Z"
     },
     {
-      "platform": "cloudflare",
-      "modelId": "@cf/bytedance/stable-diffusion-xl-lightning",
-      "displayName": "Stable Diffusion XL Lightning",
-      "modality": "image",
-      "intelligenceRank": 207,
-      "speedRank": 207,
-      "sizeLabel": "SDXL",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Shared 10k neurons/day",
-      "quirks": [],
-      "premiumSince": "2026-08-14T16:57:07.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/lykon/dreamshaper-8-lcm",
-      "displayName": "DreamShaper 8 LCM",
-      "modality": "image",
-      "intelligenceRank": 208,
-      "speedRank": 208,
-      "sizeLabel": "SDXL",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Shared 10k neurons/day",
-      "quirks": [],
-      "premiumSince": "2026-08-14T16:57:07.000Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.7-flash",
-      "displayName": "Gemini 3.7 Flash",
-      "intelligenceRank": 29,
-      "speedRank": 4,
-      "sizeLabel": "Frontier",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-08-18T09:38:10.000Z"
-    },
-    {
       "platform": "openrouter",
       "modelId": "dots-studio/dots-3-note-preview:free",
       "displayName": "Dots3 Note Preview (free)",
@@ -4702,76 +4157,6 @@
         }
       ],
       "premiumSince": "2026-08-18T09:38:10.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/black-forest-labs/flux-2-dev",
-      "displayName": "FLUX.2 Dev",
-      "modality": "image",
-      "intelligenceRank": 209,
-      "speedRank": 209,
-      "sizeLabel": "Image",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "requestStyle": "multipart",
-      "mediaNote": "Workers AI free allocation · resets daily",
-      "quirks": [],
-      "premiumSince": "2026-08-18T15:51:00.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/leonardo/lucid-origin",
-      "displayName": "Lucid Origin",
-      "modality": "image",
-      "intelligenceRank": 210,
-      "speedRank": 210,
-      "sizeLabel": "Image",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Workers AI free allocation · resets daily",
-      "quirks": [],
-      "premiumSince": "2026-08-18T15:51:00.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/leonardo/phoenix-1.0",
-      "displayName": "Phoenix 1.0",
-      "modality": "image",
-      "intelligenceRank": 211,
-      "speedRank": 211,
-      "sizeLabel": "Image",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "mediaNote": "Workers AI free allocation · resets daily",
-      "quirks": [],
-      "premiumSince": "2026-08-18T15:51:00.000Z"
     },
     {
       "platform": "mistral",
@@ -5278,54 +4663,6 @@
       "premiumSince": "2026-08-23T10:33:40.000Z"
     },
     {
-      "platform": "agnes",
-      "modelId": "agnes-image-2.0-flash",
-      "displayName": "Agnes Image 2.0 Flash",
-      "modality": "image",
-      "intelligenceRank": 214,
-      "speedRank": 214,
-      "sizeLabel": "Image",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "requestStyle": "prompt-only",
-      "mediaNote": "Free promotional image generation · recurring rate limit",
-      "quirks": [],
-      "premiumSince": "2026-08-25T22:25:57.000Z"
-    },
-    {
-      "platform": "agnes",
-      "modelId": "agnes-image-2.1-flash",
-      "displayName": "Agnes Image 2.1 Flash",
-      "modality": "image",
-      "intelligenceRank": 215,
-      "speedRank": 215,
-      "sizeLabel": "Image",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "requestStyle": "prompt-only",
-      "mediaNote": "Free promotional image generation · recurring rate limit",
-      "quirks": [],
-      "premiumSince": "2026-08-25T22:25:57.000Z"
-    },
-    {
       "platform": "unorouter",
       "modelId": "glm-5.3:free",
       "displayName": "GLM 5.3 (UnoRouter free)",
@@ -5505,34 +4842,6 @@
         }
       ],
       "premiumSince": "2026-09-04T12:06:55.000Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.8-flash",
-      "displayName": "Gemini 3.8 Flash",
-      "intelligenceRank": 25,
-      "speedRank": 4,
-      "sizeLabel": "Frontier",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "free tier · recurring provider quota",
-      "contextWindow": 1048576,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-04T23:06:44.000Z"
     },
     {
       "platform": "cohere",
@@ -7796,66 +7105,6 @@
       "premiumSince": "2026-09-13T09:50:58.498Z"
     },
     {
-      "platform": "speechify",
-      "modelId": "simba-3.2",
-      "displayName": "Simba 3.2 (Speechify)",
-      "intelligenceRank": 50,
-      "speedRank": 10,
-      "sizeLabel": "TTS",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "quirks": [
-        {
-          "slug": "speechify-shared-monthly-characters",
-          "title": "Monthly free text-to-speech characters",
-          "severity": "info",
-          "body": "Speechify Free includes 500,000 characters per month shared across TTS models, with no card required. Free usage pauses when exhausted. Characters are not tokens and are not a grant per model. Both Simba 3.0 and Simba 3.2 generated valid MP3 audio. Use the native TTS adapter; these are not chat models. API version 2026-09-08, default tested voice alec. See https://speechify.ai/pricing and the workspace allowance."
-        }
-      ],
-      "premiumSince": "2026-09-13T09:50:58.498Z",
-      "modality": "audio",
-      "mediaNote": "English · 500,000 shared characters/month · tested MP3; not chat tokens"
-    },
-    {
-      "platform": "speechify",
-      "modelId": "simba-3.0",
-      "displayName": "Simba 3.0 (Speechify)",
-      "intelligenceRank": 50,
-      "speedRank": 10,
-      "sizeLabel": "TTS",
-      "limits": {
-        "rpm": null,
-        "rpd": null,
-        "tpm": null,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": false,
-      "supportsTools": false,
-      "quirks": [
-        {
-          "slug": "speechify-shared-monthly-characters",
-          "title": "Monthly free text-to-speech characters",
-          "severity": "info",
-          "body": "Speechify Free includes 500,000 characters per month shared across TTS models, with no card required. Free usage pauses when exhausted. Characters are not tokens and are not a grant per model. Both Simba 3.0 and Simba 3.2 generated valid MP3 audio. Use the native TTS adapter; these are not chat models. API version 2026-09-08, default tested voice alec. See https://speechify.ai/pricing and the workspace allowance."
-        }
-      ],
-      "premiumSince": "2026-09-13T09:50:58.498Z",
-      "modality": "audio",
-      "mediaNote": "English and provider-supported multilingual voices · 500,000 shared characters/month · tested MP3; not chat tokens"
-    },
-    {
       "platform": "router9",
       "modelId": "z-ai/glm-5.2",
       "displayName": "GLM 5.2 (Router9)",
@@ -7972,148 +7221,6 @@
         }
       ],
       "premiumSince": "2026-09-14T13:13:58.402Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.8-live",
-      "displayName": "Gemini 3.8 Live (Google AI Studio)",
-      "intelligenceRank": 49,
-      "speedRank": 10,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-15T21:30:07.321Z",
-      "modality": "audio"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.8-live-extended-thinking",
-      "displayName": "Gemini 3.8 Live Extended Thinking (Google AI Studio)",
-      "intelligenceRank": 49,
-      "speedRank": 10,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-15T21:30:07.321Z",
-      "modality": "audio"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-flash-latest",
-      "displayName": "Gemini Flash (latest alias) (Google AI Studio)",
-      "intelligenceRank": 25,
-      "speedRank": 10,
-      "sizeLabel": "Frontier",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-15T21:30:07.321Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-flash-lite-latest",
-      "displayName": "Gemini Flash Lite (latest alias) (Google AI Studio)",
-      "intelligenceRank": 63,
-      "speedRank": 10,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-15T21:30:07.321Z"
-    },
-    {
-      "platform": "google",
-      "modelId": "gemini-3.1-flash-lite-preview",
-      "displayName": "Gemini 3.1 Flash Lite Preview (Google AI Studio)",
-      "intelligenceRank": 75,
-      "speedRank": 10,
-      "sizeLabel": "Large",
-      "limits": {
-        "rpm": 10,
-        "rpd": 20,
-        "tpm": 250000,
-        "tpd": null
-      },
-      "monthlyTokenBudget": "~3M",
-      "contextWindow": null,
-      "enabled": true,
-      "supportsVision": true,
-      "supportsTools": true,
-      "quirks": [
-        {
-          "slug": "gemini-thinking-token-room",
-          "title": "Thinking tokens use output cap",
-          "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-          "severity": "info"
-        }
-      ],
-      "premiumSince": "2026-09-15T21:30:07.321Z"
     },
     {
       "platform": "cohere",
@@ -13112,14 +12219,6 @@
       "severity": "info",
       "targets": [
         {
-          "platform": "openrouter",
-          "modelGlob": "poolside/laguna-xs-2.1:free"
-        },
-        {
-          "platform": "kilo",
-          "modelGlob": "poolside/laguna-xs-2.1:free"
-        },
-        {
           "platform": "cloudflare",
           "modelGlob": "@cf/openai/gpt-oss-*"
         },
@@ -13132,24 +12231,8 @@
           "modelGlob": "Qwen3.6-27B"
         },
         {
-          "platform": "requesty",
-          "modelGlob": "poolside/laguna-m.1"
-        },
-        {
           "platform": "ovh",
           "modelGlob": "Qwen3.8-27B"
-        }
-      ]
-    },
-    {
-      "slug": "gemini-thinking-token-room",
-      "title": "Thinking tokens use output cap",
-      "body": "Gemini Flash can spend hidden thinking tokens inside maxOutputTokens. Avoid tiny max_tokens values or set thinkingBudget to 0 when provider support is available.",
-      "severity": "info",
-      "targets": [
-        {
-          "platform": "google",
-          "modelGlob": "gemini-3*flash*"
         }
       ]
     },
@@ -13186,54 +12269,6 @@
         {
           "platform": "ovh",
           "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "pollinations-degraded",
-      "title": "Zero-priced community routes can rotate",
-      "body": "These are community routes: individual publishers (e.g. AkshayCoder48 \"FreeAIXYZ\", NamanSoni78, morriszdweck) register relays in Pollinations’ registry, and the catalog lists only the ones priced at zero Pollen. A publisher can re-price, rotate or withdraw a route, and Pollinations can delist it from the public registry, without notice; delisted routes may keep answering for a while. Use the 10 RPM per-user ceiling shown in the catalog and expect occasional fail-over.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "pollinations",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "zen-promo-roster",
-      "title": "Limited-time promo, roster rotates",
-      "body": "OpenCode Zen free models are explicitly limited-time promotional access (\"available for a limited time\" per the docs), not a recurring quota. The roster rotates: qwen3.6-plus and minimax-m3 promos already ended. Expect any row here to die without notice; prompts/outputs may be used for model improvement.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "opencode",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "opencode-responses-only",
-      "title": "Responses API only",
-      "body": "OpenCode Zen exposes this model through POST /v1/responses rather than /v1/chat/completions. Clients and adapters must use the Responses API transport.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "opencode",
-          "modelGlob": "muse-spark-1.3-contributor-free"
-        }
-      ]
-    },
-    {
-      "slug": "zen-serves-ultra-fast",
-      "title": "Zen serves the 550B fast",
-      "body": "OpenCode Zen serves nemotron-3-ultra in ~2s with working tool calls where the OpenRouter route hangs — the live-verified path for this model.",
-      "severity": "info",
-      "targets": [
-        {
-          "platform": "opencode",
-          "modelGlob": "*nemotron-3-ultra*"
         }
       ]
     },
@@ -13340,28 +12375,12 @@
       "severity": "info",
       "targets": [
         {
-          "platform": "kilo",
-          "modelGlob": "*content-safety*"
-        },
-        {
           "platform": "ovh",
           "modelGlob": "Qwen3Guard-*"
         },
         {
           "platform": "requesty",
           "modelGlob": "nvidia/nemotron-3.5-content-safety"
-        }
-      ]
-    },
-    {
-      "slug": "hy3-limited-free",
-      "title": "Free route can change",
-      "body": "Tencent Hy3 is currently free on these routes, but provider announcements describe some access as limited-time promotional availability. Monitor before aging into the monthly catalog.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "requesty",
-          "modelGlob": "novita/tencent/hy3"
         }
       ]
     },
@@ -13402,30 +12421,6 @@
       ]
     },
     {
-      "slug": "hf-tiny-credit",
-      "title": "Small $0.10/month routed credit",
-      "body": "HuggingFace Inference Providers grants only ~$0.10/month of routed credit on the free tier (PRO is $2/month). Enough for light experimentation; exhausts quickly. Credits apply only to HF-routed requests.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "huggingface",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "github-free-quota",
-      "title": "Daily GitHub Models free quota",
-      "body": "GitHub Models free API quotas reset daily and are shared by rate-limit tier: low-tier models allow 15 RPM / 150 requests per day, high-tier models 10 RPM / 50 per day, and DeepSeek R1 1 RPM / 8 per day. Intended for experimentation, not production.",
-      "severity": "info",
-      "targets": [
-        {
-          "platform": "github",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
       "slug": "modelscope-aliyun-binding",
       "title": "Requires Alibaba Cloud (China) account binding",
       "body": "Free, but requires binding your ModelScope account to an Alibaba Cloud CHINA-site (cn) account with Chinese real-name verification — international (alibabacloud.com) accounts do not qualify (maintainer-confirmed). The API token mints without the binding, but every call then fails with `401 please bind your alibaba cloud account before use`.",
@@ -13433,58 +12428,6 @@
       "targets": [
         {
           "platform": "modelscope",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "bai-limited-time-free",
-      "title": "Limited-time 0-credit promotion",
-      "body": "B.AI currently bills selected launch models at 0 Credits under limited-time promotions. B.AI says standard pricing resumes when an offer ends; re-check pricing before use after any provider notice.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "bai",
-          "modelGlob": "deepseek-v4-flash"
-        },
-        {
-          "platform": "bai",
-          "modelGlob": "glm-5.3-flash"
-        },
-        {
-          "platform": "bai",
-          "modelGlob": "qwen3.8-flash"
-        }
-      ]
-    },
-    {
-      "slug": "cn-real-name-verification",
-      "title": "Requires Chinese real-name verification",
-      "body": "Free, but the cloud account must pass Chinese real-name verification (实名认证) — normally a mainland ID or business licence — before the key will serve traffic. A key can usually be created without it, and then every call fails on auth or permission. Baidu Qianfan, Volcengine Ark and iFlytek Spark all sit behind this gate. LongCat is the exception: its platform accepts an email signup from outside mainland China.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "qianfan",
-          "modelGlob": null
-        },
-        {
-          "platform": "volcengine",
-          "modelGlob": null
-        },
-        {
-          "platform": "xfyun",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "sail-monthly-credit-wallet",
-      "title": "Monthly credit requires a payment method",
-      "body": "Sail grants $5 in free credits each month only while a payment method is attached. Usage becomes pay-as-you-go after that credit is exhausted, so configure Sail spend controls and monitor the account balance. Requests run as background jobs and may remain queued for several minutes.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "sail",
           "modelGlob": null
         }
       ]
@@ -13526,18 +12469,6 @@
       ]
     },
     {
-      "slug": "experiential-shared-monthly-credit",
-      "title": "Shared monthly Free-plan credits",
-      "severity": "info",
-      "body": "Experiential publishes 500 Free-plan credits each month at one cent per credit ($5 shared across hosted models). Check your plan and balance in the provider dashboard; successful inference alone does not distinguish monthly, welcome or purchased credits. BYOK usage and optional paid top-ups are outside the free grant. Text inference was tested; other capability flags come from the provider roster.",
-      "targets": [
-        {
-          "platform": "experiential",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
       "slug": "router9-shared-monthly-credit",
       "title": "Shared monthly free credits",
       "severity": "info",
@@ -13574,50 +12505,6 @@
       ]
     },
     {
-      "slug": "speechify-shared-monthly-characters",
-      "title": "Monthly free text-to-speech characters",
-      "severity": "info",
-      "body": "Speechify Free includes 500,000 characters per month shared across TTS models, with no card required. Free usage pauses when exhausted. Characters are not tokens and are not a grant per model. Both Simba 3.0 and Simba 3.2 generated valid MP3 audio. Use the native TTS adapter; these are not chat models. API version 2026-09-08, default tested voice alec. See https://speechify.ai/pricing and the workspace allowance.",
-      "targets": [
-        {
-          "platform": "speechify",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "blaze-shared-daily-free",
-      "title": "Daily free tokens require Discord verification",
-      "severity": "info",
-      "body": "BlazeAPI Free grants 200,000 tokens daily shared across free-plan routes. Join its Discord and complete free-tier verification. These three named routes passed ordinary and streaming requests with plan=free and zero paid balance. Use https://api.blazeapi.org/paid/v1 even on the Free plan. Per-token price metadata describes paid usage; the tested requests used the free plan. A transient 503 is not evidence of paid access. Optional paid balances and upgrades are outside this free allowance.",
-      "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "tok/deepseek-chat-v3"
-        },
-        {
-          "platform": "blaze",
-          "modelGlob": "tok/deepseek-v4-flash"
-        },
-        {
-          "platform": "blaze",
-          "modelGlob": "tok/deepseek-v4-pro"
-        }
-      ]
-    },
-    {
-      "slug": "sail-glm52-is-glm53-alias",
-      "title": "Legacy GLM 5.2 ID resolves to GLM 5.3",
-      "severity": "warning",
-      "body": "The legacy zai-org/GLM-5.2-FP8 request ID returned zai-org/GLM-5.3 in the September 12 live test. It is retained as an explicitly labeled compatibility alias, not a separate GLM-5.2 model or a new GLM-5.3 addition. Use the existing canonical GLM-5.3 row for new integrations.",
-      "targets": [
-        {
-          "platform": "sail",
-          "modelGlob": "zai-org/GLM-5.2-FP8"
-        }
-      ]
-    },
-    {
       "slug": "router9-deepseek-flash-0731-alias",
       "title": "Unversioned route resolves to 0731",
       "severity": "info",
@@ -13630,42 +12517,6 @@
       ]
     },
     {
-      "slug": "navy-free-plan-suspended",
-      "title": "Free plan suspended by the provider",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "navy",
-          "modelGlob": null
-        }
-      ],
-      "body": "On September 18, 2026 every NavyAI route answered 403 \"The Free plan is temporarily disabled due to abuse. You can purchase a plan at https://api.navy/dashboard/billing to continue using the API.\" on a valid free key. Separately, 52 of the 69 catalog ids now carry non-zero prompt and completion prices in NavyAI's own model list, so most of them would not be free even if the plan were re-opened. All rows stay disabled until the free plan returns AND the pricing reads zero."
-    },
-    {
-      "slug": "experiential-card-verification-required",
-      "title": "$1 card verification gates the monthly pool",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "experiential",
-          "modelGlob": null
-        }
-      ],
-      "body": "On September 15, 2026 every Experiential Labs completion returned 429 card_required: \"Complete the $1 card verification to spend platform credits\", including the ordinary 500-credit monthly pool. The catalog's no-card rule therefore disables these rows until the account is verified or the gate is lifted."
-    },
-    {
-      "slug": "orcarouter-github-link-required",
-      "title": "Free routes need a linked GitHub account",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "orcarouter",
-          "modelGlob": null
-        }
-      ],
-      "body": "OrcaRouter moved to api.orcarouter.ai and now returns 429 err_free_access_denied (\"Link a GitHub account\") on free routes for accounts without a linked GitHub identity. Rows are disabled until the account is linked. qwen/qwen3.8-27b-free was removed from the roster."
-    },
-    {
       "slug": "mistral-free-plan-zero-cap",
       "title": "Free plan caps this model at 0 requests per minute",
       "severity": "warning",
@@ -13676,30 +12527,6 @@
         }
       ],
       "body": "On September 15, 2026 the Free-plan key returned x-ratelimit-limit-req-minute: 0 for this model on every attempt over 30 minutes, while Codestral, Ministral and Voxtral routes served at 30 to 750 RPM. The row is disabled until Mistral includes the model in the Free plan again. Retired Magistral and Medium 3 rows were removed."
-    },
-    {
-      "slug": "sail-qwen36-flex-only",
-      "title": "Only the flex completion window is offered",
-      "severity": "info",
-      "targets": [
-        {
-          "platform": "sail",
-          "modelGlob": "Qwen/Qwen3.6-35B-A3B"
-        }
-      ],
-      "body": "Sail returns 400 \"supports: flex\" for this model even with completion_window=flex on the standard chat endpoint. Disabled until a working request shape is confirmed."
-    },
-    {
-      "slug": "lucidity-shared-daily-free",
-      "title": "Shared daily free-model requests; open/* routes are aliases",
-      "severity": "warning",
-      "body": "Lucidity Composite grants 250 free-model requests per day per account with no card. Only the four listed routes returned the requested model in the September 15 live test. Every open/* route (DeepSeek, Kimi, Llama, Nemotron, Gemma, GPT-OSS, Granite, Inkling) silently returned synth-2.5-preview roleplay text and is excluded. The two synth routes are Lucidity's own model and identify inconsistently. A 429 \"Free, subscription, and BYOK\" error is the shared free cap, not a per-model limit.",
-      "targets": [
-        {
-          "platform": "lucidity",
-          "modelGlob": null
-        }
-      ]
     },
     {
       "slug": "airforce-free-plan-limits",
@@ -13750,46 +12577,6 @@
       ]
     },
     {
-      "slug": "zen-free-client-locked",
-      "title": "OpenCode's free tier only works inside OpenCode",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "opencode",
-          "modelGlob": null
-        }
-      ],
-      "body": "On September 17, 2026 every free Zen model answered 403 FreeTierError (\"OpenCode's free tier can only be used from within OpenCode\") on a valid key, with or without the OpenCode client headers, and deepseek-v4-flash-free answered 400 \"Model is unavailable\". The rows are disabled until OpenCode opens the free roster to API clients again."
-    },
-    {
-      "slug": "reka-prepaid-credits",
-      "title": "New accounts need prepaid credits",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "reka",
-          "modelGlob": null
-        }
-      ],
-      "body": "Reka's FAQ now says to add credits before making requests, and a $0 balance returns P001 Insufficient Balance. Accounts that still hold credit keep working: reka-flash-3 and reka-edge-2603 answered 200 on September 17, 2026. The old reka-flash id returns 404 \"Unknown chat model\" and is disabled."
-    },
-    {
-      "slug": "nvidia-route-hangs",
-      "title": "NVIDIA almost never answers this model",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "nvidia",
-          "modelGlob": "moonshotai/kimi-k3"
-        },
-        {
-          "platform": "nvidia",
-          "modelGlob": "deepseek-ai/deepseek-v4-flash-0731"
-        }
-      ],
-      "body": "Over the 14 days to September 17, 2026 this route answered 1 of 15 attempts (Kimi K3) and 1 of 10 (DeepSeek V4 Flash 0731) on a valid key. The rest hung for 40 to 180 seconds until timeout, and direct calls hung past 240 seconds. The rows are disabled so auto routing stops spending its failover budget on them."
-    },
-    {
       "slug": "septor-gemma-daily-free",
       "title": "Shared daily free-model allowance",
       "severity": "info",
@@ -13802,18 +12589,6 @@
       ]
     },
     {
-      "slug": "hf-monthly-credits-exhausted",
-      "title": "Monthly included credits run out",
-      "body": "HuggingFace meters Inference Providers in dollars, not tokens: free accounts get $0.10 credited every month. When it is spent every route answers 402 \"You have depleted your monthly included credits\", as happened during the September 18, 2026 audit. This is a spent-wallet state, not a dead route, and it clears when the monthly grant renews. Rows are kept enabled and the router should treat 402 here as a provider-level cooldown to the start of next month rather than a per-model failure.",
-      "severity": "info",
-      "targets": [
-        {
-          "platform": "huggingface",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
       "slug": "electronhub-free-suffix-needs-phone",
       "title": "The :free aliases need phone verification",
       "body": "ElectronHub's zero-credit \":free\" aliases answered 403 \"To prevent abuse and high traffic on free models, phone verification is required\" on September 18, 2026. The ordinary ids this catalog carries are NOT affected and were re-tested working the same day, so the :free aliases are simply not worth adding. ElectronHub's recurring grant is $0.25 credited every Sunday at 21:00 UTC plus a separate daily Neutrino allowance.",
@@ -13821,30 +12596,6 @@
       "targets": [
         {
           "platform": "electronhub",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "orcarouter-aged-github-gate",
-      "title": "Free models need an aged GitHub account",
-      "body": "OrcaRouter free routes answered 429 \"Free models are not available to this account yet. They require the workspace owner to link a GitHub account that has been registered for some time\" on September 18, 2026. The free package is live and the ids are real, but this account cannot reach it, so the rows stay disabled. Note also that OrcaRouter silently drops a free id from an extra_body.models fallback chain, and returns its prompt-length rejection as a non-retryable 400 rather than a 429.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "orcarouter",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "lucidity-open-routes-substitute",
-      "title": "open/* routes serve a different model",
-      "body": "Re-confirmed on September 18, 2026: every Lucidity open/* route requested (DeepSeek V4 Flash 0731, Kimi K2.6, Llama 3.3 70B, Nemotron 3 Super and Ultra, Mixtral 8x22B) returned HTTP 200 whose response model field read synth-2.5-preview, with roleplay text. They are not the advertised models and must not be added. Free traffic is also capped at 5 requests per minute per account, returned as a 429 naming free, subscription and BYOK together.",
-      "severity": "warning",
-      "targets": [
-        {
-          "platform": "lucidity",
           "modelGlob": null
         }
       ]
@@ -13870,106 +12621,6 @@
         {
           "platform": "aclide",
           "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "hf-router-no-enabled-provider-2026-09-21",
-      "title": "No inference provider serves this model",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026: the HuggingFace router answered these ids with \"The requested model is not supported by any provider you have enabled\". They are catalogued on the Hub but no Inference Provider serves them, so the route cannot succeed for any account. Separately, the router meters dollars against a $0.10 monthly included credit, not tokens; when that credit is spent every other row returns 402 until the monthly reset.",
-      "targets": [
-        {
-          "platform": "huggingface",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "pollinations-pollen-priced-2026-09-21",
-      "title": "No longer zero-pollen",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026 against gen.pollinations.ai, the live API. openai-fast now carries prompt and completion pollen rates and resolves to the paid upstream gpt-5-nano-2025-08-07; z-ai/glm-5.3-flash and deepseek/deepseek-v4.1-flash are likewise pollen-priced. community/NamanSoni78/opus-5-max and community/NamanSoni78/gpt-5.4-nano are absent from the model list and answer 200 with zero completion tokens. The legacy text.pollinations.ai host is a one-model stub and must not be used to judge this provider.",
-      "targets": [
-        {
-          "platform": "pollinations",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "lucidity-synth-2-5-withdrawn-2026-09-21",
-      "title": "Route withdrawn upstream",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026: lucidityai/synth-2.5-pro:free and lucidityai/synth-2.5-flash:free return 404 upstream_rejected with the message Unknown model \"synth-2.5\" / \"synth-2.5-preview\". The models behind Lucidity's own branded routes are gone.",
-      "targets": [
-        {
-          "platform": "lucidity",
-          "modelGlob": "lucidityai/synth-2.5-*"
-        }
-      ]
-    },
-    {
-      "slug": "nvidia-flux-not-on-nim-2026-09-21",
-      "title": "Image models are not on the NIM chat host",
-      "severity": "info",
-      "body": "Key-tested on September 21, 2026: black-forest-labs/flux.1-dev and flux.2-klein-4b return a bare 404 from integrate.api.nvidia.com. NVIDIA serves these from a different host, so they cannot be reached through the NIM OpenAI-compatible endpoint this catalog uses.",
-      "targets": [
-        {
-          "platform": "nvidia",
-          "modelGlob": "black-forest-labs/*"
-        }
-      ]
-    },
-    {
-      "slug": "deepseek-v4-flash-0731-free-withdrawn-2026-09-21",
-      "title": "Free route withdrawn, paid route remains",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026. OpenRouter answers deepseek/deepseek-v4-flash-0731:free with \"This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-v4-flash-0731\"; Kilo's gateway no longer lists the :free id at all; and NVIDIA returns 410 Gone, \"the model has reached its end of life on 2026-09-21\". ModelScope is the remaining zero-cost route to these weights.",
-      "targets": [
-        {
-          "platform": "openrouter",
-          "modelGlob": "deepseek/deepseek-v4-flash-0731:free"
-        },
-        {
-          "platform": "kilo",
-          "modelGlob": "deepseek/deepseek-v4-flash-0731:free"
-        }
-      ]
-    },
-    {
-      "slug": "mistral-voxtral-tts-id-2026-09-21",
-      "title": "Model id does not exist",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026: Mistral answers voxtral-mini-tts-2603 with 400 invalid_model. The TTS model is published as voxtral-tts-26-03. A replacement row should be added under the correct id rather than this one re-enabled.",
-      "targets": [
-        {
-          "platform": "mistral",
-          "modelGlob": "voxtral-mini-tts-2603"
-        }
-      ]
-    },
-    {
-      "slug": "ovh-sdxl-withdrawn-2026-09-21",
-      "title": "Route withdrawn upstream",
-      "severity": "info",
-      "body": "Key-tested on September 21, 2026: OVH answers stable-diffusion-xl-base-v10 with model_not_found. Separately, only nine models on OVH AI Endpoints are priced at €0; the rest are reachable solely through the anonymous two-requests-per-minute-per-IP path.",
-      "targets": [
-        {
-          "platform": "ovh",
-          "modelGlob": "stable-diffusion-xl-base-v10"
-        }
-      ]
-    },
-    {
-      "slug": "nara-stepfun-paid-2026-09-21",
-      "title": "Moved to a paid plan",
-      "severity": "warning",
-      "body": "Key-tested on September 21, 2026: NaraRouter answers stepfun-3.7-flash with 402 payment_required, \"Insufficient credits. Please top up your balance.\" The route left the free plan.",
-      "targets": [
-        {
-          "platform": "nara",
-          "modelGlob": "stepfun-3.7-flash"
         }
       ]
     },
@@ -14010,18 +12661,6 @@
       ]
     },
     {
-      "slug": "xkiro-lfm25-reasoning-room",
-      "title": "Allow room for reasoning",
-      "severity": "info",
-      "body": "This route uses reasoning. A 128-token output budget returned empty content in the 2026-09-30 check; a retry with 768 returned a valid answer. Allow sufficient output tokens for reasoning and the final answer.",
-      "targets": [
-        {
-          "platform": "xkiro",
-          "modelGlob": "liquid/lfm-2.5-2.6b:free"
-        }
-      ]
-    },
-    {
       "slug": "gizmo-monthly-free-text",
       "title": "Shared monthly free-model requests",
       "severity": "info",
@@ -14046,22 +12685,6 @@
       ]
     },
     {
-      "slug": "openrouter-zero-price-oct04",
-      "title": "Zero-priced access, not monthly credits",
-      "severity": "info",
-      "body": "Both routes returned matching-model text completions on October 4, 2026 with usage.cost=0. Shared provider rate limits still apply; free access is not a monthly cash grant and pricing may change. Ling first hit a temporary upstream rate limit and passed on retry. Tool and vision flags remain off until separately tested. See https://openrouter.ai/apodex/apodex-1.1-mini:free and https://openrouter.ai/inclusionai/ling-3.1-flash.",
-      "targets": [
-        {
-          "platform": "openrouter",
-          "modelGlob": "apodex/apodex-1.1-mini:free"
-        },
-        {
-          "platform": "openrouter",
-          "modelGlob": "inclusionai/ling-3.1-flash"
-        }
-      ]
-    },
-    {
       "slug": "llmtr-agnes-rolling-free-oct04",
       "title": "Free allowance replenishes after 24 hours",
       "severity": "info",
@@ -14078,27 +12701,11 @@
       ]
     },
     {
-      "slug": "llmtr-laguna-xs-free-oct04",
-      "title": "Ongoing zero-price Poolside route",
-      "severity": "info",
-      "body": "LLMTR lists Laguna XS 2.1 at zero input/output/cache cost, without drawing on the account credit balance. Standard rate limits apply; there is no monthly token grant. A matching-model text completion passed on October 4, 2026 with a 1024-token output budget; tiny caps can produce reasoning without visible output. Poolside may use free-access prompts and completions to improve its products. Tool and vision flags remain off until separately tested. See https://llmtr.com/docs/en/gateway/poolside-laguna/.",
-      "targets": [
-        {
-          "platform": "llmtr",
-          "modelGlob": "poolside/laguna-xs-2.1"
-        }
-      ]
-    },
-    {
       "slug": "blaze-free-daily-oct05",
       "title": "Shared daily free allowance",
       "severity": "info",
       "body": "BlazeAPI Free includes 200,000 shared tokens per day, with email verification. This is a daily allowance, not monthly credits or a per-model grant. All eight listed routes returned valid, matching-model text completions on October 5, 2026 with blaze_plan=free and blaze_billing=plan. Use https://api.blazeapi.org/paid/v1 even on Free. Provider metadata advertises a 128,000-token context and 16,000-token maximum output for these routes; tools, vision and streaming were not verified in this audit. Optional paid balances and upgrades are outside this allowance. See https://blazeapi.org/pricing.",
       "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "free/deepseek-v4-pro"
-        },
         {
           "platform": "blaze",
           "modelGlob": "free/glm-5.3-flash"
@@ -14110,10 +12717,6 @@
         {
           "platform": "blaze",
           "modelGlob": "free/deepseek-v4.1-flash"
-        },
-        {
-          "platform": "blaze",
-          "modelGlob": "free/kimi-k3"
         },
         {
           "platform": "blaze",
@@ -14172,793 +12775,9 @@
           "modelGlob": "humain-tts"
         }
       ]
-    },
-    {
-      "slug": "huggingface-free-credits-ended-20261007",
-      "title": "Free-account inference credits ended",
-      "severity": "warning",
-      "body": "Hugging Face now lists no included Inference Providers credits for Free accounts. The official documentation change merged October 7, 2026 (huggingface/hub-docs#2865). Routed inference requires purchased credits or a paid subscription; ZeroGPU Spaces are a separate service and do not fund these router endpoints. Existing records are retained but disabled. See https://huggingface.co/docs/inference-providers/pricing.",
-      "targets": [
-        {
-          "platform": "huggingface",
-          "modelGlob": "*"
-        }
-      ]
-    },
-    {
-      "slug": "inferbase-managed-free-allowance",
-      "title": "Shared monthly and daily free allowance",
-      "severity": "info",
-      "body": "Inferbase Free needs no card. The shared account allowance is 5,000 requests/month, also capped at 100 managed requests and $0.50 of model usage/day. Free managed chat permits 8,192 input and 1,024 output tokens per request. Counts are shared, not per-model grants. Model IDs including FP8 and Turbo variants are explicit; a changed response identity fails rather than silently substituting another model. Update FreeLLMAPI to a build with the Inferbase adapter. See https://inferbase.ai/pricing.",
-      "targets": [
-        {
-          "platform": "inferbase",
-          "modelGlob": "*"
-        }
-      ]
-    },
-    {
-      "slug": "simplellm-shared-free-model-quota",
-      "title": "Shared hourly and daily free-model quota",
-      "severity": "info",
-      "body": "Only the selected free aliases qualify. Tests ran with zero purchased balance and cost_sc=0. Account-reported free quotas are shared across models: 100 requests/hour, 1,000/day, 50K tokens/hour and 500K/day at verification; account limits may change. This is renewable free access, not a monthly dollar grant. Update FreeLLMAPI to a build with the SimpleLLM adapter. See https://simplellm.eu/docs/limits.html.",
-      "targets": [
-        {
-          "platform": "simplellm",
-          "modelGlob": "*"
-        }
-      ]
-    },
-    {
-      "slug": "electronhub-embedding-weekly-credit",
-      "title": "Embeddings share weekly free credits",
-      "severity": "info",
-      "body": "ElectronHub Free provides $0.25/week shared across eligible chat and embedding models. These routes passed live adapter tests using free weekly credits. After that allowance is spent, stop or wait for renewal; purchased balance or paid top-ups are separate. Update FreeLLMAPI to a build with ElectronHub embedding support. See https://docs.electronhub.ai/billing/credits.",
-      "targets": [
-        {
-          "platform": "electronhub",
-          "modelGlob": "text-embedding-3-small"
-        },
-        {
-          "platform": "electronhub",
-          "modelGlob": "text-embedding-3-large"
-        },
-        {
-          "platform": "electronhub",
-          "modelGlob": "codestral-embed"
-        },
-        {
-          "platform": "electronhub",
-          "modelGlob": "mistral-embed"
-        },
-        {
-          "platform": "electronhub",
-          "modelGlob": "gemini-embedding-2"
-        }
-      ]
-    },
-    {
-      "slug": "freeai-shared-daily-allowance",
-      "title": "Shared daily free allowance",
-      "severity": "info",
-      "body": "Free accounts share 30,000 internal tokens per day and 1,000 API requests per month across eligible self-hosted models. No card is required. These are shared account allowances, not grants per model. Kokoro returns WAV audio; other formats are not supported by this adapter. Automatic key validation is inconclusive because the tested public endpoints did not distinguish valid and bogus credentials. Use your own Free.ai key for generation. Verified 2026-10-11 against the free-account dashboard and live Kokoro output. https://free.ai/api/ https://free.ai/account/#api-keys",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": null
-        }
-      ]
-    },
-    {
-      "slug": "nvidia-trial-oct15-evening",
-      "title": "Developer evaluation and data-use terms",
-      "severity": "warning",
-      "body": "Ongoing zero-price hosted developer access, not a monthly credit grant or unrestricted production service. NVIDIA trial/prototyping and data-use terms apply. Do not submit personal or confidential data. Text completions with exact model identity passed on October 15, 2026; tool and vision flags remain off until separately tested. Sources: https://build.nvidia.com/stepfun-ai/step-5-preview and https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free",
-      "targets": [
-        {
-          "platform": "nvidia",
-          "modelGlob": "stepfun-ai/step-5-preview"
-        },
-        {
-          "platform": "openrouter",
-          "modelGlob": "nvidia/nemotron-3.5-super-vl:free"
-        },
-        {
-          "platform": "kilo",
-          "modelGlob": "nvidia/nemotron-3.5-super-vl:free"
-        }
-      ]
-    },
-    {
-      "slug": "llmtr-nemotron-daily-oct15",
-      "title": "Selected daily free route",
-      "severity": "info",
-      "body": "This exact -free model is listed at zero input/output cost with a daily quota. This is not a provider-wide free credit balance; the paid sibling is not included. Exact-model text completion passed October 15, 2026; tool and vision flags remain off until separately tested. Source: https://llmtr.com/v1/models",
-      "targets": [
-        {
-          "platform": "llmtr",
-          "modelGlob": "nvidia/nemotron-3.5-super-vl-free"
-        }
-      ]
-    },
-    {
-      "slug": "llmtr-embedding-free-oct15",
-      "title": "Zero-price embeddings and input data use",
-      "severity": "warning",
-      "body": "These exact routes are currently listed at zero input cost without a published expiry; they are not a monthly cash grant. Fixed vector dimensions were live-tested. LFM2.5 free successful requests may be retained for training: do not send sensitive or customer data. Requires the LLMTR embeddings adapter. Sources: https://llmtr.com/v1/models and https://llmtr.com/docs/en/gateway/embeddings/",
-      "targets": [
-        {
-          "platform": "llmtr",
-          "modelGlob": "llmtr/embeddingmagibu-200m"
-        },
-        {
-          "platform": "llmtr",
-          "modelGlob": "liquid/lfm-2.5-embedding-350m-free"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-kenari-llama-3-3-70b-instruct-free",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "50 requests/day and 5 RPM shared on new accounts. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "llama-3-3-70b-instruct:free"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-kenari-qwen3-5-397b-a17b-free",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "50 requests/day and 5 RPM shared on new accounts. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "qwen3-5-397b-a17b:free"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-kenari-qwen3-6-27b-free",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "50 requests/day and 5 RPM shared on new accounts. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "qwen3-6-27b:free"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-kenari-qwen3-8-27b-free",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "50 requests/day and 5 RPM shared on new accounts. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "qwen3-8-27b:free"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-speka-mistralai-mistral-large-4-1t-a52b",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "$1/month shared free-plan allowance. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://speka.me/pricing",
-      "targets": [
-        {
-          "platform": "speka",
-          "modelGlob": "mistralai/mistral-large-4-1t-a52b"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-speka-meta-llama-3-2-90b-vision-instruct",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "$1/month shared free-plan allowance; text chat tested, vision not tested. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://speka.me/pricing",
-      "targets": [
-        {
-          "platform": "speka",
-          "modelGlob": "meta/llama-3.2-90b-vision-instruct"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-mistral-mistral-large-4",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Free mode has included monthly API usage; amount and model caps depend on account. Do not assume the previous $10 figure.. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://docs.mistral.ai/admin/billing-usage/usage-limits",
-      "targets": [
-        {
-          "platform": "mistral",
-          "modelGlob": "mistral-large-4"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-nvidia-mistralai-mistral-large-4-1t-a52b",
-      "title": "Evaluation-only free access",
-      "severity": "warning",
-      "body": "Rate-limited free development/evaluation endpoint; not a monthly credit grant or unrestricted production access. Text chat and streaming tested; model identity reported by provider, not independent weight verification. Verified 2026-10-30. https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b",
-      "targets": [
-        {
-          "platform": "nvidia",
-          "modelGlob": "mistralai/mistral-large-4-1t-a52b"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-cohere-embed-v5-0-fast",
-      "title": "Evaluation-only free access",
-      "severity": "warning",
-      "body": "1,000 API calls/month shared trial/evaluation key; production is paid. Embeddings tested with semantic and dimension checks. Verified 2026-10-30. https://docs.cohere.com/docs/rate-limits",
-      "targets": [
-        {
-          "platform": "cohere",
-          "modelGlob": "embed-v5.0-fast"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-cohere-embed-v5-0-pro",
-      "title": "Evaluation-only free access",
-      "severity": "warning",
-      "body": "1,000 API calls/month shared trial/evaluation key; production is paid. Embeddings tested with semantic and dimension checks. Verified 2026-10-30. https://docs.cohere.com/docs/rate-limits",
-      "targets": [
-        {
-          "platform": "cohere",
-          "modelGlob": "embed-v5.0-pro"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-jamai-ellm-qwen-qwen3-6-35b-a3b",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "3M ELLM chat tokens/month shared per organization. Text chat, normal and streaming; image/tool capabilities advertised, not tested Verified 2026-10-30. https://www.jamaibase.com/pricing Enter the PAT and project ID separately in provider setup. Both are required; raw import/export uses project_id:PAT. Third-party paid models are excluded.",
-      "targets": [
-        {
-          "platform": "jamai",
-          "modelGlob": "ellm/Qwen/Qwen3.6-35B-A3B"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-jamai-ellm-google-gemma-4-26b-a4b-it",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "3M ELLM chat tokens/month shared per organization. Text chat, normal and streaming; image/tool capabilities advertised, not tested Verified 2026-10-30. https://www.jamaibase.com/pricing Enter the PAT and project ID separately in provider setup. Both are required; raw import/export uses project_id:PAT. Third-party paid models are excluded.",
-      "targets": [
-        {
-          "platform": "jamai",
-          "modelGlob": "ellm/google/gemma-4-26B-A4B-it"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-jamai-ellm-qwen-qwen-2-audio-7b",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "3M ELLM chat tokens/month shared per organization. Synthetic speech correctly transcribed through chat endpoint, normal and streaming Verified 2026-10-30. https://www.jamaibase.com/pricing Enter the PAT and project ID separately in provider setup. Both are required; raw import/export uses project_id:PAT. Third-party paid models are excluded.",
-      "targets": [
-        {
-          "platform": "jamai",
-          "modelGlob": "ellm/Qwen/Qwen-2-Audio-7B"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-jamai-ellm-tencent-hunyuan-ocr",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "3M ELLM chat tokens/month shared per organization. Synthetic document correctly read, normal and streaming; specialist OCR, not general-purpose chat Verified 2026-10-30. https://www.jamaibase.com/pricing Enter the PAT and project ID separately in provider setup. Both are required; raw import/export uses project_id:PAT. Third-party paid models are excluded.",
-      "targets": [
-        {
-          "platform": "jamai",
-          "modelGlob": "ellm/tencent/hunyuan-ocr"
-        }
-      ]
-    },
-    {
-      "slug": "oct30-jamai-ellm-baai-bge-m3",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "4M ELLM embedding tokens/month shared per organization. Embeddings tested with semantic and dimension checks. Verified 2026-10-30. https://www.jamaibase.com/pricing Enter the PAT and project ID separately in provider setup. Both are required; raw import/export uses project_id:PAT. Third-party paid models are excluded.",
-      "targets": [
-        {
-          "platform": "jamai",
-          "modelGlob": "ellm/BAAI/bge-m3"
-        }
-      ]
-    },
-    {
-      "slug": "oct31-router9-z-ai-glm-5-3",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Monthly free credits shared across the account. Text and streaming tested 2026-10-31; response identity is provider-reported, not independent weight verification. Live account headers reported a 10,000-credit allowance with separate rolling request caps. Account entitlements vary; no per-model credit pool. https://www.router9.com/docs/token-plan/credits",
-      "targets": [
-        {
-          "platform": "router9",
-          "modelGlob": "z-ai/glm-5.3"
-        }
-      ]
-    },
-    {
-      "slug": "oct31-router9-qwen-qwen3-8-flash",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Monthly free credits shared across the account. Text and streaming tested 2026-10-31; response identity is provider-reported, not independent weight verification. Live account headers reported a 10,000-credit allowance with separate rolling request caps. Account entitlements vary; no per-model credit pool. https://www.router9.com/docs/token-plan/credits",
-      "targets": [
-        {
-          "platform": "router9",
-          "modelGlob": "qwen/qwen3.8-flash"
-        }
-      ]
-    },
-    {
-      "slug": "oct31-nabh-gpt-oss-20b",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "50 credits/month shared (1 credit = INR 1). Text and streaming tested 2026-10-31; response identity is provider-reported, not independent weight verification. No card required. Only GPT OSS 20B is included on the Free plan; other listed models may require paid plans. https://nabh.cloud/docs/pricing/",
-      "targets": [
-        {
-          "platform": "nabh",
-          "modelGlob": "gpt-oss-20b"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-freeai-melotts",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "30,000 shared internal tokens/day; 1,000 API requests/month. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://free.ai/api/",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": "melotts"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-freeai-chatterbox",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "30,000 shared internal tokens/day; 1,000 API requests/month. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://free.ai/api/",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": "chatterbox"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-freeai-qwen3-tts",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "30,000 shared internal tokens/day; 1,000 API requests/month. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://free.ai/api/",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": "qwen3-tts"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-freeai-vibevoice",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "30,000 shared internal tokens/day; 1,000 API requests/month. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://free.ai/api/",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": "vibevoice"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-freeai-whisper",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Same shared Free.ai allowance; not an additional grant. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://free.ai/api/",
-      "targets": [
-        {
-          "platform": "freeai",
-          "modelGlob": "whisper"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-ovh-nvr-tts-en-us",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Ongoing free, keyless endpoints; anonymous rate limits apply. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://www.ovhcloud.com/en-gb/public-cloud/ai-endpoints/catalog/",
-      "targets": [
-        {
-          "platform": "ovh",
-          "modelGlob": "nvr-tts-en-us"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-ovh-nvr-tts-de-de",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Ongoing free, keyless endpoints; anonymous rate limits apply. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://www.ovhcloud.com/en-gb/public-cloud/ai-endpoints/catalog/",
-      "targets": [
-        {
-          "platform": "ovh",
-          "modelGlob": "nvr-tts-de-de"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-ovh-nvr-tts-es-es",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Ongoing free, keyless endpoints; anonymous rate limits apply. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://www.ovhcloud.com/en-gb/public-cloud/ai-endpoints/catalog/",
-      "targets": [
-        {
-          "platform": "ovh",
-          "modelGlob": "nvr-tts-es-es"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-ovh-nvr-tts-it-it",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Ongoing free, keyless endpoints; anonymous rate limits apply. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://www.ovhcloud.com/en-gb/public-cloud/ai-endpoints/catalog/",
-      "targets": [
-        {
-          "platform": "ovh",
-          "modelGlob": "nvr-tts-it-it"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-google-gemini-3-5-transcribe",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Ongoing Gemini API free-tier quota; account limits apply. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://ai.google.dev/gemini-api/docs/pricing",
-      "targets": [
-        {
-          "platform": "google",
-          "modelGlob": "gemini-3.5-transcribe"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-mistral-voxtral-mini-tts-3-0",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Free mode included monthly usage; account-specific limits, not a universal $10 grant. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://docs.mistral.ai/admin/billing-usage/usage-limits",
-      "targets": [
-        {
-          "platform": "mistral",
-          "modelGlob": "voxtral-mini-tts-3-0"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-electronhub-gpt-4o-mini-tts",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "$0.25/week shared free credits; test account had no purchased balance. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://docs.electronhub.ai/billing/credits",
-      "targets": [
-        {
-          "platform": "electronhub",
-          "modelGlob": "gpt-4o-mini-tts"
-        }
-      ]
-    },
-    {
-      "slug": "nov01-media-novai-cogvideox-flash",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "Five free video generations/day within ten shared free-model calls/day; no card or top-up. Resets 00:00 UTC+8. Watermarked on never-topped-up accounts.. Live tested 2026-11-01. Model entries share the provider allowance; they do not each grant separate credits. https://www.aiapi-pro.com/free/index.html",
-      "targets": [
-        {
-          "platform": "novai",
-          "modelGlob": "cogvideox-flash"
-        }
-      ]
-    },
-    {
-      "slug": "nov02-novai-glm-4.6v-flash",
-      "title": "Shared daily free allowance",
-      "severity": "info",
-      "body": "10 free-model calls per day shared across NovAI free models, 5 RPM; resets at 00:00 UTC+8. Chat and streaming tested 2026-11-02. Vision and tools are not enabled until tested. https://www.aiapi-pro.com/free/index.html",
-      "targets": [
-        {
-          "platform": "novai",
-          "modelGlob": "glm-4.6v-flash"
-        }
-      ]
-    },
-    {
-      "slug": "nov02-novai-glm-4.1v-thinking-flash",
-      "title": "Shared daily free allowance",
-      "severity": "info",
-      "body": "10 free-model calls per day shared across NovAI free models, 5 RPM; resets at 00:00 UTC+8. Chat and streaming tested 2026-11-02. Vision and tools are not enabled until tested. https://www.aiapi-pro.com/free/index.html",
-      "targets": [
-        {
-          "platform": "novai",
-          "modelGlob": "glm-4.1v-thinking-flash"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-blaze-free-glm-5-3",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "450,000 shared free tokens/day; resets 00:00 UTC. Text and streaming tested November 3, 2026. Reported model identity is provider asserted, not independent weight verification. Tools and vision are not enabled without tests. https://blazeapi.org/api/v1/models?all=1",
-      "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "free/glm-5.3"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-blaze-free-glm-5-2",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "450,000 shared free tokens/day; resets 00:00 UTC. Text and streaming tested November 3, 2026. Reported model identity is provider asserted, not independent weight verification. Tools and vision are not enabled without tests. https://blazeapi.org/api/v1/models?all=1",
-      "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "free/glm-5.2"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-blaze-free-qwen3-8-max",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "450,000 shared free tokens/day; resets 00:00 UTC. Text and streaming tested November 3, 2026. Reported model identity is provider asserted, not independent weight verification. Tools and vision are not enabled without tests. https://blazeapi.org/api/v1/models?all=1",
-      "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "free/qwen3.8-max"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-blaze-free-claude-haiku-4-5",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "450,000 shared free tokens/day; resets 00:00 UTC. Text and streaming tested November 3, 2026. Reported model identity is provider asserted, not independent weight verification. Tools and vision are not enabled without tests. https://blazeapi.org/api/v1/models?all=1",
-      "targets": [
-        {
-          "platform": "blaze",
-          "modelGlob": "free/claude-haiku-4.5"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-routeway-minimax-m3-1-flash-free",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "200 shared free requests/day; 5 RPM. Text and streaming tested November 3, 2026. Reported model identity is provider asserted, not independent weight verification. Tools and vision are not enabled without tests. https://docs.routeway.ai/getting-started/rate-limits",
-      "targets": [
-        {
-          "platform": "routeway",
-          "modelGlob": "minimax-m3.1-flash:free"
-        }
-      ]
-    },
-    {
-      "slug": "nov03-novai-cogview-3-flash",
-      "title": "Shared renewable free allowance",
-      "severity": "info",
-      "body": "10 shared free-model calls/day; resets 00:00 UTC+8. Image generation tested through the app adapter November 3, 2026. One 1024x1024 image per request; output is validated and normalized to PNG base64. Requires app v0.16.18 or newer. https://www.aiapi-pro.com/free/index.html",
-      "targets": [
-        {
-          "platform": "novai",
-          "modelGlob": "cogview-3-flash"
-        }
-      ]
-    },
-    {
-      "slug": "freeinference-shared-daily-research-quota",
-      "title": "Research service: requests logged; shared daily quota",
-      "severity": "warning",
-      "body": "Free research/education API without a card. Chat and embeddings share an account quota that resets at 00:00 UTC; the provider does not publish a fixed quota amount. Access may require administrator approval. Prompts and responses are logged for research, and anonymized data may be published: do not submit sensitive data. Text chat, streaming and 1024-dimensional BGE-M3 embeddings were tested through the app adapter on November 4, 2026. Returned identity is provider asserted, not independent weight verification. Requires app v0.16.19 or newer. https://doc.freeinference.org/agents https://freeinference.org/terms",
-      "targets": [
-        {
-          "platform": "freeinference",
-          "modelGlob": "qwen3.6-35b"
-        },
-        {
-          "platform": "freeinference",
-          "modelGlob": "bge-m3"
-        }
-      ]
-    },
-    {
-      "slug": "freemodel-shared-monthly-byok",
-      "title": "Shared monthly allowance; personal BYOK",
-      "severity": "warning",
-      "body": "FreeModel advertises 1M shared input/output tokens per month, no card; Telegram verification is required. This is one account allowance, not one grant per model. Keep the provider wallet unfunded for free-only use: a funded wallet can be charged after the free allowance. Rate-limit headers do not verify the monthly balance. Text and streaming tested November 5–6, 2026; identities and context sizes are provider asserted, not independently verified weights or long-context tests. Tools/vision remain untested and disabled. FreeModel may raise max_tokens below 2048 to 2048. Requires app v0.16.20+. Custom clients are documented, but terms restrict resale and competing gateways; this personal BYOK integration does not establish provider permission for shared/commercial gateway use. https://freemodel.in/free-ai-api https://freemodel.in/docs/coding-agents https://freemodel.in/terms",
-      "targets": [
-        {
-          "platform": "freemodel",
-          "modelGlob": "deepseek-v4.1-flash"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "glm-5.3-flash"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "qwen3.8-27b"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "kimi-k3"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gemini-3.7-flash"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "seed-2.1-turbo"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-fable-5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-fable-5-1"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-6-astra"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-5-5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-6.1-sol"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-sonnet-5-5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-4.8"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "deepseek-v4-pro-max"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gemini-3.1-pro"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-4.6"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-4.7"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-5.6-sol"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-5.6-terra"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "grok-4.6"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "claude-opus-4-5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-5.5-pro"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gpt-5.5"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "qwen3.7-max"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "gemini-3.6-flash"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "matilda-cerulean-i"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "codex-auto-review"
-        },
-        {
-          "platform": "freemodel",
-          "modelGlob": "deepseek-v4-flash-0731"
-        }
-      ]
-    },
-    {
-      "slug": "kenari-nov06-renewable-free",
-      "title": "Shared renewable daily allowance",
-      "severity": "info",
-      "body": "These explicit :free routes share 50 successful requests/day and 5 RPM on a new account, with no top-up required. Text and streaming tested November 5, 2026. Model identities and context sizes are provider asserted; tools/vision are not enabled without tests. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "nemotron-3-5-lightning:free"
-        },
-        {
-          "platform": "kenari",
-          "modelGlob": "north-mini-code:free"
-        }
-      ]
-    },
-    {
-      "slug": "nov07-freeinference-deepseek-v4-flash",
-      "title": "Research service: logged requests; shared daily quota",
-      "severity": "warning",
-      "body": "Free research/education API. Shared account quota resets at 00:00 UTC; no fixed amount is published. Prompts and responses are logged for research and anonymized data may be published; do not send sensitive data. Access may require approval. Normal and streaming chat passed through the app adapter November 7, 2026. Returned identity and context are provider asserted, not independent weight or long-context verification. Tools and vision remain disabled without tests. Requires app v0.16.21+ for this DeepSeek route. https://doc.freeinference.org/agents https://freeinference.org/terms",
-      "targets": [
-        {
-          "platform": "freeinference",
-          "modelGlob": "deepseek-v4-flash"
-        }
-      ]
-    },
-    {
-      "slug": "nov07-kenari-muse-glimmer-30b-free",
-      "title": "Shared renewable daily allowance",
-      "severity": "info",
-      "body": "Explicit :free route with no balance or subscription required. Shares 50 successful requests/day and 5 RPM on a new account with other free models; not a separate allowance per model. Normal and streaming chat passed November 7, 2026. Identity and context are provider asserted; tools and vision remain disabled without tests. https://kenari.id/en/docs/free-models",
-      "targets": [
-        {
-          "platform": "kenari",
-          "modelGlob": "muse-glimmer-30b:free"
-        }
-      ]
     }
   ],
   "embeddings": [
-    {
-      "family": "gemini-embedding-001",
-      "platform": "google",
-      "modelId": "gemini-embedding-001",
-      "displayName": "Gemini Embedding",
-      "dimensions": 3072,
-      "maxInputTokens": 2048,
-      "priority": 1,
-      "enabled": true,
-      "quotaLabel": "100 rpm · 1K req/day",
-      "premiumSince": "2026-07-19T18:44:22.000Z"
-    },
     {
       "family": "llama-nemotron-embed-vl-1b-v2",
       "platform": "nvidia",
@@ -15068,30 +12887,6 @@
       "premiumSince": "2026-07-19T18:44:22.000Z"
     },
     {
-      "family": "embed-v4.0",
-      "platform": "cohere",
-      "modelId": "embed-v4.0",
-      "displayName": "Cohere Embed v4",
-      "dimensions": 1536,
-      "maxInputTokens": 128000,
-      "priority": 1,
-      "enabled": true,
-      "quotaLabel": "1K calls/mo (shared w/ chat)",
-      "premiumSince": "2026-08-18T10:08:29.000Z"
-    },
-    {
-      "family": "gemini-embedding-2",
-      "platform": "google",
-      "modelId": "gemini-embedding-2",
-      "displayName": "Gemini Embedding 2",
-      "dimensions": 3072,
-      "maxInputTokens": 8192,
-      "priority": 1,
-      "enabled": true,
-      "quotaLabel": "free-tier rate limited",
-      "premiumSince": "2026-07-22T09:39:29.000Z"
-    },
-    {
       "family": "bge-m3",
       "platform": "sealion",
       "modelId": "BAAI/bge-m3",
@@ -15164,54 +12959,6 @@
       "premiumSince": "2026-08-05T15:29:52.000Z"
     },
     {
-      "family": "embed-english-v3.0",
-      "platform": "cohere",
-      "modelId": "embed-english-v3.0",
-      "displayName": "Cohere Embed English v3",
-      "dimensions": 1024,
-      "maxInputTokens": 512,
-      "priority": 2,
-      "enabled": true,
-      "quotaLabel": "1K calls/mo (shared w/ chat)",
-      "premiumSince": "2026-08-09T12:08:13.000Z"
-    },
-    {
-      "family": "embed-english-light-v3.0",
-      "platform": "cohere",
-      "modelId": "embed-english-light-v3.0",
-      "displayName": "Cohere Embed English Light v3",
-      "dimensions": 384,
-      "maxInputTokens": 512,
-      "priority": 3,
-      "enabled": true,
-      "quotaLabel": "1K calls/mo (shared w/ chat)",
-      "premiumSince": "2026-08-09T12:08:13.000Z"
-    },
-    {
-      "family": "embed-multilingual-v3.0",
-      "platform": "cohere",
-      "modelId": "embed-multilingual-v3.0",
-      "displayName": "Cohere Embed Multilingual v3",
-      "dimensions": 1024,
-      "maxInputTokens": 512,
-      "priority": 4,
-      "enabled": true,
-      "quotaLabel": "1K calls/mo (shared w/ chat)",
-      "premiumSince": "2026-08-09T12:08:13.000Z"
-    },
-    {
-      "family": "embed-multilingual-light-v3.0",
-      "platform": "cohere",
-      "modelId": "embed-multilingual-light-v3.0",
-      "displayName": "Cohere Embed Multilingual Light v3",
-      "dimensions": 384,
-      "maxInputTokens": 512,
-      "priority": 5,
-      "enabled": true,
-      "quotaLabel": "1K calls/mo (shared w/ chat)",
-      "premiumSince": "2026-08-09T12:08:13.000Z"
-    },
-    {
       "family": "mistral-embed",
       "platform": "mistral",
       "modelId": "mistral-embed",
@@ -15233,30 +12980,6 @@
       "priority": 1,
       "enabled": true,
       "quotaLabel": "free mode · monthly cap (shared)",
-      "premiumSince": "2026-08-18T10:08:29.000Z"
-    },
-    {
-      "family": "llama-text-embed-v2",
-      "platform": "pinecone",
-      "modelId": "llama-text-embed-v2",
-      "displayName": "Llama Text Embed v2 (Pinecone)",
-      "dimensions": 1024,
-      "maxInputTokens": 2048,
-      "priority": 1,
-      "enabled": true,
-      "quotaLabel": "5M tokens/mo per model",
-      "premiumSince": "2026-08-18T10:08:29.000Z"
-    },
-    {
-      "family": "multilingual-e5-large",
-      "platform": "pinecone",
-      "modelId": "multilingual-e5-large",
-      "displayName": "Multilingual E5 Large (Pinecone)",
-      "dimensions": 1024,
-      "maxInputTokens": 507,
-      "priority": 1,
-      "enabled": true,
-      "quotaLabel": "5M tokens/mo per model",
       "premiumSince": "2026-08-18T10:08:29.000Z"
     },
     {
@@ -15326,53 +13049,6 @@
       "enabled": true,
       "maxBytes": 26214400,
       "quotaLabel": "free tier - 25 MB uploads"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/openai/whisper-large-v3-turbo",
-      "displayName": "Whisper Large v3 Turbo (Cloudflare Workers AI)",
-      "priority": 2,
-      "enabled": true,
-      "subtitleFormats": [
-        "vtt"
-      ],
-      "requestStyle": "json",
-      "quotaLabel": "Workers AI free allocation"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/openai/whisper",
-      "displayName": "Whisper (Cloudflare Workers AI)",
-      "priority": 3,
-      "enabled": true,
-      "subtitleFormats": [
-        "vtt"
-      ],
-      "requestStyle": "binary",
-      "quotaLabel": "Workers AI free allocation"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/openai/whisper-tiny-en",
-      "displayName": "Whisper Tiny English (Cloudflare Workers AI)",
-      "priority": 5,
-      "subtitleFormats": [
-        "vtt"
-      ],
-      "requestStyle": "binary",
-      "quotaLabel": "Workers AI free allocation",
-      "enabled": true,
-      "premiumSince": "2026-08-05T15:29:52.000Z"
-    },
-    {
-      "platform": "cloudflare",
-      "modelId": "@cf/deepgram/nova-3",
-      "displayName": "Deepgram Nova-3 (Cloudflare Workers AI)",
-      "priority": 4,
-      "requestStyle": "binary",
-      "quotaLabel": "Workers AI free allocation",
-      "enabled": true,
-      "premiumSince": "2026-08-05T15:29:52.000Z"
     },
     {
       "platform": "cohere",
@@ -15447,17 +13123,7 @@
       "quotaLabel": "Free evaluation key — 1,000 calls/month shared; language defaults to English"
     }
   ],
-  "videoModels": [
-    {
-      "platform": "agnes",
-      "modelId": "agnes-video-v2.0",
-      "displayName": "Agnes Video 2.0",
-      "priority": 3,
-      "enabled": true,
-      "quotaLabel": "Free promotional video generation · recurring rate limit",
-      "premiumSince": "2026-08-25T22:25:57.000Z"
-    }
-  ],
+  "videoModels": [],
   "searchEngines": [
     {
       "platform": "tavily",

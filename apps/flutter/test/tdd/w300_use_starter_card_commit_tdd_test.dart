@@ -188,19 +188,19 @@ void main() {
       addTearDown(client.dispose);
       final commit = _commit(client, {
         'personaCardId': 'lupin',
-        'llmProvider': 'anthropic',
+        'llmProvider': 'openrouter',
         'llmModel': 'claude-sonnet-4',
       });
       final data = commit.buildDocument()['data'] as Map<String, dynamic>;
       final airi = (data['extensions'] as Map<String, dynamic>)['airi']
           as Map<String, dynamic>;
       final gen = airi['generation'] as Map<String, dynamic>;
-      expect(gen['provider'], 'anthropic');
+      expect(gen['provider'], 'openrouter');
       expect(gen['model'], 'claude-sonnet-4');
       final consciousness =
           (airi['modules'] as Map<String, dynamic>)['consciousness']
               as Map<String, dynamic>;
-      expect(consciousness['provider'], 'anthropic');
+      expect(consciousness['provider'], 'openrouter');
       expect(consciousness['model'], 'claude-sonnet-4');
     });
 

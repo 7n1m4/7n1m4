@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! Voice profiles, explicit playback, microphone consent, and session-owned live conversation.
+//! Voice profiles, explicit playback, and consent-bound draft dictation.
 
 mod presets;
 mod profiles;
@@ -19,19 +19,16 @@ use std::{
     time::Duration,
 };
 
-use anima_core::settings::{
-    AudioDeviceSettings, HearingDetectionMode, HearingSettings, SpeechSettings,
+use anima_core::{
+    providers::is_retired_provider_id,
+    settings::{AudioDeviceSettings, HearingDetectionMode, HearingSettings, SpeechSettings},
 };
 use anima_runtime::{
-    live::{LiveEvent, LiveInput},
     settings::SettingsError,
     voice::{Pcm, VoiceError, VoiceRoute, is_virtual_provider},
 };
 use rune::{Cx, El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use tokio::{
-    sync::{mpsc, oneshot},
-    task::AbortHandle,
-};
+use tokio::{sync::mpsc, task::AbortHandle};
 
 use crate::theme::Selected;
 use crate::{State, theme};
@@ -41,6 +38,9 @@ const MIC_SAMPLES: usize = 16_000 * MIC_SECONDS;
 const WAV_BYTES: usize = 8 * 1024 * 1024;
 const INPUT_CHANGED: &str =
     "Listening settings changed or audio stopped. Reload saved settings and try again.";
+const RETIRED_TRANSCRIPTION: &str = "This transcription provider is no longer available. Choose a local or OpenAI-compatible provider in Listening.";
+const RETIRED_SPEECH: &str =
+    "This speech provider is no longer available. Choose a local or OpenAI-compatible provider.";
 
 // An account, its model and its voice are one route. A volume-only edit must
 // never restore an older route (or an old Speak replies preference).
@@ -70,7 +70,6 @@ pub(crate) enum Panel {
     Speech,
     Profiles,
     Listening,
-    Live,
 }
 
 #[derive(Clone)]
@@ -115,21 +114,6 @@ impl Drop for Work {
     }
 }
 
-struct Children {
-    cancel: Arc<AtomicBool>,
-    aborts: Vec<AbortHandle>,
-}
-
-impl Drop for Children {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
-        for abort in &self.aborts {
-            abort.abort();
-        }
-    }
-}
-
-#[derive(Clone)]
 struct DraftTarget {
     session: String,
     card: String,
@@ -137,27 +121,29 @@ struct DraftTarget {
 }
 
 impl DraftTarget {
+    fn current(s: &State) -> Self {
+        Self {
+            session: s.session_id.clone(),
+            card: s.card_id.clone(),
+            draft: crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft),
+        }
+    }
+
     fn matches(&self, session: &str, card: &str, draft: &str) -> bool {
         self.session == session && self.card == card && self.draft == draft
     }
 }
 
-#[derive(Clone)]
-enum MicPurpose {
-    Draft(DraftTarget),
-    Live,
-}
-
 struct MicRequest {
     id: u64,
-    purpose: MicPurpose,
+    target: DraftTarget,
 }
 
 struct Capture {
     work: Work,
     route: VoiceRoute,
     finish: Arc<AtomicBool>,
-    purpose: MicPurpose,
+    target: DraftTarget,
     capturing: bool,
     finishing: bool,
 }
@@ -166,70 +152,6 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.finish.store(true, Ordering::Release);
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Speaker {
-    User,
-    Assistant,
-}
-
-struct TranscriptLine {
-    speaker: Speaker,
-    text: String,
-}
-
-struct LiveTranscript {
-    id: u64,
-    lines: Vec<TranscriptLine>,
-    interim: String,
-    status: &'static str,
-    boundary: bool,
-}
-
-impl LiveTranscript {
-    fn new(id: u64) -> Self {
-        Self {
-            id,
-            lines: Vec::new(),
-            interim: String::new(),
-            status: "Connecting…",
-            boundary: true,
-        }
-    }
-    fn push(&mut self, speaker: Speaker, value: String) {
-        if value.is_empty() {
-            return;
-        }
-        self.interim.clear();
-        if !self.boundary
-            && self
-                .lines
-                .last()
-                .is_some_and(|line| line.speaker == speaker)
-        {
-            self.lines.last_mut().unwrap().text.push_str(&value);
-        } else {
-            self.lines.push(TranscriptLine {
-                speaker,
-                text: value,
-            });
-        }
-        self.boundary = false;
-    }
-    fn end_turn(&mut self) {
-        self.interim.clear();
-        self.boundary = true;
-    }
-}
-
-struct LiveConnection {
-    work: Work,
-    route: VoiceRoute,
-    input: mpsc::Sender<LiveInput>,
-    ready: bool,
-    // Dropping the view cancels its clip even if the provider input is full.
-    _stop: oneshot::Sender<()>,
 }
 
 struct PlaybackSummary {
@@ -310,23 +232,18 @@ pub struct VoiceView {
     loading: Option<Work>,
     serial: u64,
     test_text: TextEdit,
-    live_text: TextEdit,
     playback: Option<Work>,
     picking: Option<Work>,
     capture: Option<Capture>,
-    live: Option<LiveConnection>,
     listing: Option<Work>,
     pending_mic: Option<MicRequest>,
     input_devices: Vec<DeviceChoice>,
     output_devices: Vec<DeviceChoice>,
     device_list: Option<u64>,
-    dictation_interim: String,
     dictation_finals: Vec<String>,
     picked_name: Option<String>,
     picked_transcript: Option<String>,
     playback_status: Option<String>,
-    history: Vec<LiveTranscript>,
-    grounding: bool,
     error: Option<&'static str>,
     status: Option<String>,
 }
@@ -394,17 +311,12 @@ impl VoiceView {
         if dirty & HEARING_ROUTE == 0 {
             self.original_hearing_route = None;
             e.hearing_provider.replace_text(&saved.active_provider);
-            // Streaming dictation prefers a custom hint. The recording and
-            // Whisper routes consult it only for the catalog's custom entry.
             let model = saved.active_model.trim();
-            let custom = saved.active_custom_model.trim();
-            let use_custom = if streaming_only(&saved) {
-                !custom.is_empty()
+            e.hearing_model.replace_text(if model == "custom" {
+                saved.active_custom_model.trim()
             } else {
-                model == "custom"
-            };
-            e.hearing_model
-                .replace_text(if use_custom { custom } else { model });
+                model
+            });
         }
         if dirty & THRESHOLD == 0 {
             e.threshold.replace_text(saved.vad_threshold.to_string());
@@ -417,6 +329,10 @@ impl VoiceView {
         }
         self.presets.install(&saved, dirty);
         self.hearing = Some(saved);
+        // A request from Chat can precede the first saved settings read.
+        if self.pending_mic.is_some() {
+            self.reject_retired_input();
+        }
     }
 
     fn install_route(&mut self, provider: String, model: String, voice: String) {
@@ -505,24 +421,36 @@ impl VoiceView {
         true
     }
 
-    fn transcript(&mut self, id: u64) -> Option<&mut LiveTranscript> {
-        self.history.iter_mut().find(|record| record.id == id)
+    fn reject_retired_input(&mut self) -> bool {
+        if self
+            .hearing
+            .as_ref()
+            .is_some_and(|h| is_retired_provider_id(&h.active_provider))
+        {
+            self.pending_mic = None;
+            self.error = Some(RETIRED_TRANSCRIPTION);
+            return true;
+        }
+        false
     }
 
-    fn request_mic(&mut self, purpose: MicPurpose) {
+    fn request_mic(&mut self, target: DraftTarget) {
+        if self.loading.is_none() && self.reject_retired_input() {
+            return;
+        }
         self.serial = self.serial.wrapping_add(1);
         self.pending_mic = Some(MicRequest {
             id: self.serial,
-            purpose,
+            target,
         });
         self.error = None;
     }
 
     // A queued Allow or Cancel belongs only to the prompt that rendered it.
-    fn take_mic_request(&mut self, id: u64) -> Option<MicPurpose> {
+    fn take_mic_request(&mut self, id: u64) -> Option<DraftTarget> {
         self.pending_mic
             .take_if(|request| request.id == id)
-            .map(|request| request.purpose)
+            .map(|request| request.target)
     }
 
     fn authorized_input(&mut self) -> Option<VoiceRoute> {
@@ -532,6 +460,9 @@ impl VoiceView {
         }
         if self.load_errors[1] || self.load_errors[2] {
             self.error = Some("Reload your listening and device settings before trying again.");
+            return None;
+        }
+        if self.reject_retired_input() {
             return None;
         }
         let Some(route) = self
@@ -545,50 +476,18 @@ impl VoiceView {
         Some(route.clone())
     }
 
-    fn stop_capture(&mut self) {
-        self.pending_mic = None;
-        self.capture = None;
-        self.dictation_interim.clear();
-    }
-
     /// A sent or switched draft must not receive a late dictation result.
     pub(crate) fn cancel_dictation(&mut self) {
-        self.pending_mic
-            .take_if(|request| matches!(request.purpose, MicPurpose::Draft(_)));
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|capture| matches!(capture.purpose, MicPurpose::Draft(_)))
-        {
-            self.stop_capture();
-        }
-    }
-
-    fn end_live(&mut self, status: &'static str) {
-        self.pending_mic
-            .take_if(|request| matches!(request.purpose, MicPurpose::Live));
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|capture| matches!(capture.purpose, MicPurpose::Live))
-        {
-            self.stop_capture();
-        }
-        if let Some(live) = self.live.take()
-            && let Some(record) = self.transcript(live.work.ticket.serial)
-        {
-            record.status = status;
-            record.end_turn();
-        }
+        self.pending_mic = None;
+        self.capture = None;
     }
 
     fn cancel(&mut self) {
         self.reveal_hearing_provider = false;
         self.playback = None;
         self.picking = None;
-        self.stop_capture();
+        self.cancel_dictation();
         self.listing = None;
-        self.end_live("Stopped");
         self.loading = None;
         self.speech_generation = self.speech_generation.wrapping_add(1);
         self.speech_loading = false;
@@ -747,6 +646,12 @@ fn save_speech(s: &mut State) {
     }
     let e = &s.voice.editor;
     let dirty = s.voice.dirty[0];
+    if (dirty & ROUTE != 0 || dirty & ENABLED != 0 && e.enabled)
+        && is_retired_provider_id(&e.provider.text)
+    {
+        s.voice.error = Some(RETIRED_SPEECH);
+        return;
+    }
     if dirty & ROUTE != 0 && is_virtual_provider(&e.provider.text) {
         s.voice.error = Some(
             "Choose a saved voice in Voice profiles instead of entering a local profile ID here.",
@@ -848,6 +753,10 @@ fn save_hearing(s: &mut State) {
     }
     let dirty = s.voice.dirty[1];
     s.voice.presets.clear_validation();
+    if dirty & HEARING_ROUTE != 0 && is_retired_provider_id(&s.voice.editor.hearing_provider.text) {
+        s.voice.error = Some(RETIRED_TRANSCRIPTION);
+        return;
+    }
     let threshold = if dirty & THRESHOLD != 0 {
         match number(
             &s.voice.editor.threshold.text,
@@ -871,7 +780,7 @@ fn save_hearing(s: &mut State) {
     };
     // A pending picker or utterance was authorized for the previous provider.
     s.voice.picking = None;
-    s.voice.stop_capture();
+    s.voice.cancel_dictation();
     let e = &s.voice.editor;
     let expected = s.voice.original_hearing_route.clone();
     let provider =
@@ -1002,7 +911,7 @@ fn save_devices(s: &mut State) {
     s.cancel_pending_speech();
     s.voice.playback = None;
     s.voice.picking = None;
-    s.voice.stop_capture();
+    s.voice.cancel_dictation();
     let edit = s.voice.edits[2];
     let visit = s.voice.device_visit;
     s.voice.saving[2] = true;
@@ -1189,7 +1098,7 @@ fn discard_capture(s: &mut State, ticket: &Ticket) {
         .as_ref()
         .is_some_and(|c| c.work.ticket.same(ticket))
     {
-        s.voice.stop_capture();
+        s.voice.cancel_dictation();
     }
 }
 
@@ -1198,26 +1107,15 @@ pub(crate) fn listen(s: &mut State) {
     if s.voice.capture.is_some() {
         return;
     }
-    let draft = crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft);
-    let target = DraftTarget {
-        session: s.session_id.clone(),
-        card: s.card_id.clone(),
-        draft,
-    };
+    let target = DraftTarget::current(s);
     if s.screen != crate::Screen::Voice {
         s.navigate(crate::Screen::Voice);
     }
-    s.voice.request_mic(MicPurpose::Draft(target));
-}
-
-fn request_live_mic(s: &mut State) {
-    if s.voice.capture.is_none() {
-        s.voice.request_mic(MicPurpose::Live);
-    }
+    s.voice.request_mic(target);
 }
 
 fn allow_mic(s: &mut State, id: u64) {
-    let Some(purpose) = s.voice.take_mic_request(id) else {
+    let Some(target) = s.voice.take_mic_request(id) else {
         return;
     };
     let Some(route) = s.voice.authorized_input() else {
@@ -1239,21 +1137,10 @@ fn allow_mic(s: &mut State, id: u64) {
         s.voice.error = Some("Load listening settings before listening.");
         return;
     };
-    if matches!(purpose, MicPurpose::Draft(_)) && hearing.active_provider.trim().is_empty() {
+    if hearing.active_provider.trim().is_empty() {
         s.voice.error = Some("Choose a transcription provider in Listening settings first.");
         return;
     }
-    let live_input = match &purpose {
-        MicPurpose::Live => match &s.voice.live {
-            Some(live) if live.ready && !live.route.output_changed() => Some(live.input.clone()),
-            _ => {
-                s.voice.error =
-                    Some("Start Live and wait for it to connect before using the microphone.");
-                return;
-            }
-        },
-        MicPurpose::Draft(_) => None,
-    };
     let input = audio.selected_input_device.clone();
     let work = Work::new(&mut s.voice.serial);
     let ticket = work.ticket.clone();
@@ -1262,11 +1149,10 @@ fn allow_mic(s: &mut State, id: u64) {
         work,
         route: route.clone(),
         finish: finish.clone(),
-        purpose,
+        target,
         capturing: false,
         finishing: false,
     });
-    s.voice.dictation_interim.clear();
     s.voice.error = None;
     s.voice.status = None;
     let app = s.app.clone();
@@ -1276,28 +1162,13 @@ fn allow_mic(s: &mut State, id: u64) {
             biased;
             _ = route.input_revoked() => Err(VoiceError::Cancelled),
             result = async {
-                if let Some(live_input) = live_input {
-                    live_capture(input, hearing, finish, worker_ticket.clone(), app.clone(), live_input).await
-                } else {
-                    dictate(route.clone(), input, hearing, finish, worker_ticket.clone(), app.clone()).await
-                }
+                let samples = record_utterance(input, hearing, finish, worker_ticket.clone(), |ticket, status| {
+                    microphone_status(&app, ticket, status);
+                }).await?;
+                route.transcribe(samples).await
             } => result,
         };
-        app.update(move |s, _| {
-            if !s
-                .voice
-                .capture
-                .as_ref()
-                .is_some_and(|capture| capture.work.ticket.same(&worker_ticket))
-            {
-                return;
-            }
-            s.voice.capture = None;
-            s.voice.dictation_interim.clear();
-            if let Err(error) = result {
-                s.voice.error = Some(audio_error(&error));
-            }
-        });
+        app.update(move |s, _| finish_dictation(s, &worker_ticket, result));
     });
     if let Some(capture) = &mut s.voice.capture
         && capture.work.ticket.same(&ticket)
@@ -1326,33 +1197,31 @@ fn microphone_status(app: &rune::AppHandle<State>, ticket: Ticket, status: MicSt
     });
 }
 
-fn dictation_event(app: &rune::AppHandle<State>, ticket: Ticket, event: LiveEvent) {
-    app.update(move |s, _| {
-        if !s.voice.capture.as_ref().is_some_and(|capture| {
-            capture.work.ticket.same(&ticket) && !capture.route.input_changed()
-        }) { return; }
-        match event {
-            LiveEvent::Interim(value) => s.voice.dictation_interim = value,
-            LiveEvent::User(value) => {
-                s.voice.dictation_interim.clear();
-                if value.trim().is_empty() { return; }
-                s.voice.dictation_finals.push(value.clone());
-                let draft = crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft);
-                let owned = s.voice.capture.as_ref().is_some_and(|capture| match &capture.purpose {
-                    MicPurpose::Draft(target) => target.matches(&s.session_id, &s.card_id, &draft),
-                    MicPurpose::Live => false,
-                });
-                if owned {
-                    crate::chat::dictated(s, value);
-                    let draft = crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft);
-                    if let Some(Capture { purpose: MicPurpose::Draft(target), .. }) = &mut s.voice.capture { target.draft = draft; }
-                } else {
-                    s.voice.error = Some("Your draft or conversation changed while listening. Recognized words are kept here, not inserted into another draft.");
-                }
-            }
-            _ => {},
+fn finish_dictation(s: &mut State, ticket: &Ticket, result: Result<String, VoiceError>) {
+    let Some(capture) = s.voice.capture.take_if(|c| c.work.ticket.same(ticket)) else {
+        return;
+    };
+    if capture.route.input_changed() {
+        s.voice.error = Some(INPUT_CHANGED);
+        return;
+    }
+    let value = match result {
+        Ok(value) if value.trim().is_empty() => return,
+        Ok(value) => value,
+        Err(error) => {
+            s.voice.error = Some(audio_error(&error));
+            return;
         }
-    });
+    };
+    let draft = crate::chat::persist(s).map_or_else(String::new, |(_, draft)| draft);
+    if capture.target.matches(&s.session_id, &s.card_id, &draft) {
+        crate::chat::dictated(s, value.clone());
+    } else {
+        s.voice.error = Some(
+            "Your draft or conversation changed while listening. Recognized words are kept here, not inserted into another draft.",
+        );
+    }
+    s.voice.dictation_finals.push(value);
 }
 
 fn pcm_rms(samples: &[i16]) -> f32 {
@@ -1437,19 +1306,19 @@ impl VadGate {
     }
 }
 
-async fn capture_audio(
+/// Collect one bounded utterance without sending it to a provider or a draft.
+pub(crate) async fn record_utterance(
     input: String,
     hearing: HearingSettings,
     finish: Arc<AtomicBool>,
     ticket: Ticket,
     report: impl Fn(Ticket, MicStatus),
-    sink: mpsc::Sender<Vec<i16>>,
-) -> Result<(), VoiceError> {
+) -> Result<Vec<i16>, VoiceError> {
     if ticket.cancelled() {
         return Err(VoiceError::Cancelled);
     }
     if finish.load(Ordering::Acquire) {
-        return Ok(());
+        return Err(VoiceError::InvalidAudio);
     }
     let (raw_tx, mut raw_rx) = mpsc::channel(8);
     // Poll the session here. Dropping the worker drops the device's cancellation
@@ -1460,7 +1329,7 @@ async fn capture_audio(
         hearing.detection_mode == HearingDetectionMode::Vad,
         hearing.vad_threshold,
     );
-    let mut sent = VecDeque::with_capacity(8);
+    let mut samples = Vec::new();
     let mut count = 0usize;
     let mut started = false;
     let mut heard = false;
@@ -1476,331 +1345,44 @@ async fn capture_audio(
             }
             _ = &mut deadline => break,
             chunk = raw_rx.recv() => {
-                let Some(mut chunk) = chunk else { return capture.await; };
+                let Some(mut chunk) = chunk else {
+                    capture.await?;
+                    break;
+                };
                 if chunk.is_empty() { continue; }
                 if !started { report(ticket.clone(), MicStatus::Listening); started = true; }
                 chunk.truncate(MIC_SAMPLES.saturating_sub(count));
                 count += chunk.len();
                 let was_speaking = gate.speaking;
-                gate.filter(chunk, |chunk| sent.push_back(chunk));
+                // The raw sample limit also bounds the gate's pre-roll and tail.
+                gate.filter(chunk, |chunk| {
+                    if samples.is_empty() {
+                        samples = chunk;
+                    } else {
+                        samples.extend_from_slice(&chunk);
+                    }
+                });
                 if !heard && gate.speaking {
                     report(ticket.clone(), MicStatus::Heard);
                     heard = true;
                 }
-                while let Some(chunk) = sent.pop_front() {
-                    tokio::time::timeout(Duration::from_secs(1), sink.send(chunk)).await.map_err(|_| VoiceError::Failed)?.map_err(|_| VoiceError::Cancelled)?;
-                }
                 if count >= MIC_SAMPLES || (hearing.tap_to_talk && was_speaking && !gate.speaking) { break; }
             }
-            result = &mut capture => return result,
+            result = &mut capture => {
+                result?;
+                break;
+            }
         }
     }
     gate.reset();
-    report(ticket, MicStatus::Finishing);
-    Ok(())
-}
-
-/// Collect one bounded utterance without sending it to a provider or a draft.
-pub(crate) async fn record_utterance(
-    input: String,
-    hearing: HearingSettings,
-    finish: Arc<AtomicBool>,
-    ticket: Ticket,
-    report: impl Fn(Ticket, MicStatus),
-) -> Result<Vec<i16>, VoiceError> {
-    let (audio_tx, mut audio_rx) = mpsc::channel(8);
-    let capture = capture_audio(input, hearing, finish, ticket.clone(), report, audio_tx);
-    let collect = async move {
-        let mut samples = Vec::new();
-        while let Some(chunk) = audio_rx.recv().await {
-            if samples.len().saturating_add(chunk.len()) > MIC_SAMPLES {
-                return Err(VoiceError::InvalidAudio);
-            }
-            samples.extend_from_slice(&chunk);
-        }
-        Ok(samples)
-    };
-    let (captured, samples) = tokio::join!(capture, collect);
-    captured?;
-    let samples = samples?;
     if ticket.cancelled() {
         return Err(VoiceError::Cancelled);
     }
+    report(ticket, MicStatus::Finishing);
     if samples.is_empty() {
         return Err(VoiceError::InvalidAudio);
     }
     Ok(samples)
-}
-
-async fn dictate(
-    route: VoiceRoute,
-    input: String,
-    hearing: HearingSettings,
-    finish: Arc<AtomicBool>,
-    ticket: Ticket,
-    app: rune::AppHandle<State>,
-) -> Result<(), VoiceError> {
-    let report = |ticket, status| microphone_status(&app, ticket, status);
-    if !streaming_only(&hearing) {
-        let samples = record_utterance(input, hearing, finish, ticket.clone(), report).await?;
-        let value = route.transcribe(samples).await?;
-        dictation_event(&app, ticket, LiveEvent::User(value));
-        return Ok(());
-    }
-    let (audio_tx, audio_rx) = mpsc::channel(8);
-    let (events_tx, mut events_rx) = mpsc::channel(32);
-    let (ready_tx, ready_rx) = oneshot::channel();
-    let cancel = ticket.cancel.clone();
-    let producer_cancel = cancel.clone();
-    let mut producer = tokio::spawn(async move {
-        route
-            .run_dictation(audio_rx, events_tx, producer_cancel)
-            .await
-    });
-    let _children = Children {
-        cancel,
-        aborts: vec![producer.abort_handle()],
-    };
-    let capture = async {
-        ready_rx.await.map_err(|_| VoiceError::Unavailable)?;
-        capture_audio(
-            input,
-            hearing,
-            finish.clone(),
-            ticket.clone(),
-            report,
-            audio_tx,
-        )
-        .await
-    };
-    let receive = async {
-        let mut ready = Some(ready_tx);
-        while let Some(event) = events_rx.recv().await {
-            match event {
-                LiveEvent::Ready => {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(());
-                    }
-                }
-                LiveEvent::Interim(_) | LiveEvent::User(_) => {
-                    dictation_event(&app, ticket.clone(), event)
-                }
-                _ => {}
-            }
-        }
-    };
-    let service = async {
-        let result = (&mut producer).await.map_err(|_| VoiceError::Failed)?;
-        finish.store(true, Ordering::Release);
-        result
-    };
-    let (captured, (), result) = tokio::join!(capture, receive, service);
-    captured?;
-    result
-}
-
-async fn live_capture(
-    input: String,
-    hearing: HearingSettings,
-    finish: Arc<AtomicBool>,
-    ticket: Ticket,
-    app: rune::AppHandle<State>,
-    live: mpsc::Sender<LiveInput>,
-) -> Result<(), VoiceError> {
-    let (audio_tx, mut audio_rx) = mpsc::channel(8);
-    let report = |ticket, status| microphone_status(&app, ticket, status);
-    let capture = capture_audio(input, hearing, finish, ticket, report, audio_tx);
-    let forward = async {
-        while let Some(chunk) = audio_rx.recv().await {
-            live.send(LiveInput::Audio(chunk))
-                .await
-                .map_err(|_| VoiceError::Cancelled)?;
-        }
-        Ok::<(), VoiceError>(())
-    };
-    let (captured, forwarded) = tokio::join!(capture, forward);
-    captured?;
-    forwarded
-}
-
-fn start_live(s: &mut State) {
-    if s.voice.live.is_some() {
-        return;
-    }
-    let Some(route) = s.runtime_handle().and_then(|h| h.voice_route().ok()) else {
-        return;
-    };
-    let work = Work::new(&mut s.voice.serial);
-    let ticket = work.ticket.clone();
-    let (input, input_rx) = mpsc::channel(16);
-    let (stop, stopped) = oneshot::channel();
-    let grounding = s.voice.grounding;
-    s.voice.history.push(LiveTranscript::new(ticket.serial));
-    s.voice.live = Some(LiveConnection {
-        work,
-        route: route.clone(),
-        input,
-        ready: false,
-        _stop: stop,
-    });
-    s.voice.error = None;
-    s.voice.status = None;
-    let app = s.app.clone();
-    s.executor.spawn(async move {
-        let result = live_session(route, input_rx, grounding, stopped, &ticket, &app).await;
-        app.update(move |s, _| {
-            if !s.voice.live.as_ref().is_some_and(|live| live.work.ticket.same(&ticket)) { return; }
-            s.voice.end_live(if result.is_ok() { "Ended" } else { "Unavailable" });
-            if let Err(error) = result { s.voice.error = Some(match error {
-                VoiceError::Unavailable => "Live is unavailable. Save a Google Generative AI account with a Live-capable model in Providers, then try again.",
-                _ => audio_error(&error),
-            }); }
-        });
-    });
-}
-
-async fn live_session(
-    route: VoiceRoute,
-    input: mpsc::Receiver<LiveInput>,
-    grounding: bool,
-    stopped: oneshot::Receiver<()>,
-    ticket: &Ticket,
-    app: &rune::AppHandle<State>,
-) -> Result<(), VoiceError> {
-    let (events_tx, events_rx) = mpsc::channel(32);
-    let provider = route.run_live(input, events_tx, ticket.cancel.clone(), grounding);
-    let presentation = present_live(
-        events_rx,
-        stopped,
-        |pcm| route.play_pcm(pcm),
-        |event| {
-            let event_ticket = ticket.clone();
-            app.update(move |s, _| {
-                if !s.voice.live.as_ref().is_some_and(|live| {
-                    live.work.ticket.same(&event_ticket) && !live.route.output_changed()
-                }) {
-                    return;
-                }
-                match event {
-                    LiveEvent::Ready => {
-                        s.voice.live.as_mut().unwrap().ready = true;
-                        if let Some(record) = s.voice.transcript(event_ticket.serial) {
-                            record.status = "Connected · microphone off";
-                        }
-                    }
-                    LiveEvent::User(value) => {
-                        if let Some(record) = s.voice.transcript(event_ticket.serial) {
-                            record.push(Speaker::User, value);
-                        }
-                    }
-                    LiveEvent::Assistant(value) => {
-                        if let Some(record) = s.voice.transcript(event_ticket.serial) {
-                            record.push(Speaker::Assistant, value);
-                        }
-                    }
-                    LiveEvent::Interim(value) => {
-                        if let Some(record) = s.voice.transcript(event_ticket.serial) {
-                            record.interim = value;
-                        }
-                    }
-                    LiveEvent::Finished => {
-                        if let Some(record) = s.voice.transcript(event_ticket.serial) {
-                            record.end_turn();
-                        }
-                    }
-                    LiveEvent::Audio(_) => {}
-                }
-            });
-        },
-    );
-    // Stop drops this session's playback immediately, but lets the provider
-    // finish its bounded stream-end/close handshake instead of aborting it.
-    let (result, playback) = tokio::join!(provider, presentation);
-    playback.and(result)
-}
-
-async fn present_live<F: Future<Output = Result<(), VoiceError>>>(
-    mut events: mpsc::Receiver<LiveEvent>,
-    stopped: oneshot::Receiver<()>,
-    mut play: impl FnMut(Pcm) -> F,
-    mut display: impl FnMut(LiveEvent),
-) -> Result<(), VoiceError> {
-    let drain = async {
-        let mut pending = VecDeque::new();
-        let limit = events.max_capacity();
-        loop {
-            let pcm = match pending.pop_front() {
-                Some(pcm) => pcm,
-                None => match events.recv().await {
-                    Some(LiveEvent::Audio(pcm)) => pcm,
-                    Some(event) => {
-                        display(event);
-                        continue;
-                    }
-                    None => return Ok(()),
-                },
-            };
-            let playing = play(pcm);
-            tokio::pin!(playing);
-            loop {
-                tokio::select! {
-                    biased;
-                    result = &mut playing => { result?; break; }
-                    event = events.recv(), if pending.len() < limit => match event {
-                        Some(LiveEvent::Audio(pcm)) => pending.push_back(pcm),
-                        Some(event) => {
-                            // Only this turn's waiting tail expires. Let the
-                            // current clip finish; never clear the shared queue.
-                            if matches!(event, LiveEvent::Finished) { pending.clear(); }
-                            display(event);
-                        }
-                        None => return Ok(()),
-                    }
-                }
-            }
-        }
-    };
-    tokio::select! {
-        biased;
-        _ = stopped => Err(VoiceError::Cancelled),
-        result = drain => result,
-    }
-}
-
-fn enqueue_live_text(
-    edit: &mut TextEdit,
-    input: &mpsc::Sender<LiveInput>,
-) -> Result<(), &'static str> {
-    let value = edit.text.trim();
-    if value.is_empty() {
-        return Ok(());
-    }
-    match input.try_send(LiveInput::Text(value.to_owned())) {
-        Ok(()) => {
-            edit.replace_text("");
-            Ok(())
-        }
-        Err(mpsc::error::TrySendError::Full(_)) => {
-            Err("Live is still sending the previous input. Your text is kept; try again shortly.")
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {
-            Err("The Live session ended. Your text is kept; start a new session to send it.")
-        }
-    }
-}
-
-fn send_live(s: &mut State) {
-    let Some(live) = s.voice.live.as_ref().filter(|live| live.ready) else {
-        return;
-    };
-    if live.route.output_changed() {
-        s.voice.error =
-            Some("Live settings changed. Your text is kept; start a new session to send it.");
-        return;
-    }
-    if let Err(error) = enqueue_live_text(&mut s.voice.live_text, &live.input) {
-        s.voice.error = Some(error);
-    }
 }
 
 fn transcription_pcm(pcm: Pcm) -> Result<Vec<i16>, VoiceError> {
@@ -1889,10 +1471,6 @@ async fn picked_audio(
     .map_err(|_| VoiceError::Failed)?
 }
 
-fn streaming_only(hearing: &HearingSettings) -> bool {
-    hearing.active_provider.split(':').next().map(str::trim) == Some("deepgram-transcription")
-}
-
 fn pick_wav(s: &mut State, tx: &mut Tx) {
     if !s.ready() || s.voice.picking.is_some() {
         return;
@@ -1900,12 +1478,6 @@ fn pick_wav(s: &mut State, tx: &mut Tx) {
     let Some(route) = s.voice.authorized_input() else {
         return;
     };
-    if s.voice.hearing.as_ref().is_some_and(streaming_only) {
-        s.voice.error = Some(
-            "Deepgram supports microphone dictation only. Choose a recording provider in Listening first.",
-        );
-        return;
-    }
     let work = Work::new(&mut s.voice.serial);
     let ticket = work.ticket.clone();
     s.voice.picking = Some(work);
@@ -2122,32 +1694,20 @@ fn speech_view(s: &State) -> El {
 
 // Rune resolves held presses against the current element path. Key every
 // Finish surface by capture as well as checking the queued callback's ticket.
-fn mic_button(s: &State, live: bool) -> El {
-    let (key, start, finish, request): (_, _, _, fn(&mut State)) = if live {
-        (
-            "voice-live-mic",
-            "Use microphone in Live",
-            "Finish microphone",
-            request_live_mic,
-        )
-    } else {
-        (
-            "voice-listen",
-            "Dictate to current draft",
-            "Finish listening",
-            listen,
-        )
-    };
+fn mic_button(s: &State) -> El {
+    let key = "voice-listen";
     let Some(capture) = &s.voice.capture else {
-        return theme::button(&s.theme, key, start, request);
+        return theme::button(&s.theme, key, "Dictate to current draft", listen);
     };
     let ticket = capture.work.ticket.clone();
     col()
         .key(format!("{key}-capture-{}", ticket.serial))
         .w_full()
         .child(
-            theme::button(&s.theme, key, finish, move |s| finish_capture(s, &ticket))
-                .disabled(capture.finishing),
+            theme::button(&s.theme, key, "Finish listening", move |s| {
+                finish_capture(s, &ticket)
+            })
+            .disabled(capture.finishing),
         )
 }
 
@@ -2227,7 +1787,7 @@ fn listening_view(s: &State) -> El {
             .child(theme::button(t, "voice-discard-devices", "Discard device edits", discard_devices).disabled(busy));
     }
     let mut listening = section(t, "Listening")
-        .child(theme::hint(t, "Final words go to your draft, never send automatically. Interim words stay here. Each microphone capture is limited to 30 seconds; it never rearms itself."));
+        .child(theme::hint(t, "Final words go to your draft, never send automatically. Each microphone capture is limited to 30 seconds; it never rearms itself."));
     if v.dirty[1] & HEARING_ROUTE != 0 {
         listening = listening.child(theme::button(
             t,
@@ -2356,7 +1916,7 @@ fn listening_view(s: &State) -> El {
         );
     }
     page.child(listening)
-        .child(mic_button(s, false).disabled(busy || unloaded))
+        .child(mic_button(s).disabled(busy || unloaded))
 }
 
 fn playground(s: &State) -> El {
@@ -2393,119 +1953,7 @@ fn playground(s: &State) -> El {
     body.child(theme::title(t, "Dictation"))
         .child(theme::hint(t, "Final words go to your draft, never send automatically. Review the selected input and listening settings first."))
         .child(theme::button(t, "voice-open-listening", "Microphone settings", |s| s.voice.select_panel(Panel::Listening)))
-        .child(mic_button(s, false))
-}
-
-fn live_view(s: &State) -> El {
-    let t = &s.theme;
-    let v = &s.voice;
-    let mut body = section(t, "Live conversation")
-        .child(theme::hint(t, "Start an outbound Gemini Live session using a saved Google account. Starting Live does not open the microphone. Transcripts remain here after Stop."));
-    if let Some(live) = &v.live {
-        body = body.child(theme::button(t, "voice-live-stop", "Stop Live", |s| {
-            s.voice.end_live("Stopped")
-        }));
-        if live.ready {
-            body = body
-                .child(theme::field(
-                    t,
-                    "voice-live-text",
-                    "Say something to Live",
-                    &v.live_text,
-                    |s| &mut s.voice.live_text,
-                ))
-                .child(theme::primary(
-                    t,
-                    "voice-live-send",
-                    "Send to Live",
-                    send_live,
-                ))
-                .child(mic_button(s, true));
-        } else {
-            body = body.child(
-                theme::hint(t, "Connecting to Live… Microphone off.")
-                    .key("voice-live-connecting")
-                    .role("status"),
-            );
-        }
-    } else {
-        body = body
-            .child(
-                theme::button(
-                    t,
-                    "voice-live-grounding",
-                    if v.grounding {
-                        "Google Search grounding · On"
-                    } else {
-                        "Google Search grounding · Off"
-                    },
-                    |s| s.voice.grounding = !s.voice.grounding,
-                )
-                .role("switch")
-                .checked(v.grounding),
-            )
-            .child(theme::primary(
-                t,
-                "voice-live-start",
-                "Start Live",
-                start_live,
-            ));
-    }
-    for record in v.history.iter().rev() {
-        let status = if v
-            .live
-            .as_ref()
-            .is_some_and(|live| live.ready && live.work.ticket.serial == record.id)
-        {
-            match v
-                .capture
-                .as_ref()
-                .filter(|capture| matches!(capture.purpose, MicPurpose::Live))
-            {
-                Some(capture) if capture.capturing => "Connected · microphone capturing",
-                Some(capture) if !capture.finishing => "Connected · opening microphone…",
-                _ => "Connected · microphone off",
-            }
-        } else {
-            record.status
-        };
-        let mut transcript = col()
-            .key(format!("voice-live-transcript-{}", record.id))
-            .w_full()
-            .gap(16.0)
-            .role("region")
-            .label(format!("Live session {} transcript", record.id))
-            .child(theme::hint(
-                t,
-                &format!("Session {} · {}", record.id, status),
-            ));
-        for (index, line) in record.lines.iter().enumerate() {
-            transcript = transcript.child(
-                col()
-                    .gap(4.0)
-                    .child(theme::hint(
-                        t,
-                        if line.speaker == Speaker::User {
-                            "You"
-                        } else {
-                            "Companion"
-                        },
-                    ))
-                    .child(
-                        text(&line.text)
-                            .key(format!("voice-live-line-{}-{index}", record.id))
-                            .color(t.text)
-                            .wrap(),
-                    ),
-            );
-        }
-        if !record.interim.is_empty() {
-            transcript = transcript
-                .child(theme::hint(t, &record.interim).label("Interim words · not committed"));
-        }
-        body = body.child(transcript);
-    }
-    body
+        .child(mic_button(s))
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2528,7 +1976,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             ("speech", "Voice settings", Panel::Speech),
             ("profiles", "Voice profiles", Panel::Profiles),
             ("listening", "Listening", Panel::Listening),
-            ("live", "Live", Panel::Live),
         ] {
             tabs = tabs.child(
                 theme::button(t, &format!("voice-tab-{key}"), label, move |s| {
@@ -2579,10 +2026,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if let Some(request) = &v.pending_mic {
             let id = request.id;
-            let destination = match &request.purpose {
-                MicPurpose::Draft(_) => "Allow dictation with your saved transcription provider?",
-                MicPurpose::Live => "Share microphone audio with Gemini Live?",
-            };
             // Rune resolves a held press by path at release, before the handler
             // can check its request ID. A new prompt must have a new path.
             let actions = col()
@@ -2599,7 +2042,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     s.voice.take_mic_request(id);
                 }));
             body = body.child(col().key("voice-mic-consent").w_full().gap(16.0).padding(16.0).fill(t.surface).radius(16.0)
-                .child(theme::title(t, destination))
+                .child(theme::title(t, "Allow dictation with your saved transcription provider?"))
                 .child(theme::hint(t, "Only your saved, explicitly selected input is used, for up to 30 seconds. Leaving this page, pausing, or Stop ends capture. Nothing starts again automatically."))
                 .child(actions));
         }
@@ -2619,11 +2062,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(theme::button(
                     t,
                     "voice-mic-discard",
-                    if matches!(capture.purpose, MicPurpose::Live) {
-                        "Stop microphone"
-                    } else {
-                        "Discard dictation"
-                    },
+                    "Discard dictation",
                     move |s| discard_capture(s, &discard),
                 ));
             body = body
@@ -2647,13 +2086,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(actions);
         }
-        if !v.dictation_interim.is_empty() {
-            body = body.child(
-                theme::hint(t, &v.dictation_interim)
-                    .key("voice-dictation-interim")
-                    .label("Interim words · not in draft"),
-            );
-        }
         for (index, value) in v.dictation_finals.iter().enumerate() {
             body = body.child(
                 text(value)
@@ -2667,7 +2099,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             Panel::Speech => speech_view(s),
             Panel::Profiles => profiles::view(s),
             Panel::Listening => listening_view(s),
-            Panel::Live => live_view(s),
         });
     }
     let page = col()
@@ -2962,27 +2393,63 @@ mod tests {
     }
 
     #[cfg(feature = "ui-test")]
+    fn recording(s: &mut State) {
+        // Use the actual route and cancellation tokens without opening a device.
+        let route = s.runtime_handle().unwrap().voice_route().unwrap();
+        s.voice.capture = Some(Capture {
+            work: Work::new(&mut s.voice.serial),
+            route,
+            finish: Arc::new(AtomicBool::new(false)),
+            target: DraftTarget::current(s),
+            capturing: true,
+            finishing: false,
+        });
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn late_transcripts_cannot_replace_a_recording_redirect_audio_or_overwrite_an_edit() {
+        let mut ui = ready_voice();
+        ui.update(|s, _| {
+            let ticket = |s: &State| s.voice.capture.as_ref().unwrap().work.ticket.clone();
+            let before = crate::chat::persist(s);
+            recording(s);
+            let old = ticket(s);
+            recording(s);
+            let current = ticket(s);
+            finish_dictation(s, &old, Ok("superseded".into()));
+            assert!(ticket(s).same(&current));
+            s.runtime_handle().unwrap().stop_audio().unwrap();
+            finish_dictation(s, &current, Ok("revoked".into()));
+            assert!(s.voice.capture.is_none());
+            assert!(s.voice.dictation_finals.is_empty());
+            assert_eq!(crate::chat::persist(s), before);
+
+            recording(s);
+            let edited = ticket(s);
+            crate::chat::dictated(s, "my edit".into());
+            let draft = crate::chat::persist(s);
+            finish_dictation(s, &edited, Ok("review here".into()));
+            assert_eq!(crate::chat::persist(s), draft);
+            assert_eq!(s.voice.dictation_finals, ["review here"]);
+            assert!(
+                s.voice
+                    .error
+                    .unwrap()
+                    .contains("draft or conversation changed")
+            );
+
+            recording(s);
+            let fresh = ticket(s);
+            finish_dictation(s, &fresh, Ok("accepted".into()));
+            assert_eq!(crate::chat::persist(s).unwrap().1, "my edit accepted");
+            assert_eq!(s.voice.dictation_finals, ["review here", "accepted"]);
+        });
+    }
+
+    #[cfg(feature = "ui-test")]
     #[test]
     fn held_finish_and_discard_cannot_act_on_replacement_dictation() {
-        fn recording(s: &mut State) {
-            // Install the same operation and cancellation tokens as allow_mic,
-            // without spawning a microphone worker or granting permission.
-            let route = s.runtime_handle().unwrap().voice_route().unwrap();
-            let work = Work::new(&mut s.voice.serial);
-            s.voice.capture = Some(Capture {
-                work,
-                route,
-                finish: Arc::new(AtomicBool::new(false)),
-                purpose: MicPurpose::Draft(DraftTarget {
-                    session: s.session_id.clone(),
-                    card: s.card_id.clone(),
-                    draft: String::new(),
-                }),
-                capturing: true,
-                finishing: false,
-            });
-        }
-
         let mut ui = ready_voice();
         for key in ["voice-mic-finish", "voice-listen", "voice-mic-discard"] {
             ui.update(|s, _| recording(s));
@@ -3228,33 +2695,33 @@ mod tests {
         )
         .unwrap();
         let mut voice = VoiceView::default();
-        let draft = MicPurpose::Draft(DraftTarget {
+        let draft = || DraftTarget {
             session: "one".into(),
             card: "ada".into(),
             draft: "edit".into(),
+        };
+        voice.test_text.replace_text("Unrelated playback");
+        let (playback, _) = voice.prepare_playback().unwrap();
+        voice.request_mic(draft());
+        voice.cancel_dictation();
+        assert!(voice.pending_mic.is_none());
+        let work = Work::new(&mut voice.serial);
+        let ticket = work.ticket.clone();
+        let finish = Arc::new(AtomicBool::new(false));
+        voice.capture = Some(Capture {
+            work,
+            route: runtime.handle().voice_route().unwrap(),
+            finish: finish.clone(),
+            target: draft(),
+            capturing: true,
+            finishing: false,
         });
-        for purpose in [draft, MicPurpose::Live] {
-            let dictating = matches!(purpose, MicPurpose::Draft(_));
-            voice.request_mic(purpose.clone());
-            voice.cancel_dictation();
-            assert_eq!(voice.pending_mic.is_none(), dictating);
-            voice.pending_mic = None;
-            let work = Work::new(&mut voice.serial);
-            let ticket = work.ticket.clone();
-            let finish = Arc::new(AtomicBool::new(false));
-            voice.capture = Some(Capture {
-                work,
-                route: runtime.handle().voice_route().unwrap(),
-                finish: finish.clone(),
-                purpose,
-                capturing: true,
-                finishing: false,
-            });
-            voice.cancel_dictation();
-            assert_eq!(ticket.cancelled(), dictating);
-            assert_eq!(finish.load(Ordering::Acquire), dictating);
-            assert_eq!(voice.capture.is_none(), dictating);
-        }
+        voice.cancel_dictation();
+        assert!(ticket.cancelled());
+        assert!(finish.load(Ordering::Acquire));
+        assert!(voice.capture.is_none());
+        assert!(!playback.cancelled());
+        assert!(voice.playback.as_ref().unwrap().ticket.same(&playback));
     }
 
     #[test]
@@ -3403,30 +2870,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn live_text_keeps_whitespace_and_backpressured_edits_but_trims_only_accepted_input() {
-        let (input, mut receive) = mpsc::channel(1);
-        let mut edit = TextEdit::new("   ");
-        assert!(enqueue_live_text(&mut edit, &input).is_ok());
-        assert_eq!(edit.text, "   ");
-        assert!(receive.try_recv().is_err());
-        edit.replace_text("  hello relay  ");
-        enqueue_live_text(&mut edit, &input).unwrap();
-        assert_eq!(edit.text, "");
-        edit.replace_text("keep until accepted");
-        assert!(enqueue_live_text(&mut edit, &input).is_err());
-        assert_eq!(edit.text, "keep until accepted");
-        assert!(matches!(receive.try_recv(), Ok(LiveInput::Text(value)) if value == "hello relay"));
-        enqueue_live_text(&mut edit, &input).unwrap();
-        assert!(
-            matches!(receive.try_recv(), Ok(LiveInput::Text(value)) if value == "keep until accepted")
-        );
-        drop(receive);
-        edit.replace_text("survives session close");
-        assert!(enqueue_live_text(&mut edit, &input).is_err());
-        assert_eq!(edit.text, "survives session close");
-    }
-
     #[tokio::test]
     async fn wav_selection_decodes_actual_samples_and_rejects_cancelled_or_mistyped_documents() {
         let samples = [-32_768i16, 0, 16_384, 32_767];
@@ -3471,80 +2914,5 @@ mod tests {
             picked_audio(FileHandle::from_bytes("sample.wav", bytes), ticket).await,
             Err(VoiceError::Cancelled)
         ));
-    }
-
-    #[tokio::test]
-    async fn live_turn_completion_drops_only_waiting_audio_and_stop_releases_the_active_clip() {
-        let (frames, events) = mpsc::channel(8);
-        let (stop, stopped) = oneshot::channel();
-        let (played, mut calls) = mpsc::unbounded_channel();
-        let (display, mut lines) = mpsc::unbounded_channel();
-        let session = tokio::spawn(present_live(
-            events,
-            stopped,
-            move |pcm| {
-                let (finish, wait) = oneshot::channel::<()>();
-                played.send((pcm, finish)).unwrap();
-                async move { wait.await.map_err(|_| VoiceError::Failed) }
-            },
-            move |event| display.send(event).unwrap(),
-        ));
-        let clip = |sample| {
-            LiveEvent::Audio(Pcm {
-                samples: vec![sample],
-                rate: 16_000,
-                channels: 1,
-            })
-        };
-        frames.send(clip(0.25)).await.unwrap();
-        let (first, finish) = calls.recv().await.unwrap();
-        assert_eq!((first.samples, first.rate), (vec![0.25], 16_000));
-        frames.send(clip(0.5)).await.unwrap();
-        frames
-            .send(LiveEvent::Assistant("first reply".into()))
-            .await
-            .unwrap();
-        frames.send(LiveEvent::Finished).await.unwrap();
-        frames.send(clip(0.75)).await.unwrap();
-        assert!(
-            matches!(lines.recv().await, Some(LiveEvent::Assistant(text)) if text == "first reply")
-        );
-        assert!(matches!(lines.recv().await, Some(LiveEvent::Finished)));
-        assert!(calls.try_recv().is_err());
-        finish.send(()).unwrap();
-        let (next, finish) = calls.recv().await.unwrap();
-        assert_eq!(next.samples, [0.75]);
-        drop(stop);
-        assert!(matches!(session.await.unwrap(), Err(VoiceError::Cancelled)));
-        assert!(
-            finish.send(()).is_err(),
-            "the Live playback future must be dropped on Stop"
-        );
-        assert!(frames.send(clip(1.0)).await.is_err());
-    }
-
-    #[test]
-    fn retained_live_transcripts_do_not_turn_interim_or_stopped_sessions_into_new_turns() {
-        let mut record = LiveTranscript::new(7);
-        record.interim = "unfinished user words".into();
-        record.push(Speaker::User, "Hello ".into());
-        record.push(Speaker::User, "there".into());
-        record.push(Speaker::Assistant, "Hi".into());
-        record.end_turn();
-        record.push(Speaker::Assistant, "A second answer".into());
-        record.status = "Stopped";
-        assert_eq!(
-            record
-                .lines
-                .iter()
-                .map(|line| line.text.as_str())
-                .collect::<Vec<_>>(),
-            ["Hello there", "Hi", "A second answer"]
-        );
-        assert_eq!(record.lines[0].speaker, Speaker::User);
-        assert_eq!(record.lines[1].speaker, Speaker::Assistant);
-        assert_eq!(record.id, 7);
-        assert_eq!(record.status, "Stopped");
-        assert_eq!(record.interim, "");
     }
 }

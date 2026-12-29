@@ -7,12 +7,13 @@
 //! [`LlmProviderKind`], [`ProviderConfig`].
 
 use anima_llm::{
-    CredentialSchema, LlmProviderKind, ProviderConfig, ProviderDef, ProviderRegistry,
-    PROVIDER_DEFS,
+    CredentialSchema, LlmProviderKind, ProviderConfig, ProviderDef, ProviderRegistry, PROVIDER_DEFS,
 };
 
 fn known_provider<'a>(registry: &'a ProviderRegistry, id: &str) -> &'a ProviderDef {
-    registry.get(id).unwrap_or_else(|| panic!("provider {id} missing from catalog"))
+    registry
+        .get(id)
+        .unwrap_or_else(|| panic!("provider {id} missing from catalog"))
 }
 
 #[test]
@@ -35,7 +36,7 @@ fn lookup_by_id_alias_and_case_sensitive_miss() {
     // Case-sensitive exact matching: no casing folds.
     assert!(registry.get("OpenAI").is_none());
     assert!(registry.get("OPENAI").is_none());
-    assert!(registry.get("Anthropic").is_none());
+    assert!(registry.get("Ollama").is_none());
     assert!(registry.get("unknown-provider").is_none());
     assert!(registry.get("").is_none());
 }
@@ -116,19 +117,14 @@ fn credential_metadata_invariants_per_provider_kind() {
     assert!(generic.credential.field("base_url").unwrap().required);
 
     // Local servers do not require an api key; pollinations is keyless.
-    assert!(!known_provider(&registry, "ollama").credential.requires_api_key());
-    assert!(!known_provider(&registry, "pollinations").credential.requires_api_key());
+    assert!(!known_provider(&registry, "ollama")
+        .credential
+        .requires_api_key());
+    assert!(!known_provider(&registry, "pollinations")
+        .credential
+        .requires_api_key());
     assert!(CredentialSchema::local_engine().fields.is_empty());
     assert!(!CredentialSchema::local_engine().requires_api_key());
-
-    // Bedrock has secret AWS credential fields.
-    let bedrock = known_provider(&registry, "amazon-bedrock");
-    assert!(bedrock
-        .credential
-        .field("aws_secret_access_key")
-        .unwrap()
-        .secret);
-    assert!(bedrock.credential.field("region").unwrap().required);
 
     // Cloudflare account_id required.
     let cf = known_provider(&registry, "cloudflare-workers-ai");
@@ -154,14 +150,11 @@ fn compat_flags_invariants_chat_no_chat_and_notes() {
     assert!(openai.compat.models_endpoint);
     assert!(openai.compat.note.is_none());
 
-    // Chat:false rows carry explanatory notes (except the native llama row).
-    let bedrock = known_provider(&registry, "amazon-bedrock");
-    assert!(!bedrock.compat.chat);
-    assert!(bedrock.compat.note.is_some());
-
-    let typesafe = known_provider(&registry, "typesafe-ai");
-    assert!(!typesafe.compat.chat);
-    assert!(typesafe.compat.note.is_some());
+    for id in ["laya-local", "openjev-local"] {
+        let local = known_provider(&registry, id);
+        assert!(!local.compat.chat);
+        assert!(local.compat.note.is_some());
+    }
 
     // llama-cpp-local: streaming native, no tools/models endpoint, note present.
     let llama = known_provider(&registry, "llama-cpp-local");
@@ -187,25 +180,13 @@ fn compat_flags_invariants_chat_no_chat_and_notes() {
 fn distinct_provider_kinds_in_catalog() {
     let registry = ProviderRegistry::new();
 
-    let kinds_seen: Vec<LlmProviderKind> = registry.all().iter().map(|d| d.kind).collect();
-    assert!(
-        kinds_seen.contains(&LlmProviderKind::OpenAiCompatible),
-        "OpenAiCompatible rows missing"
-    );
-    assert!(
-        kinds_seen.contains(&LlmProviderKind::Anthropic),
-        "Anthropic rows missing"
-    );
-    assert!(
-        kinds_seen.contains(&LlmProviderKind::GoogleGemini),
-        "GoogleGemini rows missing"
-    );
-    assert!(
-        kinds_seen.contains(&LlmProviderKind::AwsBedrock),
-        "AwsBedrock rows missing"
-    );
-    assert!(
-        kinds_seen.contains(&LlmProviderKind::LocalServer),
-        "LocalServer rows missing"
-    );
+    for def in registry.all() {
+        let expected = match def.id {
+            "ollama" | "lm-studio" | "laya-local" | "openjev-local" | "llama-cpp-local" => {
+                LlmProviderKind::LocalServer
+            }
+            _ => LlmProviderKind::OpenAiCompatible,
+        };
+        assert_eq!(def.kind, expected, "wrong adapter for {}", def.id);
+    }
 }

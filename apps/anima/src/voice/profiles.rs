@@ -3,6 +3,7 @@
 //! Local voice profiles. The saved playback route, an editable copy and the
 //! spoken-text sample have separate lifetimes; preview never opens an engine.
 
+use anima_core::providers::is_retired_provider_id;
 use anima_runtime::{
     RuntimeHandle,
     settings::{
@@ -406,6 +407,10 @@ fn save(s: &mut State) {
         s.voice.profiles.error = Some(error.to_string());
         return;
     }
+    if is_retired_provider_id(&d.provider.text) {
+        s.voice.profiles.error = Some(super::RETIRED_SPEECH.into());
+        return;
+    }
     let profile = d.profile();
     let expected = d.original.clone();
     commit(s, "Voice profile saved.", move |h| async move {
@@ -497,7 +502,10 @@ fn list(s: &State) -> El {
                 theme::hint(t, "Selected for playback").key(format!("voice-profile-current-{id}")),
             );
         }
-        if profile.base_voice.is_empty() || profile.base_provider.is_empty() {
+        let retired = is_retired_provider_id(&profile.base_provider);
+        if retired {
+            item = item.child(theme::hint(t, "This provider is no longer available. Edit the profile to choose another provider."));
+        } else if profile.base_voice.is_empty() || profile.base_provider.is_empty() {
             item = item.child(theme::hint(
                 t,
                 "Edit this profile to add a provider and voice.",
@@ -528,7 +536,8 @@ fn list(s: &State) -> El {
                     .label(format!("Use voice profile {id} for playback"))
                     .selected(selected)
                     .disabled(
-                        v.dirty[0] & ROUTE != 0
+                        retired
+                            || v.dirty[0] & ROUTE != 0
                             || (selected && saved.active_provider == STUDIO && saved.voice == *id),
                     ),
                 ),

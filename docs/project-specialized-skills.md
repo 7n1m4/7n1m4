@@ -77,7 +77,6 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 - [airi-audio-pipeline](../.agents/skills/airi-audio-pipeline/SKILL.md) — Trace capture, transcription and playback from `voice.rs` to the engines.
 - [airi-speech-runtime](../.agents/skills/airi-speech-runtime/SKILL.md) — Follow queue priority, cancellation and played samples.
 - [airi-conversational-pacing](../.agents/skills/airi-conversational-pacing/SKILL.md) — Distinguish a saved timing preference from an active playback scheduler.
-- [airi-gemini-live-api](../.agents/skills/airi-gemini-live-api/SKILL.md) — Trace external Live streaming and cleanup in runtime `live.rs`.
 - [airi-local-inference-engines](../.agents/skills/airi-local-inference-engines/SKILL.md) — Check local engine selection, feature gates and model readiness.
 
 ### Stage and rendering
@@ -112,7 +111,7 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 
 ### Providers, model selection and tools
 
-- [airi-provider-core-registry](../.agents/skills/airi-provider-core-registry/SKILL.md) — Inspect backend definitions, capabilities and actual client construction.
+- [airi-provider-core-registry](../.agents/skills/airi-provider-core-registry/SKILL.md) — Distinguish supported OpenAI-compatible routes and local engines from catalog metadata and retired adapters.
 - [airi-provider-store-instances](../.agents/skills/airi-provider-store-instances/SKILL.md) — Check account identity, redacted projections and persistent selection.
 - [airi-provider-ui-pages](../.agents/skills/airi-provider-ui-pages/SKILL.md) — Trace account forms, discovery and validation feedback in Rune.
 - [airi-llm-dispatch-gateway](../.agents/skills/airi-llm-dispatch-gateway/SKILL.md) — Follow a request into `anima-llm`; distinguish streaming from one-shot calls.
@@ -156,9 +155,10 @@ These identifiers remain searchable for readers of older documents. The guides n
 | `airi-cloud-relay-infrastructure` | `airi-gateway-websocket-protocol` covers the old connection model. No replacement relay is part of the Rust app. |
 | `airi-comfyui-provider-bridge` | No ComfyUI execution backend was found. See `airi-card-schema` for imported fields and `airi-onboarding-v3` for setup text. |
 | `airi-director-orchestration` | `airi-prompt-builder-engine` covers scratchpad context and `airi-settings` covers preferences. No autonomous Director or Production Studio was found. |
+| `airi-gemini-live-api` | Gemini Live is retired. Use `airi-audio-pipeline` for dictation and `airi-speech-runtime` for spoken replies. Neither is a two-way call. |
 | `airi-generative-motion-vrma` | `airi-character-rendering` covers playback such as MMD VMD. No VRMA naming in the tree provides a motion generator (the former channel `asset.rs` retired in w7380 Ra). |
 | `airi-ipc-eventa` | Use `airi-daemon-rpc` to trace a former action to Rust or `airi-character-rendering` for in-process drawing. Eventa IPC is retired. |
-| `airi-jev-decision-engine` | `airi-provider-core-registry` covers the TypeSafe AI listing. No dedicated Jev classifier was found. |
+| `airi-jev-decision-engine` | See `airi-provider-core-registry` for supported inference routes. No dedicated Jev classifier was found. |
 | `airi-memory-consolidation-dreaming` | Use `airi-memory-text-journal` for records and `airi-prompt-builder-engine` for compaction. No autonomous dreaming worker was found. |
 | `airi-memory-image-journal` | A composer tool name survives. No dedicated image journal service was found. Use `airi-scenes-backgrounds` for stage images or `airi-memory-text-journal` for text. |
 | `airi-memory-lifetime` | `airi-prompt-builder-engine` covers lifetime text consumed by chat and grounding. No artifact generation pipeline was found. |
@@ -171,7 +171,7 @@ These identifiers remain searchable for readers of older documents. The guides n
 
 ## 4. Inventory and routing review
 
-The catalog lists **57 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
+The catalog lists **56 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
 
 ### Routing examples
 

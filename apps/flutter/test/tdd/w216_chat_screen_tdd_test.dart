@@ -9,12 +9,11 @@
 // by hand. The angles pinned here are the ones those files do not cover:
 // wrong-session delta filtering, live seq/index dedup, speech-queue
 // handoff for completed vs failed turns, emotion-cue decode validation
-// and intensity clamping, mic start-throw and post-connect permission
+// and intensity clamping, mic start-throw and permission denial
 // surfacing, the exact 350ms double-enter boundary, disconnected and
 // failed-cancel sends, producer history windowing/sanitization, and the
 // initial-history-failure banner.
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -22,9 +21,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/daemon_client/stt_session_client.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
-import 'package:anima_control/features/speech/stt_session_controller.dart';
+import 'package:anima_control/speech/mic_input.dart';
+import 'package:anima_control/speech/record_mic_input.dart';
 import 'package:anima_control/speech/pcm_source.dart';
 import 'package:anima_control/speech/speech_intent_queue.dart';
 
@@ -54,6 +53,10 @@ class _W216Client extends FakeChatClient {
     if (section == 'cards') {
       return <String, dynamic>{'activeCardId': 'card-1'};
     }
+    if (section == 'hearing') {
+      return <String, dynamic>{'activeProvider': 'whisper-local'};
+    }
+    if (section == 'audio-device') return {'inputEnabled': true};
     return <String, dynamic>{};
   }
 
@@ -78,7 +81,7 @@ class _W216Client extends FakeChatClient {
     return LlmCompleteResult(
       text: jsonEncode(json),
       json: json,
-      providerId: 'daemon-picked',
+      providerId: 'openai-compatible',
       model: 'daemon-picked',
     );
   }
@@ -178,46 +181,21 @@ class _FailingCancelClient extends _W216Client {
   }
 }
 
-/// Dictation double mirroring `_FakeComposerDictation` in the smoke test,
-/// plus start-throw and permission-reason switches.
-class _FakeDictation {
-  final StreamController<SttSessionState> states =
-      StreamController<SttSessionState>.broadcast();
-  final StreamController<SttTranscriptLine> lines =
-      StreamController<SttTranscriptLine>.broadcast();
-  SttSessionState current = SttSessionState.idle;
-  String? reason;
-  String? micReason;
+class _FakeDictation implements MicInput, MicReasonProbe {
   bool throwStart = false;
   int startCalls = 0;
-  int stopCalls = 0;
-  int disposeCalls = 0;
+  @override
+  String? micUnavailableReason;
 
-  ChatMicDictation get ports => ChatMicDictation(
-    start: () async {
-      startCalls++;
-      if (throwStart) throw StateError('no device');
-      current = SttSessionState.connected;
-      states.add(current);
-      return current;
-    },
-    stop: () async {
-      stopCalls++;
-      current = SttSessionState.closed;
-      states.add(current);
-    },
-    stateStream: states.stream,
-    transcripts: lines.stream,
-    unavailableReason: () => reason,
-    micActive: () => current == SttSessionState.connected,
-    micUnavailableReason: () => micReason,
-    dispose: () async => disposeCalls++,
-  );
-
-  Future<void> closeStreams() async {
-    await states.close();
-    await lines.close();
+  @override
+  Stream<MicChunk> start() {
+    startCalls++;
+    if (throwStart) throw StateError('no device');
+    return const Stream<MicChunk>.empty();
   }
+
+  @override
+  Future<void> stop() async {}
 }
 
 class _FakeClock {
@@ -256,6 +234,8 @@ Future<void> _tapMic(WidgetTester tester) async {
       .widget<IconButton>(find.byKey(const Key('chat-mic-button')))
       .onPressed!();
   await tester.pump();
+  tester.widget<TextButton>(find.widgetWithText(TextButton, 'Allow once')).onPressed!();
+  await tester.pump();
   await tester.pump();
 }
 
@@ -277,7 +257,7 @@ Future<void> _pumpChat(
       home: Scaffold(
         body: ChatScreen(
           client: client,
-          micDictation: dictation?.ports,
+          micInput: dictation,
           speechQueue: speechQueue,
           now: now,
           initialSessionId: initialSessionId,
@@ -504,7 +484,6 @@ void main() {
     final client = _W216Client();
     addTearDown(client.dispose);
     final dictation = _FakeDictation()..throwStart = true;
-    addTearDown(dictation.closeStreams);
     await _pumpChat(tester, client, dictation: dictation);
 
     await _tapMic(tester);
@@ -517,19 +496,18 @@ void main() {
     expect(_draftText(tester), 'typed after failure');
   });
 
-  testWidgets('mic permission reason surfaces after a connected start', (
+  testWidgets('mic permission denial never shows listening', (
     tester,
   ) async {
     final client = _W216Client();
     addTearDown(client.dispose);
     final dictation = _FakeDictation()
-      ..micReason = 'Permission denied for microphone';
-    addTearDown(dictation.closeStreams);
+      ..micUnavailableReason = 'Permission denied for microphone';
     await _pumpChat(tester, client, dictation: dictation);
 
     await _tapMic(tester);
     expect(dictation.startCalls, 1);
-    expect(find.byKey(const Key('chat-mic-listening')), findsOneWidget);
+    expect(find.byKey(const Key('chat-mic-listening')), findsNothing);
     expect(
       find.text('Permission denied for microphone'),
       findsOneWidget,

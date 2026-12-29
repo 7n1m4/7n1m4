@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use anima_core::CoreEvent;
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSendMode,
     ChatSettings, ChatSuggestMode, ConsciousnessSettings, ControlStripSettings, GeneralSettings,
     HearingSettings, OnboardingSettings, SettingsSection, SpeechSettings, ThemeSettings,
     UserProfileSettings, VisionSettings,
 };
+use anima_core::CoreEvent;
 #[cfg(target_os = "linux")]
 use anima_runtime::login::LoginRegistration;
 use anima_runtime::login::{LoginError, LoginState};
@@ -16,13 +16,13 @@ use anima_runtime::settings::{
     HearingDevicePresets, ModelFavoritesSettings, SettingsError, ThemeRead, VisionTemperature,
     VoiceDesignsSettings, VoiceProfileError,
 };
-use anima_runtime::voice::{UstOptions, apply_ust};
+use anima_runtime::voice::{apply_ust, UstOptions};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
-use anima_store::{Database, SettingsRepo};
+use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
 use rusqlite::OptionalExtension;
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -105,20 +105,16 @@ async fn defaults_are_not_saved_until_an_explicit_update() {
     assert_eq!(theme.chroma_multiplier, 1.0);
     assert!(theme.dark);
     assert!(!theme.hue_dynamic);
-    assert!(
-        handle
-            .saved_settings::<ChatSettings>()
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        handle
-            .saved_settings::<ThemeSettings>()
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(handle
+        .saved_settings::<ChatSettings>()
+        .await
+        .unwrap()
+        .is_none());
+    assert!(handle
+        .saved_settings::<ThemeSettings>()
+        .await
+        .unwrap()
+        .is_none());
     assert!(raw(&paths, ChatSettings::KEY).is_none());
     assert!(raw(&paths, ThemeSettings::KEY).is_none());
 
@@ -139,14 +135,12 @@ async fn defaults_are_not_saved_until_an_explicit_update() {
             .unwrap(),
         Some(theme)
     );
-    assert!(
-        reopened
-            .handle()
-            .saved_settings::<ChatSettings>()
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(reopened
+        .handle()
+        .saved_settings::<ChatSettings>()
+        .await
+        .unwrap()
+        .is_none());
     reopened.shutdown().await.unwrap();
 }
 
@@ -1046,11 +1040,9 @@ async fn strip_button_extensions_follow_id_across_reorder_without_reviving_remov
         stored(&paths, ControlStripSettings::KEY)["buttons"],
         buttons
     );
-    assert!(
-        serde_json::to_value(&opened.buttons).unwrap()[0]
-            .get("extra")
-            .is_none()
-    );
+    assert!(serde_json::to_value(&opened.buttons).unwrap()[0]
+        .get("extra")
+        .is_none());
 
     handle
         .update::<ControlStripSettings>(|strip| {
@@ -1813,7 +1805,7 @@ async fn listening_edits_respect_deleted_provider_pins_and_concurrent_custom_mod
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
     let h = runtime.handle();
-    let family = "deepgram-transcription";
+    let family = "openai-audio-transcription";
     h.save_provider(ProviderEdit {
         id: family.into(),
         instance_id: "work".into(),
@@ -1861,7 +1853,7 @@ async fn listening_edits_respect_deleted_provider_pins_and_concurrent_custom_mod
         .await
         .unwrap();
     assert!(route.input_changed());
-    assert_eq!(pinned.active_provider, "deepgram-transcription:work");
+    assert_eq!(pinned.active_provider, "openai-audio-transcription:work");
     assert_eq!(pinned.active_model, "custom");
     assert_eq!(pinned.active_custom_model, "reader");
     assert!(!pinned.tap_to_talk);
@@ -2112,21 +2104,168 @@ async fn rejected_save_keeps_the_old_value_and_emits_no_success_notification() {
 }
 
 #[tokio::test]
+async fn retired_routes_preserve_legacy_data_but_cannot_be_reselected_or_retargeted() {
+    let hearing = r#"{
+        "activeProvider":"deepgram-transcription:work", "activeModel":"old",
+        "future":{"keep":true}
+    }"#;
+    let speech = r#"{
+        "activeProvider":"virtual-audio-studio", "voice":"local",
+        "voiceProfiles":[
+            {"id":"local", "baseProvider":"piper", "baseVoice":"one"},
+            {"id":"old", "baseProvider":"elevenlabs-native:work", "baseVoice":"two"}
+        ]
+    }"#;
+    let (_directory, paths) = seeded_profile(&[
+        (HearingSettings::KEY, hearing, 1),
+        (SpeechSettings::KEY, speech, 1),
+    ]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let saved = h
+        .update_hearing(None, |s| s.vad_threshold = 0.73)
+        .await
+        .unwrap();
+    assert_eq!(saved.active_provider, "deepgram-transcription:work");
+    let row = stored(&paths, HearingSettings::KEY);
+    assert_eq!(row["future"]["keep"], true);
+    assert_eq!(row["vadThreshold"], 0.73);
+    let route = h.voice_route().unwrap();
+    let expected = (
+        saved.active_provider,
+        saved.active_model,
+        saved.active_custom_model,
+    );
+    assert!(matches!(
+        h.update_hearing(Some(expected), |s| {
+            s.active_custom_model = "new".into();
+            s.vad_threshold = 0.1;
+        })
+        .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(stored(&paths, HearingSettings::KEY), row);
+    assert!(matches!(
+        h.update::<SpeechSettings>(|s| s.voice = "old".into()).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert_eq!(raw(&paths, SpeechSettings::KEY).as_deref(), Some(speech));
+    assert!(!route.input_changed() && !route.output_changed());
+    let repaired = h
+        .update::<HearingSettings>(|s| s.active_provider = "whisper-local".into())
+        .await
+        .unwrap();
+    assert_eq!(repaired.active_provider, "whisper-local");
+    assert_eq!(repaired.vad_threshold, 0.73);
+    assert_eq!(stored(&paths, HearingSettings::KEY)["future"]["keep"], true);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_speech_can_be_muted_but_not_reenabled_or_revoiced_until_repaired() {
+    let original = r#"{
+        "activeProvider":"elevenlabs:studio", "enabled":true, "voice":"original",
+        "vendor":{"untouched":true}
+    }"#;
+    let (_directory, paths) = seeded_profile(&[(SpeechSettings::KEY, original, 1)]);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    let muted = h
+        .update_speech(None, |speech| speech.enabled = false)
+        .await
+        .unwrap();
+    let row = stored(&paths, SpeechSettings::KEY);
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["activeProvider"], "elevenlabs:studio");
+    assert_eq!(row["vendor"]["untouched"], true);
+    let route = h.voice_route().unwrap();
+    assert!(matches!(
+        h.update_speech(None, |speech| speech.enabled = true).await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(matches!(
+        h.update_speech(
+            Some((muted.active_provider, muted.active_model, muted.voice)),
+            |speech| speech.voice = "other".into(),
+        )
+        .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(!route.output_changed());
+    assert_eq!(stored(&paths, SpeechSettings::KEY), row);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn generic_selectors_reject_retired_families_and_exact_protocols_before_mirroring() {
+    let (_directory, paths) = seeded_profile(&[]);
+    let repo = ProviderRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
+    for (instance, kind) in [
+        ("", ProviderKind::OpenAiCompatible),
+        ("work", ProviderKind::Anthropic),
+    ] {
+        repo.upsert_instance(&StoredProvider {
+            id: "custom".into(),
+            instance_id: instance.into(),
+            kind,
+            config: json!({}),
+            enabled: true,
+            is_primary: instance == "work",
+            label: String::new(),
+            updated_at: 1,
+        })
+        .unwrap();
+    }
+    drop(repo);
+    let runtime = open(&paths).await;
+    let h = runtime.handle();
+    h.update::<ChatProviderSettings>(|s| {
+        s.active_provider = "custom:*".into();
+        s.active_model = "claude-x".into();
+    })
+    .await
+    .unwrap();
+    let chat = stored(&paths, ChatProviderSettings::KEY);
+    let consciousness = stored(&paths, ConsciousnessSettings::KEY);
+    assert_eq!(chat["activeProvider"], "custom:*");
+    assert_eq!(consciousness["activeModel"], "claude-x");
+    for provider in [" ANTHROPIC:work ", "custom", "custom:work"] {
+        assert!(matches!(
+            h.update::<ConsciousnessSettings>(move |s| {
+                s.active_provider = provider.into();
+                s.active_model = "other".into();
+            })
+            .await,
+            Err(SettingsError::Invalid)
+        ));
+        assert_eq!(stored(&paths, ChatProviderSettings::KEY), chat);
+        assert_eq!(stored(&paths, ConsciousnessSettings::KEY), consciousness);
+    }
+    assert!(matches!(
+        h.update::<VisionSettings>(|s| s.active_provider = "google-generative-ai".into())
+            .await,
+        Err(SettingsError::Invalid)
+    ));
+    assert!(raw(&paths, VisionSettings::KEY).is_none());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn provider_and_consciousness_edits_mirror_only_the_shared_selection() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
     let handle = runtime.handle();
     handle
         .update::<ConsciousnessSettings>(|selection| {
-            selection.active_provider = "anthropic".into();
-            selection.active_model = "claude-x".into();
+            selection.active_provider = "openai-compatible".into();
+            selection.active_model = "chat-x".into();
             selection.active_custom_model = " custom-model ".into();
         })
         .await
         .unwrap();
     let chat = handle.settings::<ChatProviderSettings>().await.unwrap();
-    assert_eq!(chat.active_provider, "anthropic");
-    assert_eq!(chat.active_model, "claude-x");
+    assert_eq!(chat.active_provider, "openai-compatible");
+    assert_eq!(chat.active_model, "chat-x");
     handle
         .update::<ChatProviderSettings>(|selection| selection.active_provider = "openai".into())
         .await
@@ -2293,12 +2432,10 @@ async fn malformed_mirror_prevents_any_primary_write() {
         0,
     );
     let broken = raw(&paths, ConsciousnessSettings::KEY);
-    assert!(
-        handle
-            .update::<ChatProviderSettings>(|selection| selection.active_provider = "after".into())
-            .await
-            .is_err()
-    );
+    assert!(handle
+        .update::<ChatProviderSettings>(|selection| selection.active_provider = "after".into())
+        .await
+        .is_err());
     assert_eq!(raw(&paths, ChatProviderSettings::KEY), original);
     assert_eq!(raw(&paths, ConsciousnessSettings::KEY), broken);
     runtime.shutdown().await.unwrap();
@@ -2806,14 +2943,12 @@ async fn resetting_a_voice_and_modules_follows_the_current_starter_and_preset() 
     assert!(!speech.enabled);
     assert_eq!(speech.voice, "airi_aria");
     assert!(speech.active_model.is_empty());
-    assert!(
-        handle
-            .settings::<HearingSettings>()
-            .await
-            .unwrap()
-            .active_model
-            .is_empty()
-    );
+    assert!(handle
+        .settings::<HearingSettings>()
+        .await
+        .unwrap()
+        .active_model
+        .is_empty());
     runtime.shutdown().await.unwrap();
     let raw = stored(&paths, OnboardingSettings::KEY);
     for key in removed {
@@ -2837,13 +2972,11 @@ async fn approved_chat_window_settings_use_the_profile_database_without_inventin
     );
     assert_eq!((fresh.floating.x, fresh.floating.y), (None, None));
     assert!(fresh.floating.attached_offset.is_none());
-    assert!(
-        handle
-            .saved_settings::<ChatWindowSettings>()
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(handle
+        .saved_settings::<ChatWindowSettings>()
+        .await
+        .unwrap()
+        .is_none());
     seed(
         &paths,
         ChatWindowSettings::KEY,

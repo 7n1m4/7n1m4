@@ -234,7 +234,7 @@ async fn local_voices_follow_the_starter_without_overwriting_another_accounts_vo
             ("kokoro-local", kokoro),
             ("pocket-tts-local", pocket),
             ("moss-nano-local", pocket),
-            ("elevenlabs", "saved-voice"),
+            ("openai-audio-speech", "saved-voice"),
             ("KOKORO Q8", "saved-voice"),
             ("Pocket English", "saved-voice"),
             ("moss-tts", "saved-voice"),
@@ -275,8 +275,8 @@ async fn voice_selection_recognizes_exact_families_not_substrings_or_instance_na
         ("Moss-Nano-Local", "saved-voice"),
         ("KOKORO-LOCAL", "saved-voice"),
         ("openai", "saved-voice"),
-        ("elevenlabs", "saved-voice"),
-        ("azure-speech", "saved-voice"),
+        ("openai-compatible-audio-speech", "saved-voice"),
+        ("voicevox", "saved-voice"),
         ("unknown-engine", "saved-voice"),
     ] {
         assert_voice("aria", provider, provider, expected).await;

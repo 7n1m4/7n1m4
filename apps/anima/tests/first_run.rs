@@ -1023,19 +1023,19 @@ fn quick_review_updates_cloud_disclosures_without_exposing_account_qualifiers() 
             &json!({"onboarding/v3-draft": {
                 "currentStep":"finale", "quickStart":true,
                 "modules":{"hearing":true, "speech":true, "screen":false, "proactivity":false},
-                "sttProvider":"deepgram-transcription:private-listener",
-                "ttsProvider":"elevenlabs-native:private-speaker", "ttsVoiceId":"private-voice"
+                "sttProvider":"openrouter-audio-transcription:private-listener",
+                "ttsProvider":"openai-audio-speech:private-speaker", "ttsVoiceId":"private-voice"
             }}),
         )
         .unwrap();
     let mut ui = open(&root);
     setup(&mut ui, "setup-launch");
     let initial = ui.accessibility_json();
-    shows(&initial, "setup-step-finale", "send audio to Deepgram");
+    shows(&initial, "setup-step-finale", "Audio goes to OpenRouter");
     shows(
         &initial,
         "setup-step-finale",
-        "ElevenLabs can receive reply text",
+        "OpenAI or its configured endpoint can receive reply text",
     );
     assert!(!has_text(&initial, "private-"));
     assert!(!present(&ui, "setup-edit-screen"));
@@ -1046,19 +1046,19 @@ fn quick_review_updates_cloud_disclosures_without_exposing_account_qualifiers() 
     setup(&mut ui, "setup-stt-local");
     choose(&mut ui, "setup-stt-local");
     press(&mut ui, "setup-next");
-    setup(&mut ui, "setup-tts-azure");
-    choose(&mut ui, "setup-tts-azure");
+    setup(&mut ui, "setup-tts-compatible");
+    choose(&mut ui, "setup-tts-compatible");
     step(&mut ui, "finale");
     let revised = ui.accessibility_json();
     shows(&revised, "setup-step-finale", "local Whisper selected");
     shows(
         &revised,
         "setup-step-finale",
-        "Azure Speech can receive reply text through the configured Unspeech proxy",
+        "configured OpenAI-compatible endpoint can receive reply text",
     );
     for stale in [
-        "ElevenLabs",
-        "Deepgram",
+        "OpenAI or its configured endpoint",
+        "OpenRouter",
         "private-",
         "transcription not tested",
     ] {
@@ -1078,9 +1078,9 @@ fn reasoning_shortcuts_select_exact_ids_without_reusing_another_accounts_model()
     state(&before, "setup-provider-openai", "unchecked");
     shows(&before, "setup-llm-model", "custom-model");
     for (group, id, label) in [
-        ("cloud", "google-generative-ai", "Google Gemini"),
+        ("cloud", "groq", "Groq"),
         ("cloud", "openai", "OpenAI"),
-        ("cloud", "anthropic", "Anthropic"),
+        ("cloud", "openai-compatible", "OpenAI Compatible"),
         ("cloud", "openrouter-ai", "OpenRouter"),
         ("local", "lm-studio", "LM Studio"),
         ("local", "ollama", "Ollama"),
@@ -1601,15 +1601,11 @@ fn guided_sections_explain_their_actual_choices_and_resolve_counts() {
                 shows(page, "setup-tts-preview", "Listen to voice sample");
                 shows(
                     page,
-                    "setup-tts-azure-guide",
-                    "through the configured Unspeech proxy",
+                    "setup-tts-compatible-guide",
+                    "your configured OpenAI-compatible endpoint",
                 );
-                shows(
-                    page,
-                    "setup-tts-elevenlabs-guide",
-                    "sends text to ElevenLabs",
-                );
-                assert!(has_text(page, "Edge TTS isn't available in this version"));
+                shows(page, "setup-tts-openai-guide", "sends text to OpenAI");
+                shows(page, "setup-tts-off-guide", "Keep replies silent");
                 shows(
                     page,
                     "setup-tts-pocket-guide",

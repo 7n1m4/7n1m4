@@ -44,9 +44,9 @@ async fn provider_definitions_list_chat_capable_rows_with_public_credentials() {
     let (_directory, paths) = profile();
     let repo = ProviderRepo::new(database(&paths));
     repo.upsert_instance(&row(
-        "amazon-bedrock",
+        "openai",
         "work",
-        ProviderKind::AwsBedrock,
+        ProviderKind::OpenAiCompatible,
         json!({
             "region": "us-east-1",
             "aws_access_key_id": "synthetic-bedrock-access",
@@ -69,21 +69,9 @@ async fn provider_definitions_list_chat_capable_rows_with_public_credentials() {
         .credentials
         .iter()
         .any(|f| f.key == "api_key" && f.secret && f.required));
-    let bedrock = definitions
-        .iter()
-        .find(|d| d.id == "amazon-bedrock")
-        .unwrap();
-    for key in ["aws_access_key_id", "aws_secret_access_key"] {
-        assert!(bedrock
-            .credentials
-            .iter()
-            .any(|field| field.key == key && field.secret && field.required));
-    }
+    assert!(!definitions.iter().any(|d| d.id == "amazon-bedrock"));
     let accounts = handle.providers().await.unwrap();
-    let work = accounts
-        .iter()
-        .find(|row| row.id == "amazon-bedrock")
-        .unwrap();
+    let work = accounts.iter().find(|row| row.id == "openai").unwrap();
     assert_eq!(work.config["region"], "us-east-1");
     assert_eq!(work.config["extra_json"][0]["maxTokens"], 256);
     assert!(work.config.get("aws_access_key_id").is_none());
@@ -95,10 +83,7 @@ async fn provider_definitions_list_chat_capable_rows_with_public_credentials() {
         "a provider projection exposed a credential"
     );
     runtime.shutdown().await.unwrap();
-    let stored = repo
-        .get_instance("amazon-bedrock", "work")
-        .unwrap()
-        .unwrap();
+    let stored = repo.get_instance("openai", "work").unwrap().unwrap();
     assert!(stored.config["aws_access_key_id"] == "synthetic-bedrock-access");
     assert!(stored.config["aws_secret_access_key"] == "synthetic-bedrock-secret");
     assert!(stored.config["extra_json"][0]["awsAccessKeyId"] == "synthetic-bedrock-nested");
@@ -111,10 +96,10 @@ async fn provider_catalog_decodes_and_lists_public_models_without_probing() {
     let handle = runtime.handle();
     let catalog = handle.provider_catalog().await.unwrap();
     assert!(!catalog.models.is_empty());
-    let google = catalog
+    let groq = catalog
         .models
         .iter()
-        .find(|m| m.platform == "google" && m.model_id == "gemini-3.5-flash")
+        .find(|m| m.platform == "groq" && m.model_id == "openai/gpt-oss-120b")
         .unwrap();
     let bundle: Value = serde_json::from_str(include_str!(
         "../../anima-core/assets/free-ai-catalog-baseline.json"
@@ -124,10 +109,10 @@ async fn provider_catalog_decodes_and_lists_public_models_without_probing() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["platform"] == google.platform && entry["modelId"] == google.model_id)
+        .find(|entry| entry["platform"] == groq.platform && entry["modelId"] == groq.model_id)
         .unwrap();
     assert_eq!(
-        google.context_window,
+        groq.context_window,
         Some(model["contextWindow"].as_u64().unwrap())
     );
     let engines = bundle["searchEngines"].as_array().unwrap();
@@ -271,7 +256,7 @@ async fn engine_status_reports_unavailable_without_loading_models() {
     let runtime = Runtime::open(paths.clone()).unwrap();
     let handle = runtime.handle();
     let unavailable = handle
-        .provider_engine_status("browser-web-speech-api", "")
+        .provider_engine_status("ming3-local", "")
         .await
         .unwrap();
     assert_eq!(unavailable.state, EngineState::Unavailable);

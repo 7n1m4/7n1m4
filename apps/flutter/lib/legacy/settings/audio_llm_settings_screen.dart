@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../features/providers/provider_policy.dart';
 
 /// Settings surface for daemon-owned audio device + local LLM + consciousness
 /// (LLM provider) selection. All reads/writes go through `settings.get` /
@@ -34,6 +35,10 @@ final class _Field {
   String? apply(Map<String, dynamic> updated) {
     final text = controller.text.trim();
     if (kind == _Kind.text) {
+      if (key == 'activeProvider' && controller.text == updated[key]) return null;
+      if (key == 'activeProvider' && text.isNotEmpty && !isProviderSelector(text)) {
+        return 'Choose a local or OpenAI-compatible provider.';
+      }
       updated[key] = text;
     } else if (text.isNotEmpty) {
       final integer = kind == _Kind.integer;
@@ -153,12 +158,19 @@ class _AudioLlmSettingsScreenState extends State<AudioLlmSettingsScreen> {
         return;
       }
     }
+    prepareProviderPatch(section.key, saved, updated);
     _feedback(busy: true);
     try {
       final ok = await widget.client.settingsSet(section.key, updated);
       if (!mounted) return;
       if (ok) {
-        section.saved = updated;
+        final values = {...saved, ...updated};
+        section.saved = values;
+        if (section.key == 'consciousness') {
+          for (final field in section.fields) {
+            field.controller.text = values[field.key]?.toString() ?? '';
+          }
+        }
         _feedback(status: '${section.key} settings saved.');
       } else {
         _feedback(error: 'Could not save ${section.key} settings.');

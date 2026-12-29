@@ -30,7 +30,7 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Anima uses the microphone only when you start voice input or a live conversation. Audio is processed by the speech provider you choose.</string>
+    <string>Anima uses the microphone only when you start voice input. Your chosen transcription provider converts your speech to text.</string>
     <key>AnimaBuildMetadata</key>
     <dict>
         <key>VERSION</key>

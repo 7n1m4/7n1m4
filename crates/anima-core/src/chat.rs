@@ -65,10 +65,11 @@ use crate::memory::retrieval::MemoryRetrieval;
 use crate::memory::short_term::{prompt_summary_matches, session_scope};
 use crate::memory::EchoService;
 use crate::memory::ShortTermMemoryService;
+use crate::providers::{is_retired_provider_id, selected_account, selection_parts};
 use crate::recent_topics::{score_recent_topics, RecentTopicsInput};
 #[cfg(feature = "local-llm")]
 use crate::settings::LocalLlmSettings;
-use crate::settings::{CardsSettings, ChatProviderSettings, McpSettings, SettingsSection};
+use crate::settings::{CardsSettings, McpSettings, SettingsSection};
 use crate::{new_id, now_ms};
 
 /// Hosted OpenRouter web-search tool name.
@@ -227,6 +228,13 @@ struct TurnContext {
     card: Option<(String, AiriExtension)>,
     scope: SummaryScope,
     stream_idle: Option<Duration>,
+}
+
+/// Retrieval authority belongs to the accepted turn, never to a later
+/// selection made while waiting for an image caption or a tool.
+struct TurnRetrieval<'a> {
+    query: &'a str,
+    embedder: Arc<dyn Embedder>,
 }
 
 /// How often a running stream checks its stop flag while idle.
@@ -388,8 +396,7 @@ pub struct ChatService {
     statuses: Arc<Mutex<HashMap<String, ChatStatus>>>,
     cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     bus: broadcast::Sender<ChatEvent>,
-    /// Test-only embedder override for semantic-memory retrieval. Production
-    /// builds it from daemon-owned provider config on each opt-in turn.
+    #[cfg(test)]
     retrieval_embedder: Option<Arc<dyn Embedder>>,
     /// Shared scratch tree for one-shot MCP stdio servers, removed on drop.
     mcp_scratch: Arc<Mutex<Option<std::path::PathBuf>>>,
@@ -837,6 +844,7 @@ impl ChatService {
             statuses: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             bus,
+            #[cfg(test)]
             retrieval_embedder: None,
             mcp_scratch: Arc::new(Mutex::new(Some(scratch))),
             intrusions: Arc::new(Mutex::new(IntrusionStaging::default())),
@@ -1104,20 +1112,78 @@ impl ChatService {
 
     /// Inject an embedder for semantic-memory retrieval (tests only).
     ///
-    /// Production always builds one from daemon-owned provider config; this
-    /// seam keeps the grounding path testable without a live embeddings API.
+    /// Production uses only the turn's own HTTP chat endpoint.
     #[cfg(test)]
     pub(crate) fn set_retrieval_embedder(&mut self, embedder: Arc<dyn Embedder>) {
         self.retrieval_embedder = Some(embedder);
     }
 
-    /// Clone a registered client from the shared table.
+    /// Clone an eligible registered client from the shared table.
     pub fn provider(&self, provider_id: &str) -> Option<Arc<dyn ChatProvider>> {
-        self.providers
+        let client = self
+            .providers
             .lock()
             .expect("providers mutex poisoned")
             .get(provider_id)
-            .cloned()
+            .cloned()?;
+        let _ = self.client_account(provider_id, true).ok()?;
+        Some(client)
+    }
+
+    fn client_account(
+        &self,
+        target: &str,
+        registered: bool,
+    ) -> Result<Option<anima_store::StoredProvider>> {
+        let repo = ProviderRepo::new(self.db.clone());
+        let account = selected_account(&repo, target)?;
+        // A bare injected client may serve a named-only profile, but never
+        // lend the default account's authority to a named primary.
+        if registered
+            && !target.contains(':')
+            && account
+                .as_ref()
+                .is_some_and(|row| !row.instance_id.is_empty())
+        {
+            anyhow::ensure!(
+                repo.get_instance(target, "")?.is_none(),
+                "provider unavailable"
+            );
+        }
+        Ok(account)
+    }
+
+    fn card_provider<'a>(&self, target: &'a str) -> Result<(&'a str, ProviderConfig)> {
+        let (family, _) = selection_parts(target).context("card provider unavailable")?;
+        let registered = {
+            let clients = self.providers.lock().expect("providers mutex poisoned");
+            let exact = clients.contains_key(target);
+            // Dispatch through the registry only when the family key cannot
+            // substitute a different injected client for the requested row.
+            anyhow::ensure!(
+                exact || target == family || !clients.contains_key(family),
+                "card provider unavailable"
+            );
+            exact
+        };
+        let Some(account) = self.client_account(target, registered)? else {
+            anyhow::ensure!(
+                registered || target == "llama-cpp-local",
+                "card provider unavailable"
+            );
+            return Ok((target, ProviderConfig::default()));
+        };
+        // A stored audio or arbitrary custom id isn't itself a chat adapter.
+        // Native custom chat accounts arrive already resolved by the runtime.
+        anyhow::ensure!(
+            registered
+                || family == "llama-cpp-local"
+                || self.registry.get(family).is_some_and(|def| def.compat.chat),
+            "card provider unavailable"
+        );
+        let config = serde_json::from_value(account.config)
+            .map_err(|_| anyhow!("card provider unavailable"))?;
+        Ok((if registered { target } else { family }, config))
     }
 
     /// Return a copy of the service's static registry.
@@ -1335,18 +1401,25 @@ impl ChatService {
             .provider
             .as_deref()
             .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(provider_id);
-        // Never forward credentials or an endpoint from a different provider.
-        let config = if target == provider_id {
-            config
-        } else if self.provider(target).is_some() || target == "llama-cpp-local" {
-            ProviderConfig::default()
+            .filter(|id| !id.is_empty());
+        // Reject before vision, retrieval or tools. Never forward credentials
+        // or an endpoint from a different provider to a card override.
+        if is_retired_provider_id(provider_id) {
+            self.unregister_cancel(&session_id, &cancel);
+            anyhow::bail!("provider unavailable");
+        }
+        // An adapter name is not an account identity. Even an identically
+        // spelled, explicit card selector must resolve its own saved account.
+        let (provider_id, config) = if let Some(target) = target {
+            match self.card_provider(target) {
+                Ok(route) => route,
+                Err(error) => {
+                    self.unregister_cancel(&session_id, &cancel);
+                    return Err(error);
+                }
+            }
         } else {
-            let rows = ProviderRepo::new(self.db.clone()).list()?;
-            crate::providers::resolve_provider_selection(|_| None, &rows, target, "")
-                .with_context(|| format!("card provider unavailable: {target}"))?
-                .config
+            (provider_id, config)
         };
         let model = preset
             .model
@@ -1354,14 +1427,13 @@ impl ChatService {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .or_else(|| {
-                (target != provider_id)
-                    .then_some(config.model.as_deref())
-                    .flatten()
+                target
+                    .and(config.model.as_deref())
                     .filter(|m| !m.trim().is_empty())
             })
             .unwrap_or(model);
-        let provider_id = target;
         let known = preset.known.unwrap_or_default();
+        let retrieval = self.turn_retrieval(text, Some((provider_id, &config)));
 
         // VLM forward hop (TS `chat.ts` forward mode): describe each image
         // attachment with the turn provider and inject the analysis as
@@ -1401,7 +1473,7 @@ impl ChatService {
             &cancel,
             self.build_system_prompt_with_persona_for_turn(
                 &session_id,
-                text,
+                retrieval,
                 a2ui,
                 persona,
                 scene_hint,
@@ -1534,6 +1606,9 @@ impl ChatService {
     /// explicit boolean `serverWebSearch` counts; anything else is `false`.
     /// Fail-soft: an unreadable or malformed blob resolves to `false`.
     pub fn server_web_search_enabled(&self, provider_id: &str, model: &str) -> bool {
+        if is_retired_provider_id(provider_id) {
+            return false;
+        }
         let blob: Option<serde_json::Value> = match self.settings.get(MODEL_FAVORITES_KEY) {
             Ok(value) => value,
             Err(err) => {
@@ -1544,7 +1619,12 @@ impl ChatService {
         let Some(blob) = blob else {
             return false;
         };
-        favorite_server_web_search(blob.get("favorites"), provider_id, model)
+        favorite_server_web_search(
+            blob.get("favorites"),
+            provider_id,
+            model,
+            &ProviderRepo::new(self.db.clone()),
+        )
     }
 
     /// Recent-topic grounding is opt-in per card, mirroring the TS
@@ -1584,46 +1664,45 @@ impl ChatService {
             .unwrap_or(false)
     }
 
-    /// Embedder for retrieval: the test override when present, otherwise one
-    /// built from the daemon-owned provider table and selection. Credentials,
-    /// base URL and model never come from the chat request.
-    fn retrieval_embedder(&self) -> Option<Arc<dyn Embedder>> {
-        if let Some(embedder) = &self.retrieval_embedder {
-            return Some(embedder.clone());
+    fn turn_retrieval<'a>(
+        &self,
+        query: &'a str,
+        route: Option<(&str, &ProviderConfig)>,
+    ) -> Option<TurnRetrieval<'a>> {
+        if query.trim().is_empty() || !self.grounding_memory_enabled() {
+            return None;
         }
-        let rows = ProviderRepo::new(self.db.clone())
-            .list()
-            .map_err(|e| {
-                tracing::warn!("retrieval embedder unavailable: provider list failed: {e:#}");
-                e
-            })
-            .ok()?;
-        let selection = match self
-            .settings
-            .get::<ChatProviderSettings>(ChatProviderSettings::KEY)
+        #[cfg(test)]
+        if let Some(embedder) = &self.retrieval_embedder {
+            return Some(TurnRetrieval {
+                query,
+                embedder: embedder.clone(),
+            });
+        }
+        // Only a wired HTTP chat adapter can authorize its own /embeddings
+        // endpoint. An injected client or native engine may have an unrelated
+        // historical URL in its row. A prompt preview has no route at all.
+        let (provider_id, config) = route?;
+        let def = self.registry.get(provider_id)?;
+        if !def.compat.chat
+            || (def.credential.requires_api_key()
+                && config
+                    .api_key
+                    .as_deref()
+                    .is_none_or(|key| key.trim().is_empty()))
+            || self
+                .providers
+                .lock()
+                .expect("providers mutex poisoned")
+                .contains_key(provider_id)
         {
-            Ok(selection) => selection.unwrap_or_default(),
-            Err(err) => {
-                tracing::warn!("retrieval embedder: chat-provider settings unreadable ({err:#})");
-                return None;
-            }
-        };
-        let resolution = crate::providers::resolve_provider_selection(
-            |key| {
-                if self.context.is_some() {
-                    None
-                } else {
-                    std::env::var(key).ok()
-                }
-            },
-            &rows,
-            &selection.active_provider,
-            &selection.active_model,
-        )?;
-        // The chat model is not an embedding model; use the client's default
-        // rather than inventing a dedicated settings section.
-        let client = EmbeddingClient::from_provider_config(&resolution.config, "").ok()?;
-        Some(Arc::new(client))
+            return None;
+        }
+        let client = EmbeddingClient::from_provider_config(config, "").ok()?;
+        Some(TurnRetrieval {
+            query,
+            embedder: Arc::new(client),
+        })
     }
 
     /// [`Self::build_system_prompt_with_persona`] plus the per-turn
@@ -1636,7 +1715,7 @@ impl ChatService {
     async fn build_system_prompt_with_persona_for_turn(
         &self,
         session_id: &str,
-        query: &str,
+        retrieval: Option<TurnRetrieval<'_>>,
         a2ui: bool,
         persona: &str,
         scene_hint: Option<&str>,
@@ -1718,7 +1797,7 @@ impl ChatService {
         let grounding = self
             .build_system_prompt_inner(
                 session_id,
-                query,
+                retrieval,
                 a2ui,
                 vlm_analysis,
                 history,
@@ -1774,14 +1853,15 @@ impl ChatService {
         a2ui: bool,
     ) -> Result<Option<String>> {
         let history = self.prompt_history(session_id, None)?;
-        self.build_system_prompt_inner(session_id, query, a2ui, None, history, &[])
+        let retrieval = self.turn_retrieval(query, None);
+        self.build_system_prompt_inner(session_id, retrieval, a2ui, None, history, &[])
             .await
     }
 
     async fn build_system_prompt_inner(
         &self,
         session_id: &str,
-        query: &str,
+        retrieval: Option<TurnRetrieval<'_>>,
         a2ui: bool,
         vlm_analysis: Option<&str>,
         history: Vec<StoredMessage>,
@@ -1856,35 +1936,30 @@ impl ChatService {
         // (chat.ts:790). Best-effort throughout: no provider, an empty index,
         // or a locked DB just skips the block and never aborts the turn.
         // Retrieved text is untrusted; `assemble` applies the 7000-char budget.
-        if self.grounding_memory_enabled() {
-            if let Some(embedder) = self.retrieval_embedder() {
-                let retrieval = MemoryRetrieval::new(self.db.clone(), embedder);
-                let min_score = retrieval_min_score(self.active_airi_extension().as_ref());
-                match retrieval
-                    .search_scoped(query, None, RETRIEVAL_TOP_K, &scope)
-                    .await
-                {
-                    Ok(hits) => {
-                        // Map hits straight into grounding items: wrapping
-                        // wrapping the hits as prompt-block text would nest its header
-                        // inside the SemanticMemories header.
-                        let memories: Vec<SemanticMemoryItem> = hits
-                            .into_iter()
-                            // Keep the original positive-score floor even if a
-                            // card asks for 0: zero-score hits are not evidence.
-                            .filter(|hit| hit.score > 0.0 && (hit.score as f64) >= min_score)
-                            .map(|hit| SemanticMemoryItem {
-                                kind: Some(hit.kind),
-                                content: hit.content,
-                                ..SemanticMemoryItem::default()
-                            })
-                            .collect();
-                        if !memories.is_empty() {
-                            blocks.push(GroundingBlock::SemanticMemories { memories });
-                        }
+        if let Some(TurnRetrieval { query, embedder }) = retrieval {
+            let retrieval = MemoryRetrieval::new(self.db.clone(), embedder);
+            let min_score = retrieval_min_score(self.active_airi_extension().as_ref());
+            match retrieval
+                .search_scoped(query, None, RETRIEVAL_TOP_K, &scope)
+                .await
+            {
+                Ok(hits) => {
+                    // Wrapping hits as prompt-block text would nest the header.
+                    let memories: Vec<SemanticMemoryItem> = hits
+                        .into_iter()
+                        // Even if a card asks for 0, zero-score hits are not evidence.
+                        .filter(|hit| hit.score > 0.0 && (hit.score as f64) >= min_score)
+                        .map(|hit| SemanticMemoryItem {
+                            kind: Some(hit.kind),
+                            content: hit.content,
+                            ..SemanticMemoryItem::default()
+                        })
+                        .collect();
+                    if !memories.is_empty() {
+                        blocks.push(GroundingBlock::SemanticMemories { memories });
                     }
-                    Err(err) => tracing::debug!("semantic memory grounding skipped: {err:#}"),
                 }
+                Err(err) => tracing::debug!("semantic memory grounding skipped: {err:#}"),
             }
         }
 
@@ -3195,6 +3270,7 @@ fn favorite_server_web_search(
     favorites: Option<&serde_json::Value>,
     provider_id: &str,
     model: &str,
+    repo: &ProviderRepo,
 ) -> bool {
     let Some(favorites) = favorites.and_then(serde_json::Value::as_array) else {
         return false;
@@ -3205,6 +3281,17 @@ fn favorite_server_web_search(
     }
     for favorite in favorites {
         if favorite.get("model").and_then(serde_json::Value::as_str) != Some(model) {
+            continue;
+        }
+        let fav_provider = favorite
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        // Legacy favorites may name a family without a saved account. If
+        // there is one, its exact identity must still be eligible before its
+        // same-model flag can authorize search on a different account.
+        if !fav_provider.is_empty() && selected_account(repo, fav_provider).is_err() {
             continue;
         }
         let flag = favorite
@@ -3218,11 +3305,7 @@ fn favorite_server_web_search(
         if provider.is_empty() {
             continue;
         }
-        let fav_provider = favorite
-            .get("provider")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let fav_provider = fav_provider.to_ascii_lowercase();
         let matches = fav_provider == provider
             || strip_ai(&fav_provider) == strip_ai(&provider)
             || (!fav_provider.is_empty() && fav_provider.contains(&provider))
@@ -3343,6 +3426,7 @@ pub async fn resolve_provider(
     config: ProviderConfig,
     local_llm: Option<&SettingsRepo>,
 ) -> Result<Arc<dyn ChatProvider>> {
+    anyhow::ensure!(!is_retired_provider_id(provider_id), "provider unavailable");
     #[cfg(not(feature = "local-llm"))]
     let _ = local_llm; // kept in the signature: stable call-site API across features
     if let Some(client) = providers
@@ -3623,8 +3707,9 @@ mod tests {
     use super::*;
     use crate::cards::{AiriCard, AiriCardExtensions};
     use crate::memory::embedding::EmbeddingError;
+    use crate::settings::ChatProviderSettings;
     use anima_llm::{ChatChunk, ChatStream, ModelInfo};
-    use anima_store::{JournalRepo, JournalScope};
+    use anima_store::{JournalRepo, JournalScope, ProviderKind, StoredProvider};
     use anima_store::{StoredSummary, SummaryRepo};
     use async_trait::async_trait;
     use std::sync::atomic::AtomicUsize;
@@ -4876,6 +4961,258 @@ mod tests {
             .unwrap()
             .expect("a spec-wrapped card must still opt in");
         assert!(system.contains("[RECENT TOPICS]"));
+    }
+
+    fn account(id: &str, kind: ProviderKind, instance: &str) -> StoredProvider {
+        StoredProvider {
+            id: id.into(),
+            kind,
+            config: serde_json::json!({"baseUrl":"https://unused.invalid/v1", "model":"google/gemini"}),
+            enabled: true,
+            updated_at: 0,
+            instance_id: instance.into(),
+            label: String::new(),
+            is_primary: !instance.is_empty(),
+        }
+    }
+
+    #[test]
+    fn retrieval_never_borrows_a_sibling_for_an_unavailable_selection() {
+        let (_dir, db) = test_db();
+        enable_grounding_memory(&db);
+        let rows = ProviderRepo::new(db.clone());
+        rows.upsert_instance(&account("ollama", ProviderKind::LocalServer, ""))
+            .unwrap();
+        rows.upsert_instance(&account("ollama", ProviderKind::GoogleGemini, "work"))
+            .unwrap();
+        rows.upsert_instance(&account(
+            "deepgram-transcription",
+            ProviderKind::OpenAiCompatible,
+            "",
+        ))
+        .unwrap();
+        let service = ChatService::new(db);
+        let can_embed = |selector: &str| {
+            let Ok((id, config)) = service.card_provider(selector) else {
+                return false;
+            };
+            service
+                .turn_retrieval("query", Some((id, &config)))
+                .is_some()
+        };
+        for selector in [
+            "",
+            "ollama",
+            "ollama:work",
+            "ollama:missing",
+            "deepgram-transcription",
+        ] {
+            assert!(
+                !can_embed(selector),
+                "unexpected embedding route for {selector}"
+            );
+        }
+        assert!(can_embed("ollama:*"));
+    }
+
+    #[tokio::test]
+    async fn accepted_turn_keeps_its_embedding_account_when_caption_changes_selection() {
+        use mockito::{Matcher, Server};
+        const SSE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let (_dir, db) = test_db();
+        seed_semantic_memory(&db);
+        let mut server = Server::new_async().await;
+        let settings = SettingsRepo::new(db.clone());
+        let rows = ProviderRepo::new(db.clone());
+        for id in ["first", "other"] {
+            let mut row = account(id, ProviderKind::OpenAiCompatible, "work");
+            row.config =
+                serde_json::json!({"apiKey":id, "baseUrl":format!("{}/{id}",server.url())});
+            rows.upsert_instance(&row).unwrap();
+        }
+        let select = move |id: &str| {
+            settings
+                .set(
+                    ChatProviderSettings::KEY,
+                    &ChatProviderSettings {
+                        active_provider: format!("{id}:work"),
+                        active_model: "google/gemini".into(),
+                    },
+                )
+                .unwrap()
+        };
+        select("first");
+        let caption = server
+            .mock("POST", "/first/chat/completions")
+            .match_header("authorization", "Bearer first")
+            .match_body(Matcher::Regex("image_url".into()))
+            .with_header("content-type", "text/event-stream")
+            .with_body_from_request(move |_| {
+                select("other");
+                SSE.as_bytes().to_vec()
+            })
+            .create_async()
+            .await;
+        let embed = server
+            .mock("POST", "/first/embeddings")
+            .match_header("authorization", "Bearer first")
+            .match_body(Matcher::PartialJson(
+                serde_json::json!({"input":["indigo quartz"]}),
+            ))
+            .with_body(r#"{"data":[{"index":0,"embedding":[1.0,0.0]}]}"#)
+            .create_async()
+            .await;
+        let other = server
+            .mock("POST", "/other/embeddings")
+            .expect(0)
+            .create_async()
+            .await;
+        let answer = server
+            .mock("POST", "/first/chat/completions")
+            .match_header("authorization", "Bearer first")
+            .match_body(Matcher::Regex("The user's cat is named Miso".into()))
+            .with_header("content-type", "text/event-stream")
+            .with_body(SSE)
+            .create_async()
+            .await;
+        let service = ChatService::new(db.clone()).with_turn_context(
+            Some((
+                "hero".into(),
+                AiriExtension {
+                    grounding_memory_enabled: Some(true),
+                    ..Default::default()
+                },
+            )),
+            SummaryScope::default(),
+            0,
+        );
+        let session = service.new_session_with_title("Pinned account").unwrap();
+        let user = StoredMessage {
+            id: new_id(),
+            session_id: session.id.clone(),
+            role: "user".into(),
+            content: "indigo quartz".into(),
+            created_at: now_ms(),
+            metadata: serde_json::json!({}),
+        };
+        MessageRepo::new(db).insert(&user).unwrap();
+        let admitted = rows.get_instance("first", "work").unwrap().unwrap();
+        let outcome = service
+            .send_accepted_message_with_attachments(
+                &session.id,
+                "openai-compatible",
+                serde_json::from_value(admitted.config).unwrap(),
+                "google/gemini",
+                &user.content,
+                "",
+                "answer",
+                Some(&user.id),
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[image_attachment()],
+                false,
+                None,
+                false,
+                Arc::new(TurnBuffer::default()),
+                Arc::new(|_, _| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "reply");
+        assert_eq!(
+            service
+                .settings
+                .get::<ChatProviderSettings>(ChatProviderSettings::KEY)
+                .unwrap()
+                .unwrap()
+                .active_provider,
+            "other:work"
+        );
+        caption.assert_async().await;
+        embed.assert_async().await;
+        other.assert_async().await;
+        answer.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn injected_chat_and_native_engines_do_not_acquire_embedding_authority() {
+        let (_dir, db) = test_db();
+        enable_grounding_memory(&db);
+        seed_semantic_memory(&db);
+        let mut server = mockito::Server::new_async().await;
+        let blocked = server
+            .mock("POST", "/embeddings")
+            .expect(0)
+            .create_async()
+            .await;
+        let config = ProviderConfig {
+            base_url: Some(server.url()),
+            api_key: Some("old-key".into()),
+            ..Default::default()
+        };
+        let mut stale = account("openai-compatible", ProviderKind::OpenAiCompatible, "");
+        stale.config = serde_json::to_value(&config).unwrap();
+        ProviderRepo::new(db.clone())
+            .upsert_instance(&stale)
+            .unwrap();
+        let service = ChatService::new(db);
+        service
+            .settings
+            .set(
+                ChatProviderSettings::KEY,
+                &ChatProviderSettings {
+                    active_provider: "openai-compatible".into(),
+                    active_model: "custom".into(),
+                },
+            )
+            .unwrap();
+        let preview = service
+            .build_system_prompt("", "private preview", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!preview.contains("The user's cat is named Miso"));
+        for id in [
+            "llama-cpp-local",
+            "kokoro-local",
+            "openai-audio-transcription",
+            "openai-compatible:work",
+        ] {
+            assert!(
+                service
+                    .turn_retrieval("query", Some((id, &config)))
+                    .is_none(),
+                "unexpected HTTP authority for {id}"
+            );
+        }
+        let (client, requests) = MockChatClient::recording(&["injected reply"]);
+        service.register_client("openai-compatible", Arc::new(client));
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "openai-compatible",
+                config,
+                "custom",
+                "private query",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "injected reply");
+        assert!(requests.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|m| m.content == "private query"));
+        blocked.assert_async().await;
     }
 
     #[tokio::test]
@@ -7025,6 +7362,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_card_selector_never_inherits_an_identical_dispatch_adapter() {
+        let (_dir, db) = test_db();
+        let rows = ProviderRepo::new(db.clone());
+        rows.upsert_instance(&account(
+            "openai-compatible",
+            ProviderKind::GoogleGemini,
+            "old",
+        ))
+        .unwrap();
+        rows.upsert_instance(&account(
+            "openai-compatible",
+            ProviderKind::OpenAiCompatible,
+            "",
+        ))
+        .unwrap();
+        set_active_airi(
+            &db,
+            serde_json::from_value(serde_json::json!({
+                "generation":{"enabled":true,"provider":"openai-compatible"}
+            }))
+            .unwrap(),
+        );
+        let mut server = mockito::Server::new_async().await;
+        let blocked = server
+            .mock("POST", "/chat/completions")
+            .expect(0)
+            .create_async()
+            .await;
+        let mut custom = account("custom", ProviderKind::OpenAiCompatible, "work");
+        custom.config = serde_json::json!({"baseUrl":server.url(),"apiKey":"other-account"});
+        rows.upsert_instance(&custom).unwrap();
+        let service = ChatService::new(db);
+        let result = service
+            .send_message_with_attachments(
+                None,
+                "openai-compatible",
+                serde_json::from_value(custom.config).unwrap(),
+                "custom-model",
+                "private query",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[image_attachment()],
+                false,
+                None,
+                false,
+            )
+            .await;
+        assert!(result.is_err());
+        blocked.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn card_override_cannot_route_through_a_retired_or_mistagged_account() {
+        for (id, kind) in [
+            ("elevenlabs-native", ProviderKind::OpenAiCompatible),
+            ("openai", ProviderKind::Anthropic),
+        ] {
+            let (_dir, db) = test_db();
+            ProviderRepo::new(db.clone())
+                .upsert_instance(&account(id, kind, ""))
+                .unwrap();
+            set_active_airi(
+                &db,
+                serde_json::from_value(serde_json::json!({
+                    "generation": {"enabled": true, "provider": id, "model": "arbitrary"}
+                }))
+                .unwrap(),
+            );
+            let service = ChatService::new(db);
+            let (client, requests) = MockChatClient::recording(&["wrong account"]);
+            let client = Arc::new(client);
+            service.register_client("caller", client.clone());
+            service.register_client(id, client);
+            let result = service
+                .send_message_with_attachments(
+                    None,
+                    "caller",
+                    ProviderConfig::default(),
+                    "model",
+                    "private prompt",
+                    "",
+                    None,
+                    Arc::new(AtomicBool::new(false)),
+                    false,
+                    false,
+                    &[image_attachment()],
+                    false,
+                    None,
+                    false,
+                )
+                .await;
+            assert!(result.is_err());
+            assert!(
+                requests.lock().unwrap().is_empty(),
+                "forwarded image or prompt to {id}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn card_preset_routes_and_samples_only_when_enabled() {
         let (_dir, db) = test_db();
         let service = ChatService::new(db.clone());
@@ -7343,7 +7783,56 @@ mod tests {
         assert!(!service.server_web_search_enabled("openrouter-ai", ""));
         // TS precedence (`llm.ts:334-335`): a boolean flag on a
         // model-matching record wins regardless of provider spelling.
-        assert!(service.server_web_search_enabled("anthropic", "openai/gpt-4o"));
+        assert!(service.server_web_search_enabled("openai", "openai/gpt-4o"));
+    }
+
+    #[tokio::test]
+    async fn retired_client_cannot_receive_vision_or_authorize_search() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["not authorized"]);
+        let id = " Google-Generative-AI :work";
+        service.register_client(id, Arc::new(client));
+        let result = service
+            .describe_vision(
+                id,
+                ProviderConfig::default(),
+                "m",
+                vision_describe_request(None),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        set_model_favorites(
+            &service.db,
+            serde_json::json!([
+                {"provider":id,"model":"google/gemini", "serverWebSearch":true},
+                {"provider":"openrouter-ai", "model":"other", "serverWebSearch":true}
+            ]),
+        );
+        assert!(!service.server_web_search_enabled("openrouter-ai", "google/gemini"));
+        assert!(!service.server_web_search_enabled(id, "other"));
+    }
+
+    #[test]
+    fn hidden_favorite_cannot_enable_search_for_another_account() {
+        let (_dir, db) = test_db();
+        let rows = ProviderRepo::new(db.clone());
+        rows.upsert_instance(&account("custom", ProviderKind::OpenAiCompatible, ""))
+            .unwrap();
+        rows.upsert_instance(&account("custom", ProviderKind::GoogleGemini, "work"))
+            .unwrap();
+        set_model_favorites(
+            &db,
+            serde_json::json!([
+                {"provider":"custom", "model":"google/gemini", "serverWebSearch":true},
+                {"provider":"custom:work", "model":"google/gemini", "serverWebSearch":true},
+                {"provider":"custom:*", "model":"allowed", "serverWebSearch":true}
+            ]),
+        );
+        let service = ChatService::new(db);
+        assert!(!service.server_web_search_enabled("openrouter-ai", "google/gemini"));
+        assert!(service.server_web_search_enabled("openrouter-ai", "allowed"));
     }
 
     #[test]
@@ -8169,7 +8658,7 @@ mod tests {
             let prompt = service
                 .build_system_prompt_with_persona_for_turn(
                     "session",
-                    "hi",
+                    None,
                     false,
                     "",
                     None,
@@ -8232,7 +8721,7 @@ mod tests {
         let prompt = service
             .build_system_prompt_with_persona_for_turn(
                 "session",
-                "hi",
+                None,
                 false,
                 "",
                 None,

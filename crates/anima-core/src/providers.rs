@@ -6,8 +6,99 @@
 //! The `AIRI_SLINT_*` env names below are legacy names kept for
 //! compatibility with existing deployments.
 
+use crate::settings::{
+    ChatProviderSettings, ConsciousnessSettings, HearingSettings, SettingsSection, SpeechSettings,
+    VisionSettings,
+};
 use anima_llm::ProviderConfig;
-use anima_store::StoredProvider;
+use anima_store::{ProviderKind, ProviderRepo, StoredProvider};
+use rusqlite::{params, OptionalExtension};
+use std::ops::Range;
+
+/// Former provider families and their saved aliases are reserved. Some were
+/// stored as OpenAI-compatible, so checking the protocol tag alone would
+/// silently turn an old account into a custom endpoint. Never match models,
+/// instance names, URLs, or substrings of a custom provider's name here.
+pub fn is_retired_provider_id(id: &str) -> bool {
+    let family = id.split_once(':').map_or(id, |(family, _)| family).trim();
+    [
+        "amazon-bedrock",
+        "aws-bedrock",
+        "bedrock",
+        "anthropic",
+        "google",
+        "google-gemini",
+        "gemini",
+        "google-generative-ai",
+        "typesafe-ai",
+        "elevenlabs",
+        "elevenlabs-native",
+        "minimax-speech",
+        "mimo-audio-speech",
+        "google-gemini-audio-speech",
+        "aws-polly-tts",
+        "microsoft-speech",
+        "azure-speech",
+        "deepgram-tts",
+        "alibaba-cloud-model-studio",
+        "volcengine",
+        "deepgram",
+        "deepgram-transcription",
+        "aliyun",
+        "aliyun-nls",
+        "aliyun-nls-transcription",
+        "browser",
+        "browser-web-speech-api",
+        "mimo-audio-transcription",
+    ]
+    .iter()
+    .any(|retired| family.eq_ignore_ascii_case(retired))
+}
+
+/// Check family and stored protocol without loading account credentials.
+/// Enablement and the requested modality's capabilities are separate gates.
+pub fn is_supported_provider_identity(id: &str, kind: ProviderKind) -> bool {
+    matches!(
+        kind,
+        ProviderKind::OpenAiCompatible | ProviderKind::LocalServer
+    ) && !id.trim().is_empty()
+        && !is_retired_provider_id(id)
+}
+
+/// Whether this saved account belongs to a supported provider and protocol.
+pub fn is_supported_provider(row: &StoredProvider) -> bool {
+    is_supported_provider_identity(&row.id, row.kind)
+}
+
+/// Validate a base URL before a provider-specific path is appended. A URL
+/// carrying inline credentials, a query or a fragment is not such a base.
+pub(crate) fn provider_endpoint(base: &str) -> Option<reqwest::Url> {
+    let base = base.trim();
+    let (_, rest) = base.split_once("://")?;
+    if rest.starts_with('/') || base.contains('\\') || base.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(base).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+/// Canonical HTTP(S) origin for comparing two valid saved endpoints. Default
+/// ports are implicit. Never treat two invalid URLs as a match or log origins.
+pub fn provider_endpoint_origin(base: &str) -> Option<String> {
+    Some(provider_endpoint(base)?.origin().ascii_serialization())
+}
+
+/// Local speech overrides may address only the supported loopback hosts.
+pub fn provider_endpoint_is_loopback(base: &str) -> bool {
+    provider_endpoint(base)
+        .is_some_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
 
 /// Environment variable naming the provider id to use.
 pub const ENV_PROVIDER: &str = "AIRI_SLINT_PROVIDER";
@@ -390,6 +481,378 @@ pub fn resolve_provider(
     resolve_provider_selection(env, rows, "", "")
 }
 
+/// Parse a canonical execution selector after trimming the whole input.
+/// A bare family follows its primary/default (`None`); `family:*` explicitly
+/// addresses the default (`Some("")`); any other suffix names an exact row.
+/// Reject padding, empty components and repeated family prefixes rather than
+/// repairing them into another account. This does not confer eligibility.
+pub fn selection_parts(selector: &str) -> Option<(&str, Option<&str>)> {
+    if selector.is_empty() || selector.trim() != selector {
+        return None;
+    }
+    let Some((family, instance)) = selector.split_once(':') else {
+        return Some((selector, None));
+    };
+    if family.is_empty() || family.trim_end() != family || instance.is_empty() {
+        return None;
+    }
+    let instance = if instance == PRIMARY_INSTANCE_INFIX {
+        ""
+    } else {
+        instance
+    };
+    canonical_instance(family, instance).then_some((family, Some(instance)))
+}
+
+// The storage spelling of the default is empty. A physical `*` cannot be
+// addressed separately from that default by the execution selector grammar.
+fn canonical_instance(family: &str, instance: &str) -> bool {
+    instance != PRIMARY_INSTANCE_INFIX
+        && instance.trim() == instance
+        && !instance
+            .strip_prefix(family)
+            .is_some_and(|s| s.starts_with(':'))
+}
+
+// Choose the account before checking eligibility: a disabled or retired
+// primary must never promote a sibling.
+fn selected_row<'a>(rows: &'a [StoredProvider], selector: &str) -> Option<&'a StoredProvider> {
+    let (family, instance) = selection_parts(selector)?;
+    let row = if let Some(instance) = instance {
+        rows.iter()
+            .find(|p| p.id == family && p.instance_id == instance)?
+    } else {
+        rows.iter()
+            .find(|p| p.id == family && p.is_primary)
+            .or_else(|| {
+                rows.iter()
+                    .find(|p| p.id == family && p.instance_id.is_empty())
+            })?
+    };
+    (row.enabled && is_supported_provider(row)).then_some(row)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("provider unavailable")]
+pub(crate) struct ProviderUnavailable;
+
+/// Read only the selected account, never the other providers' credentials.
+/// `None` means no account for a bare id, where a registered client or local
+/// engine can stand alone. A rejected or missing exact selection is an error.
+pub(crate) fn selected_account(
+    repo: &ProviderRepo,
+    selector: &str,
+) -> Result<Option<StoredProvider>, ProviderUnavailable> {
+    if is_retired_provider_id(selector) {
+        return Err(ProviderUnavailable);
+    }
+    let (family, instance) = selection_parts(selector).ok_or(ProviderUnavailable)?;
+    let row = match instance {
+        Some(instance) => repo
+            .get_instance(family, instance)
+            .map_err(|_| ProviderUnavailable)?
+            .ok_or(ProviderUnavailable)?,
+        None => {
+            let Some(row) = repo.get(family).map_err(|_| ProviderUnavailable)? else {
+                return Ok(None);
+            };
+            if !row.is_primary && !row.instance_id.is_empty() {
+                return Err(ProviderUnavailable);
+            }
+            row
+        }
+    };
+    if !row.enabled || !is_supported_provider(&row) {
+        return Err(ProviderUnavailable);
+    }
+    Ok(Some(row))
+}
+
+/// Value-free failure of an account deletion and its dependent selector pins.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DeleteError {
+    /// The requested identity, reviewed revision or a dependent selector is unsafe.
+    #[error("provider configuration is unavailable")]
+    InvalidConfiguration,
+    /// The store could not commit all changes.
+    #[error("provider storage is unavailable")]
+    Storage,
+}
+
+/// Post-commit information for the owning host's clock, caches and notifications.
+#[derive(Debug)]
+pub struct DeleteReceipt {
+    /// Greatest revision removed, including all instances in a family delete.
+    pub max_deleted_at: i64,
+    /// Settings sections whose stored selectors actually changed.
+    pub changed_keys: Vec<&'static str>,
+    /// Exact stored instance suffixes; the default is the empty string.
+    pub deleted_instances: Vec<String>,
+}
+
+/// Delete one exact account (`Some("")` for the default), or a whole family
+/// (`None`). A reviewed operation requires an exact account and a matching
+/// positive revision. Only an unguarded missing target returns `Ok(None)`.
+///
+/// Determine the original bare owner before removing anything. A deleted
+/// owner's bare selectors become explicit references to the missing row;
+/// they must never authorize a sibling or an implicit local engine instead.
+pub fn delete_provider(
+    core: &crate::AppCore,
+    id: &str,
+    instance: Option<&str>,
+    expected: Option<i64>,
+) -> Result<Option<DeleteReceipt>, DeleteError> {
+    if !matches!(selection_parts(id), Some((_, None)))
+        || is_retired_provider_id(id)
+        || instance.is_some_and(|suffix| !canonical_instance(id, suffix))
+        || expected.is_some_and(|stamp| stamp <= 0 || instance.is_none())
+    {
+        return Err(DeleteError::InvalidConfiguration);
+    }
+    core.db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let mut receipt = DeleteReceipt {
+            max_deleted_at: i64::MIN,
+            changed_keys: Vec::new(),
+            deleted_instances: Vec::new(),
+        };
+        let mut primary = None;
+        let mut has_default = false;
+        {
+            // No provider configuration, label or credentials are needed here.
+            let mut statement = tx.prepare(
+                "SELECT instance_id, kind, updated_at, is_primary FROM providers WHERE id = ?1",
+            )?;
+            let mut rows = statement.query([id])?;
+            while let Some(row) = rows.next()? {
+                let suffix = row.get_ref(0)?.as_str()?;
+                let is_primary: bool = row.get(3)?;
+                if is_primary {
+                    if primary.is_some() || !canonical_instance(id, suffix) {
+                        return Err(DeleteError::InvalidConfiguration.into());
+                    }
+                    primary = Some(suffix.to_owned());
+                }
+                has_default |= suffix.is_empty();
+                if suffix == PRIMARY_INSTANCE_INFIX && instance == Some("") {
+                    return Err(DeleteError::InvalidConfiguration.into());
+                }
+                if instance.is_some_and(|selected| selected != suffix) {
+                    continue;
+                }
+                let raw_kind = row.get_ref(1)?.as_str()?.trim_matches('"');
+                let kind = serde::Deserialize::deserialize(
+                    serde::de::value::StrDeserializer::<serde::de::value::Error>::new(raw_kind),
+                ).map_err(|_| DeleteError::InvalidConfiguration)?;
+                let stamp = row.get(2)?;
+                if !canonical_instance(id, suffix) || !is_supported_provider_identity(id, kind)
+                    || expected.is_some_and(|reviewed| reviewed != stamp)
+                {
+                    return Err(DeleteError::InvalidConfiguration.into());
+                }
+                receipt.max_deleted_at = receipt.max_deleted_at.max(stamp);
+                receipt.deleted_instances.push(suffix.to_owned());
+            }
+        }
+        if receipt.deleted_instances.is_empty() {
+            return if expected.is_some() {
+                Err(DeleteError::InvalidConfiguration.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let deleted = tx.execute(
+            "DELETE FROM providers WHERE id = ?1 AND (?2 IS NULL OR instance_id = ?2)
+             AND (?3 IS NULL OR updated_at = ?3)",
+            params![id, instance, expected],
+        )?;
+        if deleted != receipt.deleted_instances.len() {
+            return Err(DeleteError::Storage.into());
+        }
+        let owner = primary.as_deref().or(has_default.then_some(""));
+        if let Some(owner) = owner.filter(|owner| instance.is_none_or(|suffix| suffix == *owner)) {
+            let suffix = if owner.is_empty() { PRIMARY_INSTANCE_INFIX } else { owner };
+            let pinned = serde_json::to_string(&format!("{id}:{suffix}"))?;
+            let now = crate::now_ms();
+            for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY, SpeechSettings::KEY,
+                HearingSettings::KEY, VisionSettings::KEY] {
+                let raw: Option<String> = tx.query_row(
+                    "SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0),
+                ).optional()?;
+                let implicit = key == HearingSettings::KEY && id == "whisper-local";
+                if raw.is_none() && !implicit {
+                    continue;
+                }
+                let Some(value) = pin_selectors(raw.as_deref().unwrap_or("{}"), id, &pinned,
+                    key == SpeechSettings::KEY, implicit)? else { continue; };
+                let changed = tx.execute(
+                    "INSERT INTO settings(key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                     WHERE settings.updated_at <= excluded.updated_at",
+                    params![key, value, now],
+                )?;
+                if changed != 1 {
+                    return Err(DeleteError::Storage.into());
+                }
+                receipt.changed_keys.push(key);
+            }
+        }
+        tx.commit()?;
+        Ok(Some(receipt))
+    }).map_err(|error| error.downcast().unwrap_or(DeleteError::Storage))
+}
+
+// Walk the original tokens of an already validated JSON object or array. Serde
+// handles quoted/escaped keys and nested values; only selected strings change,
+// leaving vendor fields, whitespace and numeric spellings byte-for-byte intact.
+fn visit_members(
+    source: &str,
+    mut visit: impl FnMut(&str, Range<usize>) -> Result<(), DeleteError>,
+) -> Result<(), DeleteError> {
+    let trimmed = source.trim_start();
+    let object = trimmed.starts_with('{');
+    if !object && !trimmed.starts_with('[') {
+        return Err(DeleteError::InvalidConfiguration);
+    }
+    let mut rest = trimmed[1..].trim_start();
+    while !rest.starts_with(['}', ']']) {
+        let field = if object {
+            let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let field = keys
+                .next()
+                .and_then(Result::ok)
+                .ok_or(DeleteError::InvalidConfiguration)?;
+            rest = rest[keys.byte_offset()..]
+                .trim_start()
+                .strip_prefix(':')
+                .ok_or(DeleteError::InvalidConfiguration)?
+                .trim_start();
+            field
+        } else {
+            String::new()
+        };
+        let mut values =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        values
+            .next()
+            .and_then(Result::ok)
+            .ok_or(DeleteError::InvalidConfiguration)?;
+        let start = source.len() - rest.len();
+        let end = start + values.byte_offset();
+        visit(&field, start..end)?;
+        let tail = source[end..].trim_start();
+        let Some(next) = tail.strip_prefix(',') else {
+            break;
+        };
+        rest = next.trim_start();
+    }
+    Ok(())
+}
+
+// Follow the editor's existing lossless-write policy on every affected row.
+fn ambiguous_number(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .is_some_and(|v| v <= i64::MIN as f64 || v >= u64::MAX as f64),
+        serde_json::Value::Object(map) => map.values().any(ambiguous_number),
+        serde_json::Value::Array(values) => values.iter().any(ambiguous_number),
+        _ => false,
+    }
+}
+
+fn pin_selectors(
+    source: &str,
+    family: &str,
+    pinned: &str,
+    speech: bool,
+    implicit_hearing: bool,
+) -> Result<Option<String>, DeleteError> {
+    let raw: serde_json::Value =
+        serde_json::from_str(source).map_err(|_| DeleteError::InvalidConfiguration)?;
+    let object = raw.as_object().ok_or(DeleteError::InvalidConfiguration)?;
+    let active = match object.get("activeProvider") {
+        None => "",
+        Some(serde_json::Value::String(value)) => value.trim(),
+        Some(_) => return Err(DeleteError::InvalidConfiguration),
+    };
+    let pin_active = active == family || (active.is_empty() && implicit_hearing);
+    let profiles = speech
+        .then(|| object.get("voiceProfiles"))
+        .flatten()
+        .and_then(serde_json::Value::as_array);
+    let bare_base = |profile: &serde_json::Value| {
+        profile
+            .get("baseProvider")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value.trim() == family)
+    };
+    if !pin_active && !profiles.is_some_and(|profiles| profiles.iter().any(bare_base)) {
+        return Ok(None);
+    }
+    if ambiguous_number(&raw) {
+        return Err(DeleteError::InvalidConfiguration);
+    }
+    let mut spans = Vec::new();
+    let mut seen_active = false;
+    let mut seen_profiles = false;
+    visit_members(source, |field, range| {
+        if field == "activeProvider" {
+            if seen_active {
+                return Err(DeleteError::InvalidConfiguration);
+            }
+            seen_active = true;
+            if pin_active {
+                spans.push(range);
+            }
+        } else if field == "voiceProfiles" && profiles.is_some() {
+            if seen_profiles {
+                return Err(DeleteError::InvalidConfiguration);
+            }
+            seen_profiles = true;
+            let mut items = profiles.into_iter().flatten();
+            visit_members(&source[range.clone()], |_, item| {
+                let profile = items.next().ok_or(DeleteError::InvalidConfiguration)?;
+                if !bare_base(profile) {
+                    return Ok(());
+                }
+                let offset = range.start + item.start;
+                let mut seen = false;
+                visit_members(&source[offset..range.start + item.end], |name, value| {
+                    if name == "baseProvider" {
+                        if seen {
+                            return Err(DeleteError::InvalidConfiguration);
+                        }
+                        seen = true;
+                        spans.push(offset + value.start..offset + value.end);
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
+    })?;
+    if pin_active && !seen_active {
+        let end = source.trim_end().len() - 1;
+        let comma = if object.is_empty() { "" } else { "," };
+        return Ok(Some(format!(
+            "{}{comma}\"activeProvider\":{pinned}{}",
+            &source[..end],
+            &source[end..]
+        )));
+    }
+    let mut result = String::with_capacity(source.len());
+    let mut copied = 0;
+    for span in spans {
+        result.push_str(&source[copied..span.start]);
+        result.push_str(pinned);
+        copied = span.end;
+    }
+    result.push_str(&source[copied..]);
+    Ok(Some(result))
+}
+
 /// Resolve a provider from the daemon-owned active selection.
 ///
 /// An active id (when non-empty) must name an enabled stored row; it takes
@@ -405,12 +868,19 @@ pub fn resolve_provider_selection(
 ) -> Option<ProviderResolution> {
     let active_provider = active_provider.trim();
     if !active_provider.is_empty() {
-        let provider = rows.iter().find(|p| p.enabled && p.id == active_provider)?;
-        return Some(resolve_stored(provider, active_model));
+        return resolve_stored(selected_row(rows, active_provider)?, active_model);
     }
     if let Some(id) = env(ENV_PROVIDER) {
-        let id = id.trim().to_string();
+        let id = id.trim();
         if !id.is_empty() {
+            // An explicit environment override is family-scoped. Never fetch
+            // its key for a retired family or an unavailable stored account.
+            if is_retired_provider_id(id) || id.contains(':') {
+                return None;
+            }
+            if rows.iter().any(|p| p.id == id) {
+                selected_row(rows, id)?;
+            }
             let config = ProviderConfig {
                 api_key: env(ENV_API_KEY),
                 base_url: env(ENV_BASE_URL),
@@ -418,35 +888,32 @@ pub fn resolve_provider_selection(
                 extra_json: Default::default(),
             };
             let model = config.model.clone().unwrap_or_default();
-            return Some(ProviderResolution { id, config, model });
+            return Some(ProviderResolution {
+                id: id.to_owned(),
+                config,
+                model,
+            });
         }
     }
     let provider = rows.iter().find(|p| p.enabled)?;
-    Some(resolve_stored(provider, ""))
+    if !is_supported_provider(provider) {
+        return None;
+    }
+    resolve_stored(selected_row(rows, &provider.id)?, "")
 }
 
-fn resolve_stored(provider: &StoredProvider, active_model: &str) -> ProviderResolution {
-    let config: ProviderConfig = match serde::Deserialize::deserialize(&provider.config) {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::warn!(
-                provider_id = %provider.id,
-                error = %err,
-                "stored provider config failed to deserialize; using empty config"
-            );
-            ProviderConfig::default()
-        }
-    };
+fn resolve_stored(provider: &StoredProvider, active_model: &str) -> Option<ProviderResolution> {
+    let config: ProviderConfig = serde::Deserialize::deserialize(&provider.config).ok()?;
     let model = if active_model.trim().is_empty() {
         config.model.clone().unwrap_or_default()
     } else {
         active_model.trim().to_owned()
     };
-    ProviderResolution {
+    Some(ProviderResolution {
         id: provider.id.clone(),
         config,
         model,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -467,6 +934,190 @@ mod tests {
         }
     }
 
+    fn deletion_profile() -> (tempfile::TempDir, crate::AppCore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = anima_store::Database::open(&dir.path().join("accounts.sqlite")).unwrap();
+        (dir, crate::AppCore::new(db))
+    }
+
+    fn saved_account(core: &crate::AppCore, family: &str, suffix: &str, primary: bool, stamp: i64) {
+        let mut account = row(family, true, serde_json::json!({"model":"saved"}));
+        account.is_primary = primary;
+        account.instance_id = suffix.into();
+        account.updated_at = stamp;
+        core.provider_repo().upsert_instance(&account).unwrap();
+    }
+
+    fn seed_section(core: &crate::AppCore, key: &str, raw: &str, stamp: i64) {
+        core.db
+            .with_connection(|conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES (?1, ?2, ?3)",
+                    params![key, raw, stamp],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn section(core: &crate::AppCore, key: &str) -> (String, i64) {
+        core.db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value, updated_at FROM settings WHERE key = ?1",
+                    [key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn reviewed_delete_rejects_stale_or_ambiguous_targets() {
+        let (_dir, core) = deletion_profile();
+        saved_account(&core, "openai", "", false, 8);
+        saved_account(&core, "openai", "work", true, 9);
+        let repo = core.provider_repo();
+        let original = repo.list().unwrap();
+        for (instance, stamp) in [
+            (None, 9),
+            (Some("work"), 8),
+            (Some("work"), 0),
+            (Some("missing"), 9),
+            (Some("*"), 8),
+            (Some(" work"), 9),
+            (Some("openai:work"), 9),
+        ] {
+            assert_eq!(
+                delete_provider(&core, "openai", instance, Some(stamp)).unwrap_err(),
+                DeleteError::InvalidConfiguration
+            );
+        }
+        assert_eq!(repo.list().unwrap(), original);
+        let mut hidden = row("openai", true, serde_json::json!({}));
+        hidden.instance_id = "archived".into();
+        hidden.kind = ProviderKind::GoogleGemini;
+        hidden.updated_at = 10;
+        repo.upsert_instance(&hidden).unwrap();
+        assert!(delete_provider(&core, "openai", None, None).is_err());
+        assert!(delete_provider(&core, "openai", Some("archived"), Some(10)).is_err());
+        let receipt = delete_provider(&core, "openai", Some("work"), Some(9))
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.deleted_instances, ["work"]);
+        assert_eq!(receipt.max_deleted_at, 9);
+        assert!(delete_provider(&core, "openai", Some("work"), Some(9)).is_err());
+        assert!(delete_provider(&core, "openai", Some("work"), None)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            repo.get_instance("openai", "archived").unwrap(),
+            Some(hidden)
+        );
+        saved_account(&core, "openai", "*", false, 11);
+        assert!(delete_provider(&core, "openai", Some(""), Some(8)).is_err());
+        assert!(repo.get_instance("openai", "").unwrap().is_some());
+        assert!(repo.get_instance("openai", "*").unwrap().is_some());
+    }
+
+    #[test]
+    fn family_delete_pins_only_original_owner_and_preserves_unrelated_json() {
+        let (_dir, core) = deletion_profile();
+        saved_account(&core, "demo", "", false, 99);
+        saved_account(&core, "demo", "work", true, 15);
+        saved_account(&core, "other", "", false, 100);
+        let chat =
+            r#"{ "active\u0050rovider" : " demo ", "opaque": [18446744073709551615, 0.1000] }"#;
+        let mirror = r#"{"activeProvider":"other","id":18446744073709551617}"#;
+        let speech = r#"{ "activeProvider":"virtual-audio-studio", "voiceProfiles":[{"baseProvider":"demo", "vendor":"demo"},{"baseProvider":"demo:*"}, {"baseProvider":"demo:archive"},{"baseProvider":" demo "},{}] }"#;
+        let vision = r#"{"activeProvider":"demo:*"}"#;
+        for (key, raw) in [
+            (ChatProviderSettings::KEY, chat),
+            (ConsciousnessSettings::KEY, mirror),
+            (SpeechSettings::KEY, speech),
+            (VisionSettings::KEY, vision),
+        ] {
+            seed_section(&core, key, raw, 7);
+        }
+        let mut receipt = delete_provider(&core, "demo", None, None).unwrap().unwrap();
+        receipt.deleted_instances.sort();
+        assert_eq!(receipt.deleted_instances, ["", "work"]);
+        assert_eq!(receipt.max_deleted_at, 99);
+        assert_eq!(
+            receipt.changed_keys,
+            [ChatProviderSettings::KEY, SpeechSettings::KEY]
+        );
+        assert_eq!(
+            section(&core, ChatProviderSettings::KEY).0,
+            chat.replace(" demo ", "demo:work")
+        );
+        assert_eq!(
+            section(&core, ConsciousnessSettings::KEY),
+            (mirror.to_owned(), 7)
+        );
+        assert_eq!(
+            section(&core, SpeechSettings::KEY).0,
+            speech
+                .replacen("\"demo\"", "\"demo:work\"", 1)
+                .replace(" demo ", "demo:work")
+        );
+        assert_eq!(section(&core, VisionSettings::KEY), (vision.to_owned(), 7));
+        assert!(core.provider_repo().get("demo").unwrap().is_none());
+        assert!(core.provider_repo().get("other").unwrap().is_some());
+        let store = anima_store::SettingsRepo::new(core.db.clone());
+        assert!(store
+            .get::<HearingSettings>(HearingSettings::KEY)
+            .unwrap()
+            .is_none());
+        saved_account(&core, "whisper-local", "", false, 101);
+        delete_provider(&core, "whisper-local", Some(""), Some(101))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .get::<HearingSettings>(HearingSettings::KEY)
+                .unwrap()
+                .unwrap()
+                .active_provider,
+            "whisper-local:*"
+        );
+    }
+
+    #[test]
+    fn failed_pin_rolls_back_the_family_and_all_settings() {
+        let (_dir, core) = deletion_profile();
+        saved_account(&core, "whisper-local", "", false, 11);
+        saved_account(&core, "whisper-local", "work", true, 12);
+        let original = core.provider_repo().list().unwrap();
+        let chat = r#"{"activeProvider":"whisper-local", "model":"retain"}"#;
+        seed_section(&core, ChatProviderSettings::KEY, chat, 7);
+        for (hearing, stamp, error) in [
+            (r#"{"activeProvider":""}"#, i64::MAX, DeleteError::Storage),
+            (
+                r#"{"vendor":18446744073709551617}"#,
+                9,
+                DeleteError::InvalidConfiguration,
+            ),
+            (
+                r#"{"activeProvider":false}"#,
+                9,
+                DeleteError::InvalidConfiguration,
+            ),
+        ] {
+            seed_section(&core, HearingSettings::KEY, hearing, stamp);
+            assert_eq!(
+                delete_provider(&core, "whisper-local", None, None).unwrap_err(),
+                error
+            );
+            assert_eq!(core.provider_repo().list().unwrap(), original);
+            assert_eq!(section(&core, ChatProviderSettings::KEY), (chat.into(), 7));
+            assert_eq!(
+                section(&core, HearingSettings::KEY),
+                (hearing.into(), stamp)
+            );
+        }
+    }
+
     fn empty_env(_: &str) -> Option<String> {
         None
     }
@@ -481,11 +1132,48 @@ mod tests {
     }
 
     #[test]
+    fn provider_origins_preserve_scheme_host_and_effective_port_without_credentials() {
+        let origin = provider_endpoint_origin("https://Example.org:443/private/path").unwrap();
+        assert_eq!(origin, "https://example.org");
+        for other in [
+            "http://example.org",
+            "https://example.org:8443",
+            "https://other.example.org",
+        ] {
+            assert_ne!(origin, provider_endpoint_origin(other).unwrap());
+        }
+        for invalid in [
+            "https:///missing-host",
+            "file://localhost/tmp",
+            "http://secret@localhost/v1",
+            "https://user:password@127.0.0.1/",
+            "http://localhost/?token=x",
+            "http://localhost/#fragment",
+        ] {
+            assert!(provider_endpoint_origin(invalid).is_none());
+            assert!(!provider_endpoint_is_loopback(invalid));
+        }
+        for local in [
+            "http://127.0.0.1:8000/v1",
+            "https://LOCALHOST",
+            "http://[::1]",
+        ] {
+            assert!(provider_endpoint_is_loopback(local));
+        }
+        assert!(!provider_endpoint_is_loopback(
+            "https://localhost.example.org"
+        ));
+        assert!(!provider_endpoint_is_loopback(
+            "https://example.org/127.0.0.1"
+        ));
+    }
+
+    #[test]
     fn env_override_wins_over_stored_rows() {
         let env = env_fn(&[
-            (ENV_PROVIDER, "anthropic"),
+            (ENV_PROVIDER, "openrouter-ai"),
             (ENV_API_KEY, "sk-test"),
-            (ENV_MODEL, "claude-x"),
+            (ENV_MODEL, "anthropic/claude-x"),
         ]);
         let rows = [row(
             "openai",
@@ -493,9 +1181,9 @@ mod tests {
             serde_json::json!({ "model": "stored-model" }),
         )];
         let r = resolve_provider(env, &rows).unwrap();
-        assert_eq!(r.id, "anthropic");
+        assert_eq!(r.id, "openrouter-ai");
         assert_eq!(r.config.api_key.as_deref(), Some("sk-test"));
-        assert_eq!(r.model, "claude-x");
+        assert_eq!(r.model, "anthropic/claude-x");
     }
 
     #[test]
@@ -524,12 +1212,101 @@ mod tests {
     }
 
     #[test]
-    fn malformed_stored_config_defaults_to_empty_config() {
-        let rows = [row("openai", true, serde_json::json!("not an object"))];
-        let r = resolve_provider(empty_env, &rows).unwrap();
-        assert_eq!(r.id, "openai");
-        assert!(r.config.api_key.is_none());
-        assert_eq!(r.model, "");
+    fn malformed_stored_config_does_not_supply_fallback_credentials() {
+        let rows = [
+            row("openai", true, serde_json::json!("not an object")),
+            row("other", true, serde_json::json!({"api_key":"other-key"})),
+        ];
+        assert!(resolve_provider(empty_env, &rows).is_none());
+    }
+
+    #[test]
+    fn retired_provider_selection_never_consults_fallback_credentials() {
+        for id in [
+            "anthropic",
+            "aws-bedrock",
+            "google-generative-ai",
+            "typesafe-ai",
+            "elevenlabs-native",
+            "minimax-speech",
+            "deepgram-transcription",
+            "browser-web-speech-api",
+            "mimo-audio-speech",
+            "mimo-audio-transcription",
+        ] {
+            let rows = [
+                row(
+                    id,
+                    true,
+                    serde_json::json!({"apiKey":"old", "baseUrl":"https://old.invalid"}),
+                ),
+                row("openai", true, serde_json::json!({"apiKey":"other"})),
+            ];
+            assert!(resolve_provider_selection(
+                |_| panic!("active selection read env"),
+                &rows,
+                id,
+                ""
+            )
+            .is_none());
+            assert!(resolve_provider(empty_env, &rows).is_none());
+            let env = |key: &str| {
+                assert_eq!(key, ENV_PROVIDER, "rejected family fetched credentials");
+                Some(format!(" {} ", id.to_ascii_uppercase()))
+            };
+            assert!(resolve_provider(env, &rows[1..]).is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_primary_does_not_promote_a_compatible_sibling() {
+        let default = row(
+            "custom-gemini",
+            true,
+            serde_json::json!({
+                "apiKey":"explicit-key", "baseUrl":"https://compatible.invalid/v1", "model":"google/gemini"
+            }),
+        );
+        let mut primary = row(
+            "custom-gemini",
+            true,
+            serde_json::json!({"apiKey":"legacy-key"}),
+        );
+        primary.instance_id = "work".into();
+        primary.is_primary = true;
+        let mut rows = [default, primary];
+        for kind in [
+            ProviderKind::Anthropic,
+            ProviderKind::GoogleGemini,
+            ProviderKind::AwsBedrock,
+        ] {
+            rows[1].kind = kind;
+            for selector in [
+                "custom-gemini",
+                "custom-gemini:work",
+                "custom-gemini:",
+                "custom-gemini: *",
+                "custom-gemini:custom-gemini:*",
+            ] {
+                assert!(resolve_provider_selection(
+                    |_| panic!("borrowed env"),
+                    &rows,
+                    selector,
+                    ""
+                )
+                .is_none());
+            }
+            assert!(resolve_provider(empty_env, &rows).is_none());
+            assert!(resolve_provider(env_fn(&[(ENV_PROVIDER, "custom-gemini")]), &rows).is_none());
+            let selected =
+                resolve_provider_selection(empty_env, &rows, "custom-gemini:*", "").unwrap();
+            assert_eq!(selected.config.api_key.as_deref(), Some("explicit-key"));
+            assert_eq!(selected.model, "google/gemini");
+        }
+        rows[1].kind = ProviderKind::LocalServer;
+        let selected =
+            resolve_provider_selection(empty_env, &rows, "custom-gemini", "local").unwrap();
+        assert_eq!(selected.config.api_key.as_deref(), Some("legacy-key"));
     }
 
     #[test]
@@ -894,10 +1671,10 @@ mod tests {
         );
         b.instance_id = "b".to_string();
         let rows = [a, b];
-        let first = resolve_provider_selection(empty_env, &rows, "provider-a", "").unwrap();
+        let first = resolve_provider_selection(empty_env, &rows, "provider-a:a", "").unwrap();
         assert_eq!(first.id, "provider-a");
         assert_eq!(first.model, "model-a");
-        let second = resolve_provider_selection(empty_env, &rows, "provider-b", "").unwrap();
+        let second = resolve_provider_selection(empty_env, &rows, "provider-b:b", "").unwrap();
         assert_eq!(second.id, "provider-b");
         assert_eq!(second.model, "model-b");
     }

@@ -17,7 +17,7 @@ const DT: f64 = 1. / 60.;
 const SAVE: &str = "provider-favorite-save";
 const EMPTY: &str = "No favorite models yet";
 const OPENAI: &str = "p-openai";
-const ANTHROPIC: &str = "p-anthropic";
+const GROQ: &str = "groq";
 
 fn run<T>(task: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -62,8 +62,8 @@ impl Favorites {
             handle.skip_onboarding().await.unwrap();
             for (id, instance, label) in [
                 (OPENAI, "", "Personal"),
-                (ANTHROPIC, "", "Home"),
-                (ANTHROPIC, "work", "Studio"),
+                (GROQ, "", "Home"),
+                (GROQ, "work", "Studio"),
             ] {
                 handle
                     .save_provider(ProviderEdit {
@@ -276,16 +276,16 @@ fn malformed_and_unreadable_favorites_leave_chat_usable_without_offering_a_reset
 
 #[test]
 fn saving_a_primary_clears_family_tombstones_but_saving_its_sibling_does_not() {
-    let family = ["p-anthropic::claude-3", "p-anthropic:claude-3"];
-    let primary = ["p-anthropic:work::claude-3", "p-anthropic:work:claude-3"];
-    let sibling = ["p-anthropic:*::claude-3", "p-anthropic:*:claude-3"];
+    let family = ["groq::llama-3", "groq:llama-3"];
+    let primary = ["groq:work::llama-3", "groq:work:llama-3"];
+    let sibling = ["groq:*::llama-3", "groq:*:llama-3"];
     let tombstones = [family, primary, sibling].concat();
     let source = json!({"favorites":[], "deletedKeys":tombstones});
     for (active, expected, retained) in [
-        (ANTHROPIC, "p-anthropic:work", sibling.to_vec()),
-        ("p-anthropic:*", "p-anthropic:*", [family, primary].concat()),
+        (GROQ, "groq:work", sibling.to_vec()),
+        ("groq:*", "groq:*", [family, primary].concat()),
     ] {
-        let mut page = Favorites::open(source.to_string(), (active, "claude-3"));
+        let mut page = Favorites::open(source.to_string(), (active, "llama-3"));
         page.save();
         let saved = page.stored();
         let [favorite] = saved["favorites"].as_array().unwrap().as_slice() else {
@@ -293,8 +293,8 @@ fn saving_a_primary_clears_family_tombstones_but_saving_its_sibling_does_not() {
         };
         assert!(favorite["id"].as_str().is_some_and(|id| !id.is_empty()));
         assert_eq!(favorite["provider"], expected);
-        assert_eq!(favorite["model"], "claude-3");
-        assert_eq!(favorite["name"], format!("{expected} (claude-3)"));
+        assert_eq!(favorite["model"], "llama-3");
+        assert_eq!(favorite["name"], format!("{expected} (llama-3)"));
         assert_eq!(saved["deletedKeys"], json!(retained));
     }
 }
@@ -377,7 +377,7 @@ fn denied_save_or_removal_keeps_the_list_and_never_announces_success() {
                 (OPENAI, "gpt"),
             )
         } else {
-            (r#"{"favorites":[]}"#, (ANTHROPIC, "claude-3"))
+            (r#"{"favorites":[]}"#, (GROQ, "llama-3"))
         };
         let mut page = Favorites::open(source, active);
         page.db
@@ -400,7 +400,7 @@ fn denied_save_or_removal_keeps_the_list_and_never_announces_success() {
             assert!(node(&tree, "provider-favorite-remove-0").is_some());
         } else {
             assert!(tree.to_string().contains(EMPTY));
-            assert_eq!(model(&tree), Some("claude-3"));
+            assert_eq!(model(&tree), Some("llama-3"));
         }
         page.db.execute_batch("DROP TRIGGER reject_write").unwrap();
         if remove {
@@ -409,22 +409,22 @@ fn denied_save_or_removal_keeps_the_list_and_never_announces_success() {
             assert_eq!(page.stored()["favorites"], json!([]));
         } else {
             page.save();
-            assert_eq!(page.stored()["favorites"][0]["model"], "claude-3");
+            assert_eq!(page.stored()["favorites"][0]["model"], "llama-3");
         }
     }
 }
 
 #[test]
 fn a_family_favorite_stages_the_named_primary_until_use_for_chat() {
-    let source = json!({"favorites":[{"id":"fav-1", "name":"Anthropic (claude-3)",
-        "provider":ANTHROPIC, "model":"claude-3"}]});
+    let source = json!({"favorites":[{"id":"fav-1", "name":"Groq (llama-3)",
+        "provider":GROQ, "model":"llama-3"}]});
     let mut page = Favorites::open(source.to_string(), ("", ""));
     let handle = page.ui.state.runtime_handle().unwrap();
     let before = run(handle.saved_settings::<ChatProviderSettings>()).unwrap();
     let mirror = run(handle.saved_settings::<ConsciousnessSettings>()).unwrap();
     page.press("provider-favorite-0");
     let tree = page.ui.accessibility_json();
-    assert_eq!(model(&tree), Some("claude-3"));
+    assert_eq!(model(&tree), Some("llama-3"));
     assert!(tree.to_string().contains("Selected account: Studio"));
     assert!(node(&tree, "provider-status").is_none());
     assert_eq!(
@@ -439,8 +439,8 @@ fn a_family_favorite_stages_the_named_primary_until_use_for_chat() {
     page.feedback("provider-status", "status", "Chat provider saved.");
     let chat = run(handle.settings::<ChatProviderSettings>()).unwrap();
     let saved = run(handle.settings::<ConsciousnessSettings>()).unwrap();
-    assert_eq!(chat.active_provider, "p-anthropic:work");
-    assert_eq!(chat.active_model, "claude-3");
+    assert_eq!(chat.active_provider, "groq:work");
+    assert_eq!(chat.active_model, "llama-3");
     assert_eq!(saved.active_provider, chat.active_provider);
     assert_eq!(saved.active_model, chat.active_model);
     assert!(
@@ -455,7 +455,7 @@ fn a_family_favorite_stages_the_named_primary_until_use_for_chat() {
 #[test]
 fn removing_one_favorite_keeps_the_other_named_after_quit_and_reopen() {
     let a = json!({"id":"fav-a", "name":"OpenAI (gpt-4o)", "provider":OPENAI, "model":"gpt-4o"});
-    let b = json!({"id":"fav-b", "name":"Anthropic (claude-3)", "provider":ANTHROPIC, "model":"claude-3"});
+    let b = json!({"id":"fav-b", "name":"Groq (llama-3)", "provider":GROQ, "model":"llama-3"});
     let mut page = Favorites::open(json!({"favorites":[a,b]}).to_string(), ("", ""));
     page.remove();
     page.feedback("provider-status", "status", "Favorite removed.");
@@ -469,7 +469,7 @@ fn removing_one_favorite_keeps_the_other_named_after_quit_and_reopen() {
                 .contains(&json!("p-openai::gpt-4o"))
         );
         let tree = page.ui.accessibility_json().to_string();
-        assert!(tree.contains("Anthropic (claude-3)") && tree.contains("p-anthropic · claude-3"));
+        assert!(tree.contains("Groq (llama-3)") && tree.contains("groq · llama-3"));
         assert!(!tree.contains("OpenAI (gpt-4o)") && !tree.contains("p-openai · gpt-4o"));
     };
     surviving(&page);
@@ -494,7 +494,7 @@ fn saving_again_after_quit_and_reopen_reuses_the_same_record() {
 fn held_favorite_actions_cannot_choose_or_remove_a_replacement_in_the_same_slot() {
     let source = json!({"favorites":[{"id":"fav-1", "name":"Custom",
         "provider":OPENAI, "model":"gpt-4o"}]});
-    let mut page = Favorites::open(source.to_string(), (ANTHROPIC, "claude-3"));
+    let mut page = Favorites::open(source.to_string(), (GROQ, "llama-3"));
     let handle = page.ui.state.runtime_handle().unwrap();
     for (key, next) in [
         ("provider-favorite-0", "gpt-4x"),
@@ -518,7 +518,7 @@ fn held_favorite_actions_cannot_choose_or_remove_a_replacement_in_the_same_slot(
         page.ui.pointer_up(x, y);
         page.ui.frame(DT);
         let tree = page.ui.accessibility_json();
-        assert_eq!(model(&tree), Some("claude-3"));
+        assert_eq!(model(&tree), Some("llama-3"));
         assert!(node(&tree, "provider-favorite-confirm").is_none());
         assert_eq!(page.stored()["favorites"][0]["model"], next);
     }

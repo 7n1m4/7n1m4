@@ -235,7 +235,7 @@ impl DiscordEdit {
     /// Voice response policies.
     pub const VOICE_MODES: &'static [&'static str] = &["puppet", "voicenote", "none"];
     /// Voice call policies.
-    pub const VOICE_CALLS: &'static [&'static str] = &["classic", "gemini", "off"];
+    pub const VOICE_CALLS: &'static [&'static str] = &["classic", "off"];
 
     /// All four selections must match the editor's exact, field-specific values.
     pub fn choices_valid(settings: &DiscordSettingsView) -> bool {

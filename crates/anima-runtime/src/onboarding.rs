@@ -50,6 +50,12 @@ pub enum OnboardingError {
     /// Completed setup has no valid active companion; do not create another one.
     #[error("Your selected companion is unavailable. Choose a companion in the library.")]
     MissingActiveCard,
+    /// A retired chat route requires an explicit replacement before launch.
+    #[error("Choose an available provider in Reasoning engine.")]
+    InvalidReasoning,
+    /// The chosen image account cannot be used in this version.
+    #[error("Choose an available image provider in Vision.")]
+    InvalidVision,
     /// A malformed speech selection cannot safely be applied to this profile.
     #[error("Review the provider, model, voice, rate and pitch in Speech.")]
     InvalidSpeech,
@@ -340,6 +346,7 @@ impl crate::RuntimeHandle {
             }
             let draft = &onboarding.draft;
             let provider = selection::initial_provider(&services.core.db, draft, cfg!(target_os = "ios"))?;
+            validate_routes(&services.core, &store, draft, authored, &provider, saved_hearing.as_ref())?;
             let model = draft
                 .get("llmModel")
                 .and_then(Value::as_str)
@@ -481,6 +488,66 @@ fn implicit_hearing_provider(draft: &Value, authored: &Value) -> bool {
         && draft_text(authored, "hearingProvider").is_none()
 }
 
+fn validate_routes(
+    core: &anima_core::AppCore,
+    store: &SettingsStore,
+    draft: &Value,
+    authored: &Value,
+    provider: &str,
+    saved_hearing: Option<&HearingSettings>,
+) -> Result<(), OnboardingError> {
+    use selection::check_account;
+
+    // A factory default is not consent to replace a retired active route.
+    // Require an explicit choice, including when resuming a sparse Quick Start.
+    if !draft["llmProvider"].is_string() {
+        for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+            if let Some(saved) = store
+                .load_opt::<Value>(key)
+                .map_err(|_| OnboardingError::Store)?
+            {
+                if let Some(id) = draft_text(&saved, "activeProvider") {
+                    if crate::provider_tools::is_reserved_on_device(id) && id != provider {
+                        return Err(OnboardingError::InvalidReasoning);
+                    }
+                    check_account(core, id, OnboardingError::InvalidReasoning)?;
+                }
+            }
+        }
+    }
+    check_account(core, provider, OnboardingError::InvalidReasoning)?;
+    if module_enabled(draft, "vision") {
+        if let Some(id) = draft_text(authored, "visionProvider") {
+            check_account(core, id, OnboardingError::InvalidVision)?;
+        }
+    }
+    if let Some(id) = draft_text(draft, "ttsProvider") {
+        if draft_text(authored, "ttsProvider").is_none()
+            && draft_text(authored, "speechProvider").is_none()
+        {
+            if let Some(saved) = crate::settings::saved_section::<SpeechSettings>(store)
+                .map_err(|_| OnboardingError::Store)?
+            {
+                check_account(core, &saved.active_provider, OnboardingError::InvalidSpeech)?;
+            }
+        }
+        check_account(core, id, OnboardingError::InvalidSpeech)?;
+    }
+    if let Some(id) = draft_text(draft, "sttProvider") {
+        if implicit_hearing_provider(draft, authored) {
+            if let Some(saved) = saved_hearing {
+                check_account(
+                    core,
+                    &saved.active_provider,
+                    OnboardingError::InvalidHearing,
+                )?;
+            }
+        }
+        check_account(core, id, OnboardingError::InvalidHearing)?;
+    }
+    Ok(())
+}
+
 fn selected_vessel<'a>(
     services: &crate::Services,
     draft: &'a Value,
@@ -586,7 +653,9 @@ fn stage_preferences(
     // provider model. Never pass the browser draft's factory labels as paths.
     let speech_provider = draft_text(draft, "ttsProvider");
     let mut speech = serde_json::Map::new();
-    if !module_enabled(draft, "speech") {
+    if !module_enabled(draft, "speech")
+        || speech_provider.is_some_and(|id| speech_engine(id) == "speech-noop")
+    {
         speech.insert("enabled".into(), Value::Bool(false));
     }
     for (key, field, valid) in [

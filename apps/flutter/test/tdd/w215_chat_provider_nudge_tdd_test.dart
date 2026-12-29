@@ -53,11 +53,13 @@ void main() {
       });
     }
 
-    test('only emptiness after trim matters, not content identity', () {
+    test('blank or retired selectors reopen setup, not routed model names', () {
       expect(shouldShowProviderNudge('x', 'y'), isFalse);
       expect(shouldShowProviderNudge(' x ', ' y '), isFalse);
       expect(shouldShowProviderNudge('x', ' '), isTrue);
       expect(shouldShowProviderNudge(' ', 'y'), isTrue);
+      expect(shouldShowProviderNudge('Gemini:old', 'y'), isTrue);
+      expect(shouldShowProviderNudge('router:gemini', 'gemini'), isFalse);
     });
   });
 

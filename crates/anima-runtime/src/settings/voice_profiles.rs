@@ -10,7 +10,7 @@ use crate::voice::{
 };
 use crate::{RuntimeError, RuntimeHandle};
 use anima_core::settings::{SettingsSection, SpeechSettings, UserProfileSettings};
-use anima_core::{CoreEvent, SettingsStore};
+use anima_core::{AppCore, CoreEvent, SettingsStore};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,7 @@ pub(crate) fn valid_voice_profile_base(provider: &str, model: &str, voice: &str)
     let family = parts.next().unwrap_or_default();
     part(family)
         && !matches!(family, VIRTUAL | "speech-noop")
+        && crate::engines::speech_family(family)
         && parts
             .next()
             .is_none_or(|instance| instance == "*" || part(instance))
@@ -190,6 +191,38 @@ fn check_id(id: &str) -> Result<(), VoiceProfileError> {
     }
 }
 
+// A generic edit may carry old profiles through unchanged. Only a new route
+// grants authority to a provider, including when a profile is not selected yet.
+pub(super) fn guard_base_changes(
+    core: &AppCore,
+    before: &Value,
+    after: &Value,
+) -> Result<(), SettingsError> {
+    fn base(row: &Value) -> Option<(Option<&str>, &str)> {
+        Some((
+            row.get("id").and_then(Value::as_str),
+            row.get("baseProvider")?.as_str()?,
+        ))
+    }
+    let previous: HashSet<_> = before["voiceProfiles"]
+        .as_array()
+        .ok_or(SettingsError::Invalid)?
+        .iter()
+        .filter_map(base)
+        .collect();
+    for (id, provider) in after["voiceProfiles"]
+        .as_array()
+        .ok_or(SettingsError::Invalid)?
+        .iter()
+        .filter_map(base)
+    {
+        if !previous.contains(&(id, provider)) {
+            super::validate_provider_selection(core, provider)?;
+        }
+    }
+    Ok(())
+}
+
 // A generic settings edit can still write legacy direct-provider options,
 // including rows that predate stable IDs. It must not discard hidden options
 // or turn a profile removal into an implicit selection of a different row.
@@ -335,12 +368,15 @@ impl VoiceProfile {
         })
     }
 
-    fn check_route(&self) -> Result<(), VoiceProfileError> {
+    fn check_route(&self, core: &AppCore) -> Result<(), VoiceProfileError> {
         check_id(&self.id)?;
         if !valid_voice_profile_base(&self.base_provider, &self.base_model, &self.base_voice) {
             return Err(VoiceProfileError::InvalidBase);
         }
-        Ok(())
+        super::validate_provider_selection(core, &self.base_provider).map_err(|error| match error {
+            SettingsError::Invalid => VoiceProfileError::InvalidBase,
+            SettingsError::Storage | SettingsError::Runtime(_) => VoiceProfileError::Storage,
+        })
     }
 
     fn fields(&self) -> Value {
@@ -428,11 +464,11 @@ impl RuntimeHandle {
         &self,
         profile: VoiceProfile,
     ) -> Result<VoiceProfiles, VoiceProfileError> {
-        profile.check_route()?;
         if !profile.ust.custom_replacements.is_empty() {
             return Err(VoiceProfileError::Rules);
         }
-        self.change_voice_profiles(move |_, current, speech| {
+        self.change_voice_profiles(move |core, current, speech| {
+            profile.check_route(core)?;
             if current.profiles.iter().any(|row| row.id == profile.id) {
                 return Err(VoiceProfileError::DuplicateId);
             }
@@ -449,15 +485,15 @@ impl RuntimeHandle {
         expected: VoiceProfile,
         profile: VoiceProfile,
     ) -> Result<VoiceProfiles, VoiceProfileError> {
-        profile.check_route()?;
         if profile.id != expected.id {
             return Err(VoiceProfileError::FixedId);
         }
         if profile.ust.custom_replacements != expected.ust.custom_replacements {
             return Err(VoiceProfileError::Rules);
         }
-        self.change_voice_profiles(move |_, current, speech| {
+        self.change_voice_profiles(move |core, current, speech| {
             let index = current.target(&expected)?;
+            profile.check_route(core)?;
             let row = speech.voice_profiles[index]
                 .as_object_mut()
                 .ok_or(VoiceProfileError::Malformed)?;
@@ -493,9 +529,9 @@ impl RuntimeHandle {
         &self,
         expected: VoiceProfile,
     ) -> Result<VoiceProfiles, VoiceProfileError> {
-        self.change_voice_profiles(move |_, current, speech| {
+        self.change_voice_profiles(move |core, current, speech| {
             current.target(&expected)?;
-            expected.check_route()?;
+            expected.check_route(core)?;
             speech.active_provider = VIRTUAL.into();
             speech.active_model = expected.base_model;
             speech.voice = expected.id;
@@ -510,12 +546,12 @@ impl RuntimeHandle {
         &self,
         expected: VoiceProfile,
     ) -> Result<VoiceProfiles, VoiceProfileError> {
-        self.change_voice_profiles(move |store, current, speech| {
+        self.change_voice_profiles(move |core, current, speech| {
             let index = current.target(&expected)?;
             if current.selected_id.as_ref() == Some(&expected.id) {
                 return Err(VoiceProfileError::Selected);
             }
-            if saved_section::<UserProfileSettings>(store)
+            if saved_section::<UserProfileSettings>(&core.settings())
                 .map_err(|_| VoiceProfileError::Storage)?
                 .is_some_and(|user| user.voice_profile_id == expected.id)
             {
@@ -532,11 +568,7 @@ impl RuntimeHandle {
     // the public SpeechSettings projection would discard private options.
     async fn change_voice_profiles(
         &self,
-        change: impl FnOnce(
-                &SettingsStore,
-                &VoiceProfiles,
-                &mut SpeechSettings,
-            ) -> Result<(), VoiceProfileError>
+        change: impl FnOnce(&AppCore, &VoiceProfiles, &mut SpeechSettings) -> Result<(), VoiceProfileError>
             + Send
             + 'static,
     ) -> Result<VoiceProfiles, VoiceProfileError> {
@@ -551,7 +583,7 @@ impl RuntimeHandle {
             let mut speech =
                 SpeechSettings::deserialize(&stored).map_err(|_| VoiceProfileError::Malformed)?;
             let current = VoiceProfiles::read(&speech)?;
-            change(&store, &current, &mut speech)?;
+            change(&services.core, &current, &mut speech)?;
             let updated = VoiceProfiles::read(&speech)?;
             if updated == current {
                 return Ok(current);

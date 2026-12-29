@@ -5,7 +5,7 @@ name = "anima-stt"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) and local whisper transcription for Anima"
+description = "OpenAI-compatible and local Whisper transcription for Anima"
 
 [features]
 default = ["whisper-local"]
@@ -23,15 +23,8 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }
-bytes = { workspace = true }
 dirs = { workspace = true }
 reqwest = { workspace = true }
-# Keep tokio-tungstenite on the 0.24 line: a single
-# tungstenite major in the lock file instead of 0.24 + 0.30.
-tokio-tungstenite = { version = "0.24", default-features = false, features = [
-  "rustls-tls-webpki-roots",
-  "connect"
-] }
 sha2 = { workspace = true }
 whisper-rs = { version = "0.16.0", optional = true }
 

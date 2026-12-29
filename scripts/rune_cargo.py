@@ -68,7 +68,7 @@ def _targets(rows: list[dict]) -> list[_Target]:
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict) or not isinstance(row.get("target"), dict):
             raise ValueError(f"Cargo case {index} requires a target object")
-        if row.get("status") in ("pending", "retired"):
+        if row.get("status") in ("pending", "retired", "withdrawn"):
             raise ValueError(f"Cargo case {index} is not a runnable replacement")
         target = row["target"]
         if set(target) - {"package", "binary", "name", "features"}:

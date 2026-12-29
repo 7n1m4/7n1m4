@@ -315,7 +315,7 @@ void main() {
                   'providers': <Map<String, dynamic>>[
                     <String, dynamic>{
                       'id': 'openai',
-                      'kind': 'openai',
+                      'kind': 'open-ai-compatible',
                       'model': 'gpt-test',
                       'enabled': true,
                     },

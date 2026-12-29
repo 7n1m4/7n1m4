@@ -3,7 +3,7 @@
 // TDD coverage for the generated onboarding copy (W188).
 //
 // Prod is a `part of` file: `OnboardingStrings` is a const class with
-// 734 string getters and no locale/delegate/lookup API (grep for
+// English string getters and no locale/delegate/lookup API (grep for
 // `Locale(`, `supportedLocales`, `isSupported` in the .g.dart finds
 // none - the generated copy is English-only). So this file exercises
 // the reachable surface for real: every getter on both the `instance`
@@ -215,7 +215,7 @@ void main() {
       expect(s4.stepsExperienceArchetypesCreativeMuseTag, "Visual Focus");
     });
     test('exact values 2 (12 getters)', () {
-      expect(s4.stepsExperienceArchetypesCreativeMuseDescription, "Visual inspiration studio. Spoken voice, visual generation (Pollinations/ComfyUI), chat photo understanding, and expressive avatar morphs.");
+      expect(s4.stepsExperienceArchetypesCreativeMuseDescription, "Spoken voice, chat photo understanding, and expressive avatar morphs.");
       expect(s4.stepsExperienceArchetypesExecutiveCopilotTitle, "The Executive Copilot");
       expect(s4.stepsExperienceArchetypesExecutiveCopilotTag, "Productivity");
       expect(s4.stepsExperienceArchetypesExecutiveCopilotDescription, "Focused productivity. Voice dialogue, desktop display perception, active window history, local filesystem MCP tools, and live web search.");
@@ -234,11 +234,11 @@ void main() {
       expect(s4.stepsExperienceArchetypesCasualTitle, "The Casual Companion");
       expect(s4.stepsExperienceArchetypesCasualBadge, "✨ Popular Choice");
       expect(s4.stepsExperienceArchetypesCasualSubtitle, "Voice Dialogue & Vision");
-      expect(s4.stepsExperienceArchetypesCasualDescription, "Live speech transcription (STT), emotional voice (TTS), photo vision, natural pacing, and memory.");
+      expect(s4.stepsExperienceArchetypesCasualDescription, "Speech transcription (STT), emotional voice (TTS), photo vision, natural pacing, and memory.");
       expect(s4.stepsExperienceArchetypesMuseTitle, "The Creative Muse");
       expect(s4.stepsExperienceArchetypesMuseBadge, "🎨 Visual Focus");
       expect(s4.stepsExperienceArchetypesMuseSubtitle, "Voice, Vision & Artistry");
-      expect(s4.stepsExperienceArchetypesMuseDescription, "Spoken dialogue, image generation (Pollinations/ComfyUI), chat vision, and expressive morphs.");
+      expect(s4.stepsExperienceArchetypesMuseDescription, "Spoken dialogue, chat vision, and expressive morphs.");
       expect(s4.stepsExperienceArchetypesCopilotTitle, "The Executive Copilot");
       expect(s4.stepsExperienceArchetypesCopilotBadge, "💼 Productivity");
     });
@@ -296,7 +296,7 @@ void main() {
       expect(s4.stepsExperienceModuleDefinitionsProactivityTitle, "Proactivity");
       expect(s4.stepsExperienceModuleDefinitionsProactivityDescription, "Ambient heartbeats, sleep schedule, and check-ins.");
       expect(s4.stepsExperienceModuleDefinitionsArtistryTitle, "Artistry");
-      expect(s4.stepsExperienceModuleDefinitionsArtistryDescription, "Image generation via Pollinations, ComfyUI, or Replicate.");
+      expect(s4.stepsExperienceModuleDefinitionsArtistryDescription, "Browse existing images in the image journal.");
     });
     test('exact values 8 (12 getters)', () {
       expect(s4.stepsExperienceModuleDefinitionsMemoryTitle, "Memory");
@@ -320,7 +320,7 @@ void main() {
       expect(s4.stepsExperienceCapabilitiesProactivityTitle, "Ambient Presence");
       expect(s4.stepsExperienceCapabilitiesProactivityDescription, "Heartbeats, sleep schedule, and proactive check-ins.");
       expect(s4.stepsExperienceCapabilitiesArtistryTitle, "Visual Generation");
-      expect(s4.stepsExperienceCapabilitiesArtistryDescription, "Pollinations, ComfyUI, Replicate image generation.");
+      expect(s4.stepsExperienceCapabilitiesArtistryDescription, "Image generation has been disabled.");
       expect(s4.stepsExperienceCapabilitiesMemoryTitle, "Cognitive Memory");
       expect(s4.stepsExperienceCapabilitiesMemoryDescription, "STMM, LTMM, Eternal Thread, Dream State.");
       expect(s4.stepsExperienceCapabilitiesToolsTitle, "External Tools");
@@ -427,17 +427,15 @@ void main() {
 
   group("stepsConsciousness getters", () {
     const s7 = OnboardingStrings.instance;
-    test('exact values 1 (12 getters)', () {
+    test('exact values 1 (10 getters)', () {
       expect(s7.stepsConsciousnessLabel, "Consciousness");
       expect(s7.stepsConsciousnessSubtitle, "Reasoning Engine (LLM)");
       expect(s7.stepsConsciousnessTitle, "Consciousness & Reasoning Brain");
       expect(s7.stepsConsciousnessDescription, "Connect the language model that powers your companion's thoughts, personality, and replies.");
-      expect(s7.stepsConsciousnessTabsCloud, "Cloud Providers (Recommended)");
+      expect(s7.stepsConsciousnessProviderId, "Provider ID (OpenAI-compatible or local)");
       expect(s7.stepsConsciousnessTabsLocal, "Local Engines (Offline & Private)");
-      expect(s7.stepsConsciousnessProviderCardsGemini, "Google Gemini (Free Tier)");
       expect(s7.stepsConsciousnessProviderCardsOpenrouter, "OpenRouter (Universal)");
       expect(s7.stepsConsciousnessProviderCardsOpenai, "OpenAI");
-      expect(s7.stepsConsciousnessProviderCardsAnthropic, "Anthropic Claude");
       expect(s7.stepsConsciousnessProviderCardsOllama, "Ollama (Local)");
       expect(s7.stepsConsciousnessProviderCardsWebllm, "WebLLM (In-Browser WebGPU)");
     });
@@ -471,7 +469,7 @@ void main() {
 
   group("stepsHearing getters", () {
     const s9 = OnboardingStrings.instance;
-    test('exact values 1 (12 getters)', () {
+    test('exact values 1 (10 getters)', () {
       expect(s9.stepsHearingLabel, "Hearing");
       expect(s9.stepsHearingSubtitle, "Voice Transcription (STT)");
       expect(s9.stepsHearingTitle, "Hearing & Voice Recognition");
@@ -479,9 +477,7 @@ void main() {
       expect(s9.stepsHearingMicSelect, "Microphone Device");
       expect(s9.stepsHearingTestMic, "Test Microphone");
       expect(s9.stepsHearingVadThreshold, "Voice Detection Sensitivity");
-      expect(s9.stepsHearingEnginesDeepgram, "Deepgram Nova (Blazing Fast Cloud)");
       expect(s9.stepsHearingEnginesWhisper, "Local Whisper (100% On-Device)");
-      expect(s9.stepsHearingEnginesBrowser, "Web Speech API (Zero-Config)");
       expect(s9.stepsHearingActiveMicrophoneInput, "Active microphone input");
       expect(s9.stepsHearingAssistantMessage, "Set up how your companion hears you. Choose a microphone and transcription engine.");
     });
@@ -490,9 +486,9 @@ void main() {
       expect(s9.stepsHearingMicrophoneDescription, "Select your audio input device for voice recognition.");
       expect(s9.stepsHearingSelectAnAudioInputDevice, "Select an audio input device");
       expect(s9.stepsHearingDefaultMicrophoneInput, "Default Microphone Input");
-      expect(s9.stepsHearingWebSpeechApi, "Web Speech API");
-      expect(s9.stepsHearingLocalWhisper, "Local Whisper (WebGPU)");
-      expect(s9.stepsHearingLocalWhisperDescription, "Runs entirely on your device using WebGPU acceleration.");
+      expect(s9.stepsHearingOpenaiTranscription, "OpenAI transcription (cloud)");
+      expect(s9.stepsHearingLocalWhisper, "Local Whisper");
+      expect(s9.stepsHearingLocalWhisperDescription, "Runs entirely on your device.");
       expect(s9.stepsHearingWhisperWebgpuModel, "Whisper WebGPU Model");
       expect(s9.stepsHearingWhisperModelShardIsCachedResidentInMemoryReadyToTranscribe, "Model shard cached in memory — ready to transcribe");
       expect(s9.stepsHearingLargerModelsOfferHigherAccuracySmallerModelsDownloadFasterWithLessV, "Larger models offer higher accuracy; smaller models download faster with less VRAM");
@@ -535,18 +531,17 @@ void main() {
       expect(s9.stepsHearingStopTest, "Stop Test");
       expect(s9.stepsHearingReadyToTest, "Ready to test");
       expect(s9.stepsHearingListeningCheck, "Listening Check");
-      expect(s9.stepsHearingListeningCheckDescription, "Speak naturally — we'll show the live transcription");
+      expect(s9.stepsHearingListeningCheckDescription, "Speak naturally — we'll show the transcription after recording");
       expect(s9.stepsHearingSpeechRecognition, "Speech Recognition");
       expect(s9.stepsHearingKeyDetected, "Key detected");
       expect(s9.stepsHearingPushToTalkTriggerKey, "Push-to-Talk Trigger Key");
       expect(s9.stepsHearingHotkeyOptionsScrollLabel, "Scroll Lock");
     });
-    test('exact values 6 (12 getters)', () {
+    test('exact values 6 (11 getters)', () {
       expect(s9.stepsHearingHotkeyOptionsCapsLabel, "Caps Lock");
       expect(s9.stepsHearingHotkeyOptionsNumLabel, "Num Lock");
       expect(s9.stepsHearingPickALockKeyToToggleTheMicrophoneHandsFree, "Pick a lock key to toggle the microphone hands-free");
       expect(s9.stepsHearingRescanAudioDevices, "Rescan Audio Devices");
-      expect(s9.stepsHearingBrowserRecognitionDescription, "Zero-config browser speech recognition (online)");
       expect(s9.stepsHearingCloudRemoteEnginesApiKeyRequired, "Cloud/remote engines require API key");
       expect(s9.stepsHearingBuiltIn, "Built-in");
       expect(s9.stepsHearingProcessedOnDevice, "Processed on device");
@@ -570,15 +565,13 @@ void main() {
 
   group("stepsSpeech getters", () {
     const s10 = OnboardingStrings.instance;
-    test('exact values 1 (12 getters)', () {
+    test('exact values 1 (10 getters)', () {
       expect(s10.stepsSpeechLabel, "Speech");
       expect(s10.stepsSpeechSubtitle, "Neural Voice Studio (TTS)");
       expect(s10.stepsSpeechTitle, "Speech & Voice Synthesis");
       expect(s10.stepsSpeechDescription, "Give your companion a voice. Choose neural cloud voices or private on-device synthesis.");
-      expect(s10.stepsSpeechVoiceCardsKokoro, "Kokoro TTS (Local WebGPU / WASM)");
-      expect(s10.stepsSpeechVoiceCardsElevenlabs, "ElevenLabs (Ultra-Realistic Cloud)");
-      expect(s10.stepsSpeechVoiceCardsAzure, "Azure Cognitive Speech");
-      expect(s10.stepsSpeechVoiceCardsEdge, "Edge TTS (Free Cloud)");
+      expect(s10.stepsSpeechVoiceCardsKokoro, "Kokoro TTS (local)");
+      expect(s10.stepsSpeechVoiceCardsOpenai, "OpenAI speech (cloud)");
       expect(s10.stepsSpeechVoiceSelect, "Voice Timbre");
       expect(s10.stepsSpeechPreviewVoice, "Listen to Voice Sample");
       expect(s10.stepsSpeechPitch, "Voice Pitch");
@@ -797,7 +790,7 @@ void main() {
 
   group("stepsArtistry getters", () {
     const s16 = OnboardingStrings.instance;
-    test('exact values 1 (12 getters)', () {
+    test('exact values 1 (11 getters)', () {
       expect(s16.stepsArtistryLabel, "Artistry");
       expect(s16.stepsArtistrySubtitle, "Image Journal (Deprecated)");
       expect(s16.stepsArtistryTitle, "Artistry is deprecated");
@@ -805,22 +798,17 @@ void main() {
       expect(s16.stepsArtistryDeprecatedTitle, "Image generation is deprecated");
       expect(s16.stepsArtistryDeprecatedNotice, "Image generation is deprecated and disabled. Existing generated images remain available in the image journal; future image control targets an external SAI integration.");
       expect(s16.stepsArtistryDeprecatedPreserved, "Your existing Artistry settings are preserved and were not reset.");
-      expect(s16.stepsArtistryEnginesPollinations, "Pollinations AI (100% Free & Zero-Config)");
       expect(s16.stepsArtistryEnginesComfyui, "ComfyUI (Local Node http://127.0.0.1:8188)");
       expect(s16.stepsArtistryEnginesDisabled, "Disable Art Generation");
       expect(s16.stepsArtistryStyleChips, "Visual Aesthetic Styles");
       expect(s16.stepsArtistryPreviewButton, "Generate Test Artwork");
     });
-    test('exact values 2 (12 getters)', () {
+    test('exact values 2 (8 getters)', () {
       expect(s16.stepsArtistryAutonomousDirector, "Autonomous Director (Allows companion to paint during dialogue)");
       expect(s16.stepsArtistryAssistantMessage, "Give your companion the power to create visual art. Choose a provider and configure the director.");
       expect(s16.stepsArtistryImageGeneration, "Image Generation");
-      expect(s16.stepsArtistryProvidersPollinationsSecondary, "Free cloud generation, no API key needed");
-      expect(s16.stepsArtistryProvidersPollinationsBadge, "100% Free");
       expect(s16.stepsArtistryProvidersComfyuiSecondary, "Local workflows on localhost:8188 or WSL");
       expect(s16.stepsArtistryProvidersComfyuiBadge, "Local WebGPU");
-      expect(s16.stepsArtistryProvidersReplicateSecondary, "High-res LoRAs, FLUX, specialized checkpoints");
-      expect(s16.stepsArtistryProvidersReplicateBadge, "Cloud API");
       expect(s16.stepsArtistryProvidersNoneShortName, "None");
       expect(s16.stepsArtistryProvidersNoneSecondary, "Disable all image generation");
       expect(s16.stepsArtistryProvidersNoneBadge, "Disabled");
@@ -853,7 +841,7 @@ void main() {
       expect(s16.stepsArtistryCompanionCreationDescription, "Your companion can create artwork autonomously during dialogue.");
       expect(s16.stepsArtistryCompanionReactionDefault, "Companion Reaction (Default)");
     });
-    test('exact values 5 (12 getters)', () {
+    test('exact values 5 (9 getters)', () {
       expect(s16.stepsArtistryImpactFocus, "Impact Focus");
       expect(s16.stepsArtistryPromptFocus, "Prompt Focus");
       expect(s16.stepsArtistryStyleDescription, "Visual style presets for generated artwork");
@@ -863,12 +851,8 @@ void main() {
       expect(s16.stepsArtistryCyberpunkNeon, "Cyberpunk Neon");
       expect(s16.stepsArtistryEGMasterpieceBestQuality1girlBlueEyes, "e.g., masterpiece, best quality, 1girl, blue eyes...");
       expect(s16.stepsArtistryAddAestheticLabel, "Add Aesthetic");
-      expect(s16.stepsArtistryPollinationsApiKeyPollenToken, "Pollinations API Key (Pollen Token)");
-      expect(s16.stepsArtistryLeaveBlankFor100FreeModeOrEnterTokenForFluxGrok, "Leave blank for 100% free mode, or enter token for FLUX/Grok access");
-      expect(s16.stepsArtistryGoogleAiStudioApiKey, "Google AI Studio API Key");
     });
-    test('exact values 6 (8 getters)', () {
-      expect(s16.stepsArtistryReplicateApiToken, "Replicate API Token");
+    test('exact values 6 (7 getters)', () {
       expect(s16.stepsArtistryResetAvatar, "Reset Avatar");
       expect(s16.stepsArtistryResetToPersonaTags, "Reset to Persona Tags");
       expect(s16.stepsArtistrySynthesizerModel, "Synthesizer Model");

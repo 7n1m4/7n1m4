@@ -1,6 +1,6 @@
 # Design Document: Local Whisper Speech-to-Text (STT) Engine
 
-> **wave58 rewrite pointer:** Live homes: daemon STT (`crates/anima-stt/`); Flutter speech (`apps/flutter/lib/features/speech/stt_session_controller.dart`). The in-browser Transformers.js/WebGPU worker design below (deleted web tree, web-death C3, 2026-12-13) is historical; live STT is native Rust + Flutter.
+> **Historical design:** the in-browser Transformers.js/WebGPU worker belonged to the deleted web tree (web-death C3, 2026-12-13). For native Whisper see `crates/anima-stt/src/stt/whisper_local.rs` and the [local engine guide](../.agents/skills/airi-local-inference-engines/SKILL.md).
 
 ## 1. Executive Summary
 

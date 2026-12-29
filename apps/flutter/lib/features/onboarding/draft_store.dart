@@ -12,6 +12,7 @@
 library;
 
 import '../../daemon_client/daemon_client.dart';
+import '../providers/provider_policy.dart';
 
 /// Daemon settings section holding the wizard draft and the first-run flags.
 const String onboardingSettingsSection = 'onboarding';
@@ -226,6 +227,16 @@ final class OnboardingDraft {
       ? _values['pacingPreset'] as String
       : 'balanced';
 
+  /// Selecting a different engine replaces dependent fields in the draft as
+  /// one edit, before navigation persists them or the user revisits the step.
+  void chooseAudioProvider(String field, String id) {
+    final speech = field == 'ttsProvider';
+    if (_values[field] == id) return;
+    _values[field] = id;
+    _values[speech ? 'ttsModel' : 'sttModel'] = providerModelDefault(id);
+    if (speech) _values['ttsVoiceId'] = providerVoiceDefault(id);
+  }
+
   /// Verified daemon preferences to apply after the atomic starter commit.
   /// Absent/empty choices leave existing settings alone. The daemon currently
   /// supports explicit dark/light only; a system theme has no boolean mapping.
@@ -251,17 +262,30 @@ final class OnboardingDraft {
     final voice = text('ttsVoiceId');
     final speech = <String, dynamic>{
       if (speechProvider != null) 'activeProvider': speechProvider,
-      if (speechModel != null) 'activeModel': speechModel,
-      if (voice != null) 'voice': voice,
+      if (speechModel != null || speechProvider != null)
+        'activeModel': speechModel ?? providerModelDefault(speechProvider!),
+      if (voice != null || speechProvider != null)
+        'voice': voice ?? providerVoiceDefault(speechProvider!),
     };
-    if (speech.isNotEmpty) sections['speech'] = speech;
+    // Preserve obsolete choices in the draft only. Applying even the model
+    // or voice could change a different provider already active in settings.
+    if (speech.isNotEmpty &&
+        (speechProvider == null || isProviderSelector(speechProvider))) {
+      sections['speech'] = speech;
+    }
     final hearingProvider = text('sttProvider') ?? text('hearingProvider');
     final hearingModel = text('sttModel');
     final hearing = <String, dynamic>{
       if (hearingProvider != null) 'activeProvider': hearingProvider,
-      if (hearingModel != null) 'activeModel': hearingModel,
+      if (hearingModel != null || hearingProvider != null)
+        'activeModel': hearingModel ?? providerModelDefault(hearingProvider!),
+      if (hearingProvider != null && hearingProvider != 'whisper-local')
+        'activeCustomModel': '',
     };
-    if (hearing.isNotEmpty) sections['hearing'] = hearing;
+    if (hearing.isNotEmpty &&
+        (hearingProvider == null || supportsTranscription(hearingProvider))) {
+      sections['hearing'] = hearing;
+    }
     return sections;
   }
 
@@ -276,13 +300,23 @@ final class OnboardingDraftStore {
   OnboardingDraftStore(this._client);
 
   final DaemonClient _client;
+  static const _selectorKeys = {
+    'llmProvider', 'visionProvider', 'ttsProvider', 'speechProvider',
+    'sttProvider', 'hearingProvider',
+  };
+  final Map<String, dynamic> _savedSelectors = {};
 
   /// Load the persisted draft. An unreachable or unreadable section yields the
   /// factory draft so the wizard still opens; nothing is written back.
   Future<OnboardingDraft> load() async {
     try {
       final settings = await _client.settingsGet(onboardingSettingsSection);
-      return OnboardingDraft(_draftMap(settings));
+      final values = _draftMap(settings);
+      _savedSelectors.clear();
+      for (final key in _selectorKeys) {
+        if (values.containsKey(key)) _savedSelectors[key] = values[key];
+      }
+      return OnboardingDraft(values);
     } on Object {
       return OnboardingDraft();
     }
@@ -295,15 +329,30 @@ final class OnboardingDraftStore {
   /// keeps them. Completion is written atomically with the starter card by
   /// the daemon's `onboarding.commit_starter` verb; the dismissal flag is
   /// written through [markSkipped].
-  Future<void> save(OnboardingDraft draft) =>
-      _patch(<String, dynamic>{onboardingDraftKey: draft.values});
+  Future<void> save(OnboardingDraft draft) async {
+    // The daemon validates every submitted selector. Omit untouched choices
+    // so an obsolete saved account does not block editing other steps.
+    final patch = <String, dynamic>{
+      for (final entry in draft.values.entries)
+        if (!_selectorKeys.contains(entry.key) ||
+            _savedSelectors[entry.key] != entry.value)
+          entry.key: entry.value,
+    };
+    await _patch(<String, dynamic>{onboardingDraftKey: patch});
+    for (final key in _selectorKeys) {
+      if (patch.containsKey(key)) _savedSelectors[key] = patch[key];
+    }
+  }
 
   /// Set the explicit dismissal flag.
   Future<void> markSkipped() =>
       _patch(<String, dynamic>{onboardingSkippedKey: true});
 
-  Future<void> _patch(Map<String, dynamic> patch) =>
-      _client.settingsSet(onboardingSettingsSection, patch);
+  Future<void> _patch(Map<String, dynamic> patch) async {
+    if (!await _client.settingsSet(onboardingSettingsSection, patch)) {
+      throw StateError('Setup settings were not saved.');
+    }
+  }
 
   static Map<String, dynamic> _draftMap(Map<String, dynamic> settings) {
     final raw = settings[onboardingDraftKey];

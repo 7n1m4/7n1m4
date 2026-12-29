@@ -32,7 +32,7 @@ void main() {
         'executionMode': ['local', 'remote'],
         'chatMode': ['followup', 'steer', 'collect'],
         'voiceMode': ['puppet', 'voicenote', 'none'],
-        'voiceCall': ['classic', 'gemini', 'off'],
+        'voiceCall': ['classic', 'off'],
       });
     });
     test('every listed choice is accepted verbatim', () {
@@ -120,9 +120,9 @@ void main() {
       expect(
         buildDiscordPatch(baseView(), edits: {
           'executionMode': 'remote', 'chatMode': 'steer',
-          'voiceMode': 'none', 'voiceCall': 'gemini'}),
+          'voiceMode': 'none', 'voiceCall': 'classic'}),
         {...expectedBase(), 'executionMode': 'remote', 'chatMode': 'steer',
-          'voiceMode': 'none', 'voiceCall': 'gemini'},
+          'voiceMode': 'none', 'voiceCall': 'classic'},
       );
       expect(buildDiscordPatch(baseView(), edits: {
         'chatMode': 'collect', 'voiceMode': 'voicenote', 'voiceCall': 'classic'}),

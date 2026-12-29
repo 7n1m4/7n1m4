@@ -41,8 +41,8 @@ programs as diagnostics without explicit permission.
   Reject a missing or altered model even when a client is warm. Otherwise respect
   a chosen file. Without a selection, check the account model path, then
   `AIRI_QT_WHISPER_MODEL`, then `models/ggml-base.en.bin` under the profile cache.
-  Whole utterances are mono 16 kHz signed PCM16. Deepgram streaming is a
-  separate [audio path](../airi-audio-pipeline/SKILL.md).
+  Whole utterances are mono 16 kHz signed PCM16. Trace capture, WAV decoding
+  and draft insertion in the [audio pipeline](../airi-audio-pipeline/SKILL.md).
 - **Managed models:** follow `crates/anima-runtime/src/downloads.rs`. Consent
   starts a pinned transfer; Download does not select a hearing model. Only
   explicit use does. Moondream is a verified cache file, not an available engine.
@@ -56,8 +56,8 @@ programs as diagnostics without explicit permission.
   (`PIPER_MODEL` if unset), adjacent `.onnx.json`, and the saved executable,
   `PIPER_PATH` or executable on PATH. Text goes to stdin. Require success and a
   bounded WAVE file; timeout or cancellation must not leave a child running.
-  It is not a retained native client. Pocket and Moss catalog entries are not
-  working inference adapters. Never substitute synthesized silence.
+  It is not a retained native client. Old Pocket and Moss preferences do not
+  supply inference adapters. Never substitute synthesized silence.
 - **GGUF preferences:** `apps/anima/src/settings/local_inference.rs` saves
   model options separately from the selected chat account. Confirm availability
   in this build before diagnosing a model path. A successful save does not

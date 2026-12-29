@@ -987,6 +987,33 @@ impl Gateway {
             T::deserialize(value).map_err(|_| "invalid request".to_string())
         }
 
+        // Exactly one provider id, an optional instance, and (for lookup
+        // only) an optional review marker. Reject ambiguous aliases and
+        // misspelled guards rather than allowing an unreviewed operation.
+        fn account_selector<'a>(
+            value: &'a serde_json::Value,
+            guard: Option<&str>,
+        ) -> Result<(&'a str, Option<&'a str>), String> {
+            let id = value
+                .get("id")
+                .or_else(|| value.get("providerId"))
+                .or_else(|| value.get("provider_id"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| "missing provider id".to_string())?;
+            let instance = crate::core::provider_instance_field(value)?;
+            let fields = 1
+                + usize::from(instance.is_some())
+                + usize::from(guard.is_some_and(|key| value.get(key).is_some()));
+            if value
+                .as_object()
+                .is_none_or(|object| object.len() != fields)
+            {
+                return Err("invalid provider account request".to_string());
+            }
+            Ok((id, instance))
+        }
+
         // Shared decode + dispatch for `providers.models`. Every path
         // (saved row and unsaved-config probe alike) may issue an outbound
         // discovery call, so the verb is gated unconditionally (H1).
@@ -1065,26 +1092,38 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let id = value
-                            .get("id")
-                            .or_else(|| value.get("providerId"))
-                            .or_else(|| value.get("provider_id"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if id.is_empty() {
-                            return Err("missing id".to_string());
-                        }
-                        // Present-but-empty scopes to the primary row
-                        // (stored as instance_id ''); absent keeps the
-                        // whole-family delete for back-compat.
-                        let instance_id = value
-                            .get("instanceId")
-                            .or_else(|| value.get("instance_id"))
-                            .and_then(|v| v.as_str())
-                            .map(str::trim);
-                        let deleted = core
-                            .providers_delete(id, instance_id)
-                            .map_err(|e| e.to_string())?;
+                        // Reviewed requests deliberately omit every legacy id:
+                        // an older host must reject them, not ignore the revision.
+                        let deleted = match (
+                            value.get("expectedProviderId"),
+                            value.get("expectedUpdatedAt"),
+                        ) {
+                            (None, None) => {
+                                // Only this form can omit the instance to delete a family.
+                                let (id, instance) = account_selector(value, None)?;
+                                core.providers_delete(id, instance, None)?
+                            }
+                            (Some(selector), Some(revision))
+                                if value.as_object().is_some_and(|fields| fields.len() == 2) =>
+                            {
+                                let Some((id, Some(suffix))) = selector
+                                    .as_str()
+                                    .and_then(anima_core::providers::selection_parts)
+                                else {
+                                    return Err("providers.delete: specify the reviewed account"
+                                        .to_string());
+                                };
+                                let stamp = revision
+                                    .as_i64()
+                                    .filter(|stamp| *stamp > 0)
+                                    .ok_or_else(|| {
+                                        "providers.delete: invalid reviewed revision".to_string()
+                                    })?;
+                                let instance = if suffix.is_empty() { "*" } else { suffix };
+                                core.providers_delete(id, Some(instance), Some(stamp))?
+                            }
+                            _ => return Err("providers.delete: invalid account review".to_string()),
+                        };
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
                 ),
@@ -1095,16 +1134,21 @@ impl Gateway {
             m.insert(
                 "providers.get_instance".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
-                    let provider_id = value
-                        .get("providerId")
-                        .or_else(|| value.get("provider_id"))
-                        .or_else(|| value.get("id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let instance_id = value
-                        .get("instanceId")
-                        .or_else(|| value.get("instance_id"))
-                        .and_then(|v| v.as_str());
+                    let (provider_id, instance_id) =
+                        account_selector(value, Some("dictationReview"))?;
+                    if let Some(review) = value.get("dictationReview") {
+                        if review.as_bool() != Some(true)
+                            || value.get("providerId").is_none()
+                            || instance_id.is_some()
+                        {
+                            return Err(
+                                "providers.get_instance: invalid dictation review".to_string()
+                            );
+                        }
+                        // Never return the editable account projection here.
+                        return serde_json::to_value(core.dictation_review(provider_id)?)
+                            .map_err(|_| "dictation review unavailable".to_string());
+                    }
                     let reply = core.providers_get_instance(provider_id, instance_id)?;
                     serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
@@ -1350,10 +1394,8 @@ impl Gateway {
                             .get("settings")
                             .cloned()
                             .ok_or_else(|| "missing settings".to_string())?;
-                        // Thin clients send partial sections. Opaque object fields
-                        // must arrive as `{}` (the Vue default), not as `null`,
-                        // which serde would persist for an omitted JSON `Value`.
-                        let settings = normalize_settings_shape(section, settings);
+                        // This is a PATCH. Only explicit nulls or empty maps
+                        // clear options; omitted fields belong to the saved row.
                         let reply = core.settings_set(section, settings)?;
                         serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
@@ -1793,6 +1835,11 @@ impl Gateway {
                         let Some(svc) = svc else {
                             return Err("core unavailable".to_string());
                         };
+                        // Read the unfiltered account snapshot and daemon selection
+                        // before accepting the turn. A failed read must not look
+                        // like an empty profile eligible for an env override.
+                        let rows = core.provider_rows()?;
+                        let selection = core.chat_provider_selection()?;
                         // Create the session row (no user-turn insert) so
                         // `send_message(Some(&sid), …)` honours that exact id.
                         // Previously the user turn was inserted here with a
@@ -1813,12 +1860,6 @@ impl Gateway {
                         let content_clone = content.clone();
                         let assistant_message_id = anima_channel::uuid::uuid_v4();
                         let assistant_message_id_for_reply = assistant_message_id.clone();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        // The daemon owns selection: load the same section the
-                        // settings.get/set verbs expose, never trust a client
-                        // field on chat.send. An empty selection preserves the
-                        // env / first-enabled behavior.
-                        let selection = core.chat_provider_selection().unwrap_or_default();
                         let core_for_send = core.clone();
                         // Bounded concurrency: queued turns are async tasks,
                         // so a burst costs no extra OS threads and the RPC
@@ -2889,8 +2930,7 @@ impl Gateway {
             // `dating_sim.generate_narrative`: daemon-owned prompt over a
             // daemon-resolved provider (chat-provider selection — no hints on
             // the wire, so resolution mirrors `llm.complete` minus the
-            // request-hint branch). Client credentials rejected outright
-            // (live_session precedent).
+            // request-hint branch). Client credentials are rejected outright.
             let core = core.clone();
             m.insert(
                 "dating_sim.generate_narrative".to_string(),
@@ -4673,35 +4713,33 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "speech.synthesize".to_string(),
                 gated(
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        // V-05: admission table lives in core
-                        // (`SPEECH_SYNTHESIZE_ALLOWED`) so validate /
-                        // capabilities / synthesize cannot drift. TS aliases
-                        // (`kokoro`, `elevenlabs-native`, `moss`, `pocket`,
-                        // `ming3`) normalize to Rust catalog ids first; the
-                        // local-engine trio then fails honestly in
-                        // `build_tts_client` as UnsupportedProvider.
+                        // Normalize aliases before applying the same admission
+                        // policy as validation and capability discovery.
                         let requested_id = value
                             .get("provider_id")
                             .or_else(|| value.get("providerId"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
-                            .trim()
-                            .to_string();
+                            .trim();
                         if requested_id.is_empty() {
                             return Err("missing provider_id".to_string());
                         }
-                        let provider_id =
-                            crate::core::normalize_speech_provider_id(&requested_id);
-                        if !crate::core::SPEECH_SYNTHESIZE_ALLOWED.contains(&provider_id.as_str()) {
-                            return Err(format!(
-                                "speech.synthesize: provider `{requested_id}` is not admitted; admitted ids are listed in providers.capabilities (speechSynthesize) — check providers.registry and retry"
-                            ));
+                        let (family, suffix) = anima_core::providers::selection_parts(requested_id)
+                            .ok_or_else(|| "speech.synthesize: invalid provider selector".to_string())?;
+                        let provider_id = crate::core::normalize_speech_provider_id(family);
+                        let custom = provider_id == "openai-compatible-audio-speech";
+                        if (!custom && suffix.is_some()) || !crate::core::speech_synthesize_admits(&provider_id) {
+                            return Err(
+                                "speech.synthesize: provider is not admitted; check providers.capabilities (speechSynthesize) and retry"
+                                    .to_string(),
+                            );
                         }
                         let text = value
                             .get("text")
@@ -4719,70 +4757,52 @@ impl Gateway {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
-                        let api_key = value
-                            .get("api_key")
-                            .or_else(|| value.get("apiKey"))
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        let base_url = value
-                            .get("base_url")
-                            .or_else(|| value.get("baseUrl"))
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                        // Fail-closed SSRF guard, scoped by family (V-05):
-                        // loopback-family providers may keep a client
-                        // base_url only on loopback; remote-family providers
-                        // ignore a client base_url entirely (their catalog
-                        // default wins) so extending ALLOWED cannot turn this
-                        // verb into an SSRF oracle against attacker hosts.
-                        let is_loopback_family = anima_speech::find_tts_provider(&provider_id)
-                            .is_some_and(|d| {
-                                matches!(
-                                    d.kind,
-                                    anima_speech::TtsProviderKind::OpenAiCompatible
+                        let (api_key, effective_base_url, saved_model) = if custom {
+                            // Bind endpoint and credential from one enabled account.
+                            // No client destination, even when the saved service is local.
+                            if ["api_key", "apiKey", "base_url", "baseUrl"].iter().any(|key| {
+                                value.get(*key).is_some() || value.get("extra").and_then(|v| v.get(*key)).is_some()
+                            }) {
+                                return Err("speech.synthesize: configure credentials and endpoint on the saved account".to_string());
+                            }
+                            let instance = crate::core::provider_instance_field(value)?;
+                            let account = core.saved_speech_config(requested_id, instance)?;
+                            (account.api_key, account.base_url, account.model)
+                        } else {
+                            // Only local catalog families may override their
+                            // loopback URL. Never pair these overrides with a saved key.
+                            let api_key = value
+                                .get("api_key")
+                                .or_else(|| value.get("apiKey"))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            let local = anima_speech::find_tts_provider(&provider_id)
+                                .is_some_and(|def| {
+                                    matches!(def.kind,
+                                        anima_speech::TtsProviderKind::OpenAiCompatible
                                         | anima_speech::TtsProviderKind::VoicevoxFamily
                                         | anima_speech::TtsProviderKind::Player2
-                                ) && (d.default_base_url.contains("localhost")
-                                    || d.default_base_url.contains("127.0.0.1")
-                                    || d.default_base_url.contains("[::1]"))
-                            });
-                        let effective_base_url = if is_loopback_family {
-                            if let Some(url) = &base_url {
-                                let trimmed = url.trim();
-                                let without_scheme =
-                                    trimmed.split("://").nth(1).unwrap_or(trimmed);
-                                let authority = without_scheme.split('/').next().unwrap_or("");
-                                let host_part = authority.rsplit('@').next().unwrap_or(authority);
-                                let host = if host_part.starts_with('[') {
-                                    host_part
-                                        .split(']')
-                                        .next()
-                                        .unwrap_or("")
-                                        .trim_start_matches('[')
-                                } else {
-                                    host_part.split(':').next().unwrap_or("")
-                                };
-                                let host_lower = host.to_lowercase();
-                                let loopback = matches!(
-                                    host_lower.as_str(),
-                                    "localhost" | "127.0.0.1" | "::1"
+                                    ) && anima_core::providers::provider_endpoint_is_loopback(def.default_base_url)
+                                });
+                            let base_url = value
+                                .get("base_url")
+                                .or_else(|| value.get("baseUrl"))
+                                .and_then(|v| v.as_str())
+                                .filter(|_| local);
+                            if base_url.is_some_and(|url| !anima_core::providers::provider_endpoint_is_loopback(url)) {
+                                return Err(
+                                    "speech.synthesize: base_url must target loopback for this provider; omit base_url to use the provider default and retry"
+                                        .to_string(),
                                 );
-                                if !loopback {
-                                    return Err(
-                                        "speech.synthesize: base_url must target loopback for this provider; omit base_url to use the provider default and retry"
-                                            .to_string(),
-                                    );
-                                }
                             }
-                            base_url.clone()
-                        } else {
-                            // Remote family: drop the client base_url.
-                            None
+                            (api_key, base_url.map(str::to_string), None)
                         };
                         let model = value
                             .get("model")
                             .and_then(|v| v.as_str())
-                            .map(str::to_string);
+                            .filter(|m| !m.trim().is_empty())
+                            .map(str::to_string)
+                            .or(saved_model);
                         let mut opts = anima_speech::SynthesizeOptions::default();
                         if let Some(s) = value.get("speed").and_then(|v| v.as_f64()) {
                             opts.speed = Some(s as f32);
@@ -4817,8 +4837,16 @@ impl Gateway {
                             },
                             extra: opts.extra.clone(),
                         };
-                        let client =
-                            anima_speech::build_tts_client(cfg).map_err(|e| e.to_string())?;
+                        // Provider diagnostics and transport errors can contain
+                        // the saved endpoint, the utterance or a reflected key.
+                        let speech_error = |error: anima_speech::SpeechError| {
+                            if custom {
+                                "speech.synthesize: saved speech service unavailable".to_string()
+                            } else {
+                                error.to_string()
+                            }
+                        };
+                        let client = anima_speech::build_tts_client(cfg).map_err(speech_error)?;
                         let rt = chat_runtime();
                         let audio_bytes = rt.block_on(async {
                             use futures_util::StreamExt;
@@ -4839,10 +4867,10 @@ impl Gateway {
                             let mut stream = client
                                 .synthesize(&text, &voice, &opts)
                                 .await
-                                .map_err(|e| e.to_string())?;
+                                .map_err(speech_error)?;
                             let mut buf = Vec::new();
                             while let Some(chunk) = stream.next().await {
-                                let b = chunk.map_err(|e| e.to_string())?;
+                                let b = chunk.map_err(speech_error)?;
                                 buf.extend_from_slice(&b);
                             }
                             Ok::<Vec<u8>, String>(buf)
@@ -4866,8 +4894,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        // Live-session precedent: the daemon resolves
-                        // credentials from its own ProviderRepo rows.
+                        // The daemon resolves credentials from its own rows.
                         // A client-supplied key or base URL is rejected
                         // outright so this verb cannot become an SSRF
                         // oracle; provider/model hints only select a row.
@@ -4881,6 +4908,8 @@ impl Gateway {
                                     .to_string(),
                             );
                         }
+                        // Keep the original selector and both review fields
+                        // together. Core checks them against the account it uses.
                         let text = core.stt_transcribe(value)?;
                         Ok(serde_json::json!({ "text": text }))
                     },
@@ -4888,303 +4917,8 @@ impl Gateway {
             );
         }
         {
-            // T-final T3-6 leg-1: daemon Gemini Live Bidi relay. One
-            // registry per handler map (scoped: rebind recreates it), keyed
-            // by the client-chosen sessionId — renderer handlers receive no
-            // connection identity (dispatch.rs), so true per-connection
-            // state is not available at this layer. The Google key is read
-            // from the daemon provider store on every connect; any
-            // client-supplied apiKey/api_key field is rejected outright.
-            let relay = crate::live_relay::LiveRelayRegistry::default();
-            let core = core.clone();
-            let publisher = publisher.clone();
-            let relay_connect = relay.clone();
-            m.insert(
-                "live_session.connect".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        if value.get("apiKey").is_some() || value.get("api_key").is_some() {
-                            return Err(
-                                "live_session: client-supplied API keys are not accepted; the daemon-held google-generative-ai key is used"
-                                    .to_string(),
-                            );
-                        }
-                        let req: anima_channel::wire::LiveSessionConnectRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        if req.session_id.trim().is_empty() {
-                            return Err("live_session: missing sessionId".to_string());
-                        }
-                        let setup = match &req.setup {
-                            Some(v) if v.is_object() => Some(v.to_string()),
-                            Some(_) => {
-                                return Err(
-                                    "live_session: setup must be a JSON object".to_string()
-                                )
-                            }
-                            None => None,
-                        };
-                        let api_key = core.google_live_api_key()?;
-                        let publisher = publisher.clone();
-                        let relay = relay_connect.clone();
-                        let session_id = req.session_id.clone();
-                        crate::core::chat_runtime().block_on(async move {
-                            relay
-                                .connect(&session_id, &api_key, setup, &publisher)
-                                .await
-                        })?;
-                        serde_json::to_value(
-                            anima_channel::wire::LiveSessionConnectReply {
-                                session_id: req.session_id,
-                                connected: true,
-                            },
-                        ).map_err(|e| e.to_string())
-                    },
-                ),
-            );
-            let relay_send = relay.clone();
-            m.insert(
-                "live_session.send".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::LiveSessionSendRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        if req.session_id.trim().is_empty() {
-                            return Err("live_session: missing sessionId".to_string());
-                        }
-                        if req.message.trim().is_empty() {
-                            return Err("live_session: missing message".to_string());
-                        }
-                        if req.message.len() > 1024 * 1024 {
-                            return Err("live_session: message too large".to_string());
-                        }
-                        let relay = relay_send.clone();
-                        let session_id = req.session_id.clone();
-                        let message = req.message.clone();
-                        crate::core::chat_runtime()
-                            .block_on(async move { relay.send(&session_id, &message).await })?;
-                        serde_json::to_value(anima_channel::wire::LiveSessionSendReply {
-                            session_id: req.session_id,
-                            sent: true,
-                        })
-                        .map_err(|e| e.to_string())
-                    },
-                ),
-            );
-            let relay_close = relay.clone();
-            m.insert(
-                "live_session.close".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::LiveSessionCloseRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        if req.session_id.trim().is_empty() {
-                            return Err("live_session: missing sessionId".to_string());
-                        }
-                        let relay = relay_close.clone();
-                        let session_id = req.session_id.clone();
-                        let existed = crate::core::chat_runtime()
-                            .block_on(async move { relay.close(&session_id).await });
-                        serde_json::to_value(anima_channel::wire::LiveSessionCloseReply {
-                            session_id: req.session_id,
-                            existed,
-                        })
-                        .map_err(|e| e.to_string())
-                    },
-                ),
-            );
-        }
-        {
-            // Streaming STT sessions (`stt_session.*`): daemon Deepgram
-            // streams keyed by a server-minted session id, mirroring the
-            // `live_session.*` relay above. The Deepgram key is read from
-            // the daemon provider store on every connect; any
-            // client-supplied apiKey/api_key/baseUrl field is rejected
-            // outright. providerId/model/language are resolution hints
-            // only. Interim/final frames ride the `stt_session.frame`
-            // event (see `stt_session.rs`).
-            let stt_registry = crate::stt_session::SttSessionRegistry::default();
-            let core = core.clone();
-            let publisher = publisher.clone();
-            let stt_connect = stt_registry.clone();
-            m.insert(
-                "stt_session.connect".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
-                            if value.get(key).is_some() {
-                                return Err(
-                                    "stt_session: client-supplied credentials are not accepted; the daemon-held transcription provider configuration is used"
-                                        .to_string(),
-                                );
-                            }
-                        }
-                        let req: anima_channel::wire::SttSessionConnectRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        let provider_id = req
-                            .provider_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(crate::stt_session::DEFAULT_PROVIDER_ID)
-                            .to_string();
-                        if provider_id != crate::stt_session::DEFAULT_PROVIDER_ID {
-                            return Err(format!(
-                                "stt_session: unsupported streaming provider `{provider_id}`; only `{}` is wired (whole-blob providers use stt.transcribe)",
-                                crate::stt_session::DEFAULT_PROVIDER_ID
-                            ));
-                        }
-                        let rows = core.provider_rows().unwrap_or_default();
-                        let row = rows.iter().find(|r| r.id == provider_id);
-                        let api_key = row
-                            .and_then(|r| {
-                                r.config
-                                    .get("api_key")
-                                    .or_else(|| r.config.get("apiKey"))
-                                    .and_then(|v| v.as_str())
-                            })
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .ok_or_else(|| {
-                                format!(
-                                    "stt_session: no Deepgram API key configured; save a `{provider_id}` provider with an apiKey (providers.save) and retry"
-                                )
-                            })?
-                            .to_string();
-                        let base_url = row
-                            .and_then(|r| {
-                                r.config
-                                    .get("base_url")
-                                    .or_else(|| r.config.get("baseUrl"))
-                                    .and_then(|v| v.as_str())
-                            })
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        let row_model = row
-                            .and_then(|r| {
-                                r.config
-                                    .get("model")
-                                    .and_then(|v| v.as_str())
-                            })
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        let model = req
-                            .model
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .or(row_model)
-                            .unwrap_or_else(|| {
-                                anima_stt::stt::DEEPGRAM_DEFAULT_MODEL.to_string()
-                            });
-                        let language = req
-                            .language
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        let publisher = publisher.clone();
-                        let registry = stt_connect.clone();
-                        let connect_model = model.clone();
-                        let session_id = crate::core::chat_runtime().block_on(async move {
-                            registry
-                                .connect(
-                                    &api_key,
-                                    base_url.as_deref(),
-                                    Some(&connect_model),
-                                    language.as_deref(),
-                                    &publisher,
-                                )
-                                .await
-                        })?;
-                        serde_json::to_value(
-                            anima_channel::wire::SttSessionConnectReply {
-                                session_id,
-                                connected: true,
-                                provider_id,
-                                model,
-                            },
-                        ).map_err(|e| e.to_string())
-                    },
-                ),
-            );
-            let stt_send = stt_registry.clone();
-            m.insert(
-                "stt_session.send".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::SttSessionSendRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        if req.session_id.trim().is_empty() {
-                            return Err("stt_session: missing sessionId".to_string());
-                        }
-                        if req.audio.trim().is_empty() {
-                            return Err("stt_session: missing audio".to_string());
-                        }
-                        let samples = crate::stt_session::decode_chunk(&req.audio)?;
-                        let registry = stt_send.clone();
-                        let session_id = req.session_id.clone();
-                        crate::core::chat_runtime()
-                            .block_on(async move { registry.send(&session_id, &samples).await })?;
-                        serde_json::to_value(anima_channel::wire::SttSessionSendReply {
-                            session_id: req.session_id,
-                            sent: true,
-                        })
-                        .map_err(|e| e.to_string())
-                    },
-                ),
-            );
-            let stt_close = stt_registry.clone();
-            m.insert(
-                "stt_session.close".to_string(),
-                gated(
-                    config_path,
-                    hostname,
-                    move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::SttSessionCloseRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
-                        if req.session_id.trim().is_empty() {
-                            return Err("stt_session: missing sessionId".to_string());
-                        }
-                        let registry = stt_close.clone();
-                        let session_id = req.session_id.clone();
-                        let existed = crate::core::chat_runtime()
-                            .block_on(async move { registry.close(&session_id).await });
-                        serde_json::to_value(anima_channel::wire::SttSessionCloseReply {
-                            session_id: req.session_id,
-                            existed,
-                        })
-                        .map_err(|e| e.to_string())
-                    },
-                ),
-            );
-        }
-        {
-            // Bounded one-shot `llm.complete`: caller messages over a
-            // daemon-resolved provider (hints only — client secrets rejected
-            // outright, live_session precedent). Target resolution duplicates
-            // the stmm blocks above (settings `chat-provider` → env/first
-            // enabled row → named row) because a clean shared helper would
-            // touch three existing gated handlers; extract when stmm blocks
-            // are next revisited.
+            // Bounded one-shot completion: the client may supply provider
+            // and model hints, never credentials or an endpoint.
             let core = core.clone();
             m.insert(
                 "llm.complete".to_string(),
@@ -5301,8 +5035,7 @@ impl Gateway {
         }
         {
             // Bounded one-shot `vision.describe`: one image over a
-            // daemon-resolved cloud provider (hints only — client secrets
-            // rejected outright, live_session/`llm.complete` precedent).
+            // daemon-resolved provider (hints only, as in `llm.complete`).
             // Bounds are decoded and validated once by anima-channel's TryFrom
             // adapter before provider resolution; the local `llama-cpp-local`
             // engine is still rejected in core because it has no vision input.
@@ -5879,48 +5612,62 @@ struct ResolvedRpcProvider {
 
 /// Resolve an enabled provider + config + model for non-chat daemon RPCs
 /// (`llm.complete`, `vision.describe`, `dating_sim.generate_narrative`,
-/// `stmm.rebuild`, `stmm.rebuild_today`, `stmm.ensure_yesterday`, and
-/// `retrieval.search` embeddings).
+/// `stmm.rebuild`, `stmm.rebuild_today` and `stmm.ensure_yesterday`).
 ///
 /// Precedence: explicit RPC hint > `chat-provider` settings > env / first
 /// enabled row. Composite `providerId:instanceId` keys are parsed with
 /// [`crate::core::split_instance_key`] and resolved via
-/// [`crate::core::lookup_instance`]. Disabled rows are rejected with a
-/// sanitized error instead of being invoked; missing explicit named instances
-/// also fail closed.
+/// [`crate::core::lookup_instance`]. Retired families, incompatible stored
+/// kinds, disabled rows and missing named instances fail closed, never as
+/// bare ids with an empty configuration.
 fn resolve_enabled_provider_for_rpc(
     core: &CoreService,
     verb: &str,
     explicit_provider_id: Option<&str>,
     explicit_model: Option<&str>,
 ) -> Result<Option<ResolvedRpcProvider>, String> {
-    let mut requested = explicit_provider_id.unwrap_or("").trim().to_string();
-    let mut model = explicit_model.unwrap_or("").trim().to_string();
+    use anima_core::providers::{
+        is_retired_provider_id, is_supported_provider, resolve_provider, ENV_PROVIDER,
+    };
 
+    let mut requested = explicit_provider_id.unwrap_or("").trim();
+    let mut model = explicit_model.unwrap_or("").trim().to_string();
+    let selection;
     if requested.is_empty() {
-        if let Ok(selection) = core.chat_provider_selection() {
-            requested = selection.active_provider.trim().to_string();
-            if model.is_empty() {
-                model = selection.active_model.trim().to_string();
-            }
+        selection = core.chat_provider_selection()?;
+        requested = selection.active_provider.trim();
+        if model.is_empty() {
+            model = selection.active_model.trim().to_string();
         }
     }
 
     if requested.is_empty() {
-        let rows = core.provider_rows().unwrap_or_default();
-        return Ok(
-            anima_core::providers::resolve_provider(|k| std::env::var(k).ok(), &rows).map(|res| {
-                let resolved_model = if model.is_empty() { res.model } else { model };
-                ResolvedRpcProvider {
-                    provider_id: res.id,
-                    config: res.config,
-                    model: resolved_model,
-                }
-            }),
-        );
+        let rows = core.provider_rows()?;
+        let Some(res) = resolve_provider(|k| std::env::var(k).ok(), &rows) else {
+            // A rejected automatic selection is not an empty profile. In
+            // particular, stmm.rebuild may prune summaries on its no-provider path.
+            let candidate = rows.iter().find(|row| row.enabled);
+            if candidate.is_some_and(|row| !is_supported_provider(row)) {
+                return Err(format!("{verb}: unsupported provider"));
+            }
+            if candidate.is_some()
+                || std::env::var(ENV_PROVIDER).is_ok_and(|id| !id.trim().is_empty())
+            {
+                return Err(format!("{verb}: provider unavailable"));
+            }
+            return Ok(None);
+        };
+        return Ok(Some(ResolvedRpcProvider {
+            provider_id: res.id,
+            config: res.config,
+            model: if model.is_empty() { res.model } else { model },
+        }));
     }
 
-    let (base_id, instance_id) = crate::core::split_instance_key(&requested, None);
+    if is_retired_provider_id(requested) {
+        return Err(format!("{verb}: unsupported provider"));
+    }
+    let (base_id, instance_id) = crate::core::split_instance_key(requested, None);
     if base_id.is_empty() {
         return Err(crate::core::sanitize_provider_error(&format!(
             "{verb}: invalid provider `{requested}`"
@@ -5939,8 +5686,8 @@ fn resolve_enabled_provider_for_rpc(
                     "{verb}: provider `{requested}` is disabled"
                 )));
             }
-            let config: anima_llm::ProviderConfig =
-                serde_json::from_value(row.config).unwrap_or_default();
+            let config: anima_llm::ProviderConfig = serde_json::from_value(row.config)
+                .map_err(|_| format!("{verb}: invalid provider configuration"))?;
             if model.is_empty() {
                 model = config.model.clone().unwrap_or_default();
             }
@@ -5996,17 +5743,37 @@ impl anima_core::memory::embedding::Embedder for LexicalOnlyEmbedder {
 fn retrieval_embedder_for_rpc(
     core: &CoreService,
 ) -> Arc<dyn anima_core::memory::embedding::Embedder> {
-    if let Ok(Some(resolved)) =
-        resolve_enabled_provider_for_rpc(core, "retrieval.search", None, None)
-    {
-        if let Ok(client) = anima_core::memory::embedding::EmbeddingClient::from_provider_config(
-            &resolved.config,
-            "",
-        ) {
-            return Arc::new(client);
+    // Search may only send a query to the selected saved HTTP chat
+    // account. A first-enabled row or environment override is not consent.
+    fn selected_client(
+        core: &CoreService,
+    ) -> Option<anima_core::memory::embedding::EmbeddingClient> {
+        let selection = core.chat_provider_selection().ok()?;
+        let (family, instance) =
+            anima_core::providers::selection_parts(selection.active_provider.trim())?;
+        let def = anima_llm::ProviderRegistry::new().get(family)?;
+        if !def.compat.chat {
+            return None;
         }
+        let repo = anima_store::ProviderRepo::new(core.db()?);
+        let account = crate::core::lookup_instance(&repo, family, instance).ok()??;
+        if !account.enabled {
+            return None;
+        }
+        let config: anima_llm::ProviderConfig = serde_json::from_value(account.config).ok()?;
+        let key = config.api_key.as_deref().unwrap_or_default().trim();
+        if key == anima_core::providers::MCP_SECRET_MASK
+            || (key.is_empty() && def.credential.requires_api_key())
+        {
+            return None;
+        }
+        // The embedding client validates the saved HTTP(S) base itself.
+        anima_core::memory::embedding::EmbeddingClient::from_provider_config(&config, "").ok()
     }
-    Arc::new(LexicalOnlyEmbedder)
+    match selected_client(core) {
+        Some(client) => Arc::new(client),
+        None => Arc::new(LexicalOnlyEmbedder),
+    }
 }
 
 /// Hard cap on one scope id (`character_id`/`universe_id`) from a client.
@@ -6049,19 +5816,14 @@ fn stmm_scope(value: &serde_json::Value) -> Result<anima_store::SummaryScope, St
     Ok(scope)
 }
 /// Opaque settings objects that Vue keeps as `{}` rather than `null`.
-/// Kept here so `settings.rs` stays owned by the provider-selection lane.
 const SETTINGS_OBJECT_FIELDS: &[&str] = &[
     "speechProviderSettings",
     "transcriptionProviderSettings",
     "activeAdvanced",
 ];
 
-/// Normalize JSON-object settings fields for partial writes and reads.
-///
-/// `serde_json::Value` deserializes an omitted field as `null`; the Vue stores
-/// default those opaque maps to `{}`. Normalizing at the gateway boundary keeps
-/// first reads, partial writes and post-write reads consistent without changing
-/// the shared core settings type.
+/// Normalize complete read projections only. A sparse write must keep the
+/// distinction between an absent field and a request to clear that field.
 fn normalize_settings_shape(section: &str, mut settings: serde_json::Value) -> serde_json::Value {
     if !matches!(section, "hearing" | "vision") {
         return settings;
@@ -11315,6 +11077,49 @@ mod tests {
             "a delete without an id must fail"
         );
     }
+
+    #[test]
+    fn malformed_instance_fields_cannot_read_or_delete_the_wrong_account() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        for instance in ["", "work", "other"] {
+            handlers["providers.save"](
+                "providers.save",
+                &serde_json::json!({
+                    "id": "multi", "kind": "open-ai-compatible", "instanceId": instance,
+                    "setPrimary": instance == "work", "model": format!("model-{instance}")
+                }),
+            )
+            .unwrap();
+        }
+        let repo = anima_store::ProviderRepo::new(gateway.core.db().unwrap());
+        let original = repo.list().unwrap();
+        for request in [
+            serde_json::json!({ "id": "multi", "instanceId": null }),
+            serde_json::json!({ "id": "multi", "instance_id": false }),
+            serde_json::json!({ "id": "multi", "instance_id": 7 }),
+            serde_json::json!({ "id": "multi", "instanceId": " work " }),
+            serde_json::json!({ "id": "multi", "instanceId": "work", "instance_id": "other" }),
+        ] {
+            for verb in ["providers.get_instance", "providers.delete"] {
+                handlers[verb](verb, &request)
+                    .expect_err("malformed instance must not widen authority");
+            }
+        }
+        assert_eq!(repo.list().unwrap(), original);
+        let default = serde_json::json!({ "id": "multi", "instance_id": "*" });
+        let selected =
+            handlers["providers.get_instance"]("providers.get_instance", &default).unwrap();
+        assert_eq!(selected["config"]["model"], "model-");
+        handlers["providers.delete"]("providers.delete", &default).unwrap();
+        assert!(repo.get_instance("multi", "").unwrap().is_none());
+        assert!(repo.get_instance("multi", "work").unwrap().is_some());
+        assert!(repo.get_instance("multi", "other").unwrap().is_some());
+        handlers["providers.delete"]("providers.delete", &serde_json::json!({ "id": "multi" }))
+            .unwrap();
+        assert!(repo.get("multi").unwrap().is_none());
+    }
     // Contract (R-053 residual): an instance-scoped delete removes only the
     // row whose instance_id matches; a mismatch is a no-op report, never a
     // family wipe. Absent instanceId keeps the whole-family behavior above.
@@ -13182,177 +12987,94 @@ mod tests {
     }
 
     #[test]
-    fn live_session_verbs_registered_and_gated() {
+    fn non_chat_rpcs_reject_retired_hints_and_persisted_accounts_before_fallback() {
         let (gateway, _tmp) = isolated_gateway();
-        // Fresh config is fail-closed (`allow_actions` off).
+        enable_actions(&gateway);
         let handlers = handlers(&gateway);
-        for verb in [
-            "live_session.connect",
-            "live_session.send",
-            "live_session.close",
+        let db = gateway.core.db().unwrap();
+        let providers = anima_store::ProviderRepo::new(db.clone());
+        let settings = anima_store::SettingsRepo::new(db);
+
+        // Neither a bare id without a row nor a named hint may acquire a
+        // default configuration. The error must not quote the selector.
+        for id in ["google-generative-ai", "ANTHROPIC:private-selector"] {
+            let err =
+                handlers["stmm.rebuild"]("stmm.rebuild", &serde_json::json!({ "providerId": id }))
+                    .expect_err("retired hints must not trigger a rebuild");
+            assert_eq!(err, "stmm.rebuild: unsupported provider");
+        }
+
+        // Seed the old profile directly: new saves cannot create either row.
+        for (id, kind) in [
+            ("anthropic", anima_store::ProviderKind::OpenAiCompatible),
+            ("custom-account", anima_store::ProviderKind::GoogleGemini),
         ] {
-            let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({ "sessionId": "s1" }))
-                .expect_err("mutating relay verbs must stay gated");
-            assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
+            let row = anima_store::StoredProvider {
+                id: id.into(),
+                kind,
+                config: serde_json::json!({
+                    "api_key": "private-credential", "base_url": "invalid://private-endpoint"
+                }),
+                enabled: true,
+                updated_at: 1,
+                instance_id: "saved".into(),
+                label: String::new(),
+                is_primary: false,
+            };
+            providers.upsert(&row).unwrap();
+            let selection = serde_json::json!({ "activeProvider": format!("{id}:saved") });
+            settings.set("settings/chat-provider", &selection).unwrap();
+            for (verb, payload) in [
+                (
+                    "llm.complete",
+                    serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+                ),
+                (
+                    "vision.describe",
+                    serde_json::json!({ "imageB64": "aGVsbG8=", "mimeType": "image/png" }),
+                ),
+                (
+                    "dating_sim.generate_narrative",
+                    serde_json::json!({ "context": "User: hi" }),
+                ),
+                ("stmm.rebuild", serde_json::json!({})),
+                ("stmm.rebuild_today", serde_json::json!({})),
+                ("stmm.ensure_yesterday", serde_json::json!({})),
+            ] {
+                let err = handlers[verb](verb, &payload).expect_err("unsupported account was used");
+                assert!(
+                    err.starts_with(&format!("{verb}: unsupported provider")),
+                    "{verb}"
+                );
+                assert!(!err.contains("private-"), "{verb} exposed account data");
+            }
+            // An attempted HTTP embedding would fail on this non-HTTP URL;
+            // the lexical-only path produces no vector and preserves search.
+            let embedder = retrieval_embedder_for_rpc(&gateway.core);
+            let vectors = chat_runtime()
+                .block_on(embedder.embed(&["garden".into()]))
+                .unwrap();
+            assert!(vectors.is_empty());
+            assert!(providers.get_instance(id, "saved").unwrap().as_ref() == Some(&row));
+            assert_eq!(
+                settings
+                    .get::<serde_json::Value>("settings/chat-provider")
+                    .unwrap(),
+                Some(selection)
+            );
         }
-    }
 
-    #[test]
-    fn live_session_connect_without_key_and_with_client_key_fail_cleanly() {
-        let (gateway, _tmp) = isolated_gateway();
-        enable_actions(&gateway);
-        let handlers = handlers(&gateway);
-        let connect = handlers.get("live_session.connect").unwrap();
-        // No google-generative-ai row in the isolated store: typed error,
-        // no panic, no network attempt.
-        let err = connect(
-            "live_session.connect",
-            &serde_json::json!({ "sessionId": "s1" }),
+        handlers["journal.append"](
+            "journal.append",
+            &serde_json::json!({ "content": "garden herbs", "kind": "note" }),
         )
-        .expect_err("absent key must fail cleanly");
-        assert!(err.contains("live_session:"), "unexpected error: {err}");
-        // A client-supplied key is never accepted.
-        let err = connect(
-            "live_session.connect",
-            &serde_json::json!({ "sessionId": "s1", "apiKey": "CLIENT-KEY" }),
+        .unwrap();
+        let hits = handlers["retrieval.search"](
+            "retrieval.search",
+            &serde_json::json!({ "query": "garden" }),
         )
-        .expect_err("client-supplied key must be rejected");
-        assert!(err.contains("not accepted"), "unexpected error: {err}");
-        assert!(
-            !err.contains("CLIENT-KEY"),
-            "client key must not echo: {err}"
-        );
-    }
-
-    #[test]
-    fn live_session_send_before_connect_and_close_idempotent() {
-        let (gateway, _tmp) = isolated_gateway();
-        enable_actions(&gateway);
-        let handlers = handlers(&gateway);
-        let send_err = handlers.get("live_session.send").unwrap()(
-            "live_session.send",
-            &serde_json::json!({ "sessionId": "ghost", "message": "{}" }),
-        )
-        .expect_err("send before connect must be rejected");
-        assert!(
-            send_err.contains("unknown session"),
-            "unexpected: {send_err}"
-        );
-        let close = handlers.get("live_session.close").unwrap();
-        let reply = close(
-            "live_session.close",
-            &serde_json::json!({ "sessionId": "ghost" }),
-        )
-        .expect("close must be idempotent");
-        assert_eq!(reply["existed"], serde_json::json!(false));
-        let reply = close(
-            "live_session.close",
-            &serde_json::json!({ "sessionId": "ghost" }),
-        )
-        .expect("second close must stay idempotent");
-        assert_eq!(reply["existed"], serde_json::json!(false));
-    }
-
-    #[test]
-    fn stt_session_verbs_registered_and_gated() {
-        let (gateway, _tmp) = isolated_gateway();
-        let handlers = handlers(&gateway);
-        for verb in [
-            "stt_session.connect",
-            "stt_session.send",
-            "stt_session.close",
-        ] {
-            let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({}))
-                .expect_err("mutating streaming verbs must stay gated");
-            assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
-        }
-    }
-
-    #[test]
-    fn stt_session_connect_without_key_and_with_client_key_fail_cleanly() {
-        let (gateway, _tmp) = isolated_gateway();
-        enable_actions(&gateway);
-        let handlers = handlers(&gateway);
-        let connect = handlers.get("stt_session.connect").unwrap();
-        // No deepgram-transcription row in the isolated store: typed
-        // error, no panic, no network attempt.
-        let err = connect("stt_session.connect", &serde_json::json!({}))
-            .expect_err("absent key must fail cleanly");
-        assert!(err.contains("stt_session:"), "unexpected error: {err}");
-        assert!(
-            err.contains("no Deepgram API key"),
-            "unexpected error: {err}"
-        );
-        // Client-supplied credentials are never accepted.
-        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
-            let mut payload = serde_json::json!({});
-            payload[key] = serde_json::json!("CLIENT-SECRET");
-            let err = connect("stt_session.connect", &payload)
-                .expect_err("client-supplied credential must be rejected");
-            assert!(err.contains("not accepted"), "{key}: {err}");
-            assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
-        }
-        // Only the Deepgram streaming provider is wired in this slice.
-        let err = connect(
-            "stt_session.connect",
-            &serde_json::json!({ "providerId": "openai-audio-transcription" }),
-        )
-        .expect_err("unsupported streaming provider must fail");
-        assert!(err.contains("unsupported streaming provider"), "{err}");
-    }
-
-    #[test]
-    fn stt_session_send_bounds_and_close_idempotent() {
-        let (gateway, _tmp) = isolated_gateway();
-        enable_actions(&gateway);
-        let handlers = handlers(&gateway);
-        let send = handlers.get("stt_session.send").unwrap();
-        // Valid base64, unknown session: registry rejection.
-        let err = send(
-            "stt_session.send",
-            &serde_json::json!({ "sessionId": "ghost", "audio": "AAE=" }),
-        )
-        .expect_err("send before connect must be rejected");
-        assert!(err.contains("unknown session"), "unexpected: {err}");
-        // Invalid base64 rejected before any session lookup matters.
-        let err = send(
-            "stt_session.send",
-            &serde_json::json!({ "sessionId": "ghost", "audio": "!!!nope!!!" }),
-        )
-        .expect_err("invalid base64 must fail");
-        assert!(err.contains("base64"), "unexpected: {err}");
-        // Oversized chunk (65 KiB decoded) rejected by the bound.
-        use base64::Engine;
-        let big = base64::engine::general_purpose::STANDARD.encode(vec![
-            0u8;
-            crate::stt_session::MAX_CHUNK_BYTES
-                + 2
-        ]);
-        let err = send(
-            "stt_session.send",
-            &serde_json::json!({ "sessionId": "ghost", "audio": big }),
-        )
-        .expect_err("oversized chunk must fail");
-        assert!(err.contains("too large"), "unexpected: {err}");
-        let err = send(
-            "stt_session.send",
-            &serde_json::json!({ "sessionId": " ", "audio": "AAE=" }),
-        )
-        .expect_err("missing sessionId must fail");
-        assert!(err.contains("missing sessionId"), "unexpected: {err}");
-        let close = handlers.get("stt_session.close").unwrap();
-        let reply = close(
-            "stt_session.close",
-            &serde_json::json!({ "sessionId": "ghost" }),
-        )
-        .expect("close must be idempotent");
-        assert_eq!(reply["existed"], serde_json::json!(false));
-        let reply = close(
-            "stt_session.close",
-            &serde_json::json!({ "sessionId": "ghost" }),
-        )
-        .expect("second close must stay idempotent");
-        assert_eq!(reply["existed"], serde_json::json!(false));
+        .expect("a rejected embedding account must not disable lexical recall");
+        assert_eq!(hits["entries"][0]["content"], "garden herbs");
     }
 
     #[test]
@@ -13814,6 +13536,36 @@ mod tests {
     }
 
     fn spawn_tiny_openai_mock(reply_content: &str, expected_requests: usize) -> TinyOpenAiMock {
+        let chunk = serde_json::json!({
+            "id": "chatcmpl-mock",
+            "object": "chat.completion.chunk",
+            "choices": [{
+                "index": 0,
+                "delta": { "role": "assistant", "content": reply_content },
+                "finish_reason": serde_json::Value::Null
+            }]
+        });
+        let done = serde_json::json!({
+            "id": "chatcmpl-mock",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+        });
+        spawn_http_mock(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"
+        ), expected_requests)
+    }
+
+    fn single_http_reply(status: &str, body: &str) -> TinyOpenAiMock {
+        spawn_http_mock(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+            1,
+        )
+    }
+
+    fn spawn_http_mock(response: String, expected_requests: usize) -> TinyOpenAiMock {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
@@ -13821,7 +13573,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let captured = Arc::new(Mutex::new(Vec::new()));
         let captured_bg = captured.clone();
-        let reply_content = reply_content.to_string();
 
         let handle = std::thread::spawn(move || {
             for _ in 0..expected_requests {
@@ -13868,29 +13619,7 @@ mod tests {
                     .unwrap_or_default();
                 captured_bg.lock().unwrap().push((head, body));
 
-                let chunk = serde_json::json!({
-                    "id": "chatcmpl-mock",
-                    "object": "chat.completion.chunk",
-                    "choices": [{
-                        "index": 0,
-                        "delta": { "role": "assistant", "content": reply_content },
-                        "finish_reason": serde_json::Value::Null
-                    }]
-                });
-                let done = serde_json::json!({
-                    "id": "chatcmpl-mock",
-                    "object": "chat.completion.chunk",
-                    "choices": [{
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": "stop"
-                    }]
-                });
-                let sse = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                    chunk, done
-                );
-                let _ = stream.write_all(sse.as_bytes());
+                let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             }
         });
@@ -13900,6 +13629,262 @@ mod tests {
             captured,
             handle,
         }
+    }
+
+    #[test]
+    fn retrieval_only_embeds_with_explicit_saved_http_chat_account() {
+        use anima_store::ProviderKind::{LocalServer, OpenAiCompatible};
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let db = gateway.core.db().unwrap();
+        let providers = anima_store::ProviderRepo::new(db.clone());
+        let settings = anima_store::SettingsRepo::new(db);
+        let server = single_http_reply("200 OK", r#"{"data":[{"index":0,"embedding":[1.0,0.0]}]}"#);
+        for (id, kind, instance, enabled, updated_at) in [
+            (
+                "openai-compatible-audio-speech",
+                OpenAiCompatible,
+                "",
+                true,
+                5,
+            ),
+            (
+                "openai-compatible-audio-transcription",
+                OpenAiCompatible,
+                "",
+                true,
+                4,
+            ),
+            ("llama-cpp-local", LocalServer, "", true, 3),
+            ("openai-compatible", OpenAiCompatible, "", false, 2),
+            ("openai-compatible", OpenAiCompatible, "work", true, 1),
+        ] {
+            providers.upsert(&anima_store::StoredProvider {
+                id: id.into(), kind, enabled, updated_at,
+                instance_id: instance.into(), label: String::new(), is_primary: false,
+                config: serde_json::json!({ "base_url": server.base_url, "api_key": "embedding-test-key" }),
+            }).unwrap();
+        }
+        let append = &handlers["journal.append"];
+        append(
+            "journal.append",
+            &serde_json::json!({ "content": "garden herbs" }),
+        )
+        .unwrap();
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "sunflower pact", "embedding": [1.0, 0.0]
+            }),
+        )
+        .unwrap();
+        let search = |selector: &str| {
+            settings
+                .set(
+                    "settings/chat-provider",
+                    &serde_json::json!({ "activeProvider": selector }),
+                )
+                .unwrap();
+            handlers["retrieval.search"](
+                "retrieval.search",
+                &serde_json::json!({ "query": "garden" }),
+            )
+            .unwrap()
+        };
+        for selector in [
+            "",
+            "llama-cpp-local",
+            "openai-compatible-audio-speech",
+            "openai-compatible-audio-transcription",
+            "openai-compatible",
+            "openai-compatible:missing",
+        ] {
+            let reply = search(selector);
+            assert_eq!(reply["entries"][0]["content"], "garden herbs", "{selector}");
+            assert!(
+                server.captured.lock().unwrap().is_empty(),
+                "unexpected embedding for {selector}"
+            );
+        }
+        let semantic = search("openai-compatible:work");
+        assert_eq!(semantic["entries"][0]["content"], "sunflower pact");
+        assert_eq!(semantic["entries"][1]["content"], "garden herbs");
+        server.handle.join().unwrap();
+        let captured = server.captured.lock().unwrap();
+        let (headers, body) = &captured[0];
+        assert!(headers.starts_with("POST /v1/embeddings "));
+        assert!(headers.contains("Bearer embedding-test-key"));
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["input"], serde_json::json!(["garden"]));
+    }
+
+    #[test]
+    fn guarded_dictation_refuses_a_changed_destination_before_audio_upload() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let family = "openai-compatible-audio-transcription";
+        let server = single_http_reply("200 OK", r#"{"text":"heard locally"}"#);
+        let save = |instance: &str, key: &str| {
+            handlers["providers.save"](
+                "providers.save",
+                &serde_json::json!({
+                    "id": family, "instanceId": instance, "kind": "open-ai-compatible",
+                    "setPrimary": true, "enabled": true, "apiKey": key,
+                    "baseUrl": server.base_url, "model": "whisper-1"
+                }),
+            )
+            .unwrap();
+            handlers["providers.get_instance"](
+                "providers.get_instance",
+                &serde_json::json!({
+                    "providerId": family, "dictationReview": true
+                }),
+            )
+            .unwrap()
+        };
+        let original = save("", "private-original");
+        let current = save("desk:mic", "private-current");
+        assert_eq!(current["instanceId"], "desk:mic");
+        let expected = format!("{family}:desk:mic");
+        let send =
+            |payload: &serde_json::Value| handlers["stt.transcribe"]("stt.transcribe", payload);
+        let request = serde_json::json!({
+            "providerId": family, "expectedProviderId": expected,
+            "expectedUpdatedAt": current["updatedAt"], "audio": "AAECAw=="
+        });
+        let stale = serde_json::json!({
+            "providerId": family, "expectedProviderId": format!("{family}:*"),
+            "expectedUpdatedAt": original["updatedAt"], "audio": "AAECAw=="
+        });
+        let mut missing_id = request.clone();
+        missing_id
+            .as_object_mut()
+            .unwrap()
+            .remove("expectedProviderId");
+        let mut missing_stamp = request.clone();
+        missing_stamp
+            .as_object_mut()
+            .unwrap()
+            .remove("expectedUpdatedAt");
+        let mut wrong_stamp = request.clone();
+        wrong_stamp["expectedUpdatedAt"] = (current["updatedAt"].as_i64().unwrap() + 1).into();
+        for payload in [stale, missing_id, missing_stamp, wrong_stamp] {
+            let error = send(&payload).expect_err("the recording must not use another account");
+            assert!(!error.contains("private-") && !error.contains(&server.base_url));
+            assert!(server.captured.lock().unwrap().is_empty());
+        }
+        let result = send(&request).expect("a new review authorizes the selected account");
+        assert_eq!(result, serde_json::json!({ "text": "heard locally" }));
+        server.handle.join().unwrap();
+        let captured = server.captured.lock().unwrap();
+        let (head, body) = &captured[0];
+        assert!(head.starts_with("POST /v1/audio/transcriptions "));
+        assert!(head.contains("Bearer private-current") && !head.contains("private-original"));
+        assert!(body.contains("audio.wav") && body.contains("whisper-1"));
+    }
+
+    #[test]
+    fn custom_speech_binds_exact_saved_endpoint_without_client_overrides() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let save = |instance: &str, url: &str, key: Option<&str>, enabled: bool| {
+            handlers["providers.save"](
+                "providers.save",
+                &serde_json::json!({
+                    "id": "openai-compatible-audio-speech", "instanceId": instance,
+                    "kind": "open-ai-compatible", "apiKey": key, "baseUrl": url,
+                    "enabled": enabled, "model": "studio-model"
+                }),
+            )
+            .unwrap();
+        };
+        let speak = |payload| handlers["speech.synthesize"]("speech.synthesize", &payload);
+        let server = single_http_reply("200 OK", "\x01\x02");
+        save("", &server.base_url, Some("disabled-sibling-key"), false);
+        save("studio", &server.base_url, Some("studio-test-key"), true);
+        for selector in [
+            "openai-compatible-audio-speech",
+            "openai-compatible-audio-speech:*",
+            "openai-compatible-audio-speech:missing",
+            "openai-compatible-audio-speech:",
+        ] {
+            let error =
+                speak(serde_json::json!({ "providerId": selector, "text": "private text" }))
+                    .expect_err("a missing or disabled account must not fall back");
+            assert!(!error.contains("private text") && !error.contains("sibling-key"));
+        }
+        let request = serde_json::json!({
+            "providerId": "openai-compatible-audio-speech:studio", "text": "studio sample"
+        });
+        for field in ["apiKey", "api_key", "baseUrl", "base_url"] {
+            let mut overridden = request.clone();
+            overridden[field] = serde_json::json!("http://127.0.0.1:1/private-client-override");
+            let error = speak(overridden).expect_err("custom speech accepts only saved authority");
+            assert!(!error.contains("private-client-override"));
+        }
+        let mut conflicting = request.clone();
+        conflicting["instanceId"] = serde_json::json!("other");
+        assert!(speak(conflicting).is_err());
+        assert!(server.captured.lock().unwrap().is_empty());
+        let reply = speak(request).unwrap();
+        assert_eq!(reply, serde_json::json!({ "bytes": 2, "audio": "AQI=" }));
+        server.handle.join().unwrap();
+        let captured = server.captured.lock().unwrap();
+        let (headers, body) = &captured[0];
+        assert!(headers.starts_with("POST /v1/audio/speech "));
+        assert!(headers.contains("Bearer studio-test-key"));
+        assert!(!body.contains("studio-test-key"));
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["input"], "studio sample");
+        assert_eq!(body["model"], "studio-model");
+
+        // A separate keyless local service must never borrow the studio key.
+        let local = single_http_reply("200 OK", "\x03\x04");
+        save("local", &local.base_url, None, true);
+        let reply = speak(serde_json::json!({
+            "provider_id": "openai-compatible-audio-speech", "instance_id": "local", "text": "local sample"
+        })).unwrap();
+        assert_eq!(reply["audio"], "AwQ=");
+        local.handle.join().unwrap();
+        let local_request = local.captured.lock().unwrap();
+        assert!(!local_request[0]
+            .0
+            .to_ascii_lowercase()
+            .contains("authorization:"));
+    }
+
+    #[test]
+    fn custom_speech_does_not_echo_provider_diagnostics() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let server = single_http_reply(
+            "401 Unauthorized",
+            "Bearer reflected-test-key: private utterance",
+        );
+        handlers["providers.save"](
+            "providers.save",
+            &serde_json::json!({
+                "id": "openai-compatible-audio-speech", "kind": "open-ai-compatible",
+                "apiKey": "reflected-test-key", "baseUrl": server.base_url,
+            }),
+        )
+        .unwrap();
+        let error = handlers["speech.synthesize"](
+            "speech.synthesize",
+            &serde_json::json!({
+                "providerId": "openai-compatible-audio-speech", "text": "private utterance"
+            }),
+        )
+        .expect_err("provider rejection must not become playable audio");
+        assert_eq!(error, "speech.synthesize: saved speech service unavailable");
+        server.handle.join().unwrap();
+        assert!(server.captured.lock().unwrap()[0]
+            .0
+            .contains("Bearer reflected-test-key"));
     }
 
     #[test]

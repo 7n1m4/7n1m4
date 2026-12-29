@@ -578,12 +578,6 @@ pub static CONTROL_STRIP_BUTTON_CATALOG: &[ControlStripButtonDef] = &[
         "i-ph:closed-captioning-duotone",
         true,
     ),
-    ControlStripButtonDef::new(
-        "gemini-session",
-        "Toggle Speech Session",
-        "i-ph:sparkle",
-        true,
-    ),
     ControlStripButtonDef::new("settings", "Settings", "i-solar:settings-linear", true),
     ControlStripButtonDef::new(
         "layout",
@@ -596,42 +590,6 @@ pub static CONTROL_STRIP_BUTTON_CATALOG: &[ControlStripButtonDef] = &[
         "Auto Hide / Always Show",
         "i-ph:eye-slash",
         true,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-witness",
-        "Witness Vision Mode",
-        "i-solar:camera-linear",
-        false,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-frequency",
-        "Proactive Interval",
-        "i-solar:clock-circle-linear",
-        false,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-tts",
-        "TTS Output Toggle",
-        "i-solar:volume-loud-linear",
-        false,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-voice",
-        "Voice Switch",
-        "i-solar:user-speak-linear",
-        false,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-schedule",
-        "Respect Schedule",
-        "i-solar:calendar-linear",
-        false,
-    ),
-    ControlStripButtonDef::new(
-        "gemini-grounding",
-        "Google Search Grounding",
-        "i-solar:global-linear",
-        false,
     ),
     ControlStripButtonDef::new("actor-selfies", "Selfies", "i-solar:camera-linear", false),
     ControlStripButtonDef::new("workspace", "Workspace", "i-solar:code-square-linear", true),
@@ -2004,7 +1962,7 @@ pub struct DiscordSettings {
     /// How voice turns are handled: `puppet`, `voicenote`, or `none`.
     #[serde(default = "default_discord_voice_mode")]
     pub voice_mode: String,
-    /// Voice transport: `classic`, `gemini`, or `off`.
+    /// Voice transport: `classic` or `off`. Older values remain readable.
     #[serde(default = "default_discord_voice_call")]
     pub voice_call: String,
     /// Forward image attachments to the vision pipeline.
@@ -2963,8 +2921,18 @@ mod tests {
                 .map(|d| d.id)
                 .collect::<Vec<_>>(),
         );
-        assert_eq!(strip.buttons.iter().filter(|b| !b.enabled).count(), 7);
-        assert_eq!(strip.buttons.iter().filter(|b| b.enabled).count(), 14);
+        assert!(strip
+            .buttons
+            .iter()
+            .all(|button| !button.id.starts_with("gemini-")));
+        assert!(strip
+            .buttons
+            .iter()
+            .any(|button| button.id == "mic" && button.enabled));
+        assert!(strip
+            .buttons
+            .iter()
+            .any(|button| button.id == "actor-selfies" && !button.enabled));
 
         // Wire format uses the Electron literals.
         let json = serde_json::to_value(&strip).unwrap();

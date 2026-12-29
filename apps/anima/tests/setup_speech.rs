@@ -76,7 +76,7 @@ fn open(
     executor.block_on(async {
         handle
             .update::<SpeechSettings>(|speech| {
-                speech.active_provider = "elevenlabs:previous".into();
+                speech.active_provider = "openai-audio-speech:previous".into();
                 speech.voice = "previous-voice".into();
                 speech.rate = 0.9;
                 speech.pitch = -0.04;
@@ -117,12 +117,13 @@ fn speech_controls_describe_their_engines_and_sample_without_applying_the_draft(
             "Moss playback is unavailable",
         ),
         ("setup-tts-voicevox", "VOICEVOX", "speaker style ID"),
+        ("setup-tts-openai", "OpenAI speech", "sends text to OpenAI"),
         (
-            "setup-tts-elevenlabs",
-            "ElevenLabs",
-            "sends text to ElevenLabs",
+            "setup-tts-compatible",
+            "OpenAI-compatible speech",
+            "configured OpenAI-compatible endpoint",
         ),
-        ("setup-tts-azure", "Azure Speech", "Unspeech proxy"),
+        ("setup-tts-off", "No speech", "Keep replies silent"),
     ] {
         let group = node(&local, &format!("{key}-guide")).unwrap();
         assert!(
@@ -133,7 +134,7 @@ fn speech_controls_describe_their_engines_and_sample_without_applying_the_draft(
             "{key}"
         );
     }
-    assert!(contains(&local, "Edge TTS isn't available"));
+    assert!(contains(&local, "Changing provider clears the draft model"));
     named(
         node(&local, "setup-tts-voice").unwrap(),
         "input",
@@ -145,10 +146,11 @@ fn speech_controls_describe_their_engines_and_sample_without_applying_the_draft(
     assert!(node(&local, "setup-tts-stop").is_none());
     press(&mut ui, "setup-tts-pocket");
     assert!(node(&ui.accessibility_json(), "setup-tts-preview").is_none());
-    press(&mut ui, "setup-tts-azure");
-    let azure = ui.accessibility_json();
-    assert!(node(&azure, "setup-tts-rate").is_none());
-    assert!(node(&azure, "setup-tts-pitch").is_none());
+    press(&mut ui, "setup-tts-off");
+    let off = ui.accessibility_json();
+    assert!(node(&off, "setup-tts-rate").is_none());
+    assert!(node(&off, "setup-tts-pitch").is_none());
+    assert!(node(&off, "setup-tts-preview").is_none());
     press(&mut ui, "setup-tts-voicevox");
     let service = ui.accessibility_json();
     named(
@@ -183,7 +185,7 @@ fn speech_controls_describe_their_engines_and_sample_without_applying_the_draft(
     let stored = executor
         .block_on(handle.settings::<SpeechSettings>())
         .unwrap();
-    assert_eq!(stored.active_provider, "elevenlabs:previous");
+    assert_eq!(stored.active_provider, "openai-audio-speech:previous");
     assert_eq!(stored.voice, "previous-voice");
     assert_eq!((stored.rate, stored.pitch), (0.9, -0.04));
     let untouched = executor
@@ -356,12 +358,12 @@ fn a_virtual_voice_cannot_preview_through_an_unseen_base_account() {
         node(&tree, "setup-tts-sample").unwrap(),
         "Voice samples are unavailable"
     ));
-    press(&mut ui, "setup-tts-elevenlabs");
+    press(&mut ui, "setup-tts-openai");
     let selected = ui.accessibility_json();
     assert!(node(&selected, "setup-tts-preview").is_some());
     assert!(contains(
         node(&selected, "setup-tts-disclosure").unwrap(),
-        "configured ElevenLabs endpoint"
+        "configured OpenAI endpoint"
     ));
 }
 
@@ -402,6 +404,6 @@ fn restored_cloud_account_names_the_destination_and_rejects_a_local_voice_path()
     let saved = executor
         .block_on(handle.settings::<SpeechSettings>())
         .unwrap();
-    assert_eq!(saved.active_provider, "elevenlabs:previous");
+    assert_eq!(saved.active_provider, "openai-audio-speech:previous");
     assert_eq!(saved.voice, "previous-voice");
 }

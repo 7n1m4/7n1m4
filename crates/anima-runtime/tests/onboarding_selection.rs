@@ -205,8 +205,8 @@ async fn launch_keeps_the_registered_order_and_pairs_the_selected_provider_with_
         (
             "default",
             &["groq", "kilo", "web-llm"],
-            None,
-            "web-llm",
+            Some("groq"),
+            "groq",
             "kokoro-local",
             "af_bella",
         ),
@@ -312,13 +312,13 @@ async fn changing_accounts_clears_stale_local_selectors_but_not_the_new_accounts
         (
             json!({
                 "ttsProvider": "openai-audio-speech:work", "ttsVoiceId": " alloy ",
-                "sttProvider": "deepgram-transcription:work", "sttModel": "nova-3"
+                "sttProvider": "openai-compatible-audio-transcription:work", "sttModel": "whisper-1"
             }),
             "openai-audio-speech:work",
             "",
             "alloy",
-            "deepgram-transcription:work",
-            "nova-3",
+            "openai-compatible-audio-transcription:work",
+            "whisper-1",
         ),
     ] {
         let (_directory, runtime) = setup(
@@ -409,6 +409,226 @@ async fn explicit_hearing_resets_and_account_switches_do_not_resurrect_private_f
 }
 
 #[tokio::test]
+async fn an_unavailable_local_profile_route_never_becomes_an_implicit_cloud_choice() {
+    for (key, selected) in [
+        (ChatProviderSettings::KEY, "web-llm:study"),
+        (ConsciousnessSettings::KEY, "WebLLM"),
+        (ChatProviderSettings::KEY, "apple-core-ai:private"),
+        (ConsciousnessSettings::KEY, "web-rwkv"),
+        (ChatProviderSettings::KEY, "moondream-local"),
+        (ConsciousnessSettings::KEY, "blip-local"),
+    ] {
+        let (_directory, runtime) = setup(
+            json!({"quickStart":true}),
+            &["kilo"],
+            &[(
+                key,
+                json!({"activeProvider":selected, "activeModel":"local-model"}),
+            )],
+        );
+        let handle = runtime.handle();
+        let chat = handle.settings::<ChatProviderSettings>().await.unwrap();
+        let reasoning = handle.settings::<ConsciousnessSettings>().await.unwrap();
+        assert!(matches!(
+            handle.commit_starter("default", "").await,
+            Err(OnboardingError::InvalidReasoning)
+        ));
+        assert_eq!(
+            handle.settings::<ChatProviderSettings>().await.unwrap(),
+            chat
+        );
+        assert_eq!(
+            handle.settings::<ConsciousnessSettings>().await.unwrap(),
+            reasoning
+        );
+        assert!(handle.cards().await.unwrap().is_empty());
+        handle
+            .save_onboarding_draft(serde_json::Map::from_iter([(
+                "llmProvider".into(),
+                json!("ollama:web-llm"),
+            )]))
+            .await
+            .unwrap();
+        handle.commit_starter("default", "").await.unwrap();
+        assert_eq!(
+            handle
+                .settings::<ChatProviderSettings>()
+                .await
+                .unwrap()
+                .active_provider,
+            "ollama:web-llm"
+        );
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn quick_start_cannot_replace_retired_profile_routes_with_factory_defaults() {
+    let (_directory, runtime) = setup(
+        json!({"quickStart":true}),
+        &["groq"],
+        &[
+            (
+                ChatProviderSettings::KEY,
+                json!({"activeProvider":"anthropic:work"}),
+            ),
+            (
+                SpeechSettings::KEY,
+                json!({"activeProvider":"microsoft-speech", "enabled":true}),
+            ),
+            (
+                HearingSettings::KEY,
+                json!({"activeProvider":"deepgram-transcription:home"}),
+            ),
+        ],
+    );
+    let handle = runtime.handle();
+    for (field, replacement) in [
+        ("llmProvider", "groq"),
+        ("ttsProvider", "speech-noop"),
+        ("sttProvider", "whisper-local"),
+    ] {
+        let error = handle.commit_starter("default", "").await.unwrap_err();
+        assert!(matches!(
+            (field, error),
+            ("llmProvider", OnboardingError::InvalidReasoning)
+                | ("ttsProvider", OnboardingError::InvalidSpeech)
+                | ("sttProvider", OnboardingError::InvalidHearing)
+        ));
+        assert!(handle.cards().await.unwrap().is_empty());
+        handle
+            .save_onboarding_draft(serde_json::Map::from_iter([(
+                field.into(),
+                json!(replacement),
+            )]))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "anthropic:work"
+    );
+    assert_eq!(
+        handle
+            .settings::<SpeechSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "microsoft-speech"
+    );
+    assert_eq!(
+        handle
+            .settings::<HearingSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "deepgram-transcription:home"
+    );
+    handle.commit_starter("default", "").await.unwrap();
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "groq"
+    );
+    let speech = handle.settings::<SpeechSettings>().await.unwrap();
+    assert_eq!(speech.active_provider, "speech-noop");
+    assert!(!speech.enabled);
+    assert_eq!(
+        handle
+            .settings::<HearingSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "whisper-local"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retired_draft_routes_require_an_explicit_replacement_before_launch() {
+    for (field, removed, replacement) in [
+        ("llmProvider", " anthropic:work ", "openai:anthropic"),
+        ("visionProvider", "google-generative-ai:*", "ollama"),
+        ("speechProvider", "elevenlabs-native:work", "speech-noop"),
+        ("ttsProvider", "AZURE-SPEECH", "kokoro-local"),
+        (
+            "hearingProvider",
+            "deepgram-transcription:work",
+            "whisper-local",
+        ),
+        (
+            "sttProvider",
+            "browser-web-speech-api",
+            "openai-audio-transcription",
+        ),
+    ] {
+        let (_directory, runtime) = setup(
+            json!({(field):removed, "modules":{"vision":true}, "userName":"Ada"}),
+            &["groq"],
+            &[],
+        );
+        let handle = runtime.handle();
+        let original = handle.onboarding_for_setup().await.unwrap();
+        let error = handle.commit_starter("aria", "").await.unwrap_err();
+        assert!(matches!(
+            (field, error),
+            ("llmProvider", OnboardingError::InvalidReasoning)
+                | ("visionProvider", OnboardingError::InvalidVision)
+                | (
+                    "speechProvider" | "ttsProvider",
+                    OnboardingError::InvalidSpeech
+                )
+                | (
+                    "hearingProvider" | "sttProvider",
+                    OnboardingError::InvalidHearing
+                )
+        ));
+        assert_eq!(handle.onboarding_for_setup().await.unwrap(), original);
+        assert!(handle.cards().await.unwrap().is_empty());
+        assert!(handle
+            .saved_settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .is_none());
+        assert!(handle
+            .saved_settings::<SpeechSettings>()
+            .await
+            .unwrap()
+            .is_none());
+        assert!(handle
+            .saved_settings::<HearingSettings>()
+            .await
+            .unwrap()
+            .is_none());
+        let key = match field {
+            "speechProvider" => "ttsProvider",
+            "hearingProvider" => "sttProvider",
+            _ => field,
+        };
+        handle
+            .save_onboarding_draft(serde_json::Map::from_iter([(
+                key.into(),
+                json!(replacement),
+            )]))
+            .await
+            .unwrap();
+        handle.commit_starter("aria", "").await.unwrap();
+        let setup = handle.settings::<OnboardingSettings>().await.unwrap();
+        assert!(setup.completed);
+        assert_eq!(setup.draft[key], replacement);
+        assert_eq!(setup.draft["userName"], "Ada");
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_managed_whisper_marker_cannot_become_a_cloud_model_on_launch() {
     let (_directory, runtime) = setup(
         json!({"sttProvider":"openai-audio-transcription:work", "sttModel":MANAGED_WHISPER_MODEL}),
@@ -490,7 +710,7 @@ async fn only_real_engine_ids_apply_starter_voices_after_draft_restore_and_save(
         ("moss-pocket-kokoro", "account-voice"),
         ("moss-pocket", "account-voice"),
         ("kokoro-moss", "account-voice"),
-        ("elevenlabs", "account-voice"),
+        ("openai-compatible-audio-speech", "account-voice"),
         ("OpenAI", "account-voice"),
     ] {
         launch_after_edit(input, input, input, expected).await;
@@ -528,9 +748,9 @@ async fn incomplete_and_padded_ids_survive_in_the_draft_without_borrowing_a_loca
         "mos",
         "mosquito",
         "k ok oro",
-        "ElevenLabs",
+        "CloudStudio",
         "gpt-4o-mini-tts",
-        "AZURE-SPEECH",
+        "CUSTOM-SPEECH",
     ] {
         launch_after_edit(id, id, id, "account-voice").await;
     }

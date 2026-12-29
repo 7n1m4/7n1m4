@@ -338,14 +338,14 @@ async fn module_settings_round_trip_and_omit_ephemeral_fields() {
 
     let consciousness = handle
         .update::<ConsciousnessSettings>(|selection| {
-            selection.active_provider = "anthropic".into();
-            selection.active_model = "claude-x".into();
+            selection.active_provider = "openai-compatible".into();
+            selection.active_model = "chat-x".into();
             selection.active_custom_model = "custom-llm".into();
         })
         .await
         .unwrap();
-    assert_eq!(consciousness.active_provider, "anthropic");
-    assert_eq!(consciousness.active_model, "claude-x");
+    assert_eq!(consciousness.active_provider, "openai-compatible");
+    assert_eq!(consciousness.active_model, "chat-x");
     assert_eq!(consciousness.active_custom_model, "custom-llm");
     runtime.shutdown().await.unwrap();
 }

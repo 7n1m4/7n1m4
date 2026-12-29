@@ -63,8 +63,8 @@ mod tdd_w003_tests {
 
     #[test]
     fn display_unsupported_provider_includes_prefix_and_payload() {
-        let err = SpeechError::UnsupportedProvider("elevenlabs-v3".to_owned());
-        assert_eq!(err.to_string(), "unsupported provider: elevenlabs-v3");
+        let err = SpeechError::UnsupportedProvider("moss-nano-local".to_owned());
+        assert_eq!(err.to_string(), "unsupported provider: moss-nano-local");
     }
 
     #[test]
@@ -94,7 +94,10 @@ mod tdd_w003_tests {
     #[test]
     fn display_empty_payloads_keep_their_prefixes() {
         let cases: [(SpeechError, &str); 5] = [
-            (SpeechError::InvalidConfig(String::new()), "invalid config: "),
+            (
+                SpeechError::InvalidConfig(String::new()),
+                "invalid config: ",
+            ),
             (
                 SpeechError::UnsupportedProvider(String::new()),
                 "unsupported provider: ",
@@ -146,17 +149,11 @@ mod tdd_w003_tests {
     fn debug_string_variants_name_the_variant_and_show_payload() {
         let cases: [(String, &str); 5] = [
             (
-                format!(
-                    "{:?}",
-                    SpeechError::InvalidConfig("bad-voice".to_owned())
-                ),
+                format!("{:?}", SpeechError::InvalidConfig("bad-voice".to_owned())),
                 "InvalidConfig(\"bad-voice\")",
             ),
             (
-                format!(
-                    "{:?}",
-                    SpeechError::UnsupportedProvider("coqui".to_owned())
-                ),
+                format!("{:?}", SpeechError::UnsupportedProvider("coqui".to_owned())),
                 "UnsupportedProvider(\"coqui\")",
             ),
             (
@@ -164,10 +161,7 @@ mod tdd_w003_tests {
                 "Provider(\"503 down\")",
             ),
             (
-                format!(
-                    "{:?}",
-                    SpeechError::Espeak("spawn failed".to_owned())
-                ),
+                format!("{:?}", SpeechError::Espeak("spawn failed".to_owned())),
                 "Espeak(\"spawn failed\")",
             ),
             (
@@ -385,27 +379,24 @@ mod tdd_w003_tests {
             .expect_err("dropped connection must surface");
         assert!(matches!(&err, SpeechError::Transport(_)));
         assert!(err.to_string().starts_with("transport error: "));
-        assert!(
-            std::error::Error::source(&err)
-                .and_then(|source| source.downcast_ref::<reqwest::Error>())
-                .is_some()
-        );
+        assert!(std::error::Error::source(&err)
+            .and_then(|source| source.downcast_ref::<reqwest::Error>())
+            .is_some());
     }
 
     #[tokio::test]
     async fn transport_from_error_for_status_keeps_http_status_in_message() {
-        let server = MockHttpServer::start([MockResponse::text(
-            500,
-            "internal synth explosion",
-        )])
-        .await;
+        let server =
+            MockHttpServer::start([MockResponse::text(500, "internal synth explosion")]).await;
         let response = reqwest::Client::new()
             .get(server.url("/v1/audio/speech"))
             .send()
             .await
             .expect("500 response still arrives at transport layer");
         assert_eq!(response.status().as_u16(), 500);
-        let reqwest_err = response.error_for_status().expect_err("500 must be an error");
+        let reqwest_err = response
+            .error_for_status()
+            .expect_err("500 must be an error");
         let expected_underlying = reqwest_err.to_string();
         assert!(
             expected_underlying.contains("500"),
@@ -414,7 +405,10 @@ mod tdd_w003_tests {
 
         let err = SpeechError::from(reqwest_err);
         assert!(matches!(&err, SpeechError::Transport(_)));
-        assert_eq!(err.to_string(), format!("transport error: {expected_underlying}"));
+        assert_eq!(
+            err.to_string(),
+            format!("transport error: {expected_underlying}")
+        );
         assert!(err.to_string().contains("500"));
         let source = std::error::Error::source(&err).expect("transport source present");
         let downcast = source
@@ -435,12 +429,18 @@ mod tdd_w003_tests {
             .json::<serde_json::Value>()
             .await
             .expect_err("non-JSON body must fail to decode");
-        assert!(reqwest_err.is_decode(), "expected decode error, got: {reqwest_err}");
+        assert!(
+            reqwest_err.is_decode(),
+            "expected decode error, got: {reqwest_err}"
+        );
         let expected_underlying = reqwest_err.to_string();
 
         let err: SpeechError = reqwest_err.into();
         assert!(matches!(&err, SpeechError::Transport(_)));
-        assert_eq!(err.to_string(), format!("transport error: {expected_underlying}"));
+        assert_eq!(
+            err.to_string(),
+            format!("transport error: {expected_underlying}")
+        );
         assert!(
             std::error::Error::source(&err)
                 .and_then(|source| source.downcast_ref::<reqwest::Error>())
@@ -457,7 +457,9 @@ mod tdd_w003_tests {
             .send()
             .await
             .expect("503 response arrives");
-        let reqwest_err = response.error_for_status().expect_err("503 must be an error");
+        let reqwest_err = response
+            .error_for_status()
+            .expect_err("503 must be an error");
         let underlying = reqwest_err.to_string();
         let err = SpeechError::Transport(reqwest_err);
 

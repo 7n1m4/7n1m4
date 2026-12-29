@@ -13,26 +13,37 @@ description: >-
 not cloneable/printable, while `None`, blank input and `********` preserve the
 stored credential. `RuntimeHandle::save_provider` writes one exact
 `(id, instance_id)` row, preserves unmentioned options and only rotates a key
-when a nonmasked value is explicitly submitted. `providers` returns
-`ProviderInfo` after recursive secret stripping and URL sanitization.
+when a nonmasked value is explicitly submitted. `provider_listing` returns
+sanitized `ProviderInfo` rows (including disabled accounts) and `blocked_families`
+from one snapshot. `providers` returns only the rows. A picker resolving bare
+families needs the full listing: filtering out a primary must not promote a
+visible default or expose an identity known only from excluded rows.
 
 Identity is precise:
 
 - `family_id` rejects blank or colon-containing family ids;
-- `stored_instance` applies `clean_instance_infix` and maps `*` to the default
-  stored empty instance;
-- a named selection is serialized as `provider:instance`, while a bare family
-  selection follows its saved primary. An explicit empty instance or `*`
-  addresses the default row, not the named primary. Do not infer primary
-  status from a similarly named option inside the account configuration;
-- `select_provider` requires a usable chat adapter. Explicit selection mirrors
+- the default row has an empty `instance_id` in storage. In a saved selector,
+  `family:*` pins that row, `family:instance` pins a named row and `family:` is
+  invalid. `selected_account` rejects noncanonical suffixes rather than
+  normalizing them into another account;
+- a bare saved family resolves to the primary, or the default if there is no
+  primary. Resolve the raw row **before** testing support, modality and enabled
+  state. An ineligible primary makes the bare selection unavailable;
+- the picker sends an exact selector to `select_provider_if_current` with the
+  reviewed revision. That operation treats even a bare input as the default,
+  unlike a stored family lookup. Explicit selection mirrors
   `activeProvider`/`activeModel` to chat and consciousness, clears a stale
   custom model override and preserves unrelated settings. A custom account's
   identity is distinct from its protocol adapter;
 - `selection` refuses disabled, missing or stale exact rows. It never borrows a
   sibling's credentials/client or silently falls back to the first enabled row;
-- deleting a selected primary pins affected chat, speech and hearing choices
-  before removal. Never promote a sibling for submitted text or audio. Deleting
+- separate persisted identity from [adapter support](../airi-provider-core-registry/SKILL.md).
+  Keep retired accounts, opaque options and saved selectors intact on reads and
+  unrelated edits. An old URL, key or validation result does not turn a retired
+  adapter into a custom OpenAI-compatible account. Require explicit reselection
+  before sending text, images or audio elsewhere;
+- deleting a selected primary pins affected chat, speech, voice profile base
+  and hearing choices in the same transaction. Never promote a sibling. Deleting
   the unrelated default must not pin a bare family away from its named primary.
 
 ## Validation and discovery

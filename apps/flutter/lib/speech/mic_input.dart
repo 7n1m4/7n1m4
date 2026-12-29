@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Microphone INPUT seam for client-local STT. The daemon-side counterpart is
-// `crates/anima-stt`: audio captured here is streamed to the daemon for
+// `crates/anima-stt`: audio captured here is collected locally for
 // transcription, so this interface is deliberately transport-agnostic (chunks
 // of PCM, no plugin dependency). [NoopMicInput] is the default when no capture
 // plugin is wired yet — it yields nothing and never requests permissions, so a

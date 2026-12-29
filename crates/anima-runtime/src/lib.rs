@@ -18,7 +18,6 @@ pub mod drafts;
 pub mod engines;
 pub mod events;
 pub mod integrations;
-pub mod live;
 pub mod login;
 pub mod memory;
 pub mod models;
@@ -160,7 +159,6 @@ impl RuntimeOwner {
         services.turns.cancel_all();
         services.voice.invalidate_routes();
         services.engines.stop();
-        services.live.stop();
         services.story.stop();
         services.integrations.stop();
         Ok(Some(services))
@@ -250,7 +248,6 @@ impl Runtime {
             sticker_clock: Default::default(),
             turns: chat::Turns::default(),
             voice: voice::Voice::default(),
-            live: live::Sessions::default(),
             engines: engines::Engines::default(),
             story: story::StoryOperations::default(),
             provider_tools: provider_tools::ProviderTools::default(),
@@ -461,7 +458,6 @@ pub(crate) struct Services {
     sticker_clock: Mutex<stickers::StickerClock>,
     pub(crate) turns: chat::Turns,
     pub(crate) voice: voice::Voice,
-    pub(crate) live: live::Sessions,
     pub(crate) engines: engines::Engines,
     pub(crate) story: story::StoryOperations,
     pub(crate) provider_tools: provider_tools::ProviderTools,

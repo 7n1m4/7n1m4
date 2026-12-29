@@ -362,7 +362,7 @@ fn model_edit_cannot_undo_the_deleted_primary_account_pin_after_returning_from_p
     let mut d = Desk::new();
     for (instance, primary) in [("", false), ("work", true)] {
         run(d.handle.save_provider(ProviderEdit {
-            id: "elevenlabs-native".into(),
+            id: "openai-audio-speech".into(),
             instance_id: instance.into(),
             label: if primary { "Work" } else { "Other" }.into(),
             model: "existing".into(),
@@ -373,7 +373,7 @@ fn model_edit_cannot_undo_the_deleted_primary_account_pin_after_returning_from_p
         .unwrap();
     }
     run(d.handle.update::<SpeechSettings>(|speech| {
-        speech.active_provider = "elevenlabs-native".into();
+        speech.active_provider = "openai-audio-speech".into();
         speech.active_model = "existing".into();
         speech.voice = "narrator".into();
     }))
@@ -383,13 +383,13 @@ fn model_edit_cannot_undo_the_deleted_primary_account_pin_after_returning_from_p
     d.replace("voice-model", "my-draft");
     d.replace("voice-volume", "0.42");
     d.press("voice-providers");
-    d.wait_for("provider-edit-elevenlabs-native:work");
-    d.press("provider-edit-elevenlabs-native:work");
+    d.wait_for("provider-edit-openai-audio-speech:work");
+    d.press("provider-edit-openai-audio-speech:work");
     d.press("provider-delete");
     d.press("provider-delete-confirm");
     d.until(|ui| ui.find("provider-editor").is_none() && ui.find("providers-loading").is_none());
     let pinned = d.speech();
-    assert_eq!(pinned.active_provider, "elevenlabs-native:work");
+    assert_eq!(pinned.active_provider, "openai-audio-speech:work");
     d.press("back");
     d.until(|ui| ui.find("voice-loading").is_none());
     d.press("voice-save-speech");
@@ -404,7 +404,7 @@ fn model_edit_cannot_undo_the_deleted_primary_account_pin_after_returning_from_p
     assert_eq!(d.speech(), pinned);
     d.press("voice-reset-route");
     d.until(|ui| {
-        input(&ui.accessibility_json(), "voice-provider") == Some("elevenlabs-native:work")
+        input(&ui.accessibility_json(), "voice-provider") == Some("openai-audio-speech:work")
     });
     assert_eq!(
         input(&d.ui.accessibility_json(), "voice-model"),

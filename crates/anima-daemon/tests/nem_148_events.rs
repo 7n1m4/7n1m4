@@ -8,7 +8,6 @@
 #[path = "../src/events.rs"]
 mod events;
 
-use anima_channel::wire::SttSessionFrameKind;
 use anima_channel::{EmotionTagData, EventBus, EventLane, EventPayload, EventTopic};
 use anima_types::CueKind;
 use events::EventPublisher;
@@ -162,7 +161,7 @@ fn nem_148_duration_ms_wins_over_duration() {
     assert_eq!(got[0].duration_ms, Some(250));
 }
 
-/// Every event type round-trips through the bus: topic matches, seq/ts stamped,
+/// Daemon events round-trip through the bus: topic matches, seq/ts stamped,
 /// and no secret-bearing keys leak into serialization.
 #[test]
 fn nem_148_event_serialization_sweep() {
@@ -189,11 +188,17 @@ fn nem_148_event_serialization_sweep() {
     pub_.status_changed(true, true, "ok", None);
     pub_.settings_changed("captions");
     pub_.presence_changed("gateway", "online", None);
-    pub_.live_session_frame("sess-9", "{\"type\":\"hello\"}");
-    pub_.stt_session_frame("s1", SttSessionFrameKind::Final, "hello", None);
+    pub_.acp_update("s1", "agent_message_chunk", Some("hello"));
 
     let drained = lane.drain();
-    assert_eq!(drained.len(), 7);
+    assert!(drained.iter().map(|event| event.topic).eq([
+        EventTopic::TokenDelta,
+        EventTopic::EmotionTag,
+        EventTopic::StatusChanged,
+        EventTopic::SettingsChanged,
+        EventTopic::PresenceChanged,
+        EventTopic::AcpEvent,
+    ]));
     let forbidden = [
         "authToken",
         "auth_token",

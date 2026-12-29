@@ -3,8 +3,7 @@
 // W264 TDD sweep for SpeechPlaygroundScreen: synthesized-playback and
 // file-transcribe flows (injected ports), failure/unmount branches, and the
 // production ports factory (stubbed DaemonClient verbs + fake file picker).
-// Live/STT section behavior is exercised through injected stream fakes and
-// one production-controller path. No network, dialog, mic, or audio device.
+// One-shot microphone capture uses local PCM and explicit per-take consent.
 
 import 'dart:async';
 import 'dart:convert';
@@ -17,11 +16,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/daemon_client/live_session_client.dart';
-import 'package:anima_control/daemon_client/stt_session_client.dart';
-import 'package:anima_control/features/speech/live_session_controller.dart';
 import 'package:anima_control/features/speech/speech_playground_screen.dart';
-import 'package:anima_control/features/speech/stt_session_controller.dart';
+import 'package:anima_control/speech/mic_input.dart';
+import 'package:anima_control/speech/record_mic_input.dart';
 
 import '../support/fakes.dart';
 
@@ -110,97 +107,29 @@ class _PortsFake {
   );
 }
 
-class _FakeLive {
-  final StreamController<LiveSessionState> states =
-      StreamController<LiveSessionState>.broadcast();
-  final StreamController<LiveTranscriptLine> lines =
-      StreamController<LiveTranscriptLine>.broadcast();
-  final List<String> sent = <String>[];
-  LiveSessionState current = LiveSessionState.idle;
-  String? reason;
-  bool micNow = false;
-  String? micReason;
-  int startCalls = 0;
-  int stopCalls = 0;
-  int disposeCalls = 0;
-  Completer<LiveSessionState>? startGate;
+class _PlaygroundMic implements MicInput, MicReasonProbe {
+  @override
+  String? micUnavailableReason;
+  late StreamController<MicChunk> chunks;
+  int starts = 0;
+  int stops = 0;
 
-  LiveRelayPorts get ports => LiveRelayPorts(
-    start: () async {
-      startCalls++;
-      final gate = startGate;
-      if (gate != null) return gate.future;
-      current = LiveSessionState.connected;
-      states.add(current);
-      return current;
-    },
-    stop: () async {
-      stopCalls++;
-      current = LiveSessionState.closed;
-      micNow = false;
-      states.add(current);
-    },
-    sendText: (text) async {
-      sent.add(text);
-      return true;
-    },
-    stateStream: states.stream,
-    transcripts: lines.stream,
-    unavailableReason: () => reason,
-    micActive: () => micNow,
-    micUnavailableReason: () => micReason,
-    dispose: () async {
-      disposeCalls++;
-    },
-  );
-
-  Future<void> closeStreams() async {
-    await states.close();
-    await lines.close();
+  @override
+  Stream<MicChunk> start() {
+    starts++;
+    // Cancellation, including the permission-denial path, must settle on
+    // this widget's fake clock before another take can begin.
+    chunks = StreamController<MicChunk>(
+      sync: true,
+      onCancel: () => Future<void>.value(),
+    );
+    if (micUnavailableReason != null) unawaited(chunks.close());
+    return chunks.stream;
   }
-}
 
-class _FakeStt {
-  final StreamController<SttSessionState> states =
-      StreamController<SttSessionState>.broadcast();
-  final StreamController<SttTranscriptLine> lines =
-      StreamController<SttTranscriptLine>.broadcast();
-  SttSessionState current = SttSessionState.idle;
-  String? reason;
-  bool micNow = false;
-  String? micReason;
-  String interim = '';
-  int startCalls = 0;
-  int stopCalls = 0;
-  int disposeCalls = 0;
-
-  SttSessionPorts get ports => SttSessionPorts(
-    start: () async {
-      startCalls++;
-      current = SttSessionState.connected;
-      states.add(current);
-      return current;
-    },
-    stop: () async {
-      stopCalls++;
-      current = SttSessionState.closed;
-      micNow = false;
-      states.add(current);
-    },
-    stateStream: states.stream,
-    transcripts: lines.stream,
-    unavailableReason: () => reason,
-    micActive: () => micNow,
-    micUnavailableReason: () => micReason,
-    interimText: () => interim,
-    dispose: () async {
-      disposeCalls++;
-    },
-  );
-
-  Future<void> closeStreams() async {
-    await states.close();
-    await lines.close();
+  @override
+  Future<void> stop() async {
+    stops++;
   }
 }
 
@@ -208,6 +137,7 @@ class _ProdClient extends FakeChatClient {
   Map<String, dynamic> lastSynthArgs = <String, dynamic>{};
   Object? synthError;
   Uint8List? lastTranscribeAudio;
+  String? lastTranscribeProvider;
   int transcribeCalls = 0;
 
   @override
@@ -242,9 +172,12 @@ class _ProdClient extends FakeChatClient {
     int? sampleRate,
     String? language,
     String? providerId,
+    String? expectedProviderId,
+    int? expectedUpdatedAt,
     String? model,
   }) async {
     transcribeCalls++;
+    lastTranscribeProvider = providerId;
     lastTranscribeAudio = audio == null ? null : base64Decode(audio);
     return 'prod transcript';
   }
@@ -273,8 +206,19 @@ final class _PickedFile extends PlatformFile {
   @override
   Future<Uint8List> readAsBytes() async => bytes;
 
+  bool released = false;
+
   @override
-  Stream<Uint8List> readAsByteStream() => Stream.value(bytes);
+  Stream<Uint8List> readAsByteStream() {
+    // An oversized first chunk exits await-for early. Its cancellation
+    // must complete on this widget's clock before another pick is allowed.
+    final stream = StreamController<Uint8List>(onCancel: () async {
+      released = true;
+    });
+    stream.add(bytes);
+    unawaited(stream.close());
+    return stream.stream;
+  }
 }
 
 final class _FakePicker extends FilePickerPlatform
@@ -308,15 +252,13 @@ final class _FakePicker extends FilePickerPlatform
 Widget _host({
   required DaemonClient client,
   SpeechPlaygroundPorts? ports,
-  LiveRelayPorts? liveRelay,
-  SttSessionPorts? sttSession,
+  MicInput? mic,
 }) => MaterialApp(
   home: Scaffold(
     body: SpeechPlaygroundScreen(
       client: client,
       ports: ports,
-      liveRelay: liveRelay,
-      sttSession: sttSession,
+      micInput: mic,
     ),
   ),
 );
@@ -347,13 +289,13 @@ void main() {
       final ports = SpeechPlaygroundPorts.production(client);
 
       final reply = await ports.synthesize(
-        providerId: 'prov-1',
+        providerId: 'openai-compatible-audio-speech:voice',
         text: 'say this',
         voice: 'alice',
       );
       expect(reply['audio'], base64Encode(_rawPcm));
       expect(client.lastSynthArgs, <String, dynamic>{
-        'providerId': 'prov-1',
+        'providerId': 'openai-compatible-audio-speech:voice',
         'text': 'say this',
         'voice': 'alice',
         'responseFormat': 'wav',
@@ -376,10 +318,6 @@ void main() {
     testWidgets('production ports surface synth error message in screen', (
       tester,
     ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
       final client = _ProdClient()
         ..synthError = const DaemonClientException(
           kind: DaemonFailureKind.rpc,
@@ -388,7 +326,7 @@ void main() {
       addTearDown(client.dispose);
       await _pumpScreen(
         tester,
-        _host(client: client, liveRelay: live.ports, sttSession: stt.ports),
+        _host(client: client),
       );
 
       await tester.tap(find.text('Synthesize and play'));
@@ -404,10 +342,6 @@ void main() {
     testWidgets('production pickWav reads picked file then transcribes', (
       tester,
     ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
       final client = _ProdClient();
       addTearDown(client.dispose);
       final original = FilePickerPlatform.instance;
@@ -418,7 +352,7 @@ void main() {
 
       await _pumpScreen(
         tester,
-        _host(client: client, liveRelay: live.ports, sttSession: stt.ports),
+        _host(client: client),
       );
       await tester.tap(find.text('Pick WAV and transcribe'));
       await tester.pump();
@@ -440,13 +374,36 @@ void main() {
       expect(picker.allowedExtensions, <String>['wav']);
     });
 
+    testWidgets('oversized WAV remains local and a subsequent pick can transcribe', (tester) async {
+      final client = _ProdClient();
+      addTearDown(client.dispose);
+      final original = FilePickerPlatform.instance;
+      final oversized = _PickedFile('too-long.wav', Uint8List(786432));
+      final picker = _FakePicker()..file = oversized;
+      FilePickerPlatform.instance = picker;
+      addTearDown(() => FilePickerPlatform.instance = original);
+      await _pumpScreen(tester, _host(client: client));
+      await tester.tap(find.text('Pick WAV and transcribe'));
+      await tester.pump();
+      await tester.pump();
+      expect(client.transcribeCalls, 0);
+      expect(oversized.released, isTrue);
+      expect(find.textContaining('WAV too large'), findsOneWidget);
+      final brief = _PickedFile('brief.wav', _wavBytes([1, 2, 3], 16000));
+      picker.file = brief;
+      await tester.tap(find.text('Pick WAV and transcribe'));
+      await tester.pump();
+      await tester.pump();
+      expect(client.transcribeCalls, 1);
+      expect(brief.released, isTrue);
+      expect(client.lastTranscribeAudio, brief.bytes);
+      expect(find.text('prod transcript'), findsOneWidget);
+      expect(find.textContaining('WAV too large'), findsNothing);
+    });
+
     testWidgets('production pickWav cancel leaves transcript empty', (
       tester,
     ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
       final client = _ProdClient();
       addTearDown(client.dispose);
       final original = FilePickerPlatform.instance;
@@ -455,7 +412,7 @@ void main() {
 
       await _pumpScreen(
         tester,
-        _host(client: client, liveRelay: live.ports, sttSession: stt.ports),
+        _host(client: client),
       );
       await tester.tap(find.text('Pick WAV and transcribe'));
       await tester.pump();
@@ -474,17 +431,11 @@ void main() {
       DaemonClient? client,
     }) async {
       final f = fake ?? _PortsFake();
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
       await _pumpScreen(
         tester,
         _host(
           client: client ?? FakeChatClient(),
           ports: f.build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
         ),
       );
       return f;
@@ -729,17 +680,11 @@ void main() {
 
   group('pick WAV and transcribe (injected ports)', () {
     Future<_PortsFake> pumpWith(WidgetTester tester, _PortsFake fake) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
       await _pumpScreen(
         tester,
         _host(
           client: FakeChatClient(),
           ports: fake.build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
         ),
       );
       return fake;
@@ -836,284 +781,160 @@ void main() {
     });
   });
 
-  group('live + stt sections (injected ports)', () {
-    testWidgets('live whitespace send is a no-op; real send trims+clears', (
-      tester,
-    ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      await tester.tap(find.text('Start live relay'));
-      await tester.pump();
-      await tester.pump();
-      expect(find.text('State: connected'), findsOneWidget);
-
-      final field = find.byKey(const Key('live-relay-text'));
-      await tester.enterText(field, '   ');
-      await tester.tap(find.text('Send'));
-      await tester.pump();
-      expect(live.sent, isEmpty);
-      expect(tester.widget<TextField>(field).controller!.text, '   ');
-
-      await tester.enterText(field, '  hello relay  ');
-      await tester.tap(find.text('Send'));
-      await tester.pump();
-      expect(live.sent, <String>['hello relay']);
-      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
-    });
-
-    testWidgets('connecting state flips toggle and disables send', (
-      tester,
-    ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      live.current = LiveSessionState.connecting;
-      live.states.add(LiveSessionState.connecting);
-      await tester.pump();
-      await tester.pump();
-
-      expect(find.text('State: connecting'), findsOneWidget);
-      expect(find.text('Stop live relay'), findsOneWidget);
-      expect(
-        tester.widget<TextField>(
-          find.byKey(const Key('live-relay-text')),
-        ).enabled,
-        isFalse,
-      );
-      expect(tester.widget<FilledButton>(_buttonWith('Send')).onPressed, isNull);
-    });
-
-    testWidgets('unavailable + mic-denied reasons render in live section', (
-      tester,
-    ) async {
-      final live = _FakeLive()
-        ..reason = 'no google key'
-        ..micReason = 'Microphone permission denied.';
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      live.current = LiveSessionState.unavailable;
-      live.states.add(LiveSessionState.unavailable);
-      await tester.pump();
-      await tester.pump();
-
-      expect(find.text('State: unavailable'), findsOneWidget);
-      expect(find.text('Unavailable: no google key'), findsOneWidget);
-      expect(
-        find.text('Microphone unavailable: Microphone permission denied.'),
-        findsOneWidget,
-      );
-      expect(find.byIcon(Icons.mic_off), findsOneWidget);
-    });
-
-    testWidgets('stt interim/final/error render; restart clears lines', (
-      tester,
-    ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      await tester.tap(find.text('Start live transcribe'));
-      await tester.pump();
-      await tester.pump();
-      expect(find.text('Transcribe state: connected'), findsOneWidget);
-
-      stt.lines.add(
-        const SttTranscriptLine(
-          kind: SttTranscriptKind.interim,
-          text: 'partial words',
-        ),
-      );
-      await tester.pump();
-      expect(find.byKey(const Key('live-transcribe-interim')), findsOneWidget);
-      expect(find.text('partial words'), findsOneWidget);
-
-      stt.lines.add(
-        const SttTranscriptLine(
-          kind: SttTranscriptKind.finalLine,
-          text: 'final words',
-        ),
-      );
-      await tester.pump();
-      expect(find.text('final words'), findsOneWidget);
-      expect(find.byKey(const Key('live-transcribe-interim')), findsNothing);
-
-      await tester.tap(find.text('Stop live transcribe'));
-      await tester.pump();
-      await tester.pump();
-      expect(find.text('Transcribe state: closed'), findsOneWidget);
-      expect(stt.stopCalls, 1);
-
-      await tester.tap(find.text('Start live transcribe'));
-      await tester.pump();
-      await tester.pump();
-      expect(stt.startCalls, 2);
-      expect(find.text('final words'), findsNothing);
-    });
-
-    testWidgets('stt error kind lands in unavailable reason; mic state', (
-      tester,
-    ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt()..micReason = 'mic denied in test';
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      stt.current = SttSessionState.unavailable;
-      stt.states.add(SttSessionState.unavailable);
-      await tester.pump();
-      stt.lines.add(
-        const SttTranscriptLine(
-          kind: SttTranscriptKind.error,
-          text: 'provider rejected audio',
-        ),
-      );
-      await tester.pump();
-
-      expect(find.text('Transcribe state: unavailable'), findsOneWidget);
-      expect(find.textContaining('provider rejected audio'), findsOneWidget);
-      expect(
-        find.text('Transcribe mic unavailable: mic denied in test'),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('screen dispose calls live/stt dispose exactly once', (
-      tester,
-    ) async {
-      final live = _FakeLive();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump();
-
-      expect(live.disposeCalls, 1);
-      expect(stt.disposeCalls, 1);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('unmount during live start: no setState-after-dispose', (
-      tester,
-    ) async {
-      final live = _FakeLive()
-        ..startGate = Completer<LiveSessionState>();
-      final stt = _FakeStt();
-      addTearDown(live.closeStreams);
-      addTearDown(stt.closeStreams);
-      await _pumpScreen(
-        tester,
-        _host(
-          client: FakeChatClient(),
-          ports: _PortsFake().build(),
-          liveRelay: live.ports,
-          sttSession: stt.ports,
-        ),
-      );
-      await tester.tap(find.text('Start live relay'));
-      await tester.pump();
-      await tester.pumpWidget(const SizedBox());
-      live.startGate!.complete(LiveSessionState.connected);
-      await tester.pump();
-      await tester.pump();
-
-      expect(tester.takeException(), isNull);
-    });
+  testWidgets('playground synthesis and WAV transcription remain usable together', (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final wav = _wavBytes([120, -230], 16000);
+    final ports = _PortsFake()
+      ..synthReply = {'audio': base64Encode(wav)}
+      ..pickResult = SpeechAudioPick(name: 'example.wav', bytes: wav);
+    await _pumpScreen(tester, _host(client: client, ports: ports.build()));
+    await tester.tap(find.text('Synthesize and play'));
+    await tester.pump();
+    expect(ports.playedRates, [16000]);
+    expect(ports.playedPcm.single, [120, 0, 26, 255]);
+    expect(find.text('Played ${wav.length} bytes of audio.'), findsOneWidget);
+    await tester.tap(find.text('Pick WAV and transcribe'));
+    await tester.pump();
+    expect(ports.transcribedBytes.single, wav);
+    expect(find.text('Picked: example.wav'), findsOneWidget);
+    expect(find.text('hello transcript'), findsOneWidget);
   });
 
-  group('production live controller path', () {
-    testWidgets('no injected live ports: start connects, enabled send', (
-      tester,
-    ) async {
-      // State-only path: the production controller also wires a real
-      // RecordMicInput and PcmPlayer (a real AudioPlayer). In a widget
-      // test neither platform channel exists, so `AudioPlayer.stop()`
-      // never completes and a send-driven frame round-trip would hang.
-      // Assert only the screen's own state transitions here; the
-      // controller's sendText payload shape is covered in
-      // live_session_controller_test.
-      final stt = _FakeStt();
-      addTearDown(stt.closeStreams);
-      final client = FakeChatClient();
-      addTearDown(client.dispose);
-      client.onCall = (action, payload) =>
-          RpcReply(action: action, ok: true, data: <String, dynamic>{});
-      await _pumpScreen(
-        tester,
-        _host(
-          client: client,
-          ports: _PortsFake().build(),
-          sttSession: stt.ports,
-        ),
-      );
+  testWidgets('playground permission denial never shows capture', (tester) async {
+    final client = _ProdClient()..settingsToLoad = {'activeProvider': 'whisper-local', 'inputEnabled': true};
+    final mic = _PlaygroundMic()..micUnavailableReason = 'Microphone permission denied.';
+    addTearDown(client.dispose);
+    await _pumpScreen(tester, _host(client: client, mic: mic));
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    await tester.tap(find.text('Allow once'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Microphone permission denied.'), findsOneWidget);
+    expect(find.text('Finish dictation'), findsNothing);
+    expect(mic.stops, 1);
+    expect(client.transcribeCalls, 0);
+  });
 
-      await tester.tap(find.text('Start live relay'));
-      await tester.pump();
-      await tester.pump();
+  testWidgets('playground VAD retains only the speech onset and its pre-roll', (tester) async {
+    final client = _ProdClient()..settingsToLoad = {
+      'activeProvider': 'whisper-local', 'inputEnabled': true, 'vadThreshold': 0.6,
+    };
+    final mic = _PlaygroundMic();
+    addTearDown(client.dispose);
+    await _pumpScreen(tester, _host(client: client, mic: mic));
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    await tester.tap(find.text('Allow once'));
+    // Six 20 ms frames are more than the 80 ms pre-roll window.
+    final silence = MicChunk(pcm16Bytes: Uint8List(640), sampleRate: 16000);
+    for (var i = 0; i < 6; i++) {
+      mic.chunks.add(silence);
+    }
+    final speech = ByteData(640);
+    for (var i = 0; i < 640; i += 2) {
+      speech.setInt16(i, 8000, Endian.little);
+    }
+    mic.chunks.add(MicChunk(pcm16Bytes: speech.buffer.asUint8List(), sampleRate: 16000));
+    await tester.pump();
+    expect(client.transcribeCalls, 0);
+    await tester.tap(find.text('Finish dictation'));
+    await tester.pump();
+    await tester.pump();
+    expect(client.lastTranscribeAudio, [
+      for (var i = 0; i < 4; i++) ...silence.pcm16Bytes,
+      ...speech.buffer.asUint8List(),
+    ]);
+    expect(find.text('prod transcript'), findsOneWidget);
+  });
 
-      expect(find.text('State: connected'), findsOneWidget);
-      expect(find.text('Stop live relay'), findsOneWidget);
+  testWidgets('unreadable hearing settings prevent playground capture', (tester) async {
+    final pending = Completer<Map<String, dynamic>>();
+    final client = _ProdClient()..deferredSettings = pending;
+    final mic = _PlaygroundMic();
+    addTearDown(client.dispose);
+    await _pumpScreen(tester, _host(client: client, mic: mic));
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    pending.completeError(const DaemonClientException(
+      kind: DaemonFailureKind.rpc, message: 'private provider diagnostic',
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Could not read microphone settings.'), findsOneWidget);
+    expect(find.text('Allow once'), findsNothing);
+    expect(find.textContaining('private provider diagnostic'), findsNothing);
+    expect(mic.starts, 0);
+    expect(client.transcribeCalls, 0);
+  });
 
-      final field = find.byKey(const Key('live-relay-text'));
-      expect(tester.widget<TextField>(field).enabled, isTrue);
-      expect(tester.widget<FilledButton>(_buttonWith('Send')).onPressed,
-          isNotNull);
-    });
+  testWidgets('microphone consent controls one local transcription in the playground', (tester) async {
+    final client = _ProdClient()..settingsToLoad = {'activeProvider': 'whisper-local', 'inputEnabled': true};
+    final mic = _PlaygroundMic();
+    addTearDown(client.dispose);
+    await _pumpScreen(tester, _host(client: client, mic: mic));
+    expect(find.text('Synthesize and play'), findsOneWidget);
+    expect(find.text('Pick WAV and transcribe'), findsOneWidget);
+    expect(mic.starts, 0);
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    expect(find.textContaining('local Whisper'), findsOneWidget);
+    expect(find.textContaining('24 seconds from the default microphone'), findsOneWidget);
+    expect(mic.starts, 0);
+    await tester.tap(find.text('Allow once'));
+    await tester.pump();
+    expect(mic.starts, 1);
+    mic.chunks.add(MicChunk(pcm16Bytes: _rawPcm, sampleRate: 16000));
+    await tester.pump();
+    expect(client.transcribeCalls, 0);
+    await tester.tap(find.text('Finish dictation'));
+    await tester.pump();
+    await tester.pump();
+    expect(mic.stops, 1);
+    expect(client.transcribeCalls, 1);
+    expect(client.lastTranscribeProvider, 'whisper-local');
+    expect(client.lastTranscribeAudio, _rawPcm);
+    expect(find.text('prod transcript'), findsOneWidget);
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    expect(find.text('Allow once'), findsOneWidget);
+    expect(mic.starts, 1);
+    await tester.tap(find.text('Discard'));
+    await tester.pump();
+    expect(mic.starts, 1);
+  });
+
+  testWidgets('discarding a playground recording sends no audio', (tester) async {
+    final client = _ProdClient()..settingsToLoad = {'activeProvider': 'whisper-local', 'inputEnabled': true};
+    final mic = _PlaygroundMic();
+    addTearDown(client.dispose);
+    await _pumpScreen(tester, _host(client: client, mic: mic));
+    await tester.tap(find.text('Dictate with microphone'));
+    await tester.pump();
+    await tester.tap(find.text('Allow once'));
+    mic.chunks.add(MicChunk(pcm16Bytes: _rawPcm, sampleRate: 16000));
+    await tester.pump();
+    expect(find.text('Finish dictation'), findsOneWidget);
+    await tester.tap(find.text('Discard'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 31));
+    expect(client.transcribeCalls, 0);
+    expect(mic.stops, 1);
+    expect(mic.chunks.hasListener, isFalse);
+    expect(find.byKey(const Key('speech-transcript')), findsNothing);
+  });
+
+  testWidgets('retired speech providers cannot synthesize from the playground', (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final ports = _PortsFake();
+    await _pumpScreen(tester, _host(client: client, ports: ports.build()));
+    await tester.enterText(find.widgetWithText(TextField, 'Provider id'), 'elevenlabs:old');
+    await tester.tap(find.text('Synthesize and play'));
+    await tester.pump();
+    expect(find.text('Choose a supported speech provider.'), findsOneWidget);
+    expect(ports.synthProviders, isEmpty);
+    expect(ports.playedPcm, isEmpty);
   });
 }

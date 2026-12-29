@@ -3,10 +3,10 @@
 //! - Providers lifecycle, model discovery, validation & voice designs (15 verbs)
 //! - Chat SSE streaming (`token.delta` + ACT-marker `emotion.tag`), cancel & persistence (2 verbs + `chat.history`)
 //! - One-shot `llm.complete`, `vision.describe`, `dating_sim.generate_narrative` & `stmm.rebuild*` (6 verbs)
-//! - Speech TTS, cloud STT, `live_session.*` & `stt_session.*` streaming relay (8 verbs + `stt_session.frame` & `live_session.frame`)
+//! - Speech synthesis and whole-clip transcription (2 verbs), historical topic subscriptions and unknown methods
 //! - Discord stub lifecycle, MCP registry + stdio JSON-RPC 2.0, and ALL 13 ACP verbs with
 //!   deferred same-socket permission multiplexing + `acp.event` + `settings.changed` (23 verbs)
-//! - 117/117 live gateway verb completeness proof across Lane R1 + Lane R2.
+//! - 111/111 live gateway verb completeness proof across Lane R1 + Lane R2.
 
 mod common;
 
@@ -21,11 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use common::{minimal_wav_pcm_bytes, MockOpenAiServer, TestDaemon, WsClient, WsFrame};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::net::TcpListener as TokioTcpListener;
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-use tokio_tungstenite::tungstenite::Message;
 
 /// Tiny valid 1x1 RGBA PNG encoded as bytes (used for `vision.describe`).
 fn tiny_png_bytes() -> Vec<u8> {
@@ -34,7 +30,9 @@ fn tiny_png_bytes() -> Vec<u8> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("png header");
-    writer.write_image_data(&[255, 0, 128, 255]).expect("png pixels");
+    writer
+        .write_image_data(&[255, 0, 128, 255])
+        .expect("png pixels");
     drop(writer);
     out
 }
@@ -227,9 +225,33 @@ async fn e2e_ws_providers_lifecycle_and_voice_designs() {
         "registry must contain airi-audio-server"
     );
     assert!(
-        reg_rows.iter().any(|r| r["id"] == "deepgram-transcription"),
-        "registry must contain deepgram-transcription"
+        reg_rows
+            .iter()
+            .any(|r| r["id"] == "openai-compatible-audio-transcription"),
+        "registry must contain the compatible transcription provider"
     );
+
+    // Probe an unsaved definition before it has a named-only account. A bare
+    // definition must never borrow a sibling's saved configuration.
+    let inline_secret = "sk-unsaved-probe-secret-777";
+    let models_unsaved = client
+        .rpc_expect_ok(
+            "providers.models",
+            json!({
+                "definitionId": "openai-compatible",
+                "config": {
+                    "apiKey": inline_secret,
+                    "baseUrl": mock.base_url()
+                }
+            }),
+        )
+        .await;
+    assert_eq!(models_unsaved["providerId"], "openai-compatible");
+    assert!(
+        !models_unsaved.to_string().contains(inline_secret),
+        "providers.models leaked inline apiKey"
+    );
+    assert_eq!(models_unsaved["models"].as_array().unwrap().len(), 2);
 
     // 3. providers.save (primary `openai` + named secondary `openai-compatible` instance)
     configure_mock_openai_provider(&mut client, &mock, raw_secret, "mock-gpt-4o").await;
@@ -321,7 +343,7 @@ async fn e2e_ws_providers_lifecycle_and_voice_designs() {
         )
         .await;
 
-    // 7. providers.models — saved row path + unsaved inline-config probe (secret-free reply).
+    // 7. providers.models — discover models using the saved primary account.
     let models_saved = client
         .rpc_expect_ok("providers.models", json!({ "providerId": "openai" }))
         .await;
@@ -336,26 +358,6 @@ async fn e2e_ws_providers_lifecycle_and_voice_designs() {
         model_ids.contains(&"mock-gpt-4o") && model_ids.contains(&"mock-mini"),
         "expected mock models from MockOpenAiServer, got {model_ids:?}"
     );
-
-    let inline_secret = "sk-unsaved-probe-secret-777";
-    let models_unsaved = client
-        .rpc_expect_ok(
-            "providers.models",
-            json!({
-                "definitionId": "deepseek",
-                "config": {
-                    "apiKey": inline_secret,
-                    "baseUrl": mock.base_url()
-                }
-            }),
-        )
-        .await;
-    assert_eq!(models_unsaved["providerId"], "deepseek");
-    assert!(
-        !models_unsaved.to_string().contains(inline_secret),
-        "providers.models leaked inline apiKey"
-    );
-    assert_eq!(models_unsaved["models"].as_array().unwrap().len(), 2);
 
     // 8. providers.voices — built-in Kokoro & Ming3 voice catalogs.
     let kokoro_voices = client
@@ -681,8 +683,7 @@ async fn e2e_ws_chat_streaming_act_cues_and_cancel() {
         .next_event_matching(
             "token.delta",
             |v| {
-                v["data"]["session_id"] == cancel_sid
-                    && v["data"]["final"].as_bool() == Some(false)
+                v["data"]["session_id"] == cancel_sid && v["data"]["final"].as_bool() == Some(false)
             },
             Duration::from_secs(5),
         )
@@ -712,7 +713,10 @@ async fn e2e_ws_chat_streaming_act_cues_and_cancel() {
 
     // Cancelling an idle / unknown session returns `cancelled: false`.
     let idle_cancel = client
-        .rpc_expect_ok("chat.cancel", json!({ "sessionId": "no-such-active-session" }))
+        .rpc_expect_ok(
+            "chat.cancel",
+            json!({ "sessionId": "no-such-active-session" }),
+        )
         .await;
     assert_eq!(idle_cancel["cancelled"], false);
 
@@ -849,9 +853,9 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
     assert_eq!(vis["model"], "mock-gpt-4o");
     let vis_reqs = mock.requests();
     assert!(
-        vis_reqs.iter().any(|r| {
-            String::from_utf8_lossy(&r.body).contains("data:image/png;base64,")
-        }),
+        vis_reqs
+            .iter()
+            .any(|r| { String::from_utf8_lossy(&r.body).contains("data:image/png;base64,") }),
         "vision.describe should forward base64 image data URL to upstream provider"
     );
 
@@ -990,7 +994,10 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
             }),
         )
         .await;
-    assert_eq!(reb_today["created"], 1, "expected 1 today summary: {reb_today}");
+    assert_eq!(
+        reb_today["created"], 1,
+        "expected 1 today summary: {reb_today}"
+    );
     assert_eq!(reb_today["skipped"], 0);
 
     // 4c. stmm.rebuild -> updates both existing daily summaries (today + yesterday).
@@ -1003,7 +1010,10 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
             }),
         )
         .await;
-    assert_eq!(reb_all["updated"], 2, "expected 2 updated summaries: {reb_all}");
+    assert_eq!(
+        reb_all["updated"], 2,
+        "expected 2 updated summaries: {reb_all}"
+    );
     assert_eq!(reb_all["skipped"], 0);
 
     // Verify summaries persisted in SQLite via `stmm.list`.
@@ -1016,11 +1026,11 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
             }),
         )
         .await;
-    let summaries = listed_stmm["summaries"].as_array().expect("summaries array");
-    let distinct_days: BTreeSet<&str> = summaries
-        .iter()
-        .filter_map(|s| s["day"].as_str())
-        .collect();
+    let summaries = listed_stmm["summaries"]
+        .as_array()
+        .expect("summaries array");
+    let distinct_days: BTreeSet<&str> =
+        summaries.iter().filter_map(|s| s["day"].as_str()).collect();
     assert_eq!(
         distinct_days.len(),
         2,
@@ -1034,11 +1044,11 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
 }
 
 // ============================================================================
-// 4. Speech TTS, Cloud STT, `live_session.*` & Streaming `stt_session.*` (8 verbs)
+// 4. Speech synthesis and whole-clip transcription (2 verbs)
 // ============================================================================
 
 #[tokio::test]
-async fn e2e_ws_speech_stt_live_session_and_stt_session() {
+async fn e2e_ws_speech_and_transcription() {
     let daemon = TestDaemon::start();
     let mock = MockOpenAiServer::start();
     let mut client = daemon.connect().await;
@@ -1089,7 +1099,21 @@ async fn e2e_ws_speech_stt_live_session_and_stt_session() {
 
     // --- 2. `stt.transcribe` ---
     let wav_b64 = base64::engine::general_purpose::STANDARD.encode(&expected_wav);
-    // Rejects client-supplied credentials.
+    client
+        .rpc_expect_ok(
+            "providers.save",
+            json!({
+                "id": "openai-compatible-audio-transcription",
+                "kind": "open-ai-compatible",
+                "baseUrl": mock.base_url(),
+                "apiKey": "sk-stt-e2e-key",
+                "model": "whisper-1",
+                "enabled": true
+            }),
+        )
+        .await;
+    mock.clear_requests();
+    // Reject client overrides even when a usable account exists.
     client
         .rpc_expect_err(
             "stt.transcribe",
@@ -1113,20 +1137,6 @@ async fn e2e_ws_speech_stt_live_session_and_stt_session() {
         )
         .await;
 
-    // Save `openai-compatible-audio-transcription` pointing at loopback `MockOpenAiServer`.
-    client
-        .rpc_expect_ok(
-            "providers.save",
-            json!({
-                "id": "openai-compatible-audio-transcription",
-                "kind": "open-ai-compatible",
-                "baseUrl": mock.base_url(),
-                "apiKey": "sk-stt-e2e-key",
-                "model": "whisper-1",
-                "enabled": true
-            }),
-        )
-        .await;
     mock.set_stt_text("Orion shines brightly tonight");
     let stt_reply = client
         .rpc_expect_ok(
@@ -1139,8 +1149,16 @@ async fn e2e_ws_speech_stt_live_session_and_stt_session() {
         )
         .await;
     assert_eq!(stt_reply["text"], "Orion shines brightly tonight");
+    assert!(!stt_reply.to_string().contains("sk-stt-e2e-key"));
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1, "rejected overrides must not send audio");
+    assert_eq!(requests[0].path, "/v1/audio/transcriptions");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-stt-e2e-key")
+    );
 
-    // --- 3. `live_session.{connect,send,close}` + `live_session.frame` subscription ---
+    // Historical topics remain subscribable, but have no session producers.
     let sub_live = client
         .subscribe(&["live_session.frame", "stt_session.frame"])
         .await;
@@ -1153,241 +1171,19 @@ async fn e2e_ws_speech_stt_live_session_and_stt_session() {
     assert!(sub_topics.contains(&"live_session.frame"));
     assert!(sub_topics.contains(&"stt_session.frame"));
 
-    // Client-supplied apiKey rejected outright.
-    let (_, live_key_err) = client
-        .rpc_expect_err(
-            "live_session.connect",
-            json!({ "sessionId": "live-e2e-1", "apiKey": "forged-google-key" }),
-            "rpc_handler_error",
-        )
-        .await;
-    assert!(
-        live_key_err.contains("client-supplied API keys"),
-        "unexpected error: {live_key_err}"
-    );
-
-    // Non-object `setup` rejected cleanly.
-    client
-        .rpc_expect_err(
-            "live_session.connect",
-            json!({ "sessionId": "live-e2e-1", "setup": "not-an-object" }),
-            "rpc_handler_error",
-        )
-        .await;
-
-    // Without saved `google-generative-ai` key, `live_session.connect` fails honestly with zero internet calls.
-    let (_, live_missing_key_err) = client
-        .rpc_expect_err(
-            "live_session.connect",
-            json!({
-                "sessionId": "live-e2e-1",
-                "setup": { "model": "models/gemini-2.0-flash-exp" }
-            }),
-            "rpc_handler_error",
-        )
-        .await;
-    assert!(
-        live_missing_key_err.contains("google-generative-ai"),
-        "expected google-generative-ai hint, got: {live_missing_key_err}"
-    );
-
-    // `live_session.send` on unknown session fails cleanly.
-    let (_, live_send_err) = client
-        .rpc_expect_err(
-            "live_session.send",
-            json!({ "sessionId": "live-e2e-1", "message": "{\"clientContent\":{}}" }),
-            "rpc_handler_error",
-        )
-        .await;
-    assert!(
-        live_send_err.contains("unknown") || live_send_err.contains("live_session"),
-        "unexpected live_session.send error: {live_send_err}"
-    );
-
-    // `live_session.close` on non-existent session succeeds idempotently with `existed: false`.
-    let live_close = client
-        .rpc_expect_ok("live_session.close", json!({ "sessionId": "live-e2e-1" }))
-        .await;
-    assert_eq!(live_close["sessionId"], "live-e2e-1");
-    assert_eq!(live_close["existed"], false);
-
-    // --- 4. `stt_session.{connect,send,close}` + REAL loopback Deepgram WS & `stt_session.frame` ---
-    // Guard checks first: client credentials & unsupported provider id rejected.
-    client
-        .rpc_expect_err(
-            "stt_session.connect",
-            json!({ "apiKey": "forged-dg-key" }),
-            "rpc_handler_error",
-        )
-        .await;
-    client
-        .rpc_expect_err(
-            "stt_session.connect",
-            json!({ "providerId": "whisper-local" }),
-            "rpc_handler_error",
-        )
-        .await;
-    client
-        .rpc_expect_err("stt_session.connect", json!({}), "rpc_handler_error")
-        .await;
-
-    // Spin up a local loopback mock Deepgram WS server.
-    let dg_listener = TokioTcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind mock deepgram ws");
-    let dg_port = dg_listener.local_addr().expect("dg local_addr").port();
-    let seen_auth = Arc::new(Mutex::new(None::<String>));
-    let seen_auth_bg = Arc::clone(&seen_auth);
-    let seen_path = Arc::new(Mutex::new(None::<String>));
-    let seen_path_bg = Arc::clone(&seen_path);
-
-    let dg_task = tokio::spawn(async move {
-        let Ok((stream, _addr)) = dg_listener.accept().await else {
-            return;
-        };
-        let auth_slot = Arc::clone(&seen_auth_bg);
-        let path_slot = Arc::clone(&seen_path_bg);
-        #[allow(clippy::result_large_err)]
-        let ws_res = tokio_tungstenite::accept_hdr_async(
-            stream,
-            move |req: &Request, resp: Response| {
-                *path_slot.lock().unwrap() = Some(req.uri().to_string());
-                if let Some(auth) = req.headers().get("authorization") {
-                    if let Ok(s) = auth.to_str() {
-                        *auth_slot.lock().unwrap() = Some(s.to_string());
-                    }
-                }
-                Ok(resp)
-            },
-        )
-        .await;
-        let Ok(mut ws) = ws_res else { return };
-        let mut emitted = false;
-        while let Some(Ok(msg)) = ws.next().await {
-            match msg {
-                Message::Binary(pcm) if !pcm.is_empty() && !emitted => {
-                    emitted = true;
-                    let interim = json!({
-                        "type": "Results",
-                        "is_final": false,
-                        "channel": { "alternatives": [{ "transcript": "hello streaming" }] }
-                    });
-                    let final_msg = json!({
-                        "type": "Results",
-                        "is_final": true,
-                        "channel": { "alternatives": [{ "transcript": "hello streaming world" }] }
-                    });
-                    let _ = ws.send(Message::Text(interim.to_string())).await;
-                    let _ = ws.send(Message::Text(final_msg.to_string())).await;
-                }
-                Message::Text(txt) if txt.contains("CloseStream") => {
-                    let _ = ws.close(None).await;
-                    break;
-                }
-                Message::Close(_) => break,
-                _ => {}
-            }
-        }
-    });
-
-    // Save `deepgram-transcription` pointing at our loopback Deepgram mock WS.
-    client
-        .rpc_expect_ok(
-            "providers.save",
-            json!({
-                "id": "deepgram-transcription",
-                "kind": "open-ai-compatible",
-                "baseUrl": format!("ws://127.0.0.1:{dg_port}"),
-                "apiKey": "sk-dg-e2e-token",
-                "model": "nova-3",
-                "enabled": true
-            }),
-        )
-        .await;
-
-    let stt_conn = client
-        .rpc_expect_ok(
-            "stt_session.connect",
-            json!({
-                "providerId": "deepgram-transcription",
-                "model": "nova-3",
-                "language": "en"
-            }),
-        )
-        .await;
-    assert_eq!(stt_conn["connected"], true);
-    assert_eq!(stt_conn["providerId"], "deepgram-transcription");
-    assert_eq!(stt_conn["model"], "nova-3");
-    let stt_sid = stt_conn["sessionId"]
-        .as_str()
-        .expect("server-minted stt sessionId")
-        .to_string();
-    assert!(stt_sid.starts_with("stt-"), "unexpected stt sessionId: {stt_sid}");
-
-    // Send a 320-sample PCM16 chunk encoded as base64.
-    let pcm_bytes: Vec<u8> = (0..320i16)
-        .flat_map(|i| (i.wrapping_mul(17)).to_le_bytes())
-        .collect();
-    let pcm_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
-    let stt_sent = client
-        .rpc_expect_ok(
-            "stt_session.send",
-            json!({ "sessionId": stt_sid, "audio": pcm_b64 }),
-        )
-        .await;
-    assert_eq!(stt_sent["sent"], true);
-    assert_eq!(stt_sent["sessionId"], stt_sid);
-
-    // Receive BOTH live `stt_session.frame` events (interim + final) over real WS!
-    let ev_interim = client
-        .next_event_matching(
-            "stt_session.frame",
-            |v| v["data"]["sessionId"] == stt_sid && v["data"]["kind"] == "interim",
-            Duration::from_secs(5),
-        )
-        .await;
-    assert_eq!(ev_interim["data"]["text"], "hello streaming");
-
-    let ev_final = client
-        .next_event_matching(
-            "stt_session.frame",
-            |v| v["data"]["sessionId"] == stt_sid && v["data"]["kind"] == "final",
-            Duration::from_secs(5),
-        )
-        .await;
-    assert_eq!(ev_final["data"]["text"], "hello streaming world");
-
-    // Verify mock Deepgram received the daemon-held Authorization Token and query string.
-    assert_eq!(
-        seen_auth.lock().unwrap().as_deref(),
-        Some("Token sk-dg-e2e-token")
-    );
-    let req_path = seen_path.lock().unwrap().clone().unwrap_or_default();
-    assert!(
-        req_path.contains("/v1/listen") && req_path.contains("model=nova-3") && req_path.contains("language=en"),
-        "unexpected Deepgram listen path: {req_path}"
-    );
-
-    // Close cleanly, verify idempotency and post-close send rejection.
-    let stt_closed = client
-        .rpc_expect_ok("stt_session.close", json!({ "sessionId": stt_sid }))
-        .await;
-    assert_eq!(stt_closed["existed"], true);
-
-    let stt_closed_again = client
-        .rpc_expect_ok("stt_session.close", json!({ "sessionId": stt_sid }))
-        .await;
-    assert_eq!(stt_closed_again["existed"], false);
-
-    client
-        .rpc_expect_err(
-            "stt_session.send",
-            json!({ "sessionId": stt_sid, "audio": pcm_b64 }),
-            "rpc_handler_error",
-        )
-        .await;
-
-    let _ = tokio::time::timeout(Duration::from_secs(5), dg_task).await;
+    for action in [
+        "live_session.connect",
+        "live_session.send",
+        "live_session.close",
+        "stt_session.connect",
+        "stt_session.send",
+        "stt_session.close",
+    ] {
+        let (_, message) = client
+            .rpc_expect_err(action, json!({}), "rpc_unknown_method")
+            .await;
+        assert_eq!(message, format!("unknown rpc method: '{action}'"));
+    }
     client.close().await;
 }
 
@@ -1901,7 +1697,9 @@ while True:
             }),
         )
         .await;
-    let sess_list = listed_sessions["sessions"].as_array().expect("sessions array");
+    let sess_list = listed_sessions["sessions"]
+        .as_array()
+        .expect("sessions array");
     assert_eq!(sess_list.len(), 1);
     assert_eq!(sess_list[0]["sessionId"], "acp-listed-1");
     assert_eq!(sess_list[0]["title"], "Observatory Refactor");
@@ -1979,7 +1777,11 @@ while True:
     assert_eq!(replies[&102]["data"]["ok"], true);
     assert_eq!(replies[&102]["data"]["requestId"], perm_req_id);
 
-    assert_eq!(replies[&101]["ok"], true, "acp.run failed: {:?}", replies[&101]);
+    assert_eq!(
+        replies[&101]["ok"], true,
+        "acp.run failed: {:?}",
+        replies[&101]
+    );
     assert_eq!(replies[&101]["data"]["stopReason"], "end_turn");
     assert_eq!(replies[&101]["data"]["finalText"], "perm-result:allow-opt");
     let run_sid = replies[&101]["data"]["sessionId"]
@@ -2048,7 +1850,13 @@ while True:
     assert_eq!(working_ev["data"]["updateKind"], "agent_message_chunk");
 
     // Cancel the in-flight prompt over the SAME WebSocket!
-    send_rpc_raw(&mut client, "acp.cancel", json!({ "sessionId": live_sid }), 202).await;
+    send_rpc_raw(
+        &mut client,
+        "acp.cancel",
+        json!({ "sessionId": live_sid }),
+        202,
+    )
+    .await;
 
     let mut cancel_replies: HashMap<u64, Value> = HashMap::new();
     let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -2169,11 +1977,11 @@ while True:
 }
 
 // ============================================================================
-// 7. 117/117 Live WS RPC Verb Completeness Proof (Lane R1 ∪ Lane R2)
+// 7. 111/111 Live WS RPC Verb Completeness Proof (Lane R1 ∪ Lane R2)
 // ============================================================================
 
 #[test]
-fn e2e_ws_117_of_117_verb_completeness_proof() {
+fn e2e_ws_retained_verb_completeness_proof() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let gateway_src =
         fs::read_to_string(manifest_dir.join("src/gateway.rs")).expect("read gateway.rs");
@@ -2183,93 +1991,90 @@ fn e2e_ws_117_of_117_verb_completeness_proof() {
         .expect("read e2e_ws_streaming_and_agents.rs");
 
     // Extract every registered verb directly from `Gateway::renderer_handlers`.
-    let start = gateway_src
-        .find("pub(crate) fn renderer_handlers(")
+    let (_, handlers) = gateway_src
+        .split_once("pub(crate) fn renderer_handlers(")
         .expect("find renderer_handlers");
-    let after_start = &gateway_src[start + 32..];
-    let end_offset = after_start
-        .find("\n    pub(crate) fn ")
-        .or_else(|| after_start.find("\n    fn "))
+    let (body, _) = handlers
+        .split_once("\n    }\n")
         .expect("find end of renderer_handlers");
-    let body = &gateway_src[start..start + 32 + end_offset];
+    let mut live_verbs: BTreeSet<_> = body
+        .split("m.insert(")
+        .skip(1)
+        .filter_map(|call| {
+            let key = call.trim_start().strip_prefix('"')?;
+            let (verb, rest) = key.split_once('"')?;
+            rest.starts_with(".to_string()").then_some(verb)
+        })
+        .collect();
 
-    let mut live_verbs: BTreeSet<String> = [
+    // Compare names, not just the count: swapping a retained operation for a
+    // retired handler must fail even if the latter still appears in a rejection test.
+    let retained: BTreeSet<_> = "
+        acp.answer_permission acp.cancel acp.close_session acp.create_session acp.delete_session
+        acp.list_agents acp.list_sessions acp.load_session acp.prompt acp.resume_session acp.run
+        acp.set_config_option acp.set_mode
+        cards.create cards.delete cards.export cards.get cards.import cards.list cards.metadata
+        cards.metadata.set cards.outfits.set cards.update
+        chat.cancel chat.history chat.send control_strip.dispatch core.status
+        dating_sim.evaluate dating_sim.generate_narrative dating_sim.get dating_sim.set
+        discord.start discord.status discord.stop display-model.list display-model.resolve
+        echo.delete echo.list echo.upsert event_log.append event_log.clear event_log.recent
+        gaming.ping i18n.translate journal.append journal.delete journal.search llm.complete
+        mcp.config.get mcp.config.set mcp.list_servers mcp.status mcp.test mcp.tools_call mcp.tools_list
+        onboarding.commit_starter providers.capabilities providers.catalog providers.delete
+        providers.dispose_instance providers.get_instance providers.list providers.load_model
+        providers.models providers.registry providers.save providers.validate providers.voice_designs.delete
+        providers.voice_designs.list providers.voice_designs.save providers.voices
+        retrieval.search retrieval.status sessions.activate sessions.auto_title sessions.character.set
+        sessions.create sessions.delete sessions.export sessions.fork sessions.import sessions.list
+        sessions.media.scrub sessions.universe.set settings.get settings.set speech.synthesize
+        stickers.delete stickers.get stickers.list stickers.put stmm.delete stmm.ensure_yesterday
+        stmm.list stmm.rebuild stmm.rebuild_today stmm.upsert stt.transcribe
+        vault.archive.apply vault.archive.collect vault.archive.inspect vault.secret_key_policy
+        vault.status vision.describe
+    "
+    .split_whitespace()
+    .collect();
+    assert_eq!(live_verbs, retained, "unexpected renderer handler set");
+    live_verbs.extend([
         "runtime.ping",
         "runtime.status",
         "gateway.config",
         "gateway.auth",
         "event.subscribe",
         "event.unsubscribe",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-
-    let needle = "m.insert(";
-    let mut cursor = body;
-    while let Some(pos) = cursor.find(needle) {
-        let rest = &cursor[pos + needle.len()..];
-        if let Some(q1) = rest.find('"') {
-            let after_q1 = &rest[q1 + 1..];
-            if let Some(q2) = after_q1.find('"') {
-                let verb = &after_q1[..q2];
-                if after_q1[q2 + 1..].starts_with(".to_string()") {
-                    live_verbs.insert(verb.to_string());
-                }
-            }
-        }
-        cursor = rest;
-    }
-
+    ]);
     assert_eq!(
         live_verbs.len(),
-        117,
-        "expected exactly 117 live WS RPC verbs (6 built-in + 111 registered in gateway.rs), found {}",
-        live_verbs.len()
+        111,
+        "105 registered plus 6 built-in verbs"
     );
 
-    // Strip this completeness-proof function from `r2_src` so the test never self-credits.
-    let r2_tests_only = r2_src
-        .split("fn e2e_ws_117_of_117_verb_completeness_proof()")
-        .next()
-        .expect("split r2_src");
+    // Exclude the contract above so the proof cannot credit its own verb list.
+    let (r2_tests_only, _) = r2_src
+        .split_once("fn e2e_ws_retained_verb_completeness_proof()")
+        .expect("find completeness proof");
 
     let mut covered_r1 = BTreeSet::new();
     let mut covered_r2 = BTreeSet::new();
-    for verb in &live_verbs {
+    for &verb in &live_verbs {
         let quoted = format!("\"{verb}\"");
         if r1_src.contains(&quoted)
             || (verb == "event.subscribe" && r1_src.contains(".subscribe("))
             || (verb == "event.unsubscribe" && r1_src.contains(".unsubscribe("))
         {
-            covered_r1.insert(verb.clone());
+            covered_r1.insert(verb);
         }
         if r2_tests_only.contains(&quoted) {
-            covered_r2.insert(verb.clone());
+            covered_r2.insert(verb);
         }
     }
 
-    let union: BTreeSet<String> = covered_r1.union(&covered_r2).cloned().collect();
-    let uncovered: Vec<&String> = live_verbs.difference(&union).collect();
-    assert!(
-        uncovered.is_empty(),
-        "uncovered WS RPC verbs ({}/117 covered): {uncovered:?}",
-        union.len()
-    );
-    assert_eq!(union.len(), 117, "union must cover all 117/117 WS RPC verbs");
-
-    // Verify Lane R2 exercises all 53 verbs not covered by Lane R1
-    // (`mcp.config.get` is now exercised in both R1's H4 trust gate and R2).
-    let expected_r2_disjoint: Vec<&String> = live_verbs.difference(&covered_r1).collect();
-    for verb in &expected_r2_disjoint {
-        assert!(
-            covered_r2.contains(*verb),
-            "Lane R2 missing disjoint verb: {verb}"
-        );
-    }
+    let union: BTreeSet<_> = covered_r1.union(&covered_r2).copied().collect();
+    assert_eq!(union, live_verbs, "uncovered WS RPC verbs");
     assert_eq!(
-        expected_r2_disjoint.len(),
-        53,
-        "expected 53 disjoint verbs in Lane R2 (64 in Lane R1 + 53 in Lane R2 = 117)"
+        live_verbs.difference(&covered_r1).count(),
+        47,
+        "expected 64 verbs in Lane R1 and 47 additional verbs in Lane R2"
     );
 }

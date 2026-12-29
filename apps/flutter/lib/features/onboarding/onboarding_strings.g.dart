@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// GENERATED from `packages/i18n/src/locales/en/onboarding.yaml`, the shared
-// locale file the Vue reference consumes. Flutter has no YAML runtime
-// dependency, so every leaf is emitted as a getter on [OnboardingStrings].
-// Regenerate this part whenever the shared onboarding copy changes; the
-// generated getters are the wizard's only copy source.
+// Originally generated from `packages/i18n/src/locales/en/onboarding.yaml`.
+// The legacy wizard retains English copy for the supported provider choices.
 
 part of 'onboarding_strings.dart';
 
@@ -180,7 +177,7 @@ final class OnboardingStrings {
   String get stepsExperienceArchetypesCreativeMuseTitle => 'The Creative Muse';
   String get stepsExperienceArchetypesCreativeMuseTag => 'Visual Focus';
   String get stepsExperienceArchetypesCreativeMuseDescription =>
-      'Visual inspiration studio. Spoken voice, visual generation (Pollinations/ComfyUI), chat photo understanding, and expressive avatar morphs.';
+      'Spoken voice, chat photo understanding, and expressive avatar morphs.';
   String get stepsExperienceArchetypesExecutiveCopilotTitle =>
       'The Executive Copilot';
   String get stepsExperienceArchetypesExecutiveCopilotTag => 'Productivity';
@@ -208,13 +205,13 @@ final class OnboardingStrings {
   String get stepsExperienceArchetypesCasualSubtitle =>
       'Voice Dialogue & Vision';
   String get stepsExperienceArchetypesCasualDescription =>
-      'Live speech transcription (STT), emotional voice (TTS), photo vision, natural pacing, and memory.';
+      'Speech transcription (STT), emotional voice (TTS), photo vision, natural pacing, and memory.';
   String get stepsExperienceArchetypesMuseTitle => 'The Creative Muse';
   String get stepsExperienceArchetypesMuseBadge => '🎨 Visual Focus';
   String get stepsExperienceArchetypesMuseSubtitle =>
       'Voice, Vision & Artistry';
   String get stepsExperienceArchetypesMuseDescription =>
-      'Spoken dialogue, image generation (Pollinations/ComfyUI), chat vision, and expressive morphs.';
+      'Spoken dialogue, chat vision, and expressive morphs.';
   String get stepsExperienceArchetypesCopilotTitle => 'The Executive Copilot';
   String get stepsExperienceArchetypesCopilotBadge => '💼 Productivity';
   String get stepsExperienceArchetypesCopilotSubtitle => 'Voice + Action Tools';
@@ -294,7 +291,7 @@ final class OnboardingStrings {
       'Ambient heartbeats, sleep schedule, and check-ins.';
   String get stepsExperienceModuleDefinitionsArtistryTitle => 'Artistry';
   String get stepsExperienceModuleDefinitionsArtistryDescription =>
-      'Image generation via Pollinations, ComfyUI, or Replicate.';
+      'Browse existing images in the image journal.';
   String get stepsExperienceModuleDefinitionsMemoryTitle => 'Memory';
   String get stepsExperienceModuleDefinitionsMemoryDescription =>
       '4-quadrant cognitive memory hierarchy.';
@@ -328,7 +325,7 @@ final class OnboardingStrings {
       'Heartbeats, sleep schedule, and proactive check-ins.';
   String get stepsExperienceCapabilitiesArtistryTitle => 'Visual Generation';
   String get stepsExperienceCapabilitiesArtistryDescription =>
-      'Pollinations, ComfyUI, Replicate image generation.';
+      'Image generation has been disabled.';
   String get stepsExperienceCapabilitiesMemoryTitle => 'Cognitive Memory';
   String get stepsExperienceCapabilitiesMemoryDescription =>
       'STMM, LTMM, Eternal Thread, Dream State.';
@@ -441,14 +438,11 @@ final class OnboardingStrings {
   String get stepsConsciousnessTitle => 'Consciousness & Reasoning Brain';
   String get stepsConsciousnessDescription =>
       'Connect the language model that powers your companion\'s thoughts, personality, and replies.';
-  String get stepsConsciousnessTabsCloud => 'Cloud Providers (Recommended)';
+  String get stepsConsciousnessProviderId => 'Provider ID (OpenAI-compatible or local)';
   String get stepsConsciousnessTabsLocal => 'Local Engines (Offline & Private)';
-  String get stepsConsciousnessProviderCardsGemini =>
-      'Google Gemini (Free Tier)';
   String get stepsConsciousnessProviderCardsOpenrouter =>
       'OpenRouter (Universal)';
   String get stepsConsciousnessProviderCardsOpenai => 'OpenAI';
-  String get stepsConsciousnessProviderCardsAnthropic => 'Anthropic Claude';
   String get stepsConsciousnessProviderCardsOllama => 'Ollama (Local)';
   String get stepsConsciousnessProviderCardsWebllm =>
       'WebLLM (In-Browser WebGPU)';
@@ -481,10 +475,7 @@ final class OnboardingStrings {
   String get stepsHearingMicSelect => 'Microphone Device';
   String get stepsHearingTestMic => 'Test Microphone';
   String get stepsHearingVadThreshold => 'Voice Detection Sensitivity';
-  String get stepsHearingEnginesDeepgram =>
-      'Deepgram Nova (Blazing Fast Cloud)';
   String get stepsHearingEnginesWhisper => 'Local Whisper (100% On-Device)';
-  String get stepsHearingEnginesBrowser => 'Web Speech API (Zero-Config)';
   String get stepsHearingActiveMicrophoneInput => 'Active microphone input';
   String get stepsHearingAssistantMessage =>
       'Set up how your companion hears you. Choose a microphone and transcription engine.';
@@ -494,10 +485,10 @@ final class OnboardingStrings {
   String get stepsHearingSelectAnAudioInputDevice =>
       'Select an audio input device';
   String get stepsHearingDefaultMicrophoneInput => 'Default Microphone Input';
-  String get stepsHearingWebSpeechApi => 'Web Speech API';
-  String get stepsHearingLocalWhisper => 'Local Whisper (WebGPU)';
+  String get stepsHearingOpenaiTranscription => 'OpenAI transcription (cloud)';
+  String get stepsHearingLocalWhisper => 'Local Whisper';
   String get stepsHearingLocalWhisperDescription =>
-      'Runs entirely on your device using WebGPU acceleration.';
+      'Runs entirely on your device.';
   String get stepsHearingWhisperWebgpuModel => 'Whisper WebGPU Model';
   String
   get stepsHearingWhisperModelShardIsCachedResidentInMemoryReadyToTranscribe =>
@@ -550,7 +541,7 @@ final class OnboardingStrings {
   String get stepsHearingReadyToTest => 'Ready to test';
   String get stepsHearingListeningCheck => 'Listening Check';
   String get stepsHearingListeningCheckDescription =>
-      'Speak naturally — we\'ll show the live transcription';
+      'Speak naturally — we\'ll show the transcription after recording';
   String get stepsHearingSpeechRecognition => 'Speech Recognition';
   String get stepsHearingKeyDetected => 'Key detected';
   String get stepsHearingPushToTalkTriggerKey => 'Push-to-Talk Trigger Key';
@@ -560,8 +551,6 @@ final class OnboardingStrings {
   String get stepsHearingPickALockKeyToToggleTheMicrophoneHandsFree =>
       'Pick a lock key to toggle the microphone hands-free';
   String get stepsHearingRescanAudioDevices => 'Rescan Audio Devices';
-  String get stepsHearingBrowserRecognitionDescription =>
-      'Zero-config browser speech recognition (online)';
   String get stepsHearingCloudRemoteEnginesApiKeyRequired =>
       'Cloud/remote engines require API key';
   String get stepsHearingBuiltIn => 'Built-in';
@@ -587,11 +576,8 @@ final class OnboardingStrings {
   String get stepsSpeechTitle => 'Speech & Voice Synthesis';
   String get stepsSpeechDescription =>
       'Give your companion a voice. Choose neural cloud voices or private on-device synthesis.';
-  String get stepsSpeechVoiceCardsKokoro => 'Kokoro TTS (Local WebGPU / WASM)';
-  String get stepsSpeechVoiceCardsElevenlabs =>
-      'ElevenLabs (Ultra-Realistic Cloud)';
-  String get stepsSpeechVoiceCardsAzure => 'Azure Cognitive Speech';
-  String get stepsSpeechVoiceCardsEdge => 'Edge TTS (Free Cloud)';
+  String get stepsSpeechVoiceCardsKokoro => 'Kokoro TTS (local)';
+  String get stepsSpeechVoiceCardsOpenai => 'OpenAI speech (cloud)';
   String get stepsSpeechVoiceSelect => 'Voice Timbre';
   String get stepsSpeechPreviewVoice => 'Listen to Voice Sample';
   String get stepsSpeechPitch => 'Voice Pitch';
@@ -811,8 +797,6 @@ final class OnboardingStrings {
       'Image generation is deprecated and disabled. Existing generated images remain available in the image journal; future image control targets an external SAI integration.';
   String get stepsArtistryDeprecatedPreserved =>
       'Your existing Artistry settings are preserved and were not reset.';
-  String get stepsArtistryEnginesPollinations =>
-      'Pollinations AI (100% Free & Zero-Config)';
   String get stepsArtistryEnginesComfyui =>
       'ComfyUI (Local Node http://127.0.0.1:8188)';
   String get stepsArtistryEnginesDisabled => 'Disable Art Generation';
@@ -823,15 +807,9 @@ final class OnboardingStrings {
   String get stepsArtistryAssistantMessage =>
       'Give your companion the power to create visual art. Choose a provider and configure the director.';
   String get stepsArtistryImageGeneration => 'Image Generation';
-  String get stepsArtistryProvidersPollinationsSecondary =>
-      'Free cloud generation, no API key needed';
-  String get stepsArtistryProvidersPollinationsBadge => '100% Free';
   String get stepsArtistryProvidersComfyuiSecondary =>
       'Local workflows on localhost:8188 or WSL';
   String get stepsArtistryProvidersComfyuiBadge => 'Local WebGPU';
-  String get stepsArtistryProvidersReplicateSecondary =>
-      'High-res LoRAs, FLUX, specialized checkpoints';
-  String get stepsArtistryProvidersReplicateBadge => 'Cloud API';
   String get stepsArtistryProvidersNoneShortName => 'None';
   String get stepsArtistryProvidersNoneSecondary =>
       'Disable all image generation';
@@ -878,12 +856,6 @@ final class OnboardingStrings {
   String get stepsArtistryEGMasterpieceBestQuality1girlBlueEyes =>
       'e.g., masterpiece, best quality, 1girl, blue eyes...';
   String get stepsArtistryAddAestheticLabel => 'Add Aesthetic';
-  String get stepsArtistryPollinationsApiKeyPollenToken =>
-      'Pollinations API Key (Pollen Token)';
-  String get stepsArtistryLeaveBlankFor100FreeModeOrEnterTokenForFluxGrok =>
-      'Leave blank for 100% free mode, or enter token for FLUX/Grok access';
-  String get stepsArtistryGoogleAiStudioApiKey => 'Google AI Studio API Key';
-  String get stepsArtistryReplicateApiToken => 'Replicate API Token';
   String get stepsArtistryResetAvatar => 'Reset Avatar';
   String get stepsArtistryResetToPersonaTags => 'Reset to Persona Tags';
   String get stepsArtistrySynthesizerModel => 'Synthesizer Model';

@@ -409,8 +409,24 @@ async fn selected_cloud_speech_requires_its_own_saved_credentials() {
 
 #[tokio::test]
 async fn missing_or_disabled_transcription_account_never_falls_back_to_local() {
-    let (_directory, runtime) = runtime().await;
+    use anima_core::settings::SettingsSection;
+    use anima_store::{Database, SettingsRepo};
+
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap())
+        .set(
+            HearingSettings::KEY,
+            &serde_json::json!({"activeProvider":"browser-web-speech-api"}),
+        )
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
     let handle = runtime.handle();
+    assert!(matches!(
+        handle.transcribe(vec![1, -1]).await,
+        Err(VoiceError::Unavailable)
+    ));
     handle
         .update::<HearingSettings>(|s| {
             s.active_provider = "openai-audio-transcription:missing".into()
@@ -440,14 +456,54 @@ async fn missing_or_disabled_transcription_account_never_falls_back_to_local() {
         handle.transcribe(vec![1, -1]).await,
         Err(VoiceError::Unavailable)
     ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn saved_local_model_paths_never_reach_cloud_dictation() {
+    let (_directory, runtime) = runtime().await;
+    let handle = runtime.handle();
+    let provider = "openai-compatible-audio-transcription:studio";
     handle
-        .update::<HearingSettings>(|s| s.active_provider = "browser-web-speech-api".into())
+        .save_provider(ProviderEdit {
+            id: "openai-compatible-audio-transcription".into(),
+            instance_id: "studio".into(),
+            base_url: Some("http://127.0.0.1:0/v1".into()),
+            enabled: true,
+            model: "~/private/account-model".into(),
+            ..Default::default()
+        })
         .await
         .unwrap();
+    for model in ["", "/private/profile-model", "custom"] {
+        let saved = handle
+            .update::<HearingSettings>(move |hearing| {
+                hearing.active_provider = provider.into();
+                hearing.active_model = model.into();
+                hearing.active_custom_model = r"C:\private\custom-model".into();
+            })
+            .await
+            .unwrap();
+        let route = handle.voice_route().unwrap();
+        assert!(matches!(
+            route.transcribe(vec![1, -2]).await,
+            Err(VoiceError::Unavailable)
+        ));
+        assert_eq!(handle.settings::<HearingSettings>().await.unwrap(), saved);
+    }
+    let route = handle.voice_route().unwrap();
+    let choice = |model: &str| SetupHearing {
+        provider: provider.into(),
+        model: Some(model.into()),
+    };
     assert!(matches!(
-        handle.transcribe(vec![1, -1]).await,
+        route.check_setup_hearing(choice("")).await,
         Err(VoiceError::Unavailable)
     ));
+    route
+        .check_setup_hearing(choice("org/Whisper-V3.gguf"))
+        .await
+        .unwrap();
     runtime.shutdown().await.unwrap();
 }
 
@@ -517,6 +573,60 @@ async fn setup_hearing_resolves_the_exact_draft_without_rerouting_a_held_sample(
         route.transcribe_setup_sample(selected, vec![1, -2]).await,
         Err(VoiceError::Cancelled)
     ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_hearing_default_never_borrows_a_literal_star_accounts_key() {
+    use anima_store::{Database, ProviderKind, ProviderRepo, StoredProvider};
+
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let family = "openai-audio-transcription";
+    // Seed the physical row directly: the account editor stores `:*` as "".
+    ProviderRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap())
+        .upsert_instance(&StoredProvider {
+            id: family.into(),
+            instance_id: "*".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({"apiKey":"fixture-literal-star"}),
+            enabled: true,
+            is_primary: false,
+            label: String::new(),
+            updated_at: 0,
+        })
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let selected = SetupHearing {
+        provider: format!("{family}:*"),
+        model: Some("whisper-1".into()),
+    };
+    let original = handle.voice_route().unwrap();
+    assert!(matches!(
+        original.check_setup_hearing(selected.clone()).await,
+        Err(VoiceError::Unavailable)
+    ));
+    handle
+        .save_provider(ProviderEdit {
+            id: family.into(),
+            api_key: Some("fixture-default".into()),
+            enabled: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        original.check_setup_hearing(selected.clone()).await,
+        Err(VoiceError::Cancelled)
+    ));
+    handle
+        .voice_route()
+        .unwrap()
+        .check_setup_hearing(selected)
+        .await
+        .unwrap();
     runtime.shutdown().await.unwrap();
 }
 

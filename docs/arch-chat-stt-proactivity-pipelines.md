@@ -275,7 +275,7 @@ Fix direction:
 
 ## Relevant Skills
 
-- [[airi-gemini-live-api]]
+- [[airi-audio-pipeline]]
 - [[airi-interaction-pipelines]]
 - [[airi-llm-dispatch-gateway]]
 - [[airi-proactivity-sensory-telemetry]]

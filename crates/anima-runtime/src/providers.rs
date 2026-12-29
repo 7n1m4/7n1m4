@@ -2,20 +2,20 @@
 
 //! Profile-local provider instances, write-only credentials and explicit routing.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anima_core::providers::{
-    clean_instance_infix, merge_config_preserving_secrets, merge_config_rotating_secrets,
-    strip_secret_config_keys, MCP_SECRET_MASK,
+    clean_instance_infix, is_retired_provider_id, is_supported_provider,
+    merge_config_preserving_secrets, merge_config_rotating_secrets, strip_secret_config_keys,
+    DeleteError, MCP_SECRET_MASK,
 };
-use anima_core::settings::{
-    ChatProviderSettings, ConsciousnessSettings, HearingSettings, SettingsSection, SpeechSettings,
-};
+use anima_core::settings::{ChatProviderSettings, ConsciousnessSettings, SettingsSection};
 use anima_core::AppCore;
 use anima_llm::{ChatProvider, LlmProviderKind, ProviderConfig, ProviderRegistry};
-use anima_store::{ProviderKind, StoredProvider};
+use anima_store::{ProviderKind, ProviderRepo, StoredProvider};
 use anima_types::{ProviderInfo, ProviderValidationHash, ProviderValidationState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -26,6 +26,16 @@ use crate::provider_tools::Secrets;
 use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
 
 const VALIDATION_KEY: &str = "settings/provider-validation";
+
+/// Public accounts and family lookup constraints from the same profile snapshot.
+#[derive(Default)]
+pub struct ProviderListing {
+    /// Supported saved accounts, including those the user has disabled.
+    pub accounts: Vec<ProviderInfo>,
+    /// A hidden primary prevents a bare family from selecting its visible default.
+    /// The explicit `family:*` selector still addresses that default.
+    pub blocked_families: HashSet<String>,
+}
 
 /// A local provider edit. Credentials are accepted only as write-only input.
 ///
@@ -115,14 +125,28 @@ fn require_lossless(object: &Map<String, Value>) -> Result<(), ProviderError> {
 impl RuntimeHandle {
     /// List public instance metadata, recursively excluding credential fields.
     pub async fn providers(&self) -> Result<Vec<ProviderInfo>, ProviderError> {
+        Ok(self.provider_listing().await?.accounts)
+    }
+
+    /// Read accounts for a picker that also resolves saved family selections.
+    pub async fn provider_listing(&self) -> Result<ProviderListing, ProviderError> {
         self.read(|services| {
-            services
-                .core
-                .provider_repo()
-                .list()?
-                .into_iter()
-                .map(provider_info)
-                .collect::<Result<_, ProviderError>>()
+            let mut listing = ProviderListing::default();
+            for row in services.core.provider_repo().list()? {
+                if is_supported_provider(&row) {
+                    listing.accounts.push(provider_info(row)?);
+                } else if row.is_primary && !is_retired_provider_id(&row.id) {
+                    listing.blocked_families.insert(row.id);
+                }
+            }
+            // Never expose an identity known only through an excluded account.
+            listing.blocked_families.retain(|id| {
+                listing
+                    .accounts
+                    .iter()
+                    .any(|row| row.id == *id && row.instance_id.is_none())
+            });
+            Ok(listing)
         })
         .await
     }
@@ -150,10 +174,23 @@ impl RuntimeHandle {
     ) -> Result<(), ProviderError> {
         self.write(move |services| {
             let id = family_id(&edit.id)?;
+            if is_retired_provider_id(id) {
+                return Err(ProviderError::InvalidConfiguration);
+            }
             let instance_id = stored_instance(id, &edit.instance_id);
             let repo = services.core.provider_repo();
             let existing = repo.get_instance(id, &instance_id)?;
             guard.check(existing.as_ref())?;
+            // A primary save also demotes another row. Never edit a retired row
+            // indirectly or silently redirect a saved bare family to its sibling.
+            if existing
+                .as_ref()
+                .is_some_and(|row| !is_supported_provider(row))
+                || (edit.primary
+                    && selected_account(&repo, id)?.is_some_and(|row| !is_supported_provider(&row)))
+            {
+                return Err(ProviderError::InvalidConfiguration);
+            }
             let observed = existing.as_ref().map(|row| row.updated_at);
             let kind = existing
                 .as_ref()
@@ -221,123 +258,69 @@ impl RuntimeHandle {
         id: &str,
         instance_id: &str,
     ) -> Result<bool, ProviderError> {
-        self.delete_account(id, instance_id, AccountGuard::Any)
+        let id = family_id(id)?;
+        self.delete_account(id.to_owned(), stored_instance(id, instance_id), None)
             .await
     }
 
     /// Delete only the account revision for which removal was confirmed.
+    /// Pass the exact stored suffix (empty for the default), never a selector.
     pub async fn delete_provider_if_current(
         &self,
         id: &str,
         instance_id: &str,
         expected: i64,
     ) -> Result<bool, ProviderError> {
-        self.delete_account(id, instance_id, AccountGuard::Current(Some(expected)))
+        self.delete_account(id.to_owned(), instance_id.to_owned(), Some(expected))
             .await
     }
 
     async fn delete_account(
         &self,
-        id: &str,
-        instance_id: &str,
-        guard: AccountGuard,
+        id: String,
+        instance_id: String,
+        expected: Option<i64>,
     ) -> Result<bool, ProviderError> {
-        let id = family_id(id)?.to_owned();
-        let instance_id = stored_instance(&id, instance_id);
         self.write(move |services| {
-            let repo = services.core.provider_repo();
-            let row = repo.get_instance(&id, &instance_id)?;
-            guard.check(row.as_ref())?;
-            let Some(row) = row else {
+            let Some(receipt) = anima_core::providers::delete_provider(
+                &services.core,
+                &id,
+                Some(&instance_id),
+                expected,
+            )
+            .map_err(|error| match error {
+                DeleteError::InvalidConfiguration => ProviderError::InvalidConfiguration,
+                DeleteError::Storage => ProviderError::Storage,
+            })?
+            else {
                 return Ok(false);
             };
+
+            // A same-millisecond recreation cannot inherit the review of a
+            // deleted account. All invalidations follow the committed pins.
+            services
+                .provider_tools
+                .account_clock
+                .fetch_max(receipt.max_deleted_at, Ordering::Relaxed);
+            services.voice.invalidate_provider(&id);
             let store = services.core.settings();
-            let mut pins = Vec::new();
-            if row.is_primary || (instance_id.is_empty() && repo.get(&id)?.is_some_and(|r| r.instance_id.is_empty())) {
-                // A bare family must not authorize its surviving sibling after deletion.
-                let pinned = validation_identity(&id, &instance_id);
-                let mut pin = |key: &'static str, mut section: Map<String, Value>, active: bool| -> Result<(), ProviderError> {
-                    require_lossless(&section)?;
-                    if active {
-                        section.insert("activeProvider".into(), Value::String(pinned.clone()));
-                    }
-                    let json = serde_json::to_string(&section).map_err(|_| ProviderError::InvalidConfiguration)?;
-                    pins.push((key, json));
-                    Ok(())
-                };
-                let chat = settings_object(&store, ChatProviderSettings::KEY)?;
-                if chat.get("activeProvider").and_then(Value::as_str).is_some_and(|active| active.trim() == id) {
-                    pin(ChatProviderSettings::KEY, chat, true)?;
-                    pin(ConsciousnessSettings::KEY, settings_object(&store, ConsciousnessSettings::KEY)?, true)?;
-                }
-                for key in [SpeechSettings::KEY, HearingSettings::KEY] {
-                    let mut section = settings_object(&store, key)?;
-                    let active = section.get("activeProvider").and_then(Value::as_str).unwrap_or("").trim();
-                    // An empty hearing selection resolves to the local Whisper family.
-                    let selected = active == id || (key == HearingSettings::KEY && active.is_empty() && id == "whisper-local");
-                    let mut pinned_base = false;
-                    if key == SpeechSettings::KEY {
-                        if let Some(profiles) = section.get_mut("voiceProfiles").and_then(Value::as_array_mut) {
-                            for profile in profiles {
-                                if let Some(Value::String(base)) = profile.get_mut("baseProvider") {
-                                    if base.trim() == id {
-                                        base.clone_from(&pinned);
-                                        pinned_base = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if selected || pinned_base {
-                        pin(key, section, selected)?;
-                    }
-                }
+            for key in receipt.changed_keys {
+                store.notify_changed(key);
             }
-            let deleted = if pins.is_empty() {
-                repo.delete_instance(&id, &instance_id)?
-            } else {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| ProviderError::Storage)?.as_millis() as i64;
-                services.core.db.with_connection(|connection| {
-                    let tx = connection.unchecked_transaction()?;
-                    let count = tx.execute(
-                        "DELETE FROM providers WHERE id = ?1 AND instance_id = ?2",
-                        rusqlite::params![id, instance_id],
-                    )?;
-                    if count == 0 { return Ok(false); }
-                    for (key, json) in &pins {
-                        let affected = tx.execute(
-                            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-                             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-                             WHERE excluded.updated_at >= settings.updated_at",
-                            rusqlite::params![key, json, now],
-                        )?;
-                        anyhow::ensure!(affected == 1, "provider selection could not be pinned");
-                    }
-                    tx.commit()?;
-                    Ok(true)
-                })?
-            };
-            if deleted {
-                // Preserve the last revision across a delete/recreate in the same millisecond.
-                services.provider_tools.account_clock.fetch_max(row.updated_at, Ordering::Relaxed);
-                services.voice.invalidate_provider(&id);
-                for (key, _) in pins { store.notify_changed(key); }
-                // An explicitly injected client must not resurrect a deleted
-                // stored default when its old selection becomes stale.
-                let mut providers = services
-                    .core
-                    .providers
-                    .lock()
-                    .map_err(|_| RuntimeError::Worker)?;
-                if instance_id.is_empty() {
+            let mut providers = services
+                .core
+                .providers
+                .lock()
+                .map_err(|_| RuntimeError::Worker)?;
+            for suffix in receipt.deleted_instances {
+                if suffix.is_empty() {
                     providers.remove(&id);
                 }
-                providers.remove(&validation_identity(&id, &instance_id));
-                drop(providers);
-                services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
+                providers.remove(&validation_identity(&id, &suffix));
             }
-            Ok(deleted)
+            drop(providers);
+            services.publish(AppEvent::Core(anima_core::CoreEvent::ProvidersChanged));
+            Ok(true)
         })
         .await
     }
@@ -456,7 +439,7 @@ impl RuntimeHandle {
                     validation: None,
                 });
             };
-            if !row.config.is_object() {
+            if !is_supported_provider(&row) || !row.config.is_object() {
                 return Err(ProviderError::InvalidConfiguration);
             }
             let (has_credentials, eligible) = crate::provider_tools::credential_status(&row);
@@ -559,14 +542,13 @@ pub(crate) fn injected_client(
     resolve_client(&services.core, row, None, |_, client| Arc::clone(client))
 }
 
-/// Resolve the selected account before selecting an adapter. A bare family only
-/// addresses its primary/default, not the repository's newest named fallback.
-pub(crate) fn chat_target(
-    core: &AppCore,
+/// Resolve the raw account first, before filtering by kind, modality or enabled
+/// state. Callers must not replace an ineligible primary with a surviving sibling.
+pub(crate) fn selected_account(
+    repo: &ProviderRepo,
     selected: &str,
-) -> Result<Option<(String, Option<StoredProvider>)>, ProviderError> {
-    let repo = core.provider_repo();
-    let row = if let Some((family, instance)) = selected.split_once(':') {
+) -> Result<Option<StoredProvider>, ProviderError> {
+    if let Some((family, instance)) = selected.split_once(':') {
         // An explicitly stored selection must already be canonical. Normalizing a
         // malformed alias here would silently choose an account the UI rejects.
         let normalized = stored_instance(family, instance);
@@ -578,22 +560,38 @@ pub(crate) fn chat_target(
         if family_id(family)? != family || instance != suffix {
             return Ok(None);
         }
-        let Some(row) = repo.get_instance(family, &normalized)? else {
+        return Ok(repo.get_instance(family, &normalized)?);
+    }
+    Ok(repo
+        .get(family_id(selected)?)?
+        .filter(|row| row.is_primary || row.instance_id.is_empty()))
+}
+
+/// Resolve the selected account before selecting an adapter. A bare family only
+/// addresses its primary/default, not the repository's newest named fallback.
+pub(crate) fn chat_target(
+    core: &AppCore,
+    selected: &str,
+) -> Result<Option<(String, Option<StoredProvider>)>, ProviderError> {
+    if is_retired_provider_id(selected) {
+        return Ok(None);
+    }
+    let repo = core.provider_repo();
+    let Some(row) = selected_account(&repo, selected)? else {
+        // Only an explicitly registered family with no stored accounts at all
+        // can be used without a saved row. A named-only family is not absent.
+        if selected.contains(':')
+            || !core
+                .providers
+                .lock()
+                .map_err(|_| RuntimeError::Worker)?
+                .contains_key(selected)
+            || repo.get(selected)?.is_some()
+            || !crate::provider_tools::chat_eligible_identity(selected, provider_kind(selected))
+        {
             return Ok(None);
-        };
-        row
-    } else {
-        let family = family_id(selected)?;
-        match repo.get(family)? {
-            Some(row) if row.is_primary || row.instance_id.is_empty() => row,
-            Some(_) => return Ok(None),
-            None => {
-                let clients = core.providers.lock().map_err(|_| RuntimeError::Worker)?;
-                return Ok(clients
-                    .contains_key(family)
-                    .then(|| (family.to_owned(), None)));
-            }
         }
+        return Ok(Some((selected.to_owned(), None)));
     };
     if !row.enabled {
         return Ok(None);
@@ -615,11 +613,8 @@ fn provider_kind(id: &str) -> ProviderKind {
         .get(id)
         .map(|definition| definition.kind)
     {
-        Some(LlmProviderKind::Anthropic) => ProviderKind::Anthropic,
-        Some(LlmProviderKind::GoogleGemini) => ProviderKind::GoogleGemini,
-        Some(LlmProviderKind::AwsBedrock) => ProviderKind::AwsBedrock,
         Some(LlmProviderKind::LocalServer) => ProviderKind::LocalServer,
-        _ => ProviderKind::OpenAiCompatible,
+        Some(LlmProviderKind::OpenAiCompatible) | None => ProviderKind::OpenAiCompatible,
     }
 }
 
@@ -704,10 +699,8 @@ fn provider_info(row: StoredProvider) -> Result<ProviderInfo, ProviderError> {
         .to_owned();
     let kind = match row.kind {
         ProviderKind::OpenAiCompatible => "open-ai-compatible",
-        ProviderKind::Anthropic => "anthropic",
-        ProviderKind::GoogleGemini => "google-gemini",
-        ProviderKind::AwsBedrock => "aws-bedrock",
         ProviderKind::LocalServer => "local-server",
+        _ => return Err(ProviderError::InvalidConfiguration),
     }
     .to_owned();
     Ok(ProviderInfo {

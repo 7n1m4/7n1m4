@@ -16,6 +16,7 @@ import 'mic_input.dart';
 /// never touch a platform channel.
 abstract class MicRecorder {
   Future<bool> hasPermission({bool request = true});
+  Future<List<InputDevice>> listInputDevices();
   Future<Stream<Uint8List>> startStream(RecordConfig config);
   Future<void> stop();
   Future<void> dispose();
@@ -33,6 +34,9 @@ class PluginMicRecorder implements MicRecorder {
       _recorder.hasPermission(request: request);
 
   @override
+  Future<List<InputDevice>> listInputDevices() => _recorder.listInputDevices();
+
+  @override
   Future<Stream<Uint8List>> startStream(RecordConfig config) =>
       _recorder.startStream(config);
 
@@ -45,6 +49,10 @@ class PluginMicRecorder implements MicRecorder {
   Future<void> dispose() => _recorder.dispose();
 }
 
+/// Safe even when the recorder's diagnostic contains paths or credentials.
+const microphoneUnavailable =
+    'Microphone unavailable: no device could be opened. Check permission and the selected device.';
+
 /// Read-only probe for a human-readable "why is the mic unavailable" reason.
 /// [MicInput] itself stays transport-agnostic; controllers read the reason
 /// through this interface only.
@@ -52,8 +60,7 @@ abstract class MicReasonProbe {
   String? get micUnavailableReason;
 }
 
-/// [MicInput] backed by the record plugin at 16 kHz PCM16 mono — the format
-/// the Gemini Live relay expects (`audio/pcm;rate=16000`).
+/// [MicInput] backed by the record plugin at 16 kHz PCM16 mono.
 class RecordMicInput implements MicInput, MicReasonProbe {
   RecordMicInput([MicRecorder? recorder])
     : _recorder = recorder ?? PluginMicRecorder();
@@ -66,46 +73,85 @@ class RecordMicInput implements MicInput, MicReasonProbe {
   String? get micUnavailableReason => _unavailableReason;
 
   bool _started = false;
+  int _generation = 0;
+  Future<Stream<Uint8List>>? _opening;
 
   @override
-  Stream<MicChunk> start() {
+  Stream<MicChunk> start({String deviceId = ''}) {
     if (_started) return const Stream<MicChunk>.empty();
     _started = true;
-    return _startCapture();
+    _unavailableReason = null;
+    return _startCapture(++_generation, deviceId);
   }
 
-  Stream<MicChunk> _startCapture() async* {
+  Stream<MicChunk> _startCapture(int generation, String deviceId) async* {
     Stream<Uint8List> raw;
     try {
-      if (!await _recorder.hasPermission()) {
+      if (generation != _generation) return;
+      final granted = await _recorder.hasPermission();
+      if (generation != _generation) return;
+      if (!granted) {
         _unavailableReason = 'Microphone permission denied.';
         return;
       }
-      _unavailableReason = null;
-      raw = await _recorder.startStream(
-        const RecordConfig(
+      InputDevice? device;
+      if (deviceId.isNotEmpty) {
+        final inputs = await _recorder.listInputDevices();
+        if (generation != _generation) return;
+        device = inputs.where((input) => input.id == deviceId).singleOrNull;
+        if (device == null) {
+          _unavailableReason = 'The selected microphone is unavailable or ambiguous.';
+          return;
+        }
+      }
+      final opening = _opening = _recorder.startStream(
+        RecordConfig(
+          device: device,
           encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
           numChannels: 1,
         ),
       );
-    } on Object catch (e) {
-      _unavailableReason = 'Microphone unavailable: $e';
+      raw = await opening;
+      if (generation != _generation) return;
+    } on Object {
+      if (generation == _generation) _unavailableReason = microphoneUnavailable;
       return;
+    } finally {
+      if (generation == _generation) _opening = null;
     }
-    await for (final bytes in raw) {
-      if (bytes.isEmpty) continue;
-      yield MicChunk(pcm16Bytes: bytes, sampleRate: 16000, channels: 1);
-    }
+    // Forward cancellation directly to the raw subscription. An await-for
+    // loop could otherwise wait forever for another event if stop throws
+    // without closing an idle device stream.
+    yield* raw
+        .takeWhile((_) => generation == _generation)
+        .where((bytes) => bytes.isNotEmpty)
+        .map((bytes) => MicChunk(pcm16Bytes: bytes, sampleRate: 16000));
   }
 
   @override
   Future<void> stop() async {
+    if (!_started) return;
     _started = false;
+    final generation = ++_generation;
+    final opening = _opening;
+    _opening = null;
+    if (opening != null) {
+      try {
+        await opening;
+      } on Object {
+        // A failed stream start did not acquire a recorder.
+        return;
+      }
+    }
     try {
       await _recorder.stop();
     } on Object {
-      // Fail-soft: local capture is over either way.
+      // Teardown stays fail-soft, but Finish must not mistake failure for
+      // a clean release and upload this recording. Preserve an earlier fault.
+      if (generation == _generation) {
+        _unavailableReason ??= 'Could not stop microphone capture.';
+      }
     }
   }
 

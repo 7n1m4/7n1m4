@@ -240,9 +240,9 @@ mod tests {
             assert_eq!(starter.voice(provider), Some(expected), "{provider}");
         }
         for other in [
-            "elevenlabs",
-            "openai",
-            "azure-speech",
+            "openai-audio-speech",
+            "openai-compatible-audio-speech:kokoro",
+            "speech-noop",
             "unknown-engine",
             "",
             " ",

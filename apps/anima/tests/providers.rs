@@ -644,8 +644,8 @@ fn non_chat_accounts_remain_editable_but_cannot_be_chosen_even_from_favorites() 
     run(handle.select_provider("openai:work", "chosen-model")).unwrap();
     for family in [
         "openai-audio-speech",
-        "deepgram-transcription",
-        "amazon-bedrock",
+        "openai-audio-transcription",
+        "whisper-local",
         "custom-endpoint",
     ] {
         run(handle.save_provider(ProviderEdit {
@@ -668,8 +668,8 @@ fn non_chat_accounts_remain_editable_but_cannot_be_chosen_even_from_favorites() 
     let tree = rt.accessibility_json();
     for family in [
         "openai-audio-speech",
-        "deepgram-transcription",
-        "amazon-bedrock",
+        "openai-audio-transcription",
+        "whisper-local",
     ] {
         assert!(node(&tree, &format!("provider-edit-{family}:named")).is_some());
         assert!(node(&tree, &format!("provider-choose-{family}:named")).is_none());
@@ -978,6 +978,35 @@ fn empty_provider_id_is_rejected_without_discarding_the_rest_of_the_form() {
 }
 
 #[test]
+fn a_retired_custom_id_cannot_carry_its_key_into_a_compatible_account() {
+    let mut rt = app();
+    let handle = rt.state.runtime_handle().unwrap();
+    click(&mut rt, "providers-new");
+    click(&mut rt, "provider-custom");
+    type_into(&mut rt, "provider-id", "Google-Gemini");
+    type_into(&mut rt, "provider-label", "Studio");
+    type_into(&mut rt, "provider-key", "sk-rejected-marker");
+    click(&mut rt, "provider-save");
+    expect_error(&rt, "This provider is no longer supported.");
+    assert!(run(handle.providers()).unwrap().is_empty());
+    assert_eq!(value(&rt, "provider-key"), "");
+    type_into(&mut rt, "provider-id", "openai-compatible");
+    click(&mut rt, "provider-save");
+    wait_for_accounts(&mut rt);
+    let rows = run(handle.providers()).unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("expected one replacement")
+    };
+    assert_eq!(row.id, "openai-compatible");
+    assert_eq!(row.label.as_deref(), Some("Studio"));
+    assert!(
+        !run(handle.provider_validation(&row.id, row.instance_id.as_deref().unwrap()))
+            .unwrap()
+            .has_credentials
+    );
+}
+
+#[test]
 fn add_account_cancel_and_whitespace_never_create_an_instance_or_rotate_a_key() {
     let mut rt = app();
     let handle = rt.state.runtime_handle().unwrap();
@@ -1039,48 +1068,176 @@ fn add_account_cancel_and_whitespace_never_create_an_instance_or_rotate_a_key() 
 }
 
 #[test]
-fn unsupported_bedrock_is_not_a_chat_choice_and_editing_preserves_its_registered_kind() {
-    let mut rt = app();
-    let handle = rt.state.runtime_handle().unwrap();
-    run(handle.save_provider(ProviderEdit {
-        id: "amazon-bedrock".into(),
-        instance_id: "studio".into(),
-        label: "AWS".into(),
-        enabled: true,
-        ..Default::default()
-    }))
-    .unwrap();
-    refresh(&mut rt);
+fn retired_accounts_and_a_hidden_primary_never_become_chat_choices() {
+    use anima_core::settings::SettingsSection;
+    use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
+    use serde_json::json;
+
+    let directory = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    let model = "google/gemini-2.5-flash";
+    let family = json!({"id":"legacy", "provider":"openai", "model":model, "name":"Keep me"});
+    let favorites = json!({
+        "favorites":[family, {"id":"default", "provider":"openai:*", "model":"explicit"},
+            {"id":"named", "provider":"openai:old", "model":"other"}],
+        "deletedKeys":[format!("openai::{model}")]
+    });
+    {
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        let repo = ProviderRepo::new(db.clone());
+        for (id, instance, kind, label, primary) in [
+            (
+                "amazon-bedrock",
+                "studio",
+                ProviderKind::OpenAiCompatible,
+                "Retired family",
+                true,
+            ),
+            (
+                "openai",
+                "old",
+                ProviderKind::Anthropic,
+                "Retired primary",
+                true,
+            ),
+            (
+                "openai",
+                "",
+                ProviderKind::OpenAiCompatible,
+                "Visible sibling",
+                false,
+            ),
+        ] {
+            repo.upsert_instance(&StoredProvider {
+                id: id.into(),
+                instance_id: instance.into(),
+                kind,
+                label: label.into(),
+                config: json!({"model":"default-model", "apiKey":"sk-secret-marker"}),
+                enabled: true,
+                updated_at: 1,
+                is_primary: primary,
+            })
+            .unwrap();
+        }
+        let settings = SettingsRepo::new(db);
+        settings
+            .set(
+                ChatProviderSettings::KEY,
+                &json!({
+                    "activeProvider":"openai", "activeModel":"legacy-choice"
+                }),
+            )
+            .unwrap();
+        settings
+            .set(ModelFavoritesSettings::KEY, &favorites)
+            .unwrap();
+    }
+    let profile = anima_runtime::Runtime::open(paths).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    let mut rt = test_app_with_runtime("providers", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    pump_until(&mut rt, |rt| rt.find("provider-choose-openai:*").is_some());
+    let tree = rt.accessibility_json();
+    for account in ["amazon-bedrock:studio", "openai:old"] {
+        for action in ["account", "edit", "toggle", "choose"] {
+            assert!(node(&tree, &format!("provider-{action}-{account}")).is_none());
+        }
+    }
+    let text = tree.to_string();
+    for hidden in [
+        "Retired family",
+        "Retired primary",
+        "sk-secret-marker",
+        "Selected account:",
+        "Selected for chat",
+    ] {
+        assert!(!text.contains(hidden));
+    }
+    assert!(node(&tree, "provider-chat-unavailable").is_some());
+    assert!(node(&tree, "provider-use-chat").is_none());
+    assert!(node(&tree, "provider-load-models").is_none());
+    for index in [0, 2] {
+        assert!(node(&tree, &format!("provider-favorite-{index}")).is_none());
+        assert!(node(&tree, &format!("provider-favorite-remove-{index}")).is_some());
+    }
+    assert!(node(&tree, "provider-favorite-1").is_some());
+    click(&mut rt, "provider-edit-openai:*");
+    let editor = rt.accessibility_json();
     assert!(
-        node(
-            &rt.accessibility_json(),
-            "provider-choose-amazon-bedrock:studio"
-        )
-        .is_none()
+        node(&editor, "provider-primary")
+            .unwrap()
+            .get("states")
+            .and_then(Value::as_array)
+            .is_some_and(|states| states
+                .iter()
+                .any(|state| state.as_str() == Some("disabled")))
     );
+    click(&mut rt, "provider-editor-back");
     click(&mut rt, "providers-new");
     pump_until(&mut rt, |rt| {
         rt.find("provider-definition-openai").is_some()
     });
     let tree = rt.accessibility_json();
-    assert!(node(&tree, "provider-definition-amazon-bedrock").is_none());
-    assert!(node(&tree, "provider-definition-elevenlabs").is_none());
+    for id in ["amazon-bedrock", "elevenlabs", "anthropic", "google-gemini"] {
+        assert!(node(&tree, &format!("provider-definition-{id}")).is_none());
+    }
     click(&mut rt, "provider-editor-back");
-    click(&mut rt, "provider-edit-amazon-bedrock:studio");
-    type_into(&mut rt, "provider-label", "Work");
-    click(&mut rt, "provider-save");
-    wait_for_accounts(&mut rt);
-    let accounts = run(handle.providers()).unwrap();
-    assert_eq!(accounts[0].id, "amazon-bedrock");
-    assert_eq!(accounts[0].kind, "aws-bedrock");
-    assert_eq!(accounts[0].label.as_deref(), Some("Work"));
+    click(&mut rt, "provider-favorite-1");
+    assert_eq!(value(&rt, "provider-chat-model"), "explicit");
     assert!(
-        node(
-            &rt.accessibility_json(),
-            "provider-choose-amazon-bedrock:studio"
-        )
-        .is_none()
+        rt.accessibility_json()
+            .to_string()
+            .contains("Selected account: Visible sibling")
     );
+    let before = run(handle.settings::<ChatProviderSettings>()).unwrap();
+    assert_eq!(before.active_provider, "openai");
+    assert_eq!(before.active_model, "legacy-choice");
+
+    // Saving the explicit sibling cannot rename the unresolved favorite or
+    // clear its family tombstone, even for the very same model.
+    type_into(&mut rt, "provider-chat-model", model);
+    click(&mut rt, "provider-favorite-save");
+    pump_until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Favorite saved.")
+    });
+    let saved = run(handle.settings::<ModelFavoritesSettings>()).unwrap();
+    assert_eq!(saved.favorites[0], family);
+    assert_eq!(saved.favorites[3]["provider"], "openai:*");
+    assert_eq!(saved.favorites[3]["model"], model);
+    assert_eq!(saved.deleted_keys, [format!("openai::{model}")]);
+    assert_eq!(
+        run(handle.settings::<ChatProviderSettings>()).unwrap(),
+        before
+    );
+    click(&mut rt, "provider-use-chat");
+    pump_until(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Chat provider saved.")
+    });
+    refresh(&mut rt);
+    assert_eq!(value(&rt, "provider-chat-model"), model);
+    assert!(rt.find("provider-favorite-0").is_none());
+    let after = run(handle.settings::<ChatProviderSettings>()).unwrap();
+    assert_eq!(after.active_provider, "openai:*");
+    assert_eq!(after.active_model, model);
+    let db = database(&directory);
+    let retained: usize = db
+        .query_row(
+            "SELECT COUNT(*) FROM providers WHERE is_primary = 1 AND enabled = 1 AND
+            ((id='openai' AND instance_id='old' AND label='Retired primary') OR
+             (id='amazon-bedrock' AND instance_id='studio' AND label='Retired family'))",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, 2);
 }
 
 #[test]
@@ -1096,7 +1253,7 @@ fn rejected_account_save_retires_the_password_and_retries_the_corrected_fields_o
     .unwrap();
     click(&mut rt, "providers-new");
     click(&mut rt, "provider-custom");
-    type_into(&mut rt, "provider-id", "anthropic");
+    type_into(&mut rt, "provider-id", "groq");
     type_into(&mut rt, "provider-label", "Work");
     type_into(&mut rt, "provider-model", "wrong-model");
     type_into(&mut rt, "provider-base-url", "http://localhost:11434/v1");
@@ -1123,7 +1280,7 @@ fn rejected_account_save_retires_the_password_and_retries_the_corrected_fields_o
     let rows = run(handle.providers()).unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.id, "anthropic");
+    assert_eq!(row.id, "groq");
     assert_eq!(row.model, "qwen");
     assert_eq!(row.base_url, "http://localhost:11434/v1");
     let instance = row.instance_id.as_deref().unwrap();
@@ -1135,25 +1292,23 @@ fn rejected_account_save_retires_the_password_and_retries_the_corrected_fields_o
             .to_string()
             .contains("account saved")
     );
-    let card = node(&tree, &format!("provider-account-anthropic:{instance}"))
+    let card = node(&tree, &format!("provider-account-groq:{instance}"))
         .unwrap()
         .to_string();
-    assert!(card.contains(&format!("anthropic:{instance}")) && card.contains("qwen"));
+    assert!(card.contains(&format!("groq:{instance}")) && card.contains("qwen"));
     assert_eq!(
-        tree.to_string()
-            .matches("provider-account-anthropic:")
-            .count(),
+        tree.to_string().matches("provider-account-groq:").count(),
         1
     );
     assert!(!tree.to_string().contains("sk-new-key"));
-    assert!(db.query_row("SELECT json_extract(config, '$.api_key') = 'sk-new-key' FROM providers WHERE id = 'anthropic' AND instance_id = ?1", [instance], |row| row.get::<_, bool>(0)).unwrap());
+    assert!(db.query_row("SELECT json_extract(config, '$.api_key') = 'sk-new-key' FROM providers WHERE id = 'groq' AND instance_id = ?1", [instance], |row| row.get::<_, bool>(0)).unwrap());
     assert!(
-        run(handle.provider_validation("anthropic", instance))
+        run(handle.provider_validation("groq", instance))
             .unwrap()
             .validation
             .is_none()
     );
-    click(&mut rt, &format!("provider-edit-anthropic:{instance}"));
+    click(&mut rt, &format!("provider-edit-groq:{instance}"));
     assert_eq!(value(&rt, "provider-key"), "");
     type_into(&mut rt, "provider-key", "TOP-SECRET");
     assert!(!rt.accessibility_json().to_string().contains("TOP-SECRET"));
@@ -1162,13 +1317,13 @@ fn rejected_account_save_retires_the_password_and_retries_the_corrected_fields_o
     let rows = run(handle.providers()).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].instance_id.as_deref(), Some(instance));
-    assert_eq!(rows[0].kind, "anthropic");
+    assert_eq!(rows[0].kind, "open-ai-compatible");
     assert!(rows[0].enabled);
     assert_eq!(rows[0].model, "qwen");
     assert_eq!(rows[0].base_url, "http://localhost:11434/v1");
-    assert!(db.query_row("SELECT json_extract(config, '$.api_key') = 'TOP-SECRET' FROM providers WHERE id = 'anthropic' AND instance_id = ?1", [instance], |row| row.get::<_, bool>(0)).unwrap());
+    assert!(db.query_row("SELECT json_extract(config, '$.api_key') = 'TOP-SECRET' FROM providers WHERE id = 'groq' AND instance_id = ?1", [instance], |row| row.get::<_, bool>(0)).unwrap());
     let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains(&format!("anthropic:{instance}")));
+    assert!(tree.contains(&format!("groq:{instance}")));
     for secret in ["sk-new-key", "TOP-SECRET"] {
         assert!(!tree.contains(secret));
         assert!(!serde_json::to_string(&rows).unwrap().contains(secret));
@@ -1355,7 +1510,7 @@ fn use_for_chat_persists_the_profile_pair_without_rewriting_an_active_character(
     let id = card.id.clone();
     run(handle.update::<CardsSettings>(move |settings| settings.active_card_id = id)).unwrap();
     run(handle.save_provider(ProviderEdit {
-        id: "anthropic".into(),
+        id: "groq".into(),
         instance_id: "work".into(),
         label: "Work".into(),
         enabled: true,
@@ -1368,7 +1523,7 @@ fn use_for_chat_persists_the_profile_pair_without_rewriting_an_active_character(
     )
     .unwrap();
     refresh(&mut rt);
-    click(&mut rt, "provider-choose-anthropic:work");
+    click(&mut rt, "provider-choose-groq:work");
     click(&mut rt, "provider-use-chat");
     expect_error(&rt, "Enter the model you want to use for chat.");
     assert!(
@@ -1377,7 +1532,7 @@ fn use_for_chat_persists_the_profile_pair_without_rewriting_an_active_character(
             .active_provider
             .is_empty()
     );
-    type_into(&mut rt, "provider-chat-model", "claude");
+    type_into(&mut rt, "provider-chat-model", "llama");
     click(&mut rt, "provider-use-chat");
     pump_until(&mut rt, |rt| {
         rt.accessibility_json()
@@ -1391,10 +1546,10 @@ fn use_for_chat_persists_the_profile_pair_without_rewriting_an_active_character(
         tree.to_string()
             .contains("It does not edit your character cards.")
     );
-    assert_eq!(value(&rt, "provider-chat-model"), "claude");
+    assert_eq!(value(&rt, "provider-chat-model"), "llama");
     let chat = run(handle.settings::<ChatProviderSettings>()).unwrap();
-    assert_eq!(chat.active_provider, "anthropic:work");
-    assert_eq!(chat.active_model, "claude");
+    assert_eq!(chat.active_provider, "groq:work");
+    assert_eq!(chat.active_model, "llama");
     let mirror = run(handle.settings::<ConsciousnessSettings>()).unwrap();
     assert_eq!(mirror.active_provider, chat.active_provider);
     assert_eq!(mirror.active_model, chat.active_model);
@@ -1751,7 +1906,7 @@ fn saving_blank_optional_fields_keeps_the_account_unverified_until_an_explicit_c
 }
 
 #[test]
-fn explicit_discovery_switches_from_openai_to_anthropic_without_reusing_the_old_choice() {
+fn explicit_discovery_switches_from_openai_to_groq_without_reusing_the_old_choice() {
     let models = |id: &str| {
         vec![Ok(vec![ModelInfo {
             id: id.into(),
@@ -1760,18 +1915,15 @@ fn explicit_discovery_switches_from_openai_to_anthropic_without_reusing_the_old_
     };
     let (_directory, mut rt) = injected_accounts(HashMap::from([
         ("openai:work".into(), catalog("openai", models("model-a"))),
-        (
-            "anthropic:work".into(),
-            catalog("anthropic", models("picked-model")),
-        ),
+        ("groq:work".into(), catalog("groq", models("picked-model"))),
     ]));
     let handle = rt.state.runtime_handle().unwrap();
     seed(&mut rt, "work", "AI", "", Some("sk-openai-canary"));
     run(handle.save_provider(ProviderEdit {
-        id: "anthropic".into(),
+        id: "groq".into(),
         instance_id: "work".into(),
-        label: "Anthropic".into(),
-        api_key: Some("sk-anthropic-canary".into()),
+        label: "Groq".into(),
+        api_key: Some("sk-groq-canary".into()),
         enabled: true,
         ..Default::default()
     }))
@@ -1784,7 +1936,7 @@ fn explicit_discovery_switches_from_openai_to_anthropic_without_reusing_the_old_
     });
     click(&mut rt, "provider-model-choice-model-a");
     assert_eq!(value(&rt, "provider-chat-model"), "model-a");
-    click(&mut rt, "provider-choose-anthropic:work");
+    click(&mut rt, "provider-choose-groq:work");
     assert_eq!(value(&rt, "provider-chat-model"), "");
     let switched = rt.accessibility_json();
     for key in [
@@ -1802,8 +1954,8 @@ fn explicit_discovery_switches_from_openai_to_anthropic_without_reusing_the_old_
     click(&mut rt, "provider-model-choice-picked-model");
     assert_eq!(value(&rt, "provider-chat-model"), "picked-model");
     let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains("Selected account: Anthropic"));
-    for stale in ["model-a", "sk-openai-canary", "sk-anthropic-canary"] {
+    assert!(tree.contains("Selected account: Groq"));
+    for stale in ["model-a", "sk-openai-canary", "sk-groq-canary"] {
         assert!(!tree.contains(stale));
     }
     assert!(
@@ -2009,7 +2161,7 @@ fn catalog_search_shows_the_bundled_platform_model_and_version_without_changing_
     let model = catalog
         .models
         .iter()
-        .find(|model| model.platform == "google")
+        .find(|model| model.platform == "groq" && model.enabled)
         .unwrap();
     let platform = catalog
         .platforms

@@ -41,7 +41,7 @@ fn register_provider(paths: &ProfilePaths, id: &str) {
     database
         .with_connection(|connection| {
             connection.execute(
-                "INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) VALUES (?1, 'openai-compatible', '{}', 1, 1, '', '', 0)",
+                "INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) VALUES (?1, 'open-ai-compatible', '{}', 1, 1, '', '', 0)",
                 params![id],
             )?;
             Ok(())
@@ -272,8 +272,8 @@ async fn build_document_provider_model_defaults_and_overrides() {
             &paths,
             json!({
                 "personaCardId": "lupin",
-                "llmProvider": "anthropic",
-                "llmModel": "claude-sonnet-4"
+                "llmProvider": "openai-compatible:work",
+                "llmModel": "org/reasoner"
             }),
         );
         let runtime = Runtime::open(paths.clone()).unwrap();
@@ -281,10 +281,13 @@ async fn build_document_provider_model_defaults_and_overrides() {
         runtime.shutdown().await.unwrap();
         let (_, document) = stored_card(&paths, &id);
         let airi = airi(&document);
-        assert_eq!(airi["generation"]["provider"], "anthropic");
-        assert_eq!(airi["generation"]["model"], "claude-sonnet-4");
-        assert_eq!(airi["modules"]["consciousness"]["provider"], "anthropic");
-        assert_eq!(airi["modules"]["consciousness"]["model"], "claude-sonnet-4");
+        assert_eq!(airi["generation"]["provider"], "openai-compatible:work");
+        assert_eq!(airi["generation"]["model"], "org/reasoner");
+        assert_eq!(
+            airi["modules"]["consciousness"]["provider"],
+            "openai-compatible:work"
+        );
+        assert_eq!(airi["modules"]["consciousness"]["model"], "org/reasoner");
     }
     // Empty strings are kept verbatim; only absent values fall back.
     {
@@ -482,7 +485,7 @@ async fn preference_patches_trim_aliases_and_omit_invalid_choices() {
             "ttsModel": " q4 ",
             "ttsVoiceId": " aria ",
             "sttProvider": " ",
-            "hearingProvider": " browser ",
+            "hearingProvider": " whisper-local:work ",
             "sttModel": " tiny ",
         }),
     );
@@ -498,7 +501,7 @@ async fn preference_patches_trim_aliases_and_omit_invalid_choices() {
     assert_eq!(speech["activeModel"], "q4");
     assert_eq!(speech["voice"], "aria");
     let hearing = section(&paths, "settings/hearing").unwrap();
-    assert_eq!(hearing["activeProvider"], "browser");
+    assert_eq!(hearing["activeProvider"], "whisper-local:work");
     assert_eq!(hearing["activeModel"], "tiny");
     let theme = section(&paths, "settings/theme").unwrap();
     assert_eq!(theme["dark"], false);

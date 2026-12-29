@@ -2,7 +2,10 @@
 
 //! Shared HTTP helpers for the provider clients.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
 use futures_util::StreamExt;
+use serde_json::{Map, Value};
 
 use crate::error::SpeechError;
 use crate::types::AudioStream;
@@ -22,13 +25,105 @@ pub fn url_join(base: &str, path: &str) -> String {
     format!("{with_slash}{path}")
 }
 
-/// Shared HTTP client for the provider clients: one stored
-/// [`reqwest::Client`] per client instance (connection pooling), built
-/// once in `config::build_tts_client` instead of per `synthesize` call.
-pub fn http_client(timeout_secs: u64) -> Result<reqwest::Client, SpeechError> {
-    Ok(reqwest::Client::builder()
+// A redirect can replay the utterance and provider-specific headers at another host.
+fn client_builder(timeout_secs: u64) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(timeout_secs))
+}
+
+pub(crate) fn http_client(timeout_secs: u64) -> Result<reqwest::Client, SpeechError> {
+    Ok(client_builder(timeout_secs).build()?)
+}
+
+/// Do not send local-engine requests through ambient proxies or external DNS.
+pub(crate) fn local_http_client(base: &str) -> Result<reqwest::Client, SpeechError> {
+    let local = reqwest::Url::parse(base).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    });
+    if !local {
+        return Err(SpeechError::InvalidConfig(
+            "local speech engines require a loopback HTTP(S) base URL".into(),
+        ));
+    }
+    Ok(client_builder(120)
+        .no_proxy()
+        .resolve_to_addrs(
+            "localhost",
+            &[
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ],
+        )
         .build()?)
+}
+
+// Match stored, camel-case and header spellings without allocating per field.
+fn credential_field(key: &str, normalized: &mut String) -> bool {
+    normalized.clear();
+    normalized.extend(
+        key.bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|byte| char::from(byte.to_ascii_lowercase())),
+    );
+    matches!(
+        normalized.as_str(),
+        "auth" | "cookie" | "setcookie" | "accesskeyid"
+    ) || normalized.ends_with("key")
+        || normalized.ends_with("token")
+        || [
+            "apikey",
+            "awsaccesskeyid",
+            "authheader",
+            "authorization",
+            "secret",
+            "password",
+            "credential",
+            "bearer",
+        ]
+        .iter()
+        .any(|word| normalized.contains(*word))
+}
+
+// Project directly into the request: never clone a secret subtree before discarding it.
+fn remote_option(value: &Value, normalized: &mut String) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut result = Map::new();
+            for (key, value) in fields {
+                if !credential_field(key, normalized) {
+                    result.insert(key.clone(), remote_option(value, normalized));
+                }
+            }
+            Value::Object(result)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| remote_option(item, normalized))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Preserve custom wire options, not credentials from other account types.
+pub(crate) fn merge_remote_extra(body: &mut Map<String, Value>, extra: &Map<String, Value>) {
+    let mut normalized = String::new();
+    for (key, value) in extra {
+        if matches!(key.as_str(), "extra" | "region" | "app_id" | "appId")
+            || body.contains_key(key)
+            || credential_field(key, &mut normalized)
+        {
+            continue;
+        }
+        body.insert(key.clone(), remote_option(value, &mut normalized));
+    }
 }
 
 /// Wrap a single in-memory buffer as a one-shot [`AudioStream`].
@@ -65,7 +160,7 @@ mod tdd_w007_tests {
     use futures_util::StreamExt as _;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::{byte_stream, error_body, http_client, one_shot, truncate, url_join};
+    use super::{byte_stream, error_body, http_client, one_shot, truncate, url_join, Map};
     use crate::error::SpeechError;
     use crate::test_http::{MockHttpServer, MockResponse};
 
@@ -104,7 +199,10 @@ mod tdd_w007_tests {
 
     #[test]
     fn url_join_neither_slash_exactly_one_separator() {
-        assert_eq!(url_join("http://127.0.0.1:9000", "health"), "http://127.0.0.1:9000/health");
+        assert_eq!(
+            url_join("http://127.0.0.1:9000", "health"),
+            "http://127.0.0.1:9000/health"
+        );
     }
 
     #[test]
@@ -237,14 +335,48 @@ mod tdd_w007_tests {
         assert_eq!(recorded[0].path, "/v1/ping?x=1");
     }
 
+    #[tokio::test]
+    async fn speech_redirects_never_replay_text_or_game_key() {
+        use crate::{build_tts_client, SynthesizeOptions, TtsProviderConfig};
+
+        let target = MockHttpServer::start([MockResponse::empty(200)]).await;
+        for id in ["player2-speech", "openai-compatible-audio-speech"] {
+            let server = MockHttpServer::start([
+                MockResponse::empty(307).with_header("Location", target.url("/other-host"))
+            ])
+            .await;
+            let client = build_tts_client(TtsProviderConfig {
+                id: id.into(),
+                base_url: Some(server.base_url()),
+                extra: Map::from_iter([("game_key".into(), serde_json::json!("private"))]),
+                ..Default::default()
+            })
+            .expect("speech client");
+            let result = client
+                .synthesize("private utterance", "v", &SynthesizeOptions::default())
+                .await;
+            assert!(
+                matches!(result, Err(SpeechError::Provider(message)) if message.contains("307"))
+            );
+            assert_eq!(server.requests().len(), 1);
+            assert!(target.requests().is_empty());
+        }
+    }
+
     // ---- one_shot -------------------------------------------------------
 
     #[tokio::test]
     async fn one_shot_yields_exact_bytes_once_then_terminates() {
         let mut stream = one_shot(bytes::Bytes::from_static(b"\x00\x01audio-bytes\xff"));
         let first = stream.next().await.expect("one item");
-        assert_eq!(first.expect("ok chunk"), bytes::Bytes::from_static(b"\x00\x01audio-bytes\xff"));
-        assert!(stream.next().await.is_none(), "stream must terminate after one item");
+        assert_eq!(
+            first.expect("ok chunk"),
+            bytes::Bytes::from_static(b"\x00\x01audio-bytes\xff")
+        );
+        assert!(
+            stream.next().await.is_none(),
+            "stream must terminate after one item"
+        );
     }
 
     #[tokio::test]
@@ -269,11 +401,18 @@ mod tdd_w007_tests {
     #[tokio::test]
     async fn byte_stream_streams_full_http_payload_in_order() {
         let payload: Vec<u8> = (0..5000_u32).map(|i| (i % 253) as u8).collect();
-        let server =
-            MockHttpServer::start([MockResponse::bytes(200, "application/octet-stream", payload.clone())])
-                .await;
+        let server = MockHttpServer::start([MockResponse::bytes(
+            200,
+            "application/octet-stream",
+            payload.clone(),
+        )])
+        .await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/audio")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/audio"))
+            .send()
+            .await
+            .expect("GET succeeds");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
         let mut stream = byte_stream(resp.bytes_stream());
@@ -295,9 +434,18 @@ mod tdd_w007_tests {
             Ok(bytes::Bytes::from_static(b"cd")),
         ];
         let mut stream = byte_stream(futures_util::stream::iter(chunks));
-        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::from_static(b"ab"));
-        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::new());
-        assert_eq!(stream.next().await.expect("item").expect("ok"), bytes::Bytes::from_static(b"cd"));
+        assert_eq!(
+            stream.next().await.expect("item").expect("ok"),
+            bytes::Bytes::from_static(b"ab")
+        );
+        assert_eq!(
+            stream.next().await.expect("item").expect("ok"),
+            bytes::Bytes::new()
+        );
+        assert_eq!(
+            stream.next().await.expect("item").expect("ok"),
+            bytes::Bytes::from_static(b"cd")
+        );
         assert!(stream.next().await.is_none());
     }
 
@@ -345,7 +493,10 @@ mod tdd_w007_tests {
                 saw_transport_error = true;
             }
         }
-        assert!(saw_transport_error, "expected a transport error item from truncated body");
+        assert!(
+            saw_transport_error,
+            "expected a transport error item from truncated body"
+        );
         server_task.await.expect("truncated-body server task");
     }
 
@@ -353,9 +504,14 @@ mod tdd_w007_tests {
 
     #[tokio::test]
     async fn error_body_reads_and_trims_normal_text() {
-        let server = MockHttpServer::start([MockResponse::text(500, "  provider exploded  \n")]).await;
+        let server =
+            MockHttpServer::start([MockResponse::text(500, "  provider exploded  \n")]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         assert_eq!(error_body(resp).await, "provider exploded");
     }
 
@@ -363,7 +519,11 @@ mod tdd_w007_tests {
     async fn error_body_empty_body_is_empty_string() {
         let server = MockHttpServer::start([MockResponse::empty(502)]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         assert_eq!(error_body(resp).await, "");
     }
 
@@ -371,7 +531,11 @@ mod tdd_w007_tests {
     async fn error_body_whitespace_only_body_trims_to_empty() {
         let server = MockHttpServer::start([MockResponse::text(500, "   \n\t  ")]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         assert_eq!(error_body(resp).await, "");
     }
 
@@ -380,7 +544,11 @@ mod tdd_w007_tests {
         let long = "x".repeat(600);
         let server = MockHttpServer::start([MockResponse::text(500, long)]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         let body = error_body(resp).await;
         assert_eq!(body, format!("{}…", "x".repeat(512)));
         assert_eq!(body.chars().count(), 513);
@@ -392,7 +560,11 @@ mod tdd_w007_tests {
         let exact = "y".repeat(512);
         let server = MockHttpServer::start([MockResponse::text(400, exact.clone())]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         assert_eq!(error_body(resp).await, exact);
     }
 
@@ -401,7 +573,11 @@ mod tdd_w007_tests {
         let long = "é".repeat(600); // 600 chars, 1200 bytes
         let server = MockHttpServer::start([MockResponse::text(500, long)]).await;
         let client = http_client(5).expect("http_client builds");
-        let resp = client.get(server.url("/err")).send().await.expect("GET succeeds");
+        let resp = client
+            .get(server.url("/err"))
+            .send()
+            .await
+            .expect("GET succeeds");
         let body = error_body(resp).await;
         assert_eq!(body, format!("{}…", "é".repeat(512)));
         assert_eq!(body.chars().count(), 513);

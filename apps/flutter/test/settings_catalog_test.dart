@@ -34,7 +34,7 @@ class _HydrationClient extends FakeChatClient {
           'providers': <Map<String, dynamic>>[
             <String, dynamic>{
               'id': 'openai',
-              'kind': 'openai',
+              'kind': 'open-ai-compatible',
               'model': 'gpt-test',
               'baseUrl': 'https://example.invalid',
               'enabled': true,

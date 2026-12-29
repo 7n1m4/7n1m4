@@ -9,8 +9,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anima_control/daemon_client/rpc.dart';
-import 'package:anima_control/daemon_client/stt_session_client.dart';
-import 'package:anima_control/features/speech/stt_session_controller.dart';
+import 'package:anima_control/features/speech/dictation_controller.dart';
 import 'package:anima_control/features/speech/vad_gate.dart';
 import 'package:anima_control/speech/mic_input.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -214,64 +213,69 @@ void main() {
   });
 
   group('controller integration', () {
-    test('silent frames never reach stt_session.send; speech does', () async {
+    testWidgets('silent recordings stay local and speech includes only its own pre-roll', (tester) async {
       final fake = FakeChatClient();
       final sent = <String>[];
       fake.onCall = (action, payload) {
-        if (action == 'stt_session.send') {
-          sent.add(payload?['audio'] as String);
-        }
-        return RpcReply(
-          action: action,
-          ok: true,
-          data: action == 'stt_session.connect'
-              ? <String, dynamic>{
-                  'sessionId': 'stt-vad-1',
-                  'connected': true,
-                  'providerId': 'deepgram-transcription',
-                  'model': 'nova-3',
-                }
-              : <String, dynamic>{},
-        );
+        if (action == 'stt.transcribe') sent.add(payload!['audio'] as String);
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{
+          'settings': <String, dynamic>{
+            'activeProvider': 'whisper-local', 'vadThreshold': 0.6, 'inputEnabled': true,
+          },
+          'text': 'speech',
+        });
       };
       final mic = _StreamMic();
-      final controller = SttSessionController(
-        client: SttSessionClient(client: fake),
-        mic: mic,
-        vadGate: _gate(),
-      );
-      addTearDown(() async {
+      final controller = DictationController(client: fake, mic: mic, onChanged: () {});
+      try {
+        final transcripts = <String>[];
+        await controller.request(transcripts.add);
+        controller.allow();
+        mic.add(_frame(0, tag: 1));
+        await tester.pump();
+        await controller.finish();
+        expect(sent, isEmpty);
+        expect(transcripts, isEmpty);
+        expect(controller.error, 'No speech detected.');
+        expect(mic.chunks.hasListener, isFalse);
+
+        await controller.request(transcripts.add);
+        controller.allow();
+        final first = _frame(0, tag: 2);
+        final second = _frame(0, tag: 3);
+        final speech = _frame(8000);
+        mic.add(first);
+        mic.add(second);
+        mic.add(speech);
+        await tester.pump();
+        expect(sent, isEmpty);
+        await controller.finish();
+        expect(base64Decode(sent.single), [
+          ...first.pcm16Bytes,
+          ...second.pcm16Bytes,
+          ...speech.pcm16Bytes,
+        ]);
+        expect(transcripts, ['speech']);
+        expect(mic.chunks.hasListener, isFalse);
+      } finally {
         await controller.dispose();
         fake.dispose();
-      });
-
-      expect(await controller.start(), SttSessionState.connected);
-      Future<void> pump() => Future<void>.delayed(Duration.zero);
-
-      mic.add(_frame(0));
-      mic.add(_frame(0));
-      await pump();
-      await pump();
-      expect(sent, isEmpty);
-
-      mic.add(_frame(8000));
-      await pump();
-      await pump();
-      // Pre-roll (2 silent frames within 80 ms) + the speech frame.
-      expect(sent, hasLength(3));
-      expect(sent.last, base64Encode(_frame(8000).pcm16Bytes));
+      }
     });
   });
 }
 
 class _StreamMic implements MicInput {
-  final StreamController<MicChunk> chunks =
-      StreamController<MicChunk>.broadcast();
+  late StreamController<MicChunk> chunks;
 
   void add(MicChunk chunk) => chunks.add(chunk);
 
   @override
-  Stream<MicChunk> start() => chunks.stream;
+  Stream<MicChunk> start() {
+    // Start a separate, test-clock-owned subscription for each recording.
+    chunks = StreamController<MicChunk>(onCancel: () => Future<void>.value());
+    return chunks.stream;
+  }
 
   @override
   Future<void> stop() async {}

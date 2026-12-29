@@ -5,10 +5,27 @@ use std::borrow::Cow;
 
 use anima_core::cards::AiriPacingProfile;
 use anima_core::settings::{HearingSettings, SpeechSettings};
-use anima_store::Database;
+use anima_store::{Database, ProviderKind};
+use anima_stt::stt::openai::is_local_model_path;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::OnboardingError;
+use crate::provider_tools::is_reserved_on_device;
+
+// An unconfigured preference is allowed. A retired family or a saved primary
+// with a retired protocol requires a new choice, just as in Settings.
+pub(super) fn check_account(
+    core: &anima_core::AppCore,
+    selected: &str,
+    invalid: OnboardingError,
+) -> Result<(), OnboardingError> {
+    crate::settings::validate_provider_selection(core, selected).map_err(|error| match error {
+        crate::settings::SettingsError::Invalid => invalid,
+        _ => OnboardingError::Store,
+    })
+}
 
 pub(super) fn initial_provider<'a>(
     db: &Database,
@@ -18,32 +35,52 @@ pub(super) fn initial_provider<'a>(
     // Clearing the wizard control removes the key. A string in an imported
     // draft is already an explicit selection, including a literal empty pair.
     if let Some(id) = draft.get("llmProvider").and_then(Value::as_str) {
+        if is_reserved_on_device(id) {
+            let family = id.split_once(':').map_or(id, |(family, _)| family).trim();
+            if !ios || !family.eq_ignore_ascii_case("apple-core-ai") {
+                return Err(OnboardingError::InvalidReasoning);
+            }
+        }
         return Ok(Cow::Borrowed(id));
     }
     if ios {
+        // Platform preference only. This never advertises a native adapter or
+        // authorizes substituting a network route for an on-device selection.
         return Ok(Cow::Borrowed("apple-core-ai"));
     }
 
-    // Read only IDs, in the same order as the account list. Do not load
-    // credentials, probe providers, or silently skip a blank first entry.
+    // A bare ID addresses the primary or, only when no primary exists, the
+    // default. A disabled or retired primary must not promote a sibling.
+    // Read metadata only, in account order, without credentials or probes.
     db.with_connection(|connection| {
-        let mut statement =
-            connection.prepare("SELECT id FROM providers ORDER BY updated_at DESC")?;
+        let mut statement = connection.prepare(
+            "SELECT id, kind FROM providers p WHERE enabled != 0 AND
+             (is_primary != 0 OR (instance_id = '' AND NOT EXISTS
+                (SELECT 1 FROM providers r WHERE r.id = p.id AND r.is_primary != 0)))
+             ORDER BY updated_at DESC",
+        )?;
         let mut rows = statement.query([])?;
-        let mut choice = Cow::Borrowed("openai");
-        let mut first = true;
+        let mut choice = None;
+        let mut local_only = false;
         while let Some(row) = rows.next()? {
-            match row.get_ref(0)?.as_str()? {
-                "web-llm" | "webllm" => return Ok(Cow::Borrowed("web-llm")),
-                "kilo" => choice = Cow::Borrowed("kilo"),
-                id if first && !id.is_empty() => choice = Cow::Owned(id.to_owned()),
-                _ => {}
+            let id = row.get_ref(0)?.as_str()?;
+            let kind = row.get_ref(1)?.as_str()?.trim_matches('"');
+            let kind = ProviderKind::deserialize(StrDeserializer::<ValueError>::new(kind))?;
+            if !crate::provider_tools::chat_eligible_identity(id, kind) {
+                local_only |= is_reserved_on_device(id);
+                continue;
             }
-            first = false;
+            if id == "kilo" {
+                return Ok(Some(Cow::Borrowed("kilo")));
+            }
+            choice.get_or_insert_with(|| Cow::Owned(id.to_owned()));
         }
-        Ok(choice)
+        // Local metadata alone isn't a fresh profile or a reason to switch
+        // to a cloud default. Let the user choose an available account.
+        Ok(choice.or((!local_only).then_some(Cow::Borrowed("openai"))))
     })
-    .map_err(|_| OnboardingError::Store)
+    .map_err(|_| OnboardingError::Store)?
+    .ok_or(OnboardingError::InvalidReasoning)
 }
 
 /// Canonical engine family for speech labels and local starter voice slots.
@@ -95,32 +132,6 @@ pub(crate) fn valid_tts_pitch(value: f64) -> bool {
     (-20.0..=20.0).contains(&value)
 }
 
-// An empty suffix is not an explicit default (:*). Let opaque instance IDs
-// contain colons, but never let normalization retarget a malformed selector.
-fn valid_account(provider: &str) -> bool {
-    let (family, instance) = crate::engines::split_selection(provider);
-    !family.is_empty()
-        && provider.split_once(':').is_none_or(|(id, account)| {
-            id == family
-                && !account.is_empty()
-                && instance == Some(if account == "*" { "" } else { account })
-        })
-}
-
-// An imported local file hint must not become a remote model or voice ID.
-// A provider/model pair such as org/model is a legitimate cloud model.
-fn local_path(value: &str) -> bool {
-    value.starts_with('/')
-        || value.contains('\\')
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || value.starts_with("~/")
-        || value
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
-        || value.as_bytes().get(1..3) == Some(b":/")
-}
-
 pub(super) fn speech_choice<'a>(
     starter: &super::Starter,
     provider: &str,
@@ -130,9 +141,9 @@ pub(super) fn speech_choice<'a>(
     let family = speech_engine(provider);
     let model = model.trim();
     let voice = voice.trim();
-    if !valid_account(provider)
+    if crate::engines::engine_selection(provider).is_none()
         || (!matches!(family, "kokoro-local" | "piper-local")
-            && (local_path(model) || local_path(voice)))
+            && (is_local_model_path(model) || is_local_model_path(voice)))
     {
         return Err(OnboardingError::InvalidSpeech);
     }
@@ -154,7 +165,9 @@ pub(super) fn speech_choice<'a>(
 pub(super) fn inherit_local_account(draft: &mut Value, saved: Option<&HearingSettings>) {
     if let Some(saved) = saved {
         let provider = saved.active_provider.trim();
-        if provider.starts_with("whisper-local:") && valid_account(provider) {
+        if provider.starts_with("whisper-local:")
+            && crate::engines::engine_selection(provider).is_some()
+        {
             draft["sttProvider"] = Value::String(provider.to_owned());
         }
     }
@@ -169,7 +182,9 @@ pub(super) fn hearing_choice<'a>(
 ) -> Result<Option<(&'a str, bool)>, OnboardingError> {
     let model = authored.unwrap_or_default().trim();
     let local = hearing_engine(provider) == "whisper-local";
-    if !valid_account(provider) || (!local && local_path(model)) {
+    if crate::engines::engine_selection(provider).is_none()
+        || (!local && is_local_model_path(model))
+    {
         return Err(OnboardingError::InvalidHearing);
     }
     if local
@@ -196,7 +211,7 @@ pub(super) fn reset_voice(saved: &SpeechSettings, provider: &str) -> Result<bool
         return Ok(true);
     }
     if !matches!(speech_engine(provider), "kokoro-local" | "piper-local")
-        && local_path(saved.voice.trim())
+        && is_local_model_path(saved.voice.trim())
     {
         return Err(OnboardingError::InvalidSpeech);
     }
@@ -213,7 +228,7 @@ fn reset_custom_model(
     }
     if hearing_engine(provider) != "whisper-local"
         && model == "custom"
-        && local_path(saved.active_custom_model.trim())
+        && is_local_model_path(saved.active_custom_model.trim())
     {
         return Err(OnboardingError::InvalidHearing);
     }
@@ -347,7 +362,7 @@ mod tests {
                     enabled: true,
                     updated_at: (ids.len() - index) as i64,
                     label: String::new(),
-                    is_primary: false,
+                    is_primary: true,
                 })
                 .unwrap();
         }
@@ -393,6 +408,8 @@ mod tests {
             ("Groq", false, &["kilo"]),
             ("custom", true, &["web-llm", "kilo"]),
             ("custom", false, &[]),
+            ("apple-core-ai:personal", true, &["kilo"]),
+            ("ollama:apple-core-ai", false, &["kilo"]),
         ] {
             let draft = json!({"llmProvider":choice});
             assert_eq!(
@@ -408,7 +425,7 @@ mod tests {
             (true, &[][..], "apple-core-ai"),
             (false, &[], "openai"),
             (false, &["kilo"], "kilo"),
-            (false, &["", "groq"], "openai"),
+            (false, &["", "groq"], "groq"),
         ] {
             let db = registry(ids);
             for draft in [json!({}), json!({"llmProvider":null})] {
@@ -433,26 +450,34 @@ mod tests {
         let literal = json!({"llmProvider":""});
         assert_eq!(initial_provider(&db, &literal, false).unwrap(), "");
         assert_eq!(initial_provider(&db, &draft, false).unwrap(), "kilo");
+        for aliases in [
+            &["web-llm"][..],
+            &["webllm"],
+            &["", "", "webllm"],
+            &["web-rwkv", "apple-core-ai", "moondream-local", "blip-local"],
+        ] {
+            assert!(matches!(
+                initial_provider(&registry(aliases), &draft, false),
+                Err(OnboardingError::InvalidReasoning)
+            ));
+        }
         let cases: &[(&[&str], &str)] = &[
-            (&["kilo", "web-llm"], "web-llm"),
-            (&["groq", "webllm"], "web-llm"),
-            (&["", "", "webllm"], "web-llm"),
-            (&["groq", "anthropic", "web-llm"], "web-llm"),
-            (&["kilo", "webllm"], "web-llm"),
-            (&["openai", "web-llm"], "web-llm"),
-            (&["webllm", "kilo"], "web-llm"),
+            (&["webllm", "ollama"], "ollama"),
+            (&["lm-studio", "web-llm"], "lm-studio"),
             (&["groq", "kilo"], "kilo"),
             (&["kilo", "openai"], "kilo"),
             (&["groq", "anthropic"], "groq"),
-            (&["", "groq"], "openai"),
+            (&["anthropic", "groq"], "groq"),
+            (
+                &["google-generative-ai", "whisper-local", "ollama"],
+                "ollama",
+            ),
+            (&["", "groq"], "groq"),
             (&["", "kilo"], "kilo"),
-            (&["", "webllm"], "web-llm"),
             (&["", ""], "openai"),
-            (&[" ", "groq"], " "),
+            (&[" ", "groq"], "groq"),
             (&[" groq"], " groq"),
             (&["groq"], "groq"),
-            (&["web-llm"], "web-llm"),
-            (&["webllm"], "web-llm"),
             (&[""], "openai"),
             (&[], "openai"),
         ];
@@ -481,6 +506,23 @@ mod tests {
         }
         let db = registry(&["groq", "anthropic", "kilo"]);
         assert_eq!(initial_provider(&db, &draft, false).unwrap(), "kilo");
+    }
+
+    #[test]
+    fn inactive_primaries_do_not_seed_their_compatible_siblings() {
+        let db = registry(&["custom", "kilo", "groq"]);
+        db.with_connection(|connection| {
+            connection.execute_batch(
+                "UPDATE providers SET kind = 'google-gemini' WHERE id = 'custom';
+                 UPDATE providers SET enabled = 0 WHERE id = 'kilo';
+                 INSERT INTO providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+                 SELECT id, 'open-ai-compatible', '{}', 1, 99, '', '', 0 FROM providers
+                 WHERE id IN ('custom', 'kilo');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(initial_provider(&db, &json!({}), false).unwrap(), "groq");
     }
 
     #[test]

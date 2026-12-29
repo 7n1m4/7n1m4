@@ -31,7 +31,8 @@ class _WizardClient extends FakeChatClient {
   final documents = <Map<String, dynamic>>[];
   final failures = <String>{};
   final providers = <Map<String, dynamic>>[
-    {'id': 'kilo'},
+    {'id': 'anthropic', 'kind': 'open-ai-compatible', 'enabled': true},
+    {'id': 'kilo', 'kind': 'open-ai-compatible', 'enabled': true},
   ];
   Object? commitError;
   Completer<CardWriteResult>? commitGate;
@@ -237,6 +238,20 @@ void main() {
       'preference patches preserve aliases and omit absent or invalid choices',
       () {
         expect(OnboardingDraft().preferenceSettings, isEmpty);
+        final legacy = OnboardingDraft({
+          'language': 'ja',
+          'ttsProvider': 'elevenlabs:old',
+          'ttsModel': 'old-voice-model',
+          'ttsVoiceId': 'old-voice',
+          'sttProvider': 'browser',
+          'hearingProvider': 'whisper-local',
+          'sttModel': 'old-model',
+        });
+        expect(legacy.preferenceSettings, {
+          'general': {'language': 'ja'},
+        });
+        expect(legacy.ttsProvider, 'elevenlabs:old');
+        expect(legacy.sttProvider, 'browser');
         expect(
           OnboardingDraft({
             'themeMode': 42,
@@ -246,7 +261,7 @@ void main() {
             'ttsModel': ' q4 ',
             'ttsVoiceId': ' aria ',
             'sttProvider': '',
-            'hearingProvider': ' browser ',
+            'hearingProvider': ' openai-audio-transcription ',
             'sttModel': ' tiny ',
           }).preferenceSettings,
           {
@@ -255,7 +270,11 @@ void main() {
               'activeModel': 'q4',
               'voice': 'aria',
             },
-            'hearing': {'activeProvider': 'browser', 'activeModel': 'tiny'},
+            'hearing': {
+              'activeProvider': 'openai-audio-transcription',
+              'activeModel': 'tiny',
+              'activeCustomModel': '',
+            },
           },
         );
       },
@@ -351,6 +370,44 @@ void main() {
           reason: 'the initial provider rule must use registered providers, not hardcode openai',
         );
         expect(finished, 1);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        final audio = OnboardingDraft({
+          'sttProvider': 'whisper-local',
+          'sttModel': '/private/models/whisper.bin',
+          'ttsProvider': 'kokoro-local',
+          'ttsModel': 'q4',
+          'ttsVoiceId': 'af_bella',
+        });
+        for (final (id, label) in [
+          (OnboardingStepId.hearing, 'OpenAI transcription (cloud)'),
+          (OnboardingStepId.speech, 'OpenAI speech (cloud)'),
+        ]) {
+          await tester.pumpWidget(MaterialApp(
+            home: Scaffold(
+              body: OnboardingStepView(
+                key: ValueKey(id),
+                spec: onboardingStepSpecs.firstWhere((step) => step.id == id),
+                draft: audio,
+                onNext: () {},
+              ),
+            ),
+          ));
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+        expect(audio.preferenceSettings, {
+          'hearing': {
+            'activeProvider': 'openai-audio-transcription',
+            'activeModel': 'whisper-1',
+            'activeCustomModel': '',
+          },
+          'speech': {
+            'activeProvider': 'openai-audio-speech',
+            'activeModel': 'tts-1',
+            'voice': 'alloy',
+          },
+        });
       },
     );
 
@@ -361,7 +418,7 @@ void main() {
           'themeMode': 'light',
           'language': 'en',
           'ttsProvider': 'kokoro-local',
-          'sttProvider': 'browser',
+          'sttProvider': 'openai-audio-transcription',
         })..failures.add('speech');
         var finished = 0;
         await _pumpWizard(tester, client, onFinish: () => finished++);

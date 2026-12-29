@@ -54,8 +54,10 @@ mod tdd_w008_tests {
             .synthesize(text, voice, options)
             .await
             .expect("noop synthesize must succeed");
-        let chunks: Vec<bytes::Bytes> =
-            stream.try_collect().await.expect("noop stream must not error");
+        let chunks: Vec<bytes::Bytes> = stream
+            .try_collect()
+            .await
+            .expect("noop stream must not error");
         chunks.into_iter().flatten().collect()
     }
 
@@ -135,19 +137,30 @@ mod tdd_w008_tests {
         let first = first.expect("chunk must not be an error");
         assert_eq!(first.len(), 44);
         assert!(stream.next().await.is_none(), "stream must terminate");
-        assert!(stream.next().await.is_none(), "terminated stream stays ended");
+        assert!(
+            stream.next().await.is_none(),
+            "terminated stream stays ended"
+        );
     }
 
     #[tokio::test]
     async fn synthesize_ignores_text_and_voice() {
         let synth = NoopSynthesizer::new("speech-noop".to_string());
-        let baseline =
-            drain(&synth, "hello world", "af_heart", &SynthesizeOptions::default()).await;
+        let baseline = drain(
+            &synth,
+            "hello world",
+            "af_heart",
+            &SynthesizeOptions::default(),
+        )
+        .await;
         for (text, voice) in [
             ("", ""),
             ("hello world", ""),
             ("", "some-voice"),
-            ("completely different 🎧 text\nwith newlines", "other/voice-42"),
+            (
+                "completely different 🎧 text\nwith newlines",
+                "other/voice-42",
+            ),
             ("hello world", "af_heart"),
         ] {
             let bytes = drain(&synth, text, voice, &SynthesizeOptions::default()).await;
@@ -165,12 +178,9 @@ mod tdd_w008_tests {
             speed: Some(2.5),
             pitch: Some(-0.5),
             response_format: Some(crate::types::AudioFormat::Mp3),
-            style: Some(0.9),
-            stability: Some(0.1),
-            speaker_boost: Some(false),
+            intonation: Some(1.5),
             volume: Some(0.25),
             extra,
-            ..SynthesizeOptions::default()
         };
         let plain = drain(&synth, "hi", "v", &SynthesizeOptions::default()).await;
         let with_options = drain(&synth, "hi", "v", &noisy).await;
@@ -219,8 +229,10 @@ mod tdd_w008_tests {
             .synthesize("hello", "", &SynthesizeOptions::default())
             .await
             .expect("noop synthesize must succeed");
-        let chunks: Vec<bytes::Bytes> =
-            stream.try_collect().await.expect("noop stream must not error");
+        let chunks: Vec<bytes::Bytes> = stream
+            .try_collect()
+            .await
+            .expect("noop stream must not error");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].len(), 44);
         assert_eq!(&chunks[0][0..4], b"RIFF");

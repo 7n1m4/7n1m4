@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-//! Mock-server integration tests for the chat clients.
-//!
-//! Uses `mockito` to stand up an in-test HTTP provider. The SSE responses
-//! exercise the incremental parser (partial lines, `\r\n`, provider-specific
-//! frame shapes) end to end: `stream()` must surface typed deltas and the
-//! terminal finish reason, and `models()` must parse each provider's wire
-//! format.
+//! OpenAI-compatible streaming and discovery against a local `mockito` server.
+//! Exercise partial SSE lines, tool calls, finish reasons and model lists.
 
 use anima_llm::{
     build_client, ChatMessage, ChatRequest, LlmError, ProviderConfig, ProviderRegistry, Role,
@@ -261,168 +256,39 @@ async fn openai_malformed_sse_payload_after_delta_is_decode_error_and_terminates
 }
 
 #[tokio::test]
-async fn anthropic_stream_emits_text_and_stop_reason() {
+async fn explicit_endpoint_sends_namespaced_model_unchanged() {
     let mut server = Server::new_async().await;
-    let sse_body = concat!(
-        "event: message_start\n",
-        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mock\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-mock\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n",
-        "\n",
-        "event: content_block_start\n",
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n",
-        "\n",
-        "event: content_block_delta\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n",
-        "\n",
-        "event: content_block_delta\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" there\"}}\n",
-        "\n",
-        "event: content_block_stop\n",
-        "data: {\"type\":\"content_block_stop\",\"index\":0}\n",
-        "\n",
-        "event: message_delta\n",
-        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n",
-        "\n",
-        "event: message_stop\n",
-        "data: {\"type\":\"message_stop\"}\n",
-        "\n",
-    );
     let mock = server
-        .mock("POST", "/v1/messages")
-        .match_header("x-api-key", "sk-test")
-        .match_header("anthropic-version", "2023-06-01")
+        .mock("POST", "/compatible/v1/chat/completions")
+        .match_header("authorization", "Bearer sk-test")
         .match_body(Matcher::PartialJson(json!({
-            "model": "test-model",
+            "model": "google/gemini-2.5-flash",
             "stream": true,
-            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "Say hi"}]
         })))
-        .with_status(200)
         .with_header("content-type", "text/event-stream")
-        .with_body(sse_body)
+        .with_body(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ))
         .create_async()
         .await;
-
-    let reg = ProviderRegistry::new();
-    let def = reg.get("anthropic").unwrap();
-    // Base URL override to point at the mock; path stays /v1/messages.
-    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
-
-    let mut stream = client.stream(simple_request()).await.unwrap();
+    let def = ProviderRegistry::new().get("openai-compatible").unwrap();
+    let client =
+        build_client(def, test_config(&format!("{}/compatible/v1", server.url()))).unwrap();
+    let mut request = simple_request();
+    request.model = "google/gemini-2.5-flash".into();
+    let mut stream = client.stream(request).await.unwrap();
     let (deltas, _, finishes) = collect_text(&mut stream).await;
-
-    assert_eq!(deltas, vec!["Hi", " there"]);
-    assert_eq!(finishes, vec!["end_turn"]);
+    assert_eq!(deltas, ["Hi"]);
+    assert_eq!(finishes, ["stop"]);
     mock.assert_async().await;
-}
-
-#[tokio::test]
-async fn anthropic_models_parses_the_data_array() {
-    let mut server = Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/v1/models")
-        .match_header("x-api-key", "sk-test")
-        .match_header("anthropic-version", "2023-06-01")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "data": [
-                    {"id": "claude-mock-1", "display_name": "Claude Mock 1", "created_at": "2024-10-22T00:00:00Z"},
-                ],
-                "has_more": false,
-                "first_id": "claude-mock-1",
-                "last_id": "claude-mock-1",
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-
-    let reg = ProviderRegistry::new();
-    let def = reg.get("anthropic").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
-
-    let models = client.models().await.unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "claude-mock-1");
-}
-
-#[tokio::test]
-async fn gemini_stream_emits_text_and_finish_reason() {
-    let mut server = Server::new_async().await;
-    let sse_body = concat!(
-        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1,\"totalTokenCount\":5}}\n",
-        "\n",
-        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" from gemini\"}]},\"index\":0}]}\n",
-        "\n",
-        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\",\"index\":0}]}\n",
-        "\n",
-    );
-    let mock = server
-        .mock(
-            "POST",
-            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
-        )
-        .match_header("x-goog-api-key", "sk-test")
-        .match_body(Matcher::PartialJson(json!({
-            "contents": [{ "role": "user", "parts": [{ "text": "Say hi" }] }],
-        })))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body(sse_body)
-        .create_async()
-        .await;
-
-    let reg = ProviderRegistry::new();
-    let def = reg.get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
-
-    let mut req = simple_request();
-    req.model = "test-model".into();
-    let mut stream = client.stream(req).await.unwrap();
-    let (deltas, _, finishes) = collect_text(&mut stream).await;
-
-    assert_eq!(deltas, vec!["Hello", " from gemini"]);
-    assert_eq!(finishes, vec!["STOP"]);
-    mock.assert_async().await;
-}
-
-#[tokio::test]
-async fn gemini_models_strips_the_models_prefix() {
-    let mut server = Server::new_async().await;
-    let _mock = server
-        .mock("GET", "/v1beta/models")
-        .match_header("x-goog-api-key", "sk-test")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "models": [
-                    {"name": "models/gemini-mock-1", "displayName": "Gemini Mock 1", "inputTokenLimit": 1000000},
-                ]
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-
-    let reg = ProviderRegistry::new();
-    let def = reg.get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
-
-    let models = client.models().await.unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "gemini-mock-1");
 }
 
 #[tokio::test]
 async fn unsupported_providers_report_unsupported_at_call_time() {
     let reg = ProviderRegistry::new();
-    for id in [
-        "amazon-bedrock",
-        "laya-local",
-        "openjev-local",
-        "typesafe-ai",
-    ] {
+    for id in ["laya-local", "openjev-local", "llama-cpp-local"] {
         let def = reg.get(id).unwrap();
         let client = build_client(def, ProviderConfig::default()).unwrap();
 
@@ -567,65 +433,6 @@ async fn openai_image_part_emits_content_parts_array() {
 }
 
 #[tokio::test]
-async fn anthropic_image_part_emits_image_blocks() {
-    let mut server = Server::new_async().await;
-    let mock = server
-        .mock("POST", "/v1/messages")
-        .match_body(Matcher::PartialJson(json!({
-            "messages": [{
-                "role": "user",
-                "content": [
-                    { "type": "text", "text": "Describe this image" },
-                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "aGVsbG8=" } },
-                ],
-            }],
-        })))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-        .expect(1)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("anthropic").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
-    let mut stream = client.stream(image_request()).await.unwrap();
-    let _ = collect_text(&mut stream).await;
-    mock.assert_async().await;
-}
-
-#[tokio::test]
-async fn gemini_image_part_emits_inline_data() {
-    let mut server = Server::new_async().await;
-    let mock = server
-        .mock(
-            "POST",
-            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
-        )
-        .match_body(Matcher::PartialJson(json!({
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    { "text": "Describe this image" },
-                    { "inline_data": { "mime_type": "image/png", "data": "aGVsbG8=" } },
-                ],
-            }],
-        })))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body("data: {}\n\n")
-        .expect(1)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
-    let mut stream = client.stream(image_request()).await.unwrap();
-    let _ = collect_text(&mut stream).await;
-    mock.assert_async().await;
-}
-
-#[tokio::test]
 async fn openai_text_only_request_keeps_plain_string_content() {
     // Byte-identical pin: text-only messages must NOT switch to the
     // content-parts array form.
@@ -650,53 +457,6 @@ async fn openai_text_only_request_keeps_plain_string_content() {
 }
 
 #[tokio::test]
-async fn anthropic_text_only_request_keeps_plain_string_content() {
-    let mut server = Server::new_async().await;
-    let mock = server
-        .mock("POST", "/v1/messages")
-        .match_body(Matcher::PartialJson(json!({
-            "messages": [{ "role": "user", "content": "Say hi" }],
-        })))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-        .expect(1)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("anthropic").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-    let _ = collect_text(&mut stream).await;
-    mock.assert_async().await;
-}
-
-#[tokio::test]
-async fn gemini_text_only_request_keeps_single_text_part() {
-    let mut server = Server::new_async().await;
-    let mock = server
-        .mock(
-            "POST",
-            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
-        )
-        .match_body(Matcher::PartialJson(json!({
-            "contents": [{ "role": "user", "parts": [{ "text": "Say hi" }] }],
-        })))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body("data: {}\n\n")
-        .expect(1)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-    let _ = collect_text(&mut stream).await;
-    mock.assert_async().await;
-}
-
-#[tokio::test]
 async fn provider_history_matches_calls_to_results_and_forwards_sampling() {
     let output = "photo\n[image] {\"data\":\"YWJj\"}\n{\"score\":42}";
     let arguments = r#"{"tz":"UTC"}"#;
@@ -711,53 +471,23 @@ async fn provider_history_matches_calls_to_results_and_forwards_sampling() {
     let mut request = simple_request();
     request.messages.extend([assistant, result]);
     request.top_p = Some(0.75);
-    for (provider, path, body) in [
-        (
-            "openai",
-            "/chat/completions",
-            json!({"top_p":0.75,"messages":[
-                {"role":"user","content":"Say hi"},
-                {"role":"assistant","content":"Checking.","tool_calls":[{"type":"function","id":"call_1",
-                    "function":{"name":"get_time","arguments":arguments}}]},
-                {"role":"tool","tool_call_id":"call_1","content":output}
-            ]}),
-        ),
-        (
-            "anthropic",
-            "/messages",
-            json!({"top_p":0.75,"messages":[
-                {"role":"user","content":"Say hi"},
-                {"role":"assistant","content":[{"type":"text","text":"Checking."},
-                    {"type":"tool_use","id":"call_1","name":"get_time","input":{"tz":"UTC"}}]},
-                {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":output}]}
-            ]}),
-        ),
-        (
-            "google-generative-ai",
-            "/models/test-model:streamGenerateContent?alt=sse",
-            json!({
-                "generationConfig":{"topP":0.75},"contents":[
-                    {"role":"user","parts":[{"text":"Say hi"}]},
-                    {"role":"model","parts":[{"text":"Checking."},
-                        {"functionCall":{"id":"call_1","name":"get_time","args":{"tz":"UTC"}}}]},
-                    {"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"get_time","response":{"output":output}}}]}
-                ]
-            }),
-        ),
-    ] {
-        let mut server = Server::new_async().await;
-        let mock = server
-            .mock("POST", path)
-            .match_body(Matcher::PartialJson(body))
-            .with_body("data: [DONE]\n\n")
-            .create_async()
-            .await;
-        let def = ProviderRegistry::new().get(provider).unwrap();
-        let client = build_client(def, test_config(&server.url())).unwrap();
-        let mut stream = client.stream(request.clone()).await.unwrap();
-        assert!(stream.next().await.is_none());
-        mock.assert_async().await;
-    }
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/chat/completions")
+        .match_body(Matcher::PartialJson(json!({"top_p":0.75,"messages":[
+            {"role":"user","content":"Say hi"},
+            {"role":"assistant","content":"Checking.","tool_calls":[{"type":"function","id":"call_1",
+                "function":{"name":"get_time","arguments":arguments}}]},
+            {"role":"tool","tool_call_id":"call_1","content":output}
+        ]})))
+        .with_body("data: [DONE]\n\n")
+        .create_async()
+        .await;
+    let def = ProviderRegistry::new().get("openai").unwrap();
+    let client = build_client(def, test_config(&server.url())).unwrap();
+    let mut stream = client.stream(request).await.unwrap();
+    assert!(stream.next().await.is_none());
+    mock.assert_async().await;
 }
 
 #[tokio::test]
@@ -771,23 +501,6 @@ async fn done_discards_unterminated_tail() {
     let def = ProviderRegistry::new().get("openai").unwrap();
     let client = build_client(def, test_config(&server.url())).unwrap();
     let mut stream = client.stream(simple_request()).await.unwrap();
-    assert!(stream.next().await.is_none());
-}
-
-#[tokio::test]
-async fn gemini_prompt_block_is_a_provider_error() {
-    let mut server = Server::new_async().await;
-    let _mock = server
-        .mock("POST", "/models/test-model:streamGenerateContent?alt=sse")
-        .with_body("data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n")
-        .create_async()
-        .await;
-    let def = ProviderRegistry::new().get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&server.url())).unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-    assert!(
-        matches!(stream.next().await, Some(Err(LlmError::Provider(reason))) if reason.contains("SAFETY"))
-    );
     assert!(stream.next().await.is_none());
 }
 
@@ -874,73 +587,6 @@ async fn openai_interleaved_tool_fragments_keep_call_ids() {
     };
     assert_eq!(joined_for("A"), "{\"city\":\"Oslo\"}");
     assert_eq!(joined_for("B"), "{\"tz\":\"UTC\"}");
-}
-
-#[tokio::test]
-async fn anthropic_tool_use_fragments_accumulate() {
-    let mut server = Server::new_async().await;
-    let sse_body = concat!(
-        r#"event: content_block_start
-data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_time","input":{}}}"#,
-        "\n\n",
-        r#"event: content_block_delta
-data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"tz\":"}}"#,
-        "\n\n",
-        r#"event: content_block_delta
-data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"UTC\"}"}}"#,
-        "\n\n",
-        r#"event: message_delta
-data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
-        "\n\n",
-    );
-    let _mock = server
-        .mock("POST", "/v1/messages")
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body(sse_body)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("anthropic").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-    let mut calls = Vec::new();
-    while let Some(item) = stream.next().await {
-        calls.extend(item.unwrap().tool_calls);
-    }
-    assert!(calls
-        .iter()
-        .all(|call| call.id.as_deref() == Some("toolu_1")));
-    assert_eq!(calls[0].name, "get_time");
-    let joined: String = calls.iter().map(|c| c.arguments.clone()).collect();
-    assert_eq!(joined, "{\"tz\":\"UTC\"}");
-}
-
-#[tokio::test]
-async fn gemini_function_call_parts_surface() {
-    let mut server = Server::new_async().await;
-    let sse_body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"args\":{\"tz\":\"UTC\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
-    let _mock = server
-        .mock(
-            "POST",
-            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
-        )
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body(sse_body)
-        .create_async()
-        .await;
-    let reg = ProviderRegistry::new();
-    let def = reg.get("google-generative-ai").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-    let mut calls = Vec::new();
-    while let Some(item) = stream.next().await {
-        calls.extend(item.unwrap().tool_calls);
-    }
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "get_time");
-    assert_eq!(calls[0].arguments, "{\"tz\":\"UTC\"}");
 }
 
 #[tokio::test]

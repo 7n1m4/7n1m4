@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Client-local voice-activity gate for the dictation path: drops silence
-// frames before they are streamed to the daemon STT session, so silence
+// frames before they enter a recording for transcription, so silence
 // costs nothing upstream and cannot hallucinate transcripts. This is an
 // energy (RMS) gate, not an ML model — the TS reference (`workers/vad/vad.ts`)
 // runs Silero with `speechThreshold` 0.3 / `exitThreshold` 0.1,

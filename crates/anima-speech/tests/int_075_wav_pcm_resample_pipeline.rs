@@ -90,7 +90,10 @@ async fn wav_via_noop_single_chunk_then_stream_terminates() {
         .expect("noop synthesize");
     let chunks: Vec<Result<Bytes, _>> = stream.collect().await;
     assert_eq!(chunks.len(), 1, "noop must emit a single one-shot chunk");
-    let wav: Vec<u8> = chunks.into_iter().flat_map(|c| c.unwrap().to_vec()).collect();
+    let wav: Vec<u8> = chunks
+        .into_iter()
+        .flat_map(|c| c.unwrap().to_vec())
+        .collect();
     assert_eq!(wav.len(), WAV_HEADER_LEN);
 }
 
@@ -162,7 +165,10 @@ async fn wav_truncated_below_header_is_rejected() {
     for len in [0, 1, 20, 43] {
         let truncated = &wav[..len];
         assert!(truncated.len() < WAV_HEADER_LEN);
-        assert!(truncated.get(40..44).is_none(), "data chunk size absent at {len}");
+        assert!(
+            truncated.get(40..44).is_none(),
+            "data chunk size absent at {len}"
+        );
     }
 }
 
@@ -214,10 +220,6 @@ fn synthesize_options_default_is_empty() {
     assert_eq!(opts.speed, None);
     assert_eq!(opts.pitch, None);
     assert_eq!(opts.response_format, None);
-    assert_eq!(opts.style, None);
-    assert_eq!(opts.stability, None);
-    assert_eq!(opts.similarity_boost, None);
-    assert_eq!(opts.speaker_boost, None);
     assert_eq!(opts.intonation, None);
     assert_eq!(opts.volume, None);
     assert!(opts.extra.is_empty());
@@ -236,7 +238,10 @@ async fn empty_text_rejected_before_network() {
     };
     let client = build_tts_client(openai).expect("build openai client");
     for text in ["", "   ", "\t\n"] {
-        match client.synthesize(text, "", &SynthesizeOptions::default()).await {
+        match client
+            .synthesize(text, "", &SynthesizeOptions::default())
+            .await
+        {
             Ok(_) => panic!("expected error for empty text {text:?}, got Ok"),
             Err(err) => {
                 let msg = err.to_string();
@@ -258,10 +263,7 @@ fn unknown_provider_id_rejected_invalid_config() {
     match build_tts_client(cfg) {
         Err(err) => {
             let msg = err.to_string();
-            assert!(
-                msg.contains("unknown speech provider id"),
-                "{msg}"
-            );
+            assert!(msg.contains("unknown speech provider id"), "{msg}");
             assert!(msg.contains("no-such-speech-provider"), "{msg}");
         }
         Ok(_) => panic!("expected InvalidConfig for unknown id, got Ok"),
@@ -278,14 +280,8 @@ async fn unsupported_provider_rejected_unsupported_provider() {
     match build_tts_client(cfg) {
         Err(err) => {
             let msg = err.to_string();
-            assert!(
-                msg.contains("moss-nano-local"),
-                "{msg}"
-            );
-            assert!(
-                msg.contains("In-process adapter"),
-                "{msg}"
-            );
+            assert!(msg.contains("moss-nano-local"), "{msg}");
+            assert!(msg.contains("In-process adapter"), "{msg}");
         }
         Ok(_) => panic!("expected UnsupportedProvider, got Ok"),
     }

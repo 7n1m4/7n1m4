@@ -524,7 +524,6 @@ pub(crate) fn normalize_speech(id: &str) -> &str {
     match id.trim() {
         "kokoro" => "kokoro-local",
         "piper" => "piper-local",
-        "elevenlabs-native" => "elevenlabs",
         "moss" => "moss-nano-local",
         "pocket" => "pocket-tts-local",
         "ming3" => "ming3-local",
@@ -554,6 +553,31 @@ pub(crate) fn split_selection(selected: &str) -> (&str, Option<&str>) {
     }
 }
 
+// Never retarget a malformed qualifier: `:*` explicitly selects the default,
+// while a bare family follows its primary and `family:` is invalid.
+pub(crate) fn engine_selection(provider: &str) -> Option<(&str, Option<&str>)> {
+    let (family, instance) = split_selection(provider);
+    if family.is_empty() || anima_core::providers::is_retired_provider_id(family) {
+        return None;
+    }
+    if provider.split_once(':').is_some_and(|(id, suffix)| {
+        id != family
+            || suffix.is_empty()
+            || instance != Some(if suffix == "*" { "" } else { suffix })
+    }) {
+        return None;
+    }
+    Some((family, instance))
+}
+
+fn hearing_provider(selected: &str) -> &str {
+    if selected.trim().is_empty() {
+        "whisper-local"
+    } else {
+        selected
+    }
+}
+
 pub(crate) fn native_identity(id: &str, instance: &str) -> Result<Identity, VoiceError> {
     let family = id.trim();
     if !matches!(normalize_speech(family), "kokoro-local" | "whisper-local") {
@@ -578,20 +602,18 @@ fn account(
 ) -> Result<Account, VoiceError> {
     let repo = services.core.provider_repo();
     let row = match instance {
-        Some("") => repo.get_instance(family, "").and_then(|row| {
-            if row.is_some() {
-                Ok(row)
-            } else {
-                repo.get_instance(family, "*")
-            }
-        }),
+        // `:*` already decoded to the empty instance. A literal `*` row
+        // is a different account, not a replacement for a missing default.
         Some(instance) => repo.get_instance(family, instance),
         None => repo.get(family),
     }
     .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
     match row {
         Some(row) => {
+            // Resolve the original row first. Filtering before selection could
+            // redirect a retired primary's text or recording to the default.
             if !row.enabled
+                || !anima_core::providers::is_supported_provider(&row)
                 || (instance.is_none()
                     && !row.is_primary
                     && !row.instance_id.is_empty()
@@ -766,9 +788,10 @@ pub(crate) fn synthesis(
 }
 
 fn engine_plan(services: &Services, settings: SpeechSettings) -> Result<Synthesis, VoiceError> {
-    let (saved_family, instance) = split_selection(&settings.active_provider);
+    let (saved_family, instance) =
+        engine_selection(&settings.active_provider).ok_or(VoiceError::Unavailable)?;
     let family = normalize_speech(saved_family);
-    if family.is_empty() || family == "speech-noop" {
+    if family == "speech-noop" {
         return Err(VoiceError::Unavailable);
     }
     // Only an unqualified local family can use machine-local defaults. In
@@ -823,15 +846,14 @@ fn cloud_stt(
     config: &Map<String, Value>,
     hint: Option<&str>,
 ) -> Result<CloudStt, VoiceError> {
-    // Deepgram is deliberately absent: its listen protocol is not OpenAI multipart.
-    let default = match id {
-        "openai-audio-transcription" => Some("https://api.openai.com/v1"),
-        "openai-compatible-audio-transcription" => None,
-        "openrouter-audio-transcription" => Some("https://openrouter.ai/api/v1"),
-        "xai-audio-transcription" => Some("https://api.x.ai/v1"),
-        "comet-api-transcription" => Some("https://api.cometapi.com/v1"),
-        _ => return Err(VoiceError::Unavailable),
-    };
+    let default = crate::provider_tools::cloud_transcription(id)
+        .ok_or(VoiceError::Unavailable)?
+        .url;
+    let api_key = key_field(config)?;
+    // Only an explicitly configured compatible endpoint may be keyless.
+    if default.is_some() && api_key.is_none() {
+        return Err(VoiceError::Unavailable);
+    }
     let base_url = text_field(config, &["base_url", "baseUrl"])?
         .or(default)
         .ok_or(VoiceError::Unavailable)?;
@@ -840,12 +862,12 @@ fn cloud_stt(
         Some(model) => Some(model),
         None => text_field(config, &["model"])?,
     };
-    if model == Some(MANAGED_WHISPER_MODEL) {
+    if model.is_some_and(anima_stt::stt::openai::is_local_model_path) {
         return Err(VoiceError::Unavailable);
     }
     Ok(CloudStt {
         base_url: base_url.trim_end_matches('/').into(),
-        api_key: key_field(config)?,
+        api_key,
         model: model.map(str::to_owned),
     })
 }
@@ -878,12 +900,8 @@ fn transcription(
             .apply(&mut settings)
             .map_err(|_| VoiceError::Unavailable)?;
     }
-    let (family, instance) = split_selection(&settings.active_provider);
-    let family = if family.is_empty() {
-        "whisper-local"
-    } else {
-        family
-    };
+    let (family, instance) = engine_selection(hearing_provider(&settings.active_provider))
+        .ok_or(VoiceError::Unavailable)?;
     let local = family == "whisper-local" && instance.is_none();
     let account = account(services, family, instance, local)?;
     let language = text_field(&account.config, &["language"])?.map(str::to_owned);
@@ -898,12 +916,7 @@ fn transcription(
         let spec = whisper_spec(services, &account, hint)?;
         TranscriptionSource::Whisper(account.identity, spec)
     } else {
-        let selected = cloud_stt(family, &account.config, hint)?;
-        if sample && family != "openai-compatible-audio-transcription" && selected.api_key.is_none()
-        {
-            return Err(VoiceError::Unavailable);
-        }
-        TranscriptionSource::Cloud(selected)
+        TranscriptionSource::Cloud(cloud_stt(family, &account.config, hint)?)
     };
     Ok(TranscriptionPlan {
         source,
@@ -945,13 +958,9 @@ fn selected_matches(
     services: &Services,
     selected: &str,
     identity: &Identity,
-    hearing: bool,
 ) -> Result<bool, VoiceError> {
-    let (family, instance) = split_selection(selected);
-    let family = if hearing && family.is_empty() {
-        "whisper-local"
-    } else {
-        family
+    let Some((family, instance)) = engine_selection(selected) else {
+        return Ok(false);
     };
     if family != identity.family {
         return Ok(false);
@@ -965,8 +974,10 @@ fn selected_matches(
         .get(family)
         .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
     Ok(row.map_or(identity.instance.is_empty(), |row| {
-        row.instance_id == identity.instance
-            || (row.instance_id == "*" && identity.instance.is_empty())
+        row.enabled
+            && anima_core::providers::is_supported_provider(&row)
+            && (row.instance_id == identity.instance
+                || (row.instance_id == "*" && identity.instance.is_empty()))
     }))
 }
 
@@ -1054,9 +1065,8 @@ fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, Voi
                 .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
             let hint = if selected_matches(
                 services,
-                &settings.active_provider,
+                hearing_provider(&settings.active_provider),
                 &account.identity,
-                true,
             )? {
                 hearing_model(&settings)?
             } else {
@@ -1076,7 +1086,7 @@ fn native_spec(services: &Services, account: &Account) -> Result<NativeSpec, Voi
                 ))
             };
             if let Some((provider, model, voice)) = selection {
-                if selected_matches(services, provider, &account.identity, false)? {
+                if selected_matches(services, provider, &account.identity)? {
                     return kokoro_spec(services, account, model, voice);
                 }
             }
@@ -1362,7 +1372,8 @@ mod tests {
             ) -> Result<String, anima_stt::SttError> {
                 let (reply, wait) = oneshot::channel();
                 self.0.send((request.pcm_s16le, reply)).unwrap();
-                wait.await.map_err(|_| anima_stt::SttError::Finished)
+                wait.await
+                    .map_err(|_| anima_stt::SttError::Config("request cancelled".into()))
             }
         }
 
@@ -1522,6 +1533,49 @@ mod tests {
     }
 
     #[test]
+    fn cloud_transcription_rejects_local_hints_without_guessing_from_model_extensions() {
+        let resolve = |saved: &str, hint: Option<&str>| {
+            let row = json!({"baseUrl":"https://example.invalid/v1", "model":saved});
+            cloud_stt(
+                "openai-compatible-audio-transcription",
+                row.as_object().unwrap(),
+                hint,
+            )
+        };
+        for path in [
+            " /private/model ",
+            "./model",
+            "../model",
+            "~/model",
+            "FiLe:///private/model",
+            r"C:\Users\reader\model",
+            "D:/models/whisper",
+            r"\\server\share\model",
+        ] {
+            assert!(matches!(resolve(path, None), Err(VoiceError::Unavailable)));
+            assert!(matches!(
+                resolve("whisper-1", Some(path)),
+                Err(VoiceError::Unavailable)
+            ));
+        }
+        for name in [
+            "transcriber.bin",
+            "org/model.gguf",
+            "org/v2/whisper.bin",
+            "acme/Whisper-V3",
+        ] {
+            assert_eq!(resolve(name, None).unwrap().model.as_deref(), Some(name));
+            assert_eq!(
+                resolve("/private/model", Some(name))
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(name)
+            );
+        }
+    }
+
+    #[test]
     fn cloud_stt_preserves_saved_endpoint_optional_key_and_explicit_model_hint() {
         let row = json!({"baseUrl":" https://proxy.example.invalid/v1/ ","model":"saved-model"});
         let selected = cloud_stt(
@@ -1540,6 +1594,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.model.as_deref(), Some("saved-model"));
+
+        let groq = json!({
+            "baseUrl": "https://api.groq.com/openai/v1/",
+            "apiKey": "fixture-groq",
+            "model": "whisper-large-v3-turbo"
+        });
+        let selected = cloud_stt(
+            "openai-compatible-audio-transcription",
+            groq.as_object().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected.base_url, "https://api.groq.com/openai/v1");
+        assert_eq!(selected.api_key.as_deref(), Some("fixture-groq"));
+        assert_eq!(selected.model.as_deref(), Some("whisper-large-v3-turbo"));
     }
 
     #[test]
@@ -1551,9 +1620,15 @@ mod tests {
             "mimo-audio-transcription",
             "unknown",
         ] {
-            let row = json!({"baseUrl":"https://example.invalid/v1"});
+            let row = json!({"baseUrl":"https://example.invalid/v1", "apiKey":"fixture"});
             assert!(matches!(
                 cloud_stt(id, row.as_object().unwrap(), None),
+                Err(VoiceError::Unavailable)
+            ));
+        }
+        for row in [json!({}), json!({"apiKey":"********"})] {
+            assert!(matches!(
+                cloud_stt("openai-audio-transcription", row.as_object().unwrap(), None),
                 Err(VoiceError::Unavailable)
             ));
         }
@@ -1574,6 +1649,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retired_primary_kind_cannot_redirect_speech_or_recordings_to_a_compatible_default() {
+        use anima_core::settings::SettingsSection;
+        use anima_store::{Database, ProviderKind, ProviderRepo, SettingsRepo, StoredProvider};
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+        SettingsRepo::new(db.clone()).set(
+            HearingSettings::KEY,
+            &json!({"activeProvider":"openai-audio-transcription:openai-audio-transcription:*"}),
+        ).unwrap();
+        let repo = ProviderRepo::new(db);
+        for id in ["openai-audio-speech", "openai-audio-transcription"] {
+            for (instance, kind) in [
+                ("", ProviderKind::OpenAiCompatible),
+                ("old", ProviderKind::GoogleGemini),
+            ] {
+                repo.upsert_instance(&StoredProvider {
+                    id: id.into(),
+                    kind,
+                    instance_id: instance.into(),
+                    config: json!({"apiKey":format!("fixture-{instance}")}),
+                    enabled: true,
+                    is_primary: instance == "old",
+                    label: String::new(),
+                    updated_at: 0,
+                })
+                .unwrap();
+            }
+        }
+        drop(repo);
+        let runtime = crate::Runtime::open(paths).unwrap();
+        runtime.handle().read(|services| -> Result<(), VoiceError> {
+            assert!(matches!(transcription(services, None), Err(VoiceError::Unavailable)));
+            for suffix in ["", ":old", ":", ":*"] {
+                let speech = engine_plan(services, SpeechSettings {
+                    active_provider: format!("openai-audio-speech{suffix}"),
+                    ..Default::default()
+                });
+                let hearing = transcription(services, Some(SetupHearing {
+                    provider: format!("openai-audio-transcription{suffix}"),
+                    model: Some("whisper-1".into()),
+                }));
+                if suffix == ":*" {
+                    assert!(matches!(speech, Ok(Synthesis::Client { client, .. }) if client.id() == "openai-audio-speech"));
+                    assert!(matches!(hearing?.source, TranscriptionSource::Cloud(config) if config.api_key.as_deref() == Some("fixture-")));
+                } else {
+                    assert!(matches!(speech, Err(VoiceError::Unavailable)));
+                    assert!(matches!(hearing, Err(VoiceError::Unavailable)));
+                }
+            }
+            Ok(())
+        }).await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn alias_adapter_dispatch_never_borrows_another_saved_family() {
         let directory = tempfile::tempdir().unwrap();
         let paths = crate::ProfilePaths::preview(directory.path()).unwrap();
@@ -1584,8 +1717,9 @@ mod tests {
         let handle = runtime.handle();
         handle
             .save_provider(crate::providers::ProviderEdit {
-                id: "elevenlabs-native".into(),
+                id: "openai-compatible-audio-speech".into(),
                 instance_id: "work".into(),
+                base_url: Some("https://api.groq.com/openai/v1".into()),
                 api_key: Some("fixture-only-key".into()),
                 enabled: true,
                 ..Default::default()
@@ -1594,7 +1728,7 @@ mod tests {
             .unwrap();
         handle
             .update::<SpeechSettings>(|settings| {
-                settings.active_provider = "elevenlabs-native:work".into();
+                settings.active_provider = "openai-compatible-audio-speech:work".into();
                 settings.voice = "chosen-voice".into();
             })
             .await
@@ -1607,7 +1741,7 @@ mod tests {
             .unwrap();
         match plan {
             Synthesis::Client { client, voice, .. } => {
-                assert_eq!(client.id(), "elevenlabs");
+                assert_eq!(client.id(), "openai-compatible-audio-speech");
                 assert_eq!(voice, "chosen-voice");
             }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1615,7 +1749,7 @@ mod tests {
         }
         handle
             .update::<SpeechSettings>(|settings| {
-                settings.active_provider = "elevenlabs:work".into()
+                settings.active_provider = "openai-audio-speech:work".into()
             })
             .await
             .unwrap();
@@ -1633,7 +1767,7 @@ mod tests {
         for instance in ["", "chosen"] {
             handle
                 .save_provider(crate::providers::ProviderEdit {
-                    id: "elevenlabs-native".into(),
+                    id: "openai-audio-speech".into(),
                     instance_id: instance.into(),
                     primary: instance == "chosen",
                     enabled: true,
@@ -1647,9 +1781,9 @@ mod tests {
             speech.active_provider = "virtual-audio-studio".into();
             speech.voice = "pet".into();
             speech.voice_profiles = vec![
-                json!({"id":"sibling", "name":"pet", "baseProvider":"elevenlabs-native:*",
+                json!({"id":"sibling", "name":"pet", "baseProvider":"openai-audio-speech:*",
                     "baseVoice":"sibling-voice", "ust":{"enabled":true,"tildeReplacement":"wrong"}}),
-                json!({"id":"pet", "name":"Pet", "baseProvider":"elevenlabs-native",
+                json!({"id":"pet", "name":"Pet", "baseProvider":"openai-audio-speech",
                     "baseVoice":"utterance-voice", "effects":{"opaque":42},
                     "ust":{"enabled":true,"tildeReplacement":"nyan"}}),
             ];
@@ -1668,7 +1802,7 @@ mod tests {
             assert_eq!(apply_ust("a~b", Some(&ust)), "a nyan b");
             match plan {
                 Synthesis::Client { client, voice, .. } => {
-                    assert_eq!(client.id(), "elevenlabs");
+                    assert_eq!(client.id(), "openai-audio-speech");
                     assert_eq!(voice, "utterance-voice");
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1678,36 +1812,34 @@ mod tests {
         // An ambiguous legacy name, a stale named account or a malformed
         // provider cannot select the first row or the working primary.
         for (selector, provider) in [
-            ("Both", "elevenlabs-native"),
-            ("missing-id", "elevenlabs-native"),
-            ("Pet", "elevenlabs-native:missing"),
-            ("Pet", "elevenlabs-native:"),
+            ("Both", "openai-audio-speech"),
+            ("missing-id", "openai-audio-speech"),
+            ("Pet", "openai-audio-speech:missing"),
+            ("Pet", "openai-audio-speech:"),
             ("Pet", "virtual-audio-studio"),
+            ("Pet", "elevenlabs-native:chosen"),
         ] {
+            // An imported profile can predate the current editor's validation.
             handle
-                .update::<SpeechSettings>(move |speech| {
+                .read(move |services| -> Result<(), VoiceError> {
+                    let mut speech = saved_speech(services)?;
                     speech.voice = selector.into();
                     speech.voice_profiles[0]["name"] = json!("Both");
                     speech.voice_profiles[1]["name"] =
                         json!(if selector == "Both" { "Both" } else { "Pet" });
                     speech.voice_profiles[1]["baseProvider"] = json!(provider);
+                    assert!(matches!(
+                        synthesis(services, speech),
+                        Err(VoiceError::Unavailable)
+                    ));
+                    Ok(())
                 })
                 .await
                 .unwrap();
-            assert!(matches!(
-                handle.voice_route().unwrap().synthesis_plan().await,
-                Err(VoiceError::Unavailable)
-            ));
         }
-        handle
-            .update::<SpeechSettings>(|speech| {
-                speech.voice_profiles[1]["baseProvider"] = json!("elevenlabs-native");
-            })
-            .await
-            .unwrap();
         let authorized = handle.voice_route().unwrap();
         assert!(handle
-            .delete_provider("elevenlabs-native", "chosen")
+            .delete_provider("openai-audio-speech", "chosen")
             .await
             .unwrap());
         assert!(matches!(
@@ -1723,11 +1855,11 @@ mod tests {
         assert_eq!(speech.voice, "Pet");
         assert_eq!(
             speech.voice_profiles[0]["baseProvider"],
-            "elevenlabs-native:*"
+            "openai-audio-speech:*"
         );
         assert_eq!(
             speech.voice_profiles[1]["baseProvider"],
-            "elevenlabs-native:chosen"
+            "openai-audio-speech:chosen"
         );
         assert_eq!(speech.voice_profiles[1]["effects"]["opaque"], 42);
         assert!(matches!(
@@ -1814,7 +1946,7 @@ mod tests {
                 };
                 let spec = native_spec(services, &account)?;
                 assert!(matches!(&spec, NativeSpec::Kokoro { voice, .. } if voice == "af_bella"));
-                services.engines.prepare(&account.identity, spec)?;
+                Engines::prepare(services, &account.identity, spec)?;
                 Ok(())
             })
             .await

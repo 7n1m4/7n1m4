@@ -138,11 +138,6 @@ fn sample(s: &State) -> El {
         "kokoro-local" | "piper-local" => {
             format!("Listen uses {name} on this device without saving these choices.")
         }
-        "microsoft-speech" | "deepgram-tts" | "alibaba-cloud-model-studio" | "volcengine" => {
-            format!(
-                "Listen sends the sample text and voice options to {name} through the configured Unspeech proxy without saving these choices. Charges may apply."
-            )
-        }
         "voicevox" | "aivis-speech" | "player2-speech" | "index-tts-vllm" | "airi-audio-server"
         | "chatterbox" => format!(
             "Listen sends the sample text and voice options to the configured {name} service on this device without saving these choices."
@@ -235,7 +230,6 @@ fn adjustment(
 fn adjustment_controls(s: &State, engine: &str) -> El {
     let pitch = match engine {
         "voicevox" | "aivis-speech" => Some(0.05),
-        "minimax-speech" => Some(1.0),
         _ => None,
     };
     if pitch.is_none()
@@ -338,16 +332,22 @@ pub(super) fn view(s: &State) -> El {
             "Use a configured VOICEVOX service on this device. Enter a speaker style ID as the voice ID.",
         ),
         (
-            "setup-tts-elevenlabs",
-            "ElevenLabs",
-            "elevenlabs",
-            "Cloud synthesis sends text to ElevenLabs. A configured account and voice are required.",
+            "setup-tts-openai",
+            "OpenAI speech",
+            "openai-audio-speech",
+            "Cloud synthesis sends text to OpenAI or its configured endpoint. A configured account and voice are required.",
         ),
         (
-            "setup-tts-azure",
-            "Azure Speech",
-            "microsoft-speech",
-            "Cloud synthesis sends text to Azure Speech through the configured Unspeech proxy. A configured account is required.",
+            "setup-tts-compatible",
+            "OpenAI-compatible speech",
+            "openai-compatible-audio-speech",
+            "Send text to your configured OpenAI-compatible endpoint. Check the address, account and voice in Provider settings.",
+        ),
+        (
+            "setup-tts-off",
+            "No speech",
+            "speech-noop",
+            "Keep replies silent. You can choose a voice later in Voice settings.",
         ),
     ] {
         listed |= engine == id;
@@ -372,6 +372,10 @@ pub(super) fn view(s: &State) -> El {
     if !listed && !engine.is_empty() {
         let message = match setup_speech_name(selected) {
             Some(name) => format!("Your saved {name} selection isn't one of the choices above."),
+            None if is_retired_provider_id(selected) => {
+                "This speech provider is unavailable. Choose another or No speech before launching."
+                    .into()
+            }
             None => {
                 "Your saved speech provider isn't recognized. Choose another to try a voice sample."
                     .into()
@@ -388,7 +392,13 @@ pub(super) fn view(s: &State) -> El {
         }
         _ => "Use a voice ID from your provider, not a key. Leave blank for a configured voice.",
     };
-    body.child(theme::hint(t, "Edge TTS isn't available in this version. Changing provider clears the draft model, voice and adjustments."))
+    if engine == "speech-noop" {
+        return body.child(theme::hint(
+            t,
+            "Speech is off. No text will be sent for playback.",
+        ));
+    }
+    body.child(theme::hint(t, "Changing provider clears the draft model, voice and adjustments."))
         .child(field(s, 8, "setup-tts-model", "Speech model (optional)"))
         .child(guided(s, "setup-tts-voice", field(s, 7, "setup-tts-voice", "Voice ID"), voice_help))
         .child(theme::hint(t, "Kokoro uses a local ONNX file. Leave the model blank for the configured file. Changing provider clears the model field."))

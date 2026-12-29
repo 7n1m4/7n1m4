@@ -229,8 +229,8 @@ void main() {
         orElse: () => fail('providers.models was never emitted'),
       );
       expect(modelsCall['payload'], <String, dynamic>{
-        'providerId': 'openai',
-      }, reason: 'the real DaemonClient must emit the golden provider id');
+        'providerId': 'openai:*',
+      }, reason: 'the row button must target the golden default, not a named primary');
 
       // Rendered golden model tiles (providers_screen.dart:593-599).
       expect(find.text('gpt-4o'), findsOneWidget);

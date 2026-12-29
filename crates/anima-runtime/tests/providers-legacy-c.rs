@@ -212,17 +212,13 @@ async fn provider_catalog_is_static_public_metadata() {
     let handle = runtime.handle();
 
     let catalog = handle.provider_catalog().await.unwrap();
-    let gemini = catalog
+    let groq = catalog
         .models
         .iter()
-        .find(|model| model.model_id == "gemini-3.5-flash")
+        .find(|model| model.platform == "groq" && model.model_id == "openai/gpt-oss-120b")
         .expect("catalog model present");
-    assert_eq!(gemini.platform, "google");
-    assert_eq!(
-        gemini.limits.as_ref().and_then(|limits| limits.rpm),
-        Some(10)
-    );
-    assert!(catalog
+    assert_eq!(groq.limits.as_ref().and_then(|limits| limits.rpm), Some(30));
+    assert!(!catalog
         .platforms
         .iter()
         .any(|platform| platform.id == "google"));

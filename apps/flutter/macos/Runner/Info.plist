@@ -29,6 +29,6 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Anima uses the microphone to send your voice to the live relay session.</string>
+	<string>Anima uses the microphone when you start voice input to convert your speech to text.</string>
 </dict>
 </plist>

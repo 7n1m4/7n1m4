@@ -136,7 +136,7 @@ void main() {
       expect(patch.containsKey('executionMode'), isFalse);
       expect(patch['chatMode'], 'steer');
       expect(patch.containsKey('voiceMode'), isFalse);
-      expect(patch['voiceCall'], 'gemini');
+      expect(patch.containsKey('voiceCall'), isFalse);
     });
 
     test('sibling keys from the masked view round-trip unchanged', () {

@@ -228,12 +228,16 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Delete').last);
       await _settle(tester);
 
-      expect(
-        server.recordedCalls.any(
-          (c) => c.action == 'providers.delete' && c.payload['id'] == 'openai',
-        ),
-        isTrue,
+      final deletion = server.recordedCalls.singleWhere(
+        (c) => c.action == 'providers.delete',
       );
+      expect(deletion.payload, {
+        'expectedProviderId': 'openai:*',
+        'expectedUpdatedAt': isA<int>().having((v) => v, 'revision', greaterThan(0)),
+      });
+      final remaining = await tester.runAsync(() => client.providersList());
+      expect(remaining!.where((row) => row['id'] == 'openai'), isEmpty);
+      expect(find.byKey(const Key('delete-instance-openai')), findsNothing);
     });
 
     testWidgets('delete instance cancel dismisses without deleting', (

@@ -319,6 +319,71 @@ fn compact_defaults_move_by_identity_and_cancel_without_writing() {
 }
 
 #[test]
+fn retired_controls_keep_the_old_default_dock_compact_and_survive_layout_edits() {
+    let mut source = json!(Strip::default());
+    let retired = [
+        "gemini-session",
+        "gemini-witness",
+        "gemini-frequency",
+        "gemini-tts",
+        "gemini-voice",
+        "gemini-schedule",
+        "gemini-grounding",
+    ];
+    for (index, id) in retired.into_iter().enumerate() {
+        source["buttons"].as_array_mut().unwrap().insert(
+            index + 2,
+            json!({
+                "id":id, "label":"Retired control", "icon":"old-icon",
+                "enabled":true, "extension":{"position":index}
+            }),
+        );
+        source["enabledButtons"][id] = json!(true);
+    }
+    let (_root, paths, profile) = seeded(Some(source.clone()));
+    let mut ui = stage(profile);
+    let compact = ["stage-grip", "stage-mic", "stage-chat", "stage-more"];
+    assert_eq!(dock(&ui.accessibility_json()), compact);
+    let tree = editor(&mut ui);
+    assert!(state(&tree, "strip-toggle-mic", "checked"));
+    assert!(state(&tree, "strip-toggle-chat", "checked"));
+    assert!(!state(&tree, "strip-toggle-caption", "checked"));
+    assert!(!tree.to_string().contains("Retired control"));
+    for id in retired {
+        assert!(node(&tree, &format!("strip-toggle-{id}")).is_none());
+    }
+    press(&mut ui, "strip-edge-left");
+    save(&mut ui);
+    source["dockedEdge"] = json!("left");
+    assert_eq!(raw_strip(&paths), source);
+    ui.click("settings-back");
+    assert_eq!(dock(&wait_for(&mut ui, "stage-more")), compact);
+    editor(&mut ui);
+    press(&mut ui, "strip-toggle-caption");
+    save(&mut ui);
+    let saved = raw_strip(&paths);
+    for (index, id) in retired.into_iter().enumerate() {
+        assert_eq!(saved["buttons"][index + 2], source["buttons"][index + 2]);
+        assert_eq!(saved["enabledButtons"][id], true);
+    }
+    let reopened = quit_and_reopen(&mut ui, &paths);
+    drop(ui);
+    let mut ui = stage(reopened);
+    let tree = wait_for(&mut ui, "stage-caption-toggle");
+    assert_eq!(
+        dock(&tree),
+        [
+            "stage-grip",
+            "stage-mic",
+            "stage-chat",
+            "stage-caption-toggle",
+            "stage-more"
+        ]
+    );
+    assert!(!tree.to_string().contains("Retired control"));
+}
+
+#[test]
 fn sparse_stage_and_caption_catalog_completes_hidden_rows_without_losing_order() {
     let size = (390., 844.);
     let mut ui = test_app("stage", size).headless_runtime_with_on_ready(size, Env::new(true, 1.0));

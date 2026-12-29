@@ -163,9 +163,7 @@ class PcmPlayer {
     if (!_queuePlaying) unawaited(_playNextQueued());
   }
 
-  /// Clear every pending chunk and stop playback. Bumps the generation so
-  /// late chunks arriving after the stop are dropped by the caller guard
-  /// in [LiveSessionController] (frames are session-filtered there).
+  /// Clear pending chunks and invalidate the current playback chain.
   Future<void> stopQueue() async {
     _preemptQueue();
     await stop();

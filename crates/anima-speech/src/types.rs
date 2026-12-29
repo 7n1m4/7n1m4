@@ -65,31 +65,18 @@ pub struct SynthesizeOptions {
     /// Model id override. Falls back to the provider config's model, then the provider default.
     pub model: Option<String>,
     /// Speaking rate (1.0 = normal). Honored by OpenAI-compatible `speed`, VOICEVOX family,
-    /// Player2 and MiniMax (`speed`).
+    /// and Player2.
     pub speed: Option<f32>,
     /// Pitch. Honored by VOICEVOX family (`pitchScale`); OpenAI has no pitch parameter.
     pub pitch: Option<f32>,
     /// Desired response format. OpenAI-compatible clients send it as `response_format`.
     pub response_format: Option<AudioFormat>,
-    /// ElevenLabs `style` (0.0-1.0).
-    pub style: Option<f32>,
-    /// ElevenLabs `stability` (0.0-1.0).
-    pub stability: Option<f32>,
-    /// ElevenLabs `similarity_boost` (0.0-1.0).
-    pub similarity_boost: Option<f32>,
-    /// ElevenLabs `use_speaker_boost`.
-    pub speaker_boost: Option<bool>,
     /// Voice `intonation` for the VOICEVOX family (`intonationScale`).
     pub intonation: Option<f32>,
-    /// Voice `volume` for the VOICEVOX family (`volumeScale`) and MiniMax (`vol`).
+    /// Voice `volume` for the VOICEVOX family (`volumeScale`).
     pub volume: Option<f32>,
-    /// Provider-specific extra fields, passed through VERBATIM into the request.
-    ///
-    /// - OpenAI-compatible family: merged into the JSON body (wire-shaped keys).
-    /// - unspeech proxy family: merged into the nested `extra_body` object (wire-shaped keys
-    ///   — the unspeech server does NOT re-snake_case these; pass e.g. `region`,
-    ///   `sample_rate`, `pitch`, `rate`, `volume` as your provider expects).
-    /// - ElevenLabs: ignored (use the typed fields above).
+    /// Extra JSON fields for compatible speech endpoints and Player2. Typed fields
+    /// take precedence. Credentials belong in the provider configuration.
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -187,7 +174,9 @@ mod tdd_w004_tests {
     #[test]
     fn parse_empty_and_whitespace_padded_values_return_none() {
         // parse lowercases but does not trim, so padding makes the tag unknown.
-        for input in ["", " ", "  ", " mp3", "mp3 ", " mp3 ", "\tmp3", "mp3\n", "\n"] {
+        for input in [
+            "", " ", "  ", " mp3", "mp3 ", " mp3 ", "\tmp3", "mp3\n", "\n",
+        ] {
             assert_eq!(AudioFormat::parse(input), None, "input {input:?}");
         }
     }
@@ -228,7 +217,15 @@ mod tdd_w004_tests {
 
     #[test]
     fn serde_deserialize_rejects_unknown_empty_and_non_lowercase_tags() {
-        for bad in ["\"mp4\"", "\"\"", "\"MP3\"", "\"Mp3\"", "\"MPEG\"", "\"wave\"", "\"pcm16\""] {
+        for bad in [
+            "\"mp4\"",
+            "\"\"",
+            "\"MP3\"",
+            "\"Mp3\"",
+            "\"MPEG\"",
+            "\"wave\"",
+            "\"pcm16\"",
+        ] {
             assert!(
                 serde_json::from_str::<AudioFormat>(bad).is_err(),
                 "input {bad} must fail (serde is exact lowercase, no parse aliases)"
@@ -280,10 +277,6 @@ mod tdd_w004_tests {
         assert_eq!(opts.speed, None);
         assert_eq!(opts.pitch, None);
         assert_eq!(opts.response_format, None);
-        assert_eq!(opts.style, None);
-        assert_eq!(opts.stability, None);
-        assert_eq!(opts.similarity_boost, None);
-        assert_eq!(opts.speaker_boost, None);
         assert_eq!(opts.intonation, None);
         assert_eq!(opts.volume, None);
         assert!(opts.extra.is_empty());
@@ -303,10 +296,6 @@ mod tdd_w004_tests {
             speed: Some(1.25),
             pitch: Some(-0.5),
             response_format: Some(AudioFormat::Opus),
-            style: Some(0.75),
-            stability: Some(0.4),
-            similarity_boost: Some(0.9),
-            speaker_boost: Some(false),
             intonation: Some(1.1),
             volume: Some(0.8),
             extra,
@@ -316,14 +305,16 @@ mod tdd_w004_tests {
         assert_eq!(opts.pitch, Some(-0.5));
         assert_eq!(opts.response_format, Some(AudioFormat::Opus));
         assert_eq!(opts.response_format.map(|f| f.as_str()), Some("opus"));
-        assert_eq!(opts.style, Some(0.75));
-        assert_eq!(opts.stability, Some(0.4));
-        assert_eq!(opts.similarity_boost, Some(0.9));
-        assert_eq!(opts.speaker_boost, Some(false));
         assert_eq!(opts.intonation, Some(1.1));
         assert_eq!(opts.volume, Some(0.8));
-        assert_eq!(opts.extra.get("region"), Some(&serde_json::json!("us-east")));
-        assert_eq!(opts.extra.get("sample_rate"), Some(&serde_json::json!(44100)));
+        assert_eq!(
+            opts.extra.get("region"),
+            Some(&serde_json::json!("us-east"))
+        );
+        assert_eq!(
+            opts.extra.get("sample_rate"),
+            Some(&serde_json::json!(44100))
+        );
         assert_eq!(opts.extra.len(), 2);
     }
 
@@ -332,7 +323,7 @@ mod tdd_w004_tests {
         let original = SynthesizeOptions {
             model: Some("m".to_string()),
             speed: Some(1.0),
-            speaker_boost: Some(true),
+            intonation: Some(0.5),
             ..SynthesizeOptions::default()
         };
         let mut cloned = original.clone();
@@ -341,7 +332,7 @@ mod tdd_w004_tests {
         cloned.extra.insert("k".to_string(), serde_json::json!(1));
         assert_eq!(original.model.as_deref(), Some("m"));
         assert_eq!(original.speed, Some(1.0));
-        assert_eq!(original.speaker_boost, Some(true));
+        assert_eq!(original.intonation, Some(0.5));
         assert!(original.extra.is_empty());
         assert_eq!(cloned.model.as_deref(), Some("other"));
         assert_eq!(cloned.extra.len(), 1);
@@ -380,9 +371,9 @@ mod tdd_w004_tests {
 
     #[tokio::test]
     async fn audio_stream_empty_yields_no_chunks() {
-        let stream: AudioStream = Box::pin(futures_util::stream::iter(
-            Vec::<Result<Bytes, SpeechError>>::new(),
-        ));
+        let stream: AudioStream = Box::pin(futures_util::stream::iter(Vec::<
+            Result<Bytes, SpeechError>,
+        >::new()));
         let chunks: Vec<Result<Bytes, SpeechError>> = stream.collect().await;
         assert!(chunks.is_empty());
     }

@@ -38,7 +38,10 @@ fn audio_format_serde_rejects_invalid_tags() {
         "42",
     ] {
         let err = serde_json::from_str::<AudioFormat>(bad).unwrap_err();
-        assert!(err.is_data() || err.is_syntax() || err.is_eof(), "{bad}: {err}");
+        assert!(
+            err.is_data() || err.is_syntax() || err.is_eof(),
+            "{bad}: {err}"
+        );
     }
 }
 
@@ -137,10 +140,6 @@ fn synthesize_options_default_is_all_none_empty_extra() {
     assert_eq!(opts.speed, None);
     assert_eq!(opts.pitch, None);
     assert_eq!(opts.response_format, None);
-    assert_eq!(opts.style, None);
-    assert_eq!(opts.stability, None);
-    assert_eq!(opts.similarity_boost, None);
-    assert_eq!(opts.speaker_boost, None);
     assert_eq!(opts.intonation, None);
     assert_eq!(opts.volume, None);
     assert!(opts.extra.is_empty());
@@ -157,10 +156,6 @@ fn synthesize_options_preserves_all_fields_including_extra() {
         speed: Some(1.25),
         pitch: Some(-0.5),
         response_format: Some(AudioFormat::Opus),
-        style: Some(0.75),
-        stability: Some(0.4),
-        similarity_boost: Some(0.9),
-        speaker_boost: Some(false),
         intonation: Some(1.1),
         volume: Some(0.8),
         extra,
@@ -170,10 +165,6 @@ fn synthesize_options_preserves_all_fields_including_extra() {
     assert_eq!(opts.pitch, Some(-0.5));
     assert_eq!(opts.response_format, Some(AudioFormat::Opus));
     assert_eq!(opts.response_format.map(|f| f.as_str()), Some("opus"));
-    assert_eq!(opts.style, Some(0.75));
-    assert_eq!(opts.stability, Some(0.4));
-    assert_eq!(opts.similarity_boost, Some(0.9));
-    assert_eq!(opts.speaker_boost, Some(false));
     assert_eq!(opts.intonation, Some(1.1));
     assert_eq!(opts.volume, Some(0.8));
     assert_eq!(opts.extra.get("region"), Some(&json!("us-east-1")));
@@ -186,7 +177,7 @@ fn synthesize_options_clone_is_deep_and_independent() {
     let original = SynthesizeOptions {
         model: Some("m".into()),
         speed: Some(1.0),
-        speaker_boost: Some(true),
+        intonation: Some(0.5),
         ..SynthesizeOptions::default()
     };
     let mut cloned = original.clone();
@@ -196,7 +187,7 @@ fn synthesize_options_clone_is_deep_and_independent() {
 
     assert_eq!(original.model.as_deref(), Some("m"));
     assert_eq!(original.speed, Some(1.0));
-    assert_eq!(original.speaker_boost, Some(true));
+    assert_eq!(original.intonation, Some(0.5));
     assert!(original.extra.is_empty());
     assert_eq!(cloned.model.as_deref(), Some("other"));
     assert_eq!(cloned.extra.len(), 1);

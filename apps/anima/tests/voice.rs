@@ -1009,13 +1009,8 @@ fn listening_reload_and_discard_show_the_model_used_by_each_transcription_route(
     let h = rt.state.runtime_handle().unwrap();
     for (provider, model, custom, shown) in [
         (TRANSCRIPTION, " custom ", " studio ", "studio"),
-        (
-            "deepgram-transcription:work",
-            "catalog",
-            " studio ",
-            "studio",
-        ),
-        ("deepgram-transcription:work", "catalog", "  ", "catalog"),
+        ("whisper-local", " custom ", " studio ", "studio"),
+        ("whisper-local", "catalog", "studio", "catalog"),
         (TRANSCRIPTION, "catalog", "studio", "catalog"),
     ] {
         let stored = run(h.update::<HearingSettings>(move |s| {
@@ -1189,23 +1184,78 @@ fn changed_hearing_while_awaiting_consent_requires_a_new_request_before_capture(
 }
 
 #[test]
-fn deepgram_recording_explains_streaming_only_before_opening_the_picker() {
-    let mut rt = app();
-    let handle = rt.state.runtime_handle().unwrap();
-    run(handle
-        .update::<HearingSettings>(|s| s.active_provider = "deepgram-transcription:work".into()))
-    .unwrap();
-    rt.click("voice-refresh");
-    pump_until(&mut rt, |rt| {
-        node(&rt.accessibility_json(), "voice-loading").is_none()
+fn retired_transcription_account_blocks_recording_and_dictation_without_switching() {
+    // Start with a complete row so normalization of omitted defaults cannot
+    // hide an unintended rewrite of an existing preference or provider option.
+    let mut saved = json!({
+        "activeProvider":"deepgram-transcription:work", "activeModel":"catalog",
+        "activeCustomModel":"hidden", "vadThreshold":0.55,
+        "autoSendEnabled":false, "autoSendDelay":3750, "detectionMode":"manual",
+        "tapToTalk":false, "voiceInputMode":"voice-message",
+        "speechProviderSettings":{"piper-local":{"deviceId":"studio", "sampleRate":24000}},
+        "transcriptionProviderSettings":{
+            "deepgram-transcription":{"deviceId":"archive", "options":{"language":"ja"}}
+        },
+        "futureHearing":{"channels":[1, 3]}
     });
-    rt.click("voice-pick-wav");
-    assert!(rt.file_dialog().is_none());
-    assert!(
-        rt.accessibility_json()
-            .to_string()
-            .contains("Deepgram supports microphone dictation only")
+    let mut page = Devices::open(|db| set_row(db, HearingSettings::KEY, saved.clone()));
+    let handle = page.ui.state.runtime_handle().unwrap();
+    run(handle.save_provider(ProviderEdit {
+        id: TRANSCRIPTION.into(),
+        instance_id: "work".into(),
+        enabled: true,
+        primary: true,
+        ..Default::default()
+    }))
+    .unwrap();
+    press(&mut page.ui, "voice-refresh");
+    pump_until(&mut page.ui, |ui| ui.find("voice-loading").is_none());
+    assert_eq!(stored_hearing(&page), saved);
+    assert_eq!(
+        value(&page.ui, "voice-hearing-provider"),
+        "deepgram-transcription:work"
     );
+    assert_eq!(value(&page.ui, "voice-hearing-model"), "catalog");
+    type_into(&mut page.ui, "voice-vad-threshold", "0.72");
+    save_listening(&mut page.ui);
+    saved["vadThreshold"] = json!(0.72);
+    assert_eq!(stored_hearing(&page), saved);
+
+    let ui = &mut page.ui;
+    press(ui, "voice-tab-playground");
+    press(ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_none());
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("transcription provider is no longer available")
+    );
+    press(ui, "voice-listen");
+    let tree = ui.accessibility_json();
+    assert!(
+        tree.to_string()
+            .contains("transcription provider is no longer available")
+    );
+    assert!(node(&tree, "voice-mic-consent").is_none());
+    assert!(node(&tree, "voice-mic-opening").is_none());
+    assert!(node(&tree, "voice-mic-capturing").is_none());
+    assert_eq!(stored_hearing(&page), saved);
+
+    let ui = &mut page.ui;
+    press(ui, "voice-tab-listening");
+    type_into(
+        ui,
+        "voice-hearing-provider",
+        &format!("{TRANSCRIPTION}:work"),
+    );
+    save_listening(ui);
+    press(ui, "voice-listen");
+    let tree = ui.accessibility_json();
+    assert!(node(&tree, "voice-mic-consent").is_some());
+    assert!(node(&tree, "voice-mic-opening").is_none());
+    press(ui, "voice-mic-cancel");
+    saved["activeProvider"] = json!(format!("{TRANSCRIPTION}:work"));
+    assert_eq!(stored_hearing(&page), saved);
 }
 
 struct HeldRecording {
@@ -1332,16 +1382,54 @@ fn saving_a_new_provider_while_a_recording_is_open_revokes_the_picker() {
 }
 
 #[test]
-fn live_start_without_a_saved_google_account_shows_unavailable_and_keeps_microphone_off() {
-    let mut rt = app();
-    rt.click("voice-tab-live");
-    rt.click("voice-live-start");
-    pump_until(&mut rt, |rt| {
-        node(&rt.accessibility_json(), "voice-live-connecting").is_none()
+fn retired_speech_and_profile_remain_editable_without_activating_a_replacement() {
+    let mut page = Devices::open(|db| {
+        // Repair an inactive profile, not the direct account's selected transform.
+        set_row(
+            db,
+            SpeechSettings::KEY,
+            json!({
+                "activeProvider":"elevenlabs:work", "voice":"narrator", "enabled":false,
+                "voiceProfiles":[{"id":"saved", "baseProvider":"elevenlabs:archive", "baseVoice":"narrator"}]
+            }),
+        );
     });
-    let tree = rt.accessibility_json();
-    assert!(tree.to_string().contains("Live is unavailable"));
-    assert!(node(&tree, "voice-live-send").is_none());
-    assert!(node(&tree, "voice-mic-capturing").is_none());
-    assert!(node(&tree, "voice-live-start").is_some());
+    let ui = &mut page.ui;
+    let handle = ui.state.runtime_handle().unwrap();
+    let before = run(handle.settings::<SpeechSettings>()).unwrap();
+    press(ui, "voice-tab-speech");
+    assert_eq!(value(ui, "voice-provider"), "elevenlabs:work");
+    press(ui, "voice-enabled");
+    press(ui, "voice-save-speech");
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("speech provider is no longer available")
+    );
+    assert_eq!(run(handle.settings::<SpeechSettings>()).unwrap(), before);
+
+    press(ui, "voice-tab-profiles");
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|item| item.key.as_deref() == Some("voice-profile-use-saved") && item.disabled)
+    );
+    press(ui, "voice-profile-edit-saved");
+    assert_eq!(value(ui, "voice-profile-provider"), "elevenlabs:archive");
+    press(ui, "voice-profile-save");
+    assert!(
+        node(&ui.accessibility_json(), "voice-profile-error")
+            .unwrap()
+            .to_string()
+            .contains("speech provider is no longer available")
+    );
+    assert_eq!(run(handle.settings::<SpeechSettings>()).unwrap(), before);
+    type_into(ui, "voice-profile-provider", "piper-local");
+    press(ui, "voice-profile-save");
+    pump_until(ui, |ui| ui.find("voice-profile-edit-saved").is_some());
+    let repaired = run(handle.settings::<SpeechSettings>()).unwrap();
+    assert_eq!(repaired.voice_profiles[0]["baseProvider"], "piper-local");
+    assert_eq!(repaired.active_provider, before.active_provider);
+    assert_eq!(repaired.voice, before.voice);
+    assert!(!repaired.enabled);
 }

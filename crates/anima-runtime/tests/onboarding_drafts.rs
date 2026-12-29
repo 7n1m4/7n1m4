@@ -262,6 +262,11 @@ async fn draft_edits_remove_the_provider_and_keep_independent_module_choices_aft
         .unwrap();
     assert_eq!(restored.draft["userName"], "Ada");
     assert_eq!(restored.draft["llmProvider"], "gemini");
+    assert!(matches!(
+        handle.commit_starter("default", "").await,
+        Err(OnboardingError::InvalidReasoning)
+    ));
+    assert!(handle.cards().await.unwrap().is_empty());
     assert_eq!(restored.draft["experienceArchetype"], "casual");
     assert_eq!(restored.draft["modules"]["artistry"], true);
     assert_eq!(restored.draft["modules"]["vision"], true);

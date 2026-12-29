@@ -58,10 +58,6 @@ fn default_config_and_voice_profile_struct_values() {
     assert_eq!(opts.speed, None);
     assert_eq!(opts.pitch, None);
     assert_eq!(opts.response_format, None);
-    assert_eq!(opts.style, None);
-    assert_eq!(opts.stability, None);
-    assert_eq!(opts.similarity_boost, None);
-    assert_eq!(opts.speaker_boost, None);
     assert_eq!(opts.intonation, None);
     assert_eq!(opts.volume, None);
     assert!(opts.extra.is_empty());
@@ -162,26 +158,6 @@ fn invalid_synthesis_parameters_fail_cleanly_without_panic() {
         "openai-compatible-audio-speech",
     )));
     assert!(err.contains("base_url"), "expected 'base_url' in {err:?}");
-
-    // Polly requires a non-blank secret_access_key.
-    let mut cfg = empty_cfg("aws-polly-tts");
-    cfg.api_key = Some("AKIDEXAMPLE".to_string());
-    let err = build_err(build_tts_client(cfg));
-    assert!(
-        err.contains("secret_access_key"),
-        "expected 'secret_access_key' in {err:?}"
-    );
-
-    // Blank polly secret is rejected too.
-    let mut cfg = empty_cfg("aws-polly-tts");
-    cfg.api_key = Some("AKIDEXAMPLE".to_string());
-    cfg.extra
-        .insert("secret_access_key".to_string(), serde_json::json!("   "));
-    let err = build_err(build_tts_client(cfg));
-    assert!(
-        err.contains("secret_access_key"),
-        "expected 'secret_access_key' for blank secret in {err:?}"
-    );
 }
 
 #[cfg(feature = "kokoro")]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! Integration tests for `anima_speech`'s OpenRouter and Polly TTS clients against a
+//! Integration tests for `anima_speech`'s OpenRouter chat audio client against a
 //! real local `127.0.0.1:0` TCP/HTTP mock server.
 //!
 //! No network is used. `MockHttpServer` is `pub(crate)`, so this integration test
@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use anima_speech::{build_tts_client, SpeechError, SpeechSynthesizer, SynthesizeOptions, TtsProviderConfig, TtsProviderKind};
+use anima_speech::{
+    build_tts_client, SpeechError, SpeechSynthesizer, SynthesizeOptions, TtsProviderConfig,
+    TtsProviderKind,
+};
 use base64::Engine as _;
 use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -59,7 +62,9 @@ impl LoopbackServer {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback server to 127.0.0.1:0");
-        let addr = listener.local_addr().expect("read loopback server local_addr");
+        let addr = listener
+            .local_addr()
+            .expect("read loopback server local_addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue: VecDeque<Script> = scripts.into_iter().collect();
         let queue = Arc::new(Mutex::new(queue));
@@ -154,7 +159,6 @@ async fn handle_connection(
             let _ = stream.write_all(&body).await;
             let _ = stream.shutdown().await;
         }
-
     }
 }
 
@@ -236,7 +240,10 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn build_openrouter_client(server: &LoopbackServer, api_key: Option<&str>) -> Arc<dyn SpeechSynthesizer> {
+fn build_openrouter_client(
+    server: &LoopbackServer,
+    api_key: Option<&str>,
+) -> Arc<dyn SpeechSynthesizer> {
     build_tts_client(TtsProviderConfig {
         id: "openrouter-audio-speech".into(),
         kind: Some(TtsProviderKind::OpenRouterAudio),
@@ -249,26 +256,10 @@ fn build_openrouter_client(server: &LoopbackServer, api_key: Option<&str>) -> Ar
     .expect("build_tts_client must succeed for openrouter family")
 }
 
-fn build_polly_client(server: &LoopbackServer, api_key: Option<&str>, secret: Option<&str>) -> Arc<dyn SpeechSynthesizer> {
-    let mut extra = serde_json::Map::new();
-    if let Some(s) = secret {
-        extra.insert("secret_access_key".into(), serde_json::Value::String(s.to_string()));
-    }
-    extra.insert("region".into(), serde_json::Value::String("us-east-1".into()));
-    build_tts_client(TtsProviderConfig {
-        id: "aws-polly-tts".into(),
-        kind: Some(TtsProviderKind::Polly),
-        api_key: api_key.map(|s| s.to_string()),
-        base_url: Some(server.base_url()),
-        model: None,
-        voice: None,
-        extra,
-    })
-    .expect("build_tts_client must succeed for polly family")
-}
-
 async fn collect(
-    mut stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, SpeechError>> + Send>>,
+    mut stream: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, SpeechError>> + Send>,
+    >,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -312,7 +303,10 @@ async fn openrouter_happy_path_pcm_wav_audio_delivery() {
     assert_eq!(&audio[8..12], b"WAVE");
     assert_eq!(&audio[12..16], b"fmt ");
     assert_eq!(u16::from_le_bytes([audio[22], audio[23]]), 1);
-    assert_eq!(u32::from_le_bytes([audio[24], audio[25], audio[26], audio[27]]), 24_000);
+    assert_eq!(
+        u32::from_le_bytes([audio[24], audio[25], audio[26], audio[27]]),
+        24_000
+    );
     assert_eq!(u16::from_le_bytes([audio[34], audio[35]]), 16);
     assert_eq!(
         u32::from_le_bytes([audio[40], audio[41], audio[42], audio[43]]) as usize,
@@ -324,13 +318,13 @@ async fn openrouter_happy_path_pcm_wav_audio_delivery() {
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "POST");
     assert_eq!(reqs[0].path, "/chat/completions");
-    assert_eq!(
-        reqs[0].header("authorization"),
-        Some("Bearer sk-test-key")
-    );
+    assert_eq!(reqs[0].header("authorization"), Some("Bearer sk-test-key"));
     let body_json = json_body(&reqs[0]);
     assert_eq!(body_json["model"], "openai/gpt-audio-mini");
-    assert_eq!(body_json["modalities"], serde_json::json!(["text", "audio"]));
+    assert_eq!(
+        body_json["modalities"],
+        serde_json::json!(["text", "audio"])
+    );
     assert_eq!(
         body_json["audio"],
         serde_json::json!({"voice": "alloy", "format": "pcm16"})
@@ -340,7 +334,8 @@ async fn openrouter_happy_path_pcm_wav_audio_delivery() {
 
 #[tokio::test]
 async fn openrouter_request_json_payload_matches() {
-    let body = "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AAAA\"}}}]}\n\ndata: [DONE]\n\n";
+    let body =
+        "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AAAA\"}}}]}\n\ndata: [DONE]\n\n";
     let server = LoopbackServer::start(vec![Script::Reply {
         status: 200,
         content_type: "text/event-stream".into(),
@@ -362,7 +357,10 @@ async fn openrouter_request_json_payload_matches() {
     assert_eq!(reqs.len(), 1);
     let body_json = json_body(&reqs[0]);
     assert_eq!(body_json["model"], "openai/gpt-audio-mini");
-    assert_eq!(body_json["modalities"], serde_json::json!(["text", "audio"]));
+    assert_eq!(
+        body_json["modalities"],
+        serde_json::json!(["text", "audio"])
+    );
     assert_eq!(
         body_json["audio"],
         serde_json::json!({"voice": "nova", "format": "pcm16"})
@@ -371,7 +369,10 @@ async fn openrouter_request_json_payload_matches() {
     let messages = body_json["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["role"], "user");
-    assert!(messages[0]["content"].as_str().unwrap().contains("test text"));
+    assert!(messages[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("test text"));
 }
 
 // ---- OpenRouter: empty text ----
@@ -382,21 +383,17 @@ async fn openrouter_empty_text_returns_invalid_config_no_request() {
     let client = build_openrouter_client(&server, Some("sk-empty-test"));
     let opts = SynthesizeOptions::default();
 
-    let result = client
-        .synthesize("", "alloy", &opts)
-        .await;
+    let result = client.synthesize("", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("empty text must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")));
 
-    let result = client
-        .synthesize("   ", "alloy", &opts)
-        .await;
+    let result = client.synthesize("   ", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("whitespace-only text must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")));
 
@@ -416,12 +413,10 @@ async fn openrouter_http_401_maps_to_provider_error() {
 
     let client = build_openrouter_client(&server, Some("sk-invalid"));
     let opts = SynthesizeOptions::default();
-    let result = client
-        .synthesize("hello", "alloy", &opts)
-        .await;
+    let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("401 must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(err, SpeechError::Provider(_)));
     assert_eq!(server.requests().len(), 1);
@@ -438,12 +433,10 @@ async fn openrouter_http_429_maps_to_provider_error() {
 
     let client = build_openrouter_client(&server, Some("sk-ratelimit"));
     let opts = SynthesizeOptions::default();
-    let result = client
-        .synthesize("hello", "alloy", &opts)
-        .await;
+    let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("429 must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(err, SpeechError::Provider(_)));
     assert_eq!(server.requests().len(), 1);
@@ -460,12 +453,10 @@ async fn openrouter_http_500_maps_to_provider_error() {
 
     let client = build_openrouter_client(&server, Some("sk-server-error"));
     let opts = SynthesizeOptions::default();
-    let result = client
-        .synthesize("hello", "alloy", &opts)
-        .await;
+    let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("500 must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(err, SpeechError::Provider(_)));
     assert_eq!(server.requests().len(), 1);
@@ -484,12 +475,10 @@ async fn openrouter_empty_200_body_yields_no_audio_error() {
 
     let client = build_openrouter_client(&server, Some("sk-empty-body"));
     let opts = SynthesizeOptions::default();
-    let result = client
-        .synthesize("hello", "alloy", &opts)
-        .await;
+    let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("empty body must fail"),
-        Err(e) => e
+        Err(e) => e,
     };
     assert!(matches!(err, SpeechError::Provider(_)));
     assert_eq!(server.requests().len(), 1);
@@ -499,8 +488,10 @@ async fn openrouter_empty_200_body_yields_no_audio_error() {
 
 #[tokio::test]
 async fn openrouter_sequential_requests_receive_fifo_bodies() {
-    let body1 = "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AAAA\"}}}]}\n\ndata: [DONE]\n\n";
-    let body2 = "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"BBBB\"}}}]}\n\ndata: [DONE]\n\n";
+    let body1 =
+        "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AAAA\"}}}]}\n\ndata: [DONE]\n\n";
+    let body2 =
+        "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"BBBB\"}}}]}\n\ndata: [DONE]\n\n";
     let server = LoopbackServer::start(vec![
         Script::Reply {
             status: 200,
@@ -540,59 +531,14 @@ async fn openrouter_sequential_requests_receive_fifo_bodies() {
     assert_eq!(reqs.len(), 2);
     let body1_json = json_body(&reqs[0]);
     let body2_json = json_body(&reqs[1]);
-    assert!(body1_json["messages"][0]["content"].as_str().unwrap().contains("first"));
-    assert!(body2_json["messages"][0]["content"].as_str().unwrap().contains("second"));
+    assert!(body1_json["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("first"));
+    assert!(body2_json["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("second"));
     assert_eq!(body1_json["audio"]["voice"], "alloy");
     assert_eq!(body2_json["audio"]["voice"], "nova");
 }
-
-// ---- Polly: empty text (no network needed) ----
-
-#[tokio::test]
-async fn polly_empty_text_returns_invalid_config_no_request() {
-    let server = LoopbackServer::start(vec![]).await;
-    let client = build_polly_client(&server, Some("AKIAEXAMPLE"), Some("secret-key"));
-    let opts = SynthesizeOptions::default();
-
-    let result = client
-        .synthesize("", "Ivy", &opts)
-        .await;
-    let err = match result {
-        Ok(_) => panic!("empty text must fail"),
-        Err(e) => e
-    };
-    assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")));
-
-    let result = client
-        .synthesize("   ", "Ivy", &opts)
-        .await;
-    let err = match result {
-        Ok(_) => panic!("whitespace-only text must fail"),
-        Err(e) => e
-    };
-    assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")));
-
-    assert_eq!(server.requests().len(), 0);
-}
-
-// ---- Polly: missing secret access key (fails at build time) ----
-
-#[test]
-fn polly_missing_secret_key_fails_at_build_time() {
-    let result = build_tts_client(TtsProviderConfig {
-        id: "aws-polly-tts".into(),
-        kind: Some(TtsProviderKind::Polly),
-        api_key: Some("AKIAnoSecret".into()),
-        base_url: None,
-        model: None,
-        voice: None,
-        extra: serde_json::Map::new(),
-    });
-    match result {
-        Err(SpeechError::InvalidConfig(msg)) => {
-            assert!(msg.contains("secret_access_key"));
-        }
-        _ => panic!("expected InvalidConfig error for missing secret_access_key"),
-    }
-}
-

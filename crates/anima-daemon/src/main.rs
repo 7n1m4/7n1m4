@@ -31,7 +31,6 @@ mod gateway;
 mod gateway_contract_tests;
 #[cfg(test)]
 mod journal_retrieval_execution_tests;
-mod live_relay;
 mod logging;
 mod observe;
 mod redact;
@@ -42,7 +41,6 @@ mod session_execution_tests;
 mod state;
 #[cfg(test)]
 mod stmm_upsert_tests;
-mod stt_session;
 #[cfg(test)]
 mod vault_execution_tests;
 mod wake_facts;
@@ -1182,7 +1180,16 @@ mod tdd_w042_tests {
 
     #[test]
     fn parse_args_rejects_malformed_and_case_variant_single_args() {
-        for bad in ["", "-", "--", "--Version", "--HELP", "help", "version", "--foreground=1"] {
+        for bad in [
+            "",
+            "-",
+            "--",
+            "--Version",
+            "--HELP",
+            "help",
+            "version",
+            "--foreground=1",
+        ] {
             assert_eq!(
                 parse_args(&[bad.to_owned()]),
                 Err(format!("unknown argument '{bad}'")),
@@ -1194,11 +1201,20 @@ mod tdd_w042_tests {
     #[test]
     fn parse_args_rejects_three_or_more_args_joining_all_of_them() {
         assert_eq!(
-            parse_args(&["--foreground".to_owned(), "--selftest".to_owned(), "x".to_owned()]),
+            parse_args(&[
+                "--foreground".to_owned(),
+                "--selftest".to_owned(),
+                "x".to_owned()
+            ]),
             Err("unexpected arguments: --foreground --selftest x".to_owned())
         );
         assert_eq!(
-            parse_args(&["a".to_owned(), "b".to_owned(), "c".to_owned(), "d".to_owned()]),
+            parse_args(&[
+                "a".to_owned(),
+                "b".to_owned(),
+                "c".to_owned(),
+                "d".to_owned()
+            ]),
             Err("unexpected arguments: a b c d".to_owned())
         );
         assert_eq!(parse_args(&[]), Ok(Mode::Run));
@@ -1217,7 +1233,10 @@ mod tdd_w042_tests {
             &format!("{{\"authToken\":\"{secret}\"}}"),
         ] {
             let detail = gateway_apply_audit_detail(reply);
-            assert_eq!(detail, "hostname=<unknown>, token: ***, tls=false", "reply={reply:?}");
+            assert_eq!(
+                detail, "hostname=<unknown>, token: ***, tls=false",
+                "reply={reply:?}"
+            );
             assert!(!detail.contains(secret), "token leaked for reply={reply:?}");
         }
         assert_eq!(
@@ -1235,9 +1254,11 @@ mod tdd_w042_tests {
         use anima_core::CoreEvent;
         let (tx, rx) = tokio::sync::broadcast::channel(16);
         tx.send(CoreEvent::ProvidersChanged).unwrap();
-        tx.send(CoreEvent::SessionCreated { id: "s1".into() }).unwrap();
+        tx.send(CoreEvent::SessionCreated { id: "s1".into() })
+            .unwrap();
         for key in ["settings/chat", "chat", "settings/", "settings", ""] {
-            tx.send(CoreEvent::SettingsChanged { key: key.into() }).unwrap();
+            tx.send(CoreEvent::SettingsChanged { key: key.into() })
+                .unwrap();
         }
         drop(tx);
         let mut sections = Vec::new();
@@ -1284,7 +1305,10 @@ mod tdd_w042_tests {
             let dir = tempfile::tempdir().unwrap();
             let lock_path = dir.path().join(anima_core::single_instance::LOCK_FILE_NAME);
             std::fs::write(&lock_path, contents).unwrap();
-            assert!(acquire_instance_lock(dir.path()).is_err(), "contents={contents:?}");
+            assert!(
+                acquire_instance_lock(dir.path()).is_err(),
+                "contents={contents:?}"
+            );
             assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), contents);
         }
     }
@@ -1295,7 +1319,10 @@ mod tdd_w042_tests {
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "a regular file, not a directory").unwrap();
         assert!(acquire_instance_lock(&blocker.join("sub")).is_err());
-        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "a regular file, not a directory");
+        assert_eq!(
+            std::fs::read_to_string(&blocker).unwrap(),
+            "a regular file, not a directory"
+        );
     }
 
     #[test]
@@ -1303,20 +1330,38 @@ mod tdd_w042_tests {
         let mut h = Harness::new(false);
         {
             let mut ctx = h.ctx();
-            handle_unit_job(UnitJob::Done { unit: "a.service".into() }, &mut ctx);
+            handle_unit_job(
+                UnitJob::Done {
+                    unit: "a.service".into(),
+                },
+                &mut ctx,
+            );
             assert_eq!(ctx.ring.len(), 0);
             assert_eq!(ctx.wake.units_failed_since_wake, 0);
             assert_eq!(*ctx.rate_limited_drops, 0);
-            handle_unit_job(UnitJob::Done { unit: "a.service".into() }, &mut ctx);
+            handle_unit_job(
+                UnitJob::Done {
+                    unit: "a.service".into(),
+                },
+                &mut ctx,
+            );
             assert_eq!(*ctx.rate_limited_drops, 1);
             assert_eq!(ctx.ring.len(), 0);
-            assert!(ctx.debounce.contains_key(&("a.service".to_owned(), Source::Units.name().to_owned())));
+            assert!(ctx
+                .debounce
+                .contains_key(&("a.service".to_owned(), Source::Units.name().to_owned())));
             handle_unit_job(
-                UnitJob::Failed { unit: "a.service".into(), result: "failed".into() },
+                UnitJob::Failed {
+                    unit: "a.service".into(),
+                    result: "failed".into(),
+                },
                 &mut ctx,
             );
             handle_unit_job(
-                UnitJob::Failed { unit: "a.service".into(), result: "failed".into() },
+                UnitJob::Failed {
+                    unit: "a.service".into(),
+                    result: "failed".into(),
+                },
                 &mut ctx,
             );
         }
@@ -1334,7 +1379,10 @@ mod tdd_w042_tests {
         {
             let mut ctx = h.ctx();
             handle_unit_job(
-                UnitJob::Failed { unit: "b.service".into(), result: "timeout".into() },
+                UnitJob::Failed {
+                    unit: "b.service".into(),
+                    result: "timeout".into(),
+                },
                 &mut ctx,
             );
         }

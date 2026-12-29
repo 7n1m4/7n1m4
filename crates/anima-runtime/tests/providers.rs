@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anima_core::settings::{
     ChatProviderSettings, ConsciousnessSettings, HearingSettings, SettingsSection, SpeechSettings,
+    VisionSettings,
 };
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::providers::{config_hash, selection, ProviderEdit};
@@ -528,6 +529,86 @@ async fn typed_accounts_reopen_without_disclosing_keys_and_delete_only_the_addre
 }
 
 #[tokio::test]
+async fn retired_primary_is_not_replaced_by_the_visible_default_after_an_edit_or_reopen() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let repo = ProviderRepo::new(db.clone());
+    let mut retired = row(
+        "openai",
+        "work",
+        json!({"model":"retired", "api_key":"private-primary"}),
+    );
+    retired.kind = ProviderKind::GoogleGemini;
+    retired.is_primary = true;
+    repo.upsert_instance(&retired).unwrap();
+    repo.upsert_instance(&row("openai", "", json!({"model":"personal"})))
+        .unwrap();
+    let saved = json!({"activeProvider":"openai", "activeModel":"selected-model"});
+    let settings = SettingsRepo::new(db);
+    for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+        settings.set(key, &saved).unwrap();
+    }
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let listing = handle.provider_listing().await.unwrap();
+    assert!(listing.blocked_families.contains("openai"));
+    assert_eq!(listing.accounts.len(), 1);
+    let visible = &listing.accounts[0];
+    assert!(visible.instance_id.is_none() && !visible.is_primary);
+    assert!(anima_runtime::provider_tools::chat_eligible(visible));
+    assert!(handle
+        .provider_account("openai", "work")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(handle.provider_capabilities("openai").await.is_err());
+    assert!(handle.provider_capabilities("openai:*").await.unwrap().chat);
+    assert!(handle.select_provider("openai", "wrong").await.is_err());
+    assert!(handle
+        .select_provider("openai:work", "wrong")
+        .await
+        .is_err());
+    let mut replacement = edit("openai", "work", "changed");
+    replacement.api_key = Some("replacement-key".into());
+    assert!(handle
+        .save_provider_if_current(replacement, Some(retired.updated_at))
+        .await
+        .is_err());
+    assert!(handle.delete_provider("openai", "work").await.is_err());
+    let mut promotion = edit("openai", "", "changed");
+    promotion.primary = true;
+    assert!(handle.save_provider(promotion).await.is_err());
+    handle
+        .save_provider(edit("openai", "", "updated-default"))
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+    for key in [ChatProviderSettings::KEY, ConsciousnessSettings::KEY] {
+        assert_eq!(settings.get::<Value>(key).unwrap().as_ref(), Some(&saved));
+    }
+    assert!(repo.get_instance("openai", "work").unwrap().as_ref() == Some(&retired));
+    assert!(selection(&anima_core::AppCore::new(database(&paths)))
+        .unwrap()
+        .is_none());
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert!(handle.prepare_chat_connection("openai").await.is_err());
+    handle
+        .select_provider("openai:*", "updated-default")
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .settings::<ChatProviderSettings>()
+            .await
+            .unwrap()
+            .active_provider,
+        "openai:*"
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn named_primary_resolves_to_its_composite_but_empty_lookup_stays_on_the_default() {
     let (_directory, paths) = profile();
     let repo = ProviderRepo::new(database(&paths));
@@ -699,6 +780,14 @@ async fn stale_actions_cannot_replace_demoted_deleted_or_recreated_accounts() {
         .await
         .unwrap();
     let revision = demoted.updated_at;
+    // Both accounts have the same revision after promotion. A reviewed
+    // suffix must never be normalized into a different stored identity.
+    for malformed in ["openai:work", " work", "*"] {
+        assert!(handle
+            .delete_provider_if_current("openai", malformed, revision)
+            .await
+            .is_err());
+    }
     assert!(handle
         .delete_provider_if_current("openai", "", revision)
         .await
@@ -1546,9 +1635,8 @@ async fn non_chat_disabled_and_missing_accounts_cannot_replace_a_working_selecti
     let before = handle.settings::<ConsciousnessSettings>().await.unwrap();
     for family in [
         "openai-audio-speech",
-        "deepgram-transcription",
-        "amazon-bedrock",
-        "typesafe-ai",
+        "openai-audio-transcription",
+        "laya-local",
         "provider-a",
     ] {
         let mut change = edit(family, "work", "wrong-model");
@@ -1617,6 +1705,107 @@ fn raw_section(db: &Database, key: &str) -> (String, i64) {
         )?)
     })
     .unwrap()
+}
+
+#[tokio::test]
+async fn deleting_a_primary_pins_vision_and_only_the_matching_chat_mirror() {
+    for (matching, divergent) in [
+        (ChatProviderSettings::KEY, ConsciousnessSettings::KEY),
+        (ConsciousnessSettings::KEY, ChatProviderSettings::KEY),
+    ] {
+        let (_directory, paths) = profile();
+        let db = database(&paths);
+        let repo = ProviderRepo::new(db.clone());
+        let mut owner = row("openai", "work", json!({"model":"private"}));
+        owner.is_primary = true;
+        repo.upsert_instance(&owner).unwrap();
+        let sibling = row("openai", "", json!({"model":"unselected"}));
+        repo.upsert_instance(&sibling).unwrap();
+        repo.upsert_instance(&row("groq", "", json!({"model":"other"})))
+            .unwrap();
+        let unrelated =
+            r#"{"activeProvider":"groq","activeModel":"other","opaque":[18446744073709551617]}"#;
+        seed_section(&db, divergent, unrelated);
+        seed_section(
+            &db,
+            matching,
+            r#"{"activeProvider":"openai","activeModel":"private","opaque":{"id":18446744073709551615}}"#,
+        );
+        seed_section(
+            &db,
+            VisionSettings::KEY,
+            r#"{"activeProvider":" openai ","activeModel":"vision","activeAdvanced":{"temperature":0.25,"id":18446744073709551615}}"#,
+        );
+        let runtime = Runtime::open(paths.clone()).unwrap();
+        let handle = runtime.handle();
+        assert!(handle
+            .delete_provider_if_current("openai", "work", owner.updated_at)
+            .await
+            .unwrap());
+        runtime.shutdown().await.unwrap();
+
+        assert_eq!(raw_section(&db, divergent), (unrelated.to_owned(), 7));
+        let settings = SettingsRepo::new(database(&paths));
+        let pinned = settings.get::<Value>(matching).unwrap().unwrap();
+        assert_eq!(pinned["activeProvider"], "openai:work");
+        assert_eq!(pinned["activeModel"], "private");
+        assert_eq!(pinned["opaque"]["id"], u64::MAX);
+        let vision = settings.get::<Value>(VisionSettings::KEY).unwrap().unwrap();
+        assert_eq!(vision["activeProvider"], "openai:work");
+        assert_eq!(vision["activeModel"], "vision");
+        assert_eq!(
+            vision["activeAdvanced"],
+            json!({"temperature":0.25, "id":u64::MAX})
+        );
+        assert_eq!(repo.get_instance("openai", "").unwrap(), Some(sibling));
+        assert!(repo.get_instance("openai", "work").unwrap().is_none());
+        let choice = selection(&anima_core::AppCore::new(database(&paths))).unwrap();
+        if matching == ChatProviderSettings::KEY {
+            assert!(choice.is_none());
+        } else {
+            assert_eq!(choice.unwrap().0, "groq");
+        }
+    }
+}
+
+#[tokio::test]
+async fn lossy_vision_pin_preserves_the_provider_and_both_selector_rows() {
+    let (_directory, paths) = profile();
+    let db = database(&paths);
+    let repo = ProviderRepo::new(db.clone());
+    let mut primary = row("openai", "work", json!({"model":"chosen"}));
+    primary.is_primary = true;
+    repo.upsert_instance(&primary).unwrap();
+    repo.upsert_instance(&row("openai", "", json!({"model":"other"})))
+        .unwrap();
+    let sections = [
+        (
+            ChatProviderSettings::KEY,
+            r#"{"activeProvider":"openai","activeModel":"chosen"}"#,
+        ),
+        (
+            ConsciousnessSettings::KEY,
+            r#"{"activeProvider":"openai","activeCustomModel":"override"}"#,
+        ),
+        (
+            VisionSettings::KEY,
+            r#"{"activeProvider":"openai","activeAdvanced":{"id":18446744073709551617}}"#,
+        ),
+    ];
+    for (key, raw) in sections {
+        seed_section(&db, key, raw);
+    }
+    let runtime = Runtime::open(paths).unwrap();
+    assert!(runtime
+        .handle()
+        .delete_provider_if_current("openai", "work", primary.updated_at)
+        .await
+        .is_err());
+    runtime.shutdown().await.unwrap();
+    assert_eq!(repo.get_instance("openai", "work").unwrap(), Some(primary));
+    for (key, original) in sections {
+        assert_eq!(raw_section(&db, key), (original.to_owned(), 7));
+    }
 }
 
 #[tokio::test]
@@ -1747,9 +1936,9 @@ async fn lossy_audio_pins_block_deletion_for_direct_virtual_and_implicit_selecti
             r#""activeProvider":"virtual","voiceProfiles":[{"baseProvider":"openai-audio-speech"}]"#,
         ),
         (
-            "deepgram-transcription",
+            "openai-audio-transcription",
             HearingSettings::KEY,
-            r#""activeProvider":"deepgram-transcription""#,
+            r#""activeProvider":"openai-audio-transcription""#,
         ),
         (
             "whisper-local",
@@ -1825,7 +2014,7 @@ async fn deleting_audio_primaries_pins_legacy_selections_without_touching_unrela
     let (_directory, paths) = profile();
     let runtime = Runtime::open(paths.clone()).unwrap();
     let handle = runtime.handle();
-    for family in ["openai-audio-speech", "deepgram-transcription"] {
+    for family in ["openai-audio-speech", "openai-audio-transcription"] {
         handle
             .save_provider(edit(family, "", "unrelated-default"))
             .await
@@ -1843,7 +2032,7 @@ async fn deleting_audio_primaries_pins_legacy_selections_without_touching_unrela
         .unwrap();
     handle
         .update::<HearingSettings>(|settings| {
-            settings.active_provider = "deepgram-transcription".into();
+            settings.active_provider = "openai-audio-transcription".into();
             settings.active_custom_model = "voice-model".into();
         })
         .await
@@ -1858,10 +2047,10 @@ async fn deleting_audio_primaries_pins_legacy_selections_without_touching_unrela
             .await
             .unwrap()
             .active_provider,
-        "deepgram-transcription"
+        "openai-audio-transcription"
     );
     assert!(handle
-        .delete_provider("deepgram-transcription", "work")
+        .delete_provider("openai-audio-transcription", "work")
         .await
         .unwrap());
     runtime.shutdown().await.unwrap();
@@ -1871,7 +2060,7 @@ async fn deleting_audio_primaries_pins_legacy_selections_without_touching_unrela
     assert_eq!(speech.active_provider, "openai-audio-speech:work");
     assert_eq!(speech.voice, "alloy");
     let hearing = handle.settings::<HearingSettings>().await.unwrap();
-    assert_eq!(hearing.active_provider, "deepgram-transcription:work");
+    assert_eq!(hearing.active_provider, "openai-audio-transcription:work");
     assert_eq!(hearing.active_custom_model, "voice-model");
     assert!(handle
         .saved_settings::<ChatProviderSettings>()

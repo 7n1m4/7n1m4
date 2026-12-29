@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Deterministic edge-case integration tests for `client_openrouter.rs`,
-//! `client_unspeech.rs`, and `client_player2.rs` via the public exports of
-//! `anima_speech`.
+//! Integration tests for OpenRouter chat audio, custom OpenAI-compatible
+//! speech endpoints and local Player2 via the public `anima_speech` API.
 //!
 //! Uses only `build_tts_client`, `TtsProviderConfig`, and `SynthesizeOptions`;
 //! no `src/` internals, no `#[allow(...)]`, no external network. Local
@@ -169,7 +168,10 @@ async fn handle_connection(
 
     // Read body based on Content-Length
     let mut body = Vec::new();
-    if let Some(cl) = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(cl) = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         let after_headers = &buf[header_end + 4..];
         let take = cl.min(after_headers.len());
         body.extend_from_slice(&after_headers[..take]);
@@ -299,7 +301,10 @@ async fn openrouter_happy_path_mocked_wav() {
     assert_eq!(&wav[8..12], b"WAVE");
     assert_eq!(&wav[12..16], b"fmt ");
     assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
-    assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24_000);
+    assert_eq!(
+        u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+        24_000
+    );
     assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16);
     assert_eq!(
         u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) as usize,
@@ -325,51 +330,18 @@ async fn openrouter_happy_path_mocked_wav() {
     assert_eq!(body_json["stream"], true);
 }
 
-#[test]
-fn unspeech_build_rejects_missing_api_key_microsoft() {
-    let cfg = TtsProviderConfig {
-        id: "microsoft-speech".to_owned(),
-        ..Default::default()
-    };
-    let err = match build_tts_client(cfg) {
-        Err(e) => e,
-        Ok(_) => panic!("expected an error, got Ok"),
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("invalid config"), "{msg}");
-    assert!(msg.contains("API key required"), "{msg}");
-    assert!(msg.contains("microsoft-speech"), "{msg}");
-}
-
 #[tokio::test]
-async fn unspeech_empty_text_rejected_before_network() {
-    let mut cfg = cfg_for("microsoft-speech");
-    cfg.api_key = Some("secret-key".to_owned());
-    cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
-    let client = build_tts_client(cfg).expect("build microsoft client");
+async fn explicit_compatible_endpoint_preserves_prefixed_model_and_audio() {
+    let server =
+        MockServer::start(vec![MockResponse::bytes(200, "audio/mpeg", vec![9, 8, 7])]).await;
 
-    for text in ["", "   ", "\t\n"] {
-        let err = match client
-            .synthesize(text, "", &SynthesizeOptions::default())
-            .await
-        {
-            Err(e) => e,
-            Ok(_) => panic!("expected an error, got Ok"),
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("empty text"), "unexpected error: {msg}");
-    }
-}
-
-#[tokio::test]
-async fn unspeech_happy_path_mocked_audio() {
-    let server = MockServer::start(vec![MockResponse::bytes(200, "audio/mpeg", vec![9, 8, 7])])
-        .await;
-
-    let mut cfg = cfg_for("microsoft-speech");
+    let mut cfg = cfg_for("openai-compatible-audio-speech");
     cfg.api_key = Some("secret-key".to_owned());
     cfg.base_url = Some(server.base_url().to_owned());
-    let client = build_tts_client(cfg).expect("build microsoft client");
+    cfg.model = Some("custom/v1".into());
+    cfg.extra
+        .insert("extra_body".into(), json!({"sample_rate": 24000}));
+    let client = build_tts_client(cfg).expect("build compatible client");
 
     let stream = client
         .synthesize("hello", "Aria", &SynthesizeOptions::default())
@@ -392,27 +364,10 @@ async fn unspeech_happy_path_mocked_audio() {
         Some(&"Bearer secret-key".to_string())
     );
     let body_json: Value = serde_json::from_slice(&reqs[0].body).unwrap();
-    assert_eq!(body_json["model"], "microsoft/v1");
+    assert_eq!(body_json["model"], "custom/v1");
+    assert_eq!(body_json["extra_body"]["sample_rate"], 24000);
     assert_eq!(body_json["input"], "hello");
     assert_eq!(body_json["voice"], "Aria");
-}
-
-#[tokio::test]
-async fn unspeech_volcengine_rejects_missing_app_id() {
-    let mut cfg = cfg_for("volcengine");
-    cfg.api_key = Some("secret-key".to_owned());
-    cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
-    let client = build_tts_client(cfg).expect("build volcengine client");
-
-    let err = match client
-        .synthesize("hi", "", &SynthesizeOptions::default())
-        .await
-    {
-        Err(e) => e,
-        Ok(_) => panic!("expected an error, got Ok"),
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("app_id"), "{msg}");
 }
 
 #[tokio::test]

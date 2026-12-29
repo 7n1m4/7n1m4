@@ -20,11 +20,14 @@ import rune_native
 
 
 BASE = "dd22d8a3a5464ece82f954a0d4b7d5b56bfcb70c"
-STATUSES = {"pending", "ported", "changed", "existing", "retired"}
+MAPPED_STATUSES = {"ported", "changed", "existing"}
+STATUSES = MAPPED_STATUSES | {"pending", "retired", "withdrawn"}
+# Only a reviewed, complete cohort may be withdrawn. Never derive approval from the inventory.
+_PROVIDER_CUT = (683, "6d55548d2dff3fad7d35fbfbfdbfa9670fc0f6d4965e991f3b8edbc5479a156c")
 PLATFORMS = {"linux", "windows", "macos", "android", "ios"}
 ORIGINAL_KEYS = {"file", "line", "name", "input", "expect", "skip", "digest"}
 CASE_KEYS = {"original", "feature", "status", "target", "reason", "skip_review",
-             "retirement", "coverage", "current", "audit", "corrections"}
+             "retirement", "coverage", "current", "audit", "corrections", "decision"}
 AUDIT_ACTIONS = {"keep", "strengthen", "adapt", "merge", "transport", "toolkit"}
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 FEATURE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
@@ -157,6 +160,7 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
     manifests = []
     seen = set()
     current_seen = set()
+    withdrawals = []
     case_count = 0
     for number, row in enumerate(rows, 1):
         label = f"inventory row {number}"
@@ -175,7 +179,7 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
             if not isinstance(row["feature"], str) or not FEATURE.fullmatch(row["feature"]):
                 raise ValueError(f"{label}.feature must be a specific kebab-case feature")
             if not isinstance(row["status"], str) or row["status"] not in STATUSES:
-                raise ValueError(f"{label}.status must be pending, ported, changed, existing or retired")
+                raise ValueError(f"{label}.status must be pending, ported, changed, existing, retired or withdrawn")
             for key in ("reason", "skip_review", "coverage"):
                 if key in row:
                     _text(row[key], f"{label}.{key}")
@@ -187,7 +191,21 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
                     _text(reason, f"{label}.corrections reason")
             if row["status"] == "pending" and ("target" in row or "coverage" in row):
                 raise ValueError(f"{label}: pending cases cannot claim a target or coverage")
-            if row["original"]["skip"] is not None and "skip_review" not in row and not allow_unreviewed:
+            if row["status"] == "withdrawn":
+                if row.get("decision") != "openai-compatible-and-local-only":
+                    raise ValueError(f"{label}: withdrawal requires the reviewed provider decision")
+                if "current" not in row or row["current"] is not None or "audit" not in row:
+                    raise ValueError(f"{label}: withdrawal requires current:null and the original audit")
+                if "target" in row or "coverage" in row or "retirement" in row:
+                    raise ValueError(f"{label}: withdrawal cannot claim a target, coverage or retirement")
+                prefix, _, explanation = row.get("reason", "").partition(": ")
+                if prefix != "ProviderCut" or not explanation.strip():
+                    raise ValueError(f"{label}: withdrawal requires a ProviderCut: explanation")
+                withdrawals.append(row)
+            elif "decision" in row:
+                raise ValueError(f"{label}: decision is only valid for withdrawn cases")
+            if (row["original"]["skip"] is not None and "skip_review" not in row
+                    and (not allow_unreviewed or row["status"] == "withdrawn")):
                 raise ValueError(f"{label}: skipped original requires explicit skip_review")
             if "target" in row:
                 _target(row["target"], f"{label}.target")
@@ -200,8 +218,8 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
             else:
                 if "retirement" in row:
                     raise ValueError(f"{label}: retirement is only valid for retired cases")
-                if row["status"] != "pending" and "target" not in row:
-                    raise ValueError(f"{label}: nonpending case requires an exact target")
+                if row["status"] in MAPPED_STATUSES and "target" not in row:
+                    raise ValueError(f"{label}: mapped case requires an exact target")
             if row["status"] == "changed" and not row.get("reason"):
                 raise ValueError(f"{label}: changed behavior requires a reason")
             if "audit" in row:
@@ -209,7 +227,7 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
                 action = row["audit"]["action"]
                 if row["status"] == "retired" and action != row["retirement"]:
                     raise ValueError(f"{label}: audited retirement requires a matching transport/toolkit action")
-                if (action == "strengthen" and row["status"] not in {"pending", "retired"}
+                if (action == "strengthen" and row["status"] in MAPPED_STATUSES
                         and not row.get("coverage")):
                     raise ValueError(f"{label}: strengthen requires explicit coverage of the stronger outcome")
             if "current" in row:
@@ -245,6 +263,16 @@ def _body(rows: list[dict], *, manifest: bool, allow_unreviewed: bool) -> list[d
         body.append(row)
     if not case_count:
         raise ValueError("inventory contains no cases; assets do not establish parity")
+    if withdrawals:
+        if any(_identity(row) in current_seen for row in withdrawals):
+            raise ValueError("a withdrawn original cannot be another case's live source")
+        # Full frozen inputs, assertions and metadata, sorted independently of ledger order.
+        digest = hashlib.sha256()
+        for original in sorted(_canonical(row["original"]) for row in withdrawals):
+            digest.update(original.encode("utf-8"))
+            digest.update(b"\n")
+        if (len(withdrawals), digest.hexdigest()) != _PROVIDER_CUT:
+            raise ValueError("withdrawals do not match the complete reviewed provider cohort")
     if manifest:
         if len(manifests) != 1:
             raise ValueError("inventory requires exactly one manifest")
@@ -274,17 +302,22 @@ def _compare(body: list[dict], previous: list[dict]) -> None:
         identity = _identity(old)
         if identity not in by_id:
             raise ValueError("previous inventory frozen identity was removed or changed; retain originals and use current for relocation")
-        row = by_id[identity]
+        row = by_id.pop(identity)
         if _immutable(row) != _immutable(old):
             raise ValueError("previous inventory original/asset changed; preserve it verbatim")
         if "original" not in row:
             if "current" in old and "current" not in row:
                 raise ValueError("previous asset relocation was silently removed")
             continue
+        if old["status"] == "withdrawn" and row != old:
+            raise ValueError("a product withdrawal cannot be reactivated or rewritten")
+        if row["status"] == "withdrawn" and any(
+                row.get(key) != old.get(key) for key in ("feature", "audit", "skip_review", "corrections")):
+            raise ValueError("withdrawal must preserve the previous feature, audit, skip review and corrections")
         if old["feature"] != row["feature"] and not row.get("reason"):
             raise ValueError("feature reclassification requires a reason")
         # A standing relocation or retirement reason is not a review of a false
-        # credit. Keep each withdrawal even after the case is credited again.
+        # credit. Keep each correction even after the case is credited again.
         previous_reasons = old.get("corrections")
         reasons = row.get("corrections")
         reopened = old["status"] != "pending" and row["status"] == "pending"
@@ -302,6 +335,8 @@ def _compare(body: list[dict], previous: list[dict]) -> None:
         if old["status"] != "pending" and not reopened and (
                 old["status"] != row["status"] or old.get("target") != row.get("target")) and not row.get("reason"):
             raise ValueError("reviewed mapping/status transition requires a reason")
+    if any(row.get("status") == "withdrawn" for row in by_id.values()):
+        raise ValueError("withdrawal requires a previously inventoried original")
 
 
 def validate(rows: list[dict], previous: list[dict] | None = None, *,
@@ -324,7 +359,7 @@ def validate(rows: list[dict], previous: list[dict] | None = None, *,
         raise ValueError("feature parity requires zero pending cases in the selected feature")
     targets: dict[tuple, list[dict]] = {}
     for row in cases:
-        if row["status"] in {"pending", "retired"}:
+        if row["status"] not in MAPPED_STATUSES:
             continue
         target = row["target"]
         identity = (target["package"], target["binary"], target["name"])
@@ -334,7 +369,7 @@ def validate(rows: list[dict], previous: list[dict] | None = None, *,
             coverage = [row.get("coverage") for row in mapped]
             if any(not value for value in coverage) or len(set(coverage)) != len(coverage):
                 raise ValueError("many-to-one target mapping requires distinct explicit coverage for every original input/expectation pair")
-    return [row for row in selected if row["status"] not in {"pending", "retired"}]
+    return [row for row in selected if row["status"] in MAPPED_STATUSES]
 
 
 def validate_audit(rows: list[dict], *, feature: str | None = None) -> list[dict]:
@@ -346,7 +381,7 @@ def validate_audit(rows: list[dict], *, feature: str | None = None) -> list[dict
     selected = [row for row in cases if feature is None or row["feature"] == feature]
     if not selected:
         raise ValueError("feature selection matched zero cases")
-    identities = {_identity(row) for row in cases}
+    identities = {_identity(row): row["status"] for row in cases}
     merges = {}
     for row in cases:
         audit = row.get("audit")
@@ -359,6 +394,8 @@ def validate_audit(rows: list[dict], *, feature: str | None = None) -> list[dict
             raise ValueError("audit merge target must identify another frozen original case")
         if target == identity:
             raise ValueError("audit merge cannot target itself")
+        if identities[target] == "withdrawn" and row["status"] != "withdrawn":
+            raise ValueError("a retained audit cannot merge into a withdrawn case")
         merges[identity] = target
     checked = set()
     for identity in merges:
@@ -451,9 +488,14 @@ def _discovery_match(body: list[dict], discovered: list[dict], *, additive: bool
         if "original" in row:
             value = row.get("current", row["original"])
             expected_signatures.setdefault(signature(value), []).append(identity)
+    withdrawn = {signature(row["original"]) for row in body if row.get("status") == "withdrawn"}
     for identity, row in incoming.items():
         if "original" in row:
-            incoming_signatures.setdefault(signature(row["original"]), []).append(identity)
+            key = signature(row["original"])
+            if (originals.get(identity, {}).get("status") == "withdrawn" or
+                    key in withdrawn and key not in expected_signatures):
+                raise ValueError("discovery found a withdrawn source, possibly at a new line")
+            incoming_signatures.setdefault(key, []).append(identity)
     matched = set()
     for identity, row in effective.items():
         kind = "original" if "original" in row else "asset"
@@ -612,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
                 pending = sum(row.get("status") == "pending" for row in rows)
                 print(f"{pending} pending; no feature or final parity gate requested.")
         elif args.feature is not None or args.final:
-            raise ValueError("zero executable replacement cases selected; retirement alone is not a passing test run")
+            raise ValueError("zero executable replacement cases selected; retirement or withdrawal is not a passing test run")
         else:
             cases = [row for row in rows if "original" in row]
             pending = sum(row["status"] == "pending" for row in cases)

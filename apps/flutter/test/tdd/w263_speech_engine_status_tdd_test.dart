@@ -107,7 +107,7 @@ void main() {
       expect(clientSideEngines.length, 9);
     });
     test('server engines absent', () {
-      for (final id in ['kokoro-local', 'openai', 'elevenlabs', 'gemini-tts', '']) {
+      for (final id in ['kokoro-local', 'openai', 'openai-audio-speech', 'airi-audio-server', '']) {
         expect(clientSideEngines.contains(id), isFalse, reason: id);
       }
     });
@@ -152,7 +152,7 @@ void main() {
       expect(isClientSideEngine('whisper-local-2'), isFalse);
     });
     test('unknown/server ids false', () {
-      for (final id in ['kokoro-local', 'openai-tts', 'eleven-labs', 'unknown-engine-xyz', 'speech']) {
+      for (final id in ['kokoro-local', 'openai-audio-speech', 'openai-compatible-audio-speech', 'unknown-engine-xyz', 'speech']) {
         expect(isClientSideEngine(id), isFalse, reason: id);
       }
     });

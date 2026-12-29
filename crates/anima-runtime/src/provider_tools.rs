@@ -11,17 +11,20 @@ use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anima_core::providers::{clean_instance_infix, is_secret_config_key, MCP_SECRET_MASK};
+use anima_core::providers::{
+    clean_instance_infix, is_retired_provider_id, is_secret_config_key, is_supported_provider,
+    is_supported_provider_identity, MCP_SECRET_MASK,
+};
 use anima_llm::{ProviderConfig, ProviderDef, ProviderRegistry};
 use anima_speech::{TtsProviderDef, TtsProviderKind};
 use anima_store::{ProviderKind, SettingsRepo, StoredProvider};
-use anima_types::{ProviderValidationHash, ProviderValidationState};
+use anima_types::{ProviderInfo, ProviderValidationHash, ProviderValidationState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use crate::models::ambiguous_number;
-use crate::providers::{config_hash, injected_client, validation_identity};
+use crate::providers::{config_hash, injected_client, selected_account, validation_identity};
 use crate::{AppEvent, RuntimeError, RuntimeHandle, Services};
 
 const VALIDATION_KEY: &str = "settings/provider-validation";
@@ -514,19 +517,19 @@ impl RuntimeHandle {
             let mut definitions: Vec<_> = ProviderRegistry::new()
                 .all()
                 .iter()
-                .map(|definition| definition_view(Definition::Chat(*definition)))
+                .filter_map(|definition| definition_view(Definition::Chat(*definition)))
                 .collect();
             definitions.extend(
                 anima_speech::TTS_PROVIDER_DEFS
                     .iter()
-                    .map(|definition| definition_view(Definition::Speech(definition))),
+                    .filter_map(|definition| definition_view(Definition::Speech(definition))),
             );
             definitions.extend(
-                TRANSCRIPTION
-                    .iter()
-                    .map(|definition| definition_view(Definition::Transcription(definition))),
+                TRANSCRIPTION.iter().filter_map(|definition| {
+                    definition_view(Definition::Transcription(definition))
+                }),
             );
-            definitions.push(definition_view(Definition::Piper));
+            definitions.extend(definition_view(Definition::Piper));
             Ok(definitions)
         })
         .await
@@ -553,7 +556,7 @@ impl RuntimeHandle {
     ) -> Result<Option<ProviderAccount>, ProviderToolsError> {
         let target = Target::new(id, instance)?;
         self.read(move |services| {
-            let Some(row) = target.row(services)? else {
+            let Some(row) = target.raw_row(services)?.filter(is_supported_provider) else {
                 return Ok(None);
             };
             let secrets = Secrets::from_config(&row.config);
@@ -636,15 +639,21 @@ impl RuntimeHandle {
         id: &str,
     ) -> Result<ProviderCapabilities, ProviderToolsError> {
         let target = Target::new(id, "")?;
-        self.read(move |services| target.capabilities(services).map(|(caps, _)| caps))
-            .await
+        let family = !id.contains(':');
+        self.read(move |services| {
+            target
+                .definition(services, family)
+                .map(|(def, _)| capabilities(def))
+        })
+        .await
     }
 
     /// Read stock/saved voice metadata, not a fabricated remote voice list.
     pub async fn provider_voices(&self, id: &str) -> Result<VoiceCatalog, ProviderToolsError> {
         let target = Target::new(id, "")?;
+        let family = !id.contains(':');
         self.read(move |services| {
-            let definition = definition(&target.id).ok_or(ProviderToolsError::UnknownProvider)?;
+            let (definition, _) = target.definition(services, family)?;
             if !matches!(definition, Definition::Speech(_) | Definition::Piper) {
                 return Err(ProviderToolsError::Unavailable);
             }
@@ -995,11 +1004,11 @@ impl RuntimeHandle {
         target: Target,
         action: EngineAction,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        let reviewed = target.expected.is_some();
+        let serialize = target.expected.is_some() || !matches!(action, EngineAction::Status);
         let apply = move |services: &Services| target.engine_action(services, action);
-        if reviewed {
-            // Admission, lazy preparation and cache mutation share the same
-            // gate as account replacement. A separate async preflight can race.
+        if serialize {
+            // Even an unreviewed preparation or disposal must use the same
+            // account it admitted before touching the native cache.
             self.write(apply).await
         } else {
             self.read(apply).await
@@ -1008,19 +1017,18 @@ impl RuntimeHandle {
 }
 
 impl Target {
-    fn capabilities(
+    fn definition(
         &self,
         services: &Services,
-    ) -> Result<(ProviderCapabilities, Option<StoredProvider>), ProviderToolsError> {
-        if self.expected.is_none() {
-            if let Some(known) = definition(&self.id) {
-                return Ok((capabilities(known), None));
-            }
-        }
-        let row = self
-            .row(services)?
-            .ok_or(ProviderToolsError::UnknownProvider)?;
-        Ok((capabilities(definition_for_row(&row)?), Some(row)))
+        family: bool,
+    ) -> Result<(Definition, Option<StoredProvider>), ProviderToolsError> {
+        // Known registry ids do not override a retired kind on a saved row.
+        let row = self.selected_row(services, family)?;
+        let adapter = match &row {
+            Some(row) => definition_for_row(row)?,
+            None => definition(&self.id).ok_or(ProviderToolsError::UnknownProvider)?,
+        };
+        Ok((adapter, row))
     }
 
     fn engine_action(
@@ -1028,11 +1036,9 @@ impl Target {
         services: &Services,
         action: EngineAction,
     ) -> Result<EngineStatus, ProviderToolsError> {
-        let (capabilities, row) = self.capabilities(services)?;
-        if self.expected.is_some()
-            && matches!(action, EngineAction::Prepare)
-            && row.as_ref().is_some_and(|row| !row.enabled)
-        {
+        let (definition, row) = self.definition(services, false)?;
+        let capabilities = capabilities(definition);
+        if matches!(action, EngineAction::Prepare) && row.as_ref().is_some_and(|row| !row.enabled) {
             return Err(ProviderToolsError::Disabled);
         }
         let mut status = EngineStatus {
@@ -1118,29 +1124,36 @@ impl Target {
         services: &Services,
         family: bool,
     ) -> Result<Option<StoredProvider>, ProviderToolsError> {
-        if !family {
-            return self.row(services);
+        if is_retired_provider_id(&self.id) {
+            return Err(ProviderToolsError::UnknownProvider);
         }
-        // The repository's last resort (the newest sibling) isn't a chat default.
-        Ok(services
-            .core
-            .provider_repo()
-            .get(&self.id)?
-            .filter(|row| row.is_primary || row.instance_id.is_empty()))
-    }
-
-    fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
-        let row = services
-            .core
-            .provider_repo()
-            .get_instance(&self.id, &self.instance)?;
+        let row = if family {
+            selected_account(&services.core.provider_repo(), &self.id)
+                .map_err(|_| ProviderToolsError::Storage)?
+        } else {
+            self.raw_row(services)?
+        };
         if self
             .expected
             .is_some_and(|stamp| row.as_ref().is_none_or(|row| row.updated_at != stamp))
         {
             return Err(ProviderToolsError::ConfigurationChanged);
         }
+        if row.as_ref().is_some_and(|row| !is_supported_provider(row)) {
+            return Err(ProviderToolsError::UnknownProvider);
+        }
         Ok(row)
+    }
+
+    fn row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
+        self.selected_row(services, false)
+    }
+
+    fn raw_row(&self, services: &Services) -> Result<Option<StoredProvider>, ProviderToolsError> {
+        Ok(services
+            .core
+            .provider_repo()
+            .get_instance(&self.id, &self.instance)?)
     }
 }
 
@@ -1150,13 +1163,14 @@ enum Definition {
     Speech(&'static TtsProviderDef),
     Transcription(&'static Transcription),
     Piper,
+    // A saved local preference, not an adapter offered for new accounts.
+    ReservedOnDevice,
 }
 
-struct Transcription {
+pub(crate) struct Transcription {
     id: &'static str,
     label: &'static str,
-    url: Option<&'static str>,
-    supported: bool,
+    pub(crate) url: Option<&'static str>,
 }
 
 const TRANSCRIPTION: &[Transcription] = &[
@@ -1164,68 +1178,44 @@ const TRANSCRIPTION: &[Transcription] = &[
         id: "whisper-local",
         label: "Whisper (Local)",
         url: None,
-        supported: true,
     },
     Transcription {
         id: "openai-audio-transcription",
         label: "OpenAI",
         url: Some("https://api.openai.com/v1"),
-        supported: true,
     },
     Transcription {
         id: "openai-compatible-audio-transcription",
         label: "OpenAI Compatible",
         url: None,
-        supported: true,
     },
     Transcription {
         id: "openrouter-audio-transcription",
         label: "OpenRouter",
         url: Some("https://openrouter.ai/api/v1"),
-        supported: true,
-    },
-    Transcription {
-        id: "aliyun-nls-transcription",
-        label: "Alibaba Cloud NLS",
-        url: None,
-        supported: false,
-    },
-    Transcription {
-        id: "browser-web-speech-api",
-        label: "Browser Web Speech API",
-        url: None,
-        supported: false,
-    },
-    Transcription {
-        id: "deepgram-transcription",
-        label: "Deepgram",
-        url: Some("https://api.deepgram.com/v1"),
-        supported: true,
     },
     Transcription {
         id: "xai-audio-transcription",
         label: "xAI",
         url: Some("https://api.x.ai/v1"),
-        supported: true,
     },
     Transcription {
         id: "comet-api-transcription",
         label: "CometAPI",
         url: Some("https://api.cometapi.com/v1"),
-        supported: true,
-    },
-    Transcription {
-        id: "mimo-audio-transcription",
-        label: "Xiaomi MiMo",
-        url: Some("https://api.xiaomimimo.com/v1"),
-        supported: false,
     },
 ];
+
+/// Only the remote multipart adapters may receive a recorded utterance.
+pub(crate) fn cloud_transcription(id: &str) -> Option<&'static Transcription> {
+    TRANSCRIPTION
+        .iter()
+        .find(|def| def.id == id && def.id != "whisper-local")
+}
 
 fn speech_id(id: &str) -> &str {
     match id {
         "kokoro" => "kokoro-local",
-        "elevenlabs-native" => "elevenlabs",
         "moss" => "moss-nano-local",
         "pocket" => "pocket-tts-local",
         "ming3" => "ming3-local",
@@ -1234,7 +1224,26 @@ fn speech_id(id: &str) -> &str {
     }
 }
 
+/// These families identify on-device engines without a native adapter. Neither
+/// a legacy protocol tag nor a saved URL authorizes sending their data over HTTP.
+pub fn is_reserved_on_device(id: &str) -> bool {
+    let family = id.split_once(':').map_or(id, |(family, _)| family).trim();
+    [
+        "web-llm",
+        "webllm",
+        "apple-core-ai",
+        "web-rwkv",
+        "moondream-local",
+        "blip-local",
+    ]
+    .iter()
+    .any(|reserved| family.eq_ignore_ascii_case(reserved))
+}
+
 fn definition(id: &str) -> Option<Definition> {
+    if is_reserved_on_device(id) {
+        return Some(Definition::ReservedOnDevice);
+    }
     let id = speech_id(id);
     if let Some(definition) = ProviderRegistry::new().get(id) {
         return Some(Definition::Chat(*definition));
@@ -1248,9 +1257,27 @@ fn definition(id: &str) -> Option<Definition> {
     (id == "piper-local").then_some(Definition::Piper)
 }
 
-/// Custom account ids are not registry ids. Use the same adapter for discovery and inference.
+/// Whether this public account has a usable chat adapter, independently of
+/// whether it is enabled. No endpoint, credential or model is inspected.
+pub fn chat_eligible(row: &ProviderInfo) -> bool {
+    let kind = match row.kind.as_str() {
+        "open-ai-compatible" => ProviderKind::OpenAiCompatible,
+        "local-server" => ProviderKind::LocalServer,
+        _ => return false,
+    };
+    chat_eligible_identity(&row.id, kind)
+}
+
+pub(crate) fn chat_eligible_identity(id: &str, kind: ProviderKind) -> bool {
+    chat_adapter_for(id, kind).is_some()
+}
+
 pub(crate) fn chat_adapter(row: &StoredProvider) -> Option<&'static str> {
-    let definition = definition_for_row(row).ok()?;
+    chat_adapter_for(&row.id, row.kind)
+}
+
+fn chat_adapter_for(id: &str, kind: ProviderKind) -> Option<&'static str> {
+    let definition = definition_for_identity(id, kind)?;
     match definition {
         Definition::Chat(adapter) if capabilities(definition).chat => Some(adapter.id),
         _ => None,
@@ -1258,17 +1285,20 @@ pub(crate) fn chat_adapter(row: &StoredProvider) -> Option<&'static str> {
 }
 
 fn definition_for_row(row: &StoredProvider) -> Result<Definition, ProviderToolsError> {
-    if let Some(definition) = definition(&row.id) {
-        return Ok(definition);
+    definition_for_identity(&row.id, row.kind).ok_or(ProviderToolsError::UnknownProvider)
+}
+
+fn definition_for_identity(id: &str, kind: ProviderKind) -> Option<Definition> {
+    // Old speech and recognition rows were also stored as OpenAI-compatible.
+    // A retired id is never a custom endpoint, even with an otherwise valid kind.
+    if !is_supported_provider_identity(id, kind) {
+        return None;
     }
-    let id = match row.kind {
-        ProviderKind::OpenAiCompatible => "openai-compatible",
-        ProviderKind::Anthropic => "anthropic",
-        ProviderKind::GoogleGemini => "google-generative-ai",
-        ProviderKind::AwsBedrock => "amazon-bedrock",
-        ProviderKind::LocalServer => "ollama",
-    };
-    definition(id).ok_or(ProviderToolsError::UnknownProvider)
+    definition(id).or_else(|| match kind {
+        ProviderKind::OpenAiCompatible => definition("openai-compatible"),
+        ProviderKind::LocalServer => definition("ollama"),
+        _ => None,
+    })
 }
 
 fn capabilities(definition: Definition) -> ProviderCapabilities {
@@ -1283,6 +1313,7 @@ fn capabilities(definition: Definition) -> ProviderCapabilities {
         availability: Availability::Unavailable,
     };
     match definition {
+        Definition::ReservedOnDevice => return result,
         Definition::Chat(definition) => {
             result.availability = if definition.id == "llama-cpp-local" {
                 if cfg!(feature = "local-llm") {
@@ -1314,16 +1345,14 @@ fn capabilities(definition: Definition) -> ProviderCapabilities {
             result.lifecycle = result.speech && definition.kind == TtsProviderKind::KokoroLocal;
         }
         Definition::Transcription(definition) => {
-            result.availability = if !definition.supported {
-                Availability::Unavailable
-            } else if definition.id == "whisper-local" && !cfg!(feature = "whisper-local") {
-                Availability::FeatureDisabled
-            } else {
-                Availability::Supported
-            };
+            result.availability =
+                if definition.id == "whisper-local" && !cfg!(feature = "whisper-local") {
+                    Availability::FeatureDisabled
+                } else {
+                    Availability::Supported
+                };
             result.transcription = result.availability == Availability::Supported;
             result.lifecycle = result.transcription && definition.id == "whisper-local";
-            result.streaming = result.transcription && definition.id == "deepgram-transcription";
         }
         Definition::Piper => {
             result.availability = if cfg!(any(
@@ -1350,8 +1379,9 @@ fn credential(key: &str, label: &str, secret: bool, required: bool) -> Credentia
     }
 }
 
-fn definition_view(definition: Definition) -> ProviderDefinition {
+fn definition_view(definition: Definition) -> Option<ProviderDefinition> {
     let (id, label, category, url, credentials) = match definition {
+        Definition::ReservedOnDevice => return None,
         Definition::Chat(definition) => (
             definition.id,
             definition.label,
@@ -1384,7 +1414,12 @@ fn definition_view(definition: Definition) -> ProviderDefinition {
             if definition.id == "whisper-local" {
                 Vec::new()
             } else {
-                vec![credential("api_key", "API key", true, true)]
+                vec![credential(
+                    "api_key",
+                    "API key",
+                    true,
+                    definition.url.is_some(),
+                )]
             },
         ),
         Definition::Piper => (
@@ -1395,14 +1430,14 @@ fn definition_view(definition: Definition) -> ProviderDefinition {
             Vec::new(),
         ),
     };
-    ProviderDefinition {
+    Some(ProviderDefinition {
         id: id.to_owned(),
         label: label.to_owned(),
         category,
         base_url: url.map(str::to_owned),
         credentials,
         capabilities: capabilities(definition),
-    }
+    })
 }
 
 struct Credentials {
@@ -1424,54 +1459,39 @@ pub(crate) fn credential_status(row: &StoredProvider) -> (bool, bool) {
 }
 
 fn credentials(definition: Definition, config: &Value) -> Credentials {
-    let api_key = config
-        .get("api_key")
-        .or_else(|| config.get("apiKey"))
-        .and_then(Value::as_str)
-        .is_some_and(|key| !key.trim().is_empty() && key.trim() != MCP_SECRET_MASK);
-    let mut present = api_key;
+    let supplied = |field: Option<&Value>| {
+        field
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty() && value.trim() != MCP_SECRET_MASK)
+    };
+    let api_key = supplied(config.get("api_key").or_else(|| config.get("apiKey")));
+    let endpoint = || supplied(config.get("base_url").or_else(|| config.get("baseUrl")));
     let complete = match definition {
         Definition::Chat(definition) => {
-            let mut complete = true;
-            for field in definition
-                .credential
-                .fields
-                .iter()
-                .filter(|field| field.secret)
-            {
-                let supplied = if field.key == "api_key" {
-                    api_key
-                } else {
-                    configured(config, field.key)
-                };
-                present |= supplied;
-                complete &= supplied || !field.required;
-            }
-            complete
+            // An account-scoped endpoint needs its account identifier unless
+            // the saved URL already supplies the entire endpoint.
+            (!definition.credential.requires_api_key() || api_key)
+                && (definition
+                    .credential
+                    .field("account_id")
+                    .is_none_or(|field| !field.required)
+                    || endpoint()
+                    || supplied(
+                        config
+                            .get("account_id")
+                            .or_else(|| config.get("accountId"))
+                            .or_else(|| config.get("extra_json")?.get("account_id")),
+                    ))
         }
         Definition::Speech(definition) => !definition.requires_api_key || api_key,
-        Definition::Transcription(definition) => definition.id == "whisper-local" || api_key,
-        Definition::Piper => true,
+        Definition::Transcription(definition) if definition.url.is_some() => api_key,
+        Definition::Transcription(definition) => definition.id == "whisper-local" || endpoint(),
+        Definition::Piper | Definition::ReservedOnDevice => true,
     };
-    Credentials { present, complete }
-}
-
-fn configured(config: &Value, field: &str) -> bool {
-    let normalize = |key: &str| {
-        key.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    let expected = normalize(field);
-    config.as_object().is_some_and(|object| {
-        object.iter().any(|(key, value)| {
-            normalize(key) == expected
-                && value.as_str().is_some_and(|value| {
-                    !value.trim().is_empty() && value.trim() != MCP_SECRET_MASK
-                })
-        })
-    })
+    Credentials {
+        present: api_key,
+        complete,
+    }
 }
 
 fn is_local(id: &str) -> bool {
@@ -1482,6 +1502,12 @@ async fn discover(
     services: &Services,
     row: &StoredProvider,
 ) -> Result<Vec<ProviderModel>, ProviderToolsError> {
+    let Definition::Chat(definition) = definition_for_row(row)? else {
+        return Err(ProviderToolsError::Unavailable);
+    };
+    if !capabilities(Definition::Chat(definition)).models {
+        return Err(ProviderToolsError::Unavailable);
+    }
     let injected = injected_client(services, row).map_err(|_| ProviderToolsError::Storage)?;
     let discovered = if let Some(provider) = injected {
         tokio::time::timeout(DISCOVERY_TIMEOUT, provider.models())
@@ -1489,12 +1515,6 @@ async fn discover(
             .map_err(|_| ProviderToolsError::DiscoveryFailed)?
             .map_err(|_| ProviderToolsError::DiscoveryFailed)?
     } else {
-        let Definition::Chat(definition) = definition_for_row(row)? else {
-            return Err(ProviderToolsError::Unavailable);
-        };
-        if !capabilities(Definition::Chat(definition)).models {
-            return Err(ProviderToolsError::Unavailable);
-        }
         let config: ProviderConfig = serde::Deserialize::deserialize(&row.config)
             .map_err(|_| ProviderToolsError::InvalidConfiguration)?;
         let client = anima_llm::build_client(&definition, config)

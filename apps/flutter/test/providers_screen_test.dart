@@ -37,9 +37,9 @@ RpcReply _err(String action, String message) => RpcReply(
   error: RpcError(code: 'rpc_bad_payload', message: message),
 );
 
-/// Merged `providers.registry` rows for the picker: four chat definitions
-/// covering four of the five save kinds, one speech row and one
-/// transcription row (both must be filtered out of the picker).
+/// A mixed registry can come from an older daemon. Only current chat
+/// adapters may populate the account editor, even when a retired family
+/// presents itself as compatible.
 List<Map<String, dynamic>> _registryProviders() => <Map<String, dynamic>>[
   <String, dynamic>{
     'id': 'openai',
@@ -58,65 +58,29 @@ List<Map<String, dynamic>> _registryProviders() => <Map<String, dynamic>>[
     ],
   },
   <String, dynamic>{
-    'id': 'anthropic-def',
-    'label': 'Anthropic',
+    'id': 'ollama',
+    'label': 'Local server',
+    'category': 'chat',
+    'kind': 'local-server',
+    'baseUrl': 'http://localhost:11434/v1',
+  },
+  <String, dynamic>{
+    'id': 'google-generative-ai',
+    'label': 'Retired family',
+    'category': 'chat',
+    'kind': 'open-ai-compatible',
+  },
+  <String, dynamic>{
+    'id': 'other',
+    'label': 'Retired adapter',
     'category': 'chat',
     'kind': 'anthropic',
-    'baseUrl': 'https://api.anthropic.com/v1',
-    'compat': <String, dynamic>{'chat': true},
-    'credentials': <Map<String, dynamic>>[
-      <String, dynamic>{
-        'key': 'api_key',
-        'label': 'API Key',
-        'secret': true,
-        'required': true,
-      },
-    ],
   },
   <String, dynamic>{
-    'id': 'google-def',
-    'label': 'Google Gemini',
-    'category': 'chat',
-    'kind': 'google-gemini',
-    'baseUrl': 'https://generativelanguage.googleapis.com/v1beta',
-    'compat': <String, dynamic>{'chat': true},
-    'credentials': <Map<String, dynamic>>[
-      <String, dynamic>{
-        'key': 'api_key',
-        'label': 'Gemini API Key',
-        'secret': true,
-        'required': true,
-      },
-    ],
-  },
-  <String, dynamic>{
-    'id': 'bedrock-def',
-    'label': 'Amazon Bedrock',
-    'category': 'chat',
-    'kind': 'aws-bedrock',
-    'baseUrl': null,
-    'compat': <String, dynamic>{'chat': false},
-    'credentials': <Map<String, dynamic>>[
-      <String, dynamic>{
-        'key': 'region',
-        'label': 'AWS Region',
-        'secret': false,
-        'required': true,
-      },
-      <String, dynamic>{
-        'key': 'aws_access_key_id',
-        'label': 'AWS Access Key ID',
-        'secret': true,
-        'required': true,
-      },
-    ],
-  },
-  <String, dynamic>{
-    'id': 'elevenlabs-speech',
-    'label': 'ElevenLabs Speech',
+    'id': 'openai-audio-speech',
+    'label': 'Speech only',
     'category': 'speech',
-    'kind': 'ElevenLabsNative',
-    'requiresApiKey': true,
+    'kind': 'open-ai-compatible',
   },
   <String, dynamic>{
     'id': 'whisper-local',
@@ -136,8 +100,9 @@ Map<String, dynamic> _seededProvider() => <String, dynamic>{
 Future<_RecordingProviderClient> _pump(
   tester, {
   List<Map<String, dynamic>> providers = const <Map<String, dynamic>>[],
+  String? initialProviderId,
 }) async {
-  final client = _RecordingProviderClient();
+  final client = _RecordingProviderClient()..emitStatus(DaemonConnectionState.connected);
   addTearDown(client.dispose);
   client.handler = (action, _) {
     if (action == 'providers.list') {
@@ -162,7 +127,9 @@ Future<_RecordingProviderClient> _pump(
   };
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: ProvidersScreen(client: client)),
+      home: Scaffold(
+        body: ProvidersScreen(client: client, initialProviderId: initialProviderId),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -220,7 +187,7 @@ void main() {
       find.widgetWithText(TextField, 'Provider ID'),
       'p-new',
     );
-    await selectKind(tester, 'Anthropic');
+    await selectKind(tester, 'OpenAI');
     await tester.enterText(find.widgetWithText(TextField, 'Model'), 'qwen');
     await tester.enterText(
       find.widgetWithText(TextField, 'Base URL'),
@@ -240,7 +207,7 @@ void main() {
     );
     expect(saveCall.payload, <String, dynamic>{
       'id': 'p-new',
-      'kind': 'anthropic',
+      'kind': 'open-ai-compatible',
       'model': 'qwen',
       'baseUrl': 'http://localhost:11434/v1',
       'enabled': true,
@@ -272,8 +239,14 @@ void main() {
     await tester.pump();
 
     expect(client.calls.where((c) => c.action == 'providers.save'), isEmpty);
-    // The kind dropdown always holds a supported value, so only the id can be missing.
     expect(find.text('Provider id and kind are required.'), findsOneWidget);
+
+    await selectKind(tester, 'OpenAI');
+    await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'GEMINI');
+    tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save')).onPressed!();
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.action == 'providers.save'), isEmpty);
+    expect(client.calls.where((c) => c.action == 'providers.models'), isEmpty);
   });
 
   testWidgets('save RPC failure shows a sanitized error, no success status', (
@@ -299,7 +272,7 @@ void main() {
     };
 
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'Google Gemini');
+    await selectKind(tester, 'Local server');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -461,44 +434,66 @@ void main() {
   ) async {
     final client = await _pump(
       tester,
-      providers: <Map<String, dynamic>>[_seededProvider()],
+      initialProviderId: 'p-openai:*',
+      providers: [
+        {..._seededProvider(), 'updatedAt': 1700000000123},
+        {..._seededProvider(), 'instanceId': 'work', 'isPrimary': true, 'updatedAt': 94},
+      ],
     );
-
-    await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
+    expect(find.text('Editing p-openai:*'), findsOneWidget);
     tester
         .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Delete'))
         .onPressed!();
     await tester.pumpAndSettle();
+    expect(find.textContaining('Delete instance p-openai:*?'), findsOneWidget);
+    expect(client.calls.where((c) => c.action == 'providers.delete'), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
 
     expect(
-      client.calls.firstWhere((c) => c.action == 'providers.delete').payload,
-      <String, dynamic>{'id': 'p1'},
+      client.calls.singleWhere((c) => c.action == 'providers.delete').payload,
+      {'expectedProviderId': 'p-openai:*', 'expectedUpdatedAt': 1700000000123},
     );
-    expect(find.text('Deleted provider p1'), findsOneWidget);
+    expect(client.calls.where((c) => c.action == 'providers.list'), hasLength(2));
+    expect(find.text('Deleted provider p-openai:*'), findsOneWidget);
+    expect(find.text('Editing p-openai:*'), findsNothing);
   });
 
   testWidgets('delete RPC failure shows a sanitized error, no success status', (
     tester,
   ) async {
-    final client = await _pump(tester);
-    client.handler = (action, _) {
-      if (action == 'providers.list') {
-        return _ok(action, <String, dynamic>{
-          'providers': <Map<String, dynamic>>[],
-        });
+    final client = await _pump(
+      tester,
+      initialProviderId: 'p-openai:lab',
+      providers: [
+        {..._seededProvider(), 'baseUrl': '', 'instanceId': 'lab', 'updatedAt': 42},
+      ],
+    );
+    final model = find.widgetWithText(TextField, 'Model');
+    await tester.enterText(model, 'unsaved-model');
+    client.handler = (action, payload) {
+      // An older host requires a legacy ID; a fallback request could delete
+      // a replacement account without checking the reviewed revision.
+      if (action == 'providers.delete' &&
+          ['id', 'providerId', 'provider_id'].any(payload!.containsKey)) {
+        return _ok(action, {'ok': true, 'deleted': true});
       }
       return _err(
         action,
-        'failed to POST https://api.openai.com/v1 (key sk-LEAKED)',
+        'missing id at https://api.openai.com/v1 (key sk-LEAKED)',
       );
     };
 
-    await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
     tester
         .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Delete'))
         .onPressed!();
     await tester.pumpAndSettle();
-
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(client.calls.singleWhere((c) => c.action == 'providers.delete').payload,
+        {'expectedProviderId': 'p-openai:lab', 'expectedUpdatedAt': 42});
+    expect(find.text('Editing p-openai:lab'), findsOneWidget);
+    expect(tester.widget<TextField>(model).controller!.text, 'unsaved-model');
     expect(
       find.text('The daemon could not complete the request.'),
       findsOneWidget,
@@ -560,6 +555,7 @@ void main() {
     // rotateSecrets must also be absent so the daemon does not rotate.
     expect(saveCall.payload, <String, dynamic>{
       'id': 'p-openai',
+      'instanceId': '*',
       'kind': 'open-ai-compatible',
       'enabled': false,
     });
@@ -605,7 +601,7 @@ void main() {
     // A save reports only what the daemon answered ({ok, id}) — the screen
     // adds no validation verdict of its own.
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'Google Gemini');
+    await selectKind(tester, 'Local server');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -648,7 +644,7 @@ void main() {
 
     // The same absence of an invented verdict must hold after a save.
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'Google Gemini');
+    await selectKind(tester, 'Local server');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -753,18 +749,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(picker);
       await tester.pumpAndSettle();
-      for (final label in <String>[
-        'OpenAI',
-        'Anthropic',
-        'Google Gemini',
-        'Amazon Bedrock',
-      ]) {
-        expect(find.text(label), findsWidgets);
-      }
-      // Speech and transcription rows never become add-instance definitions.
-      expect(find.text('ElevenLabs Speech'), findsNothing);
+      expect(find.text('OpenAI'), findsWidgets);
+      expect(find.text('Local server'), findsWidgets);
+      expect(find.text('Retired family'), findsNothing);
+      expect(find.text('Retired adapter'), findsNothing);
+      expect(find.text('Speech only'), findsNothing);
       expect(find.text('Whisper'), findsNothing);
-      await tester.tap(find.text('Amazon Bedrock').last);
+      await tester.tap(find.text('Local server').last);
       await tester.pumpAndSettle();
 
       // A pick prefills the definition id when the id field is still empty.
@@ -773,7 +764,7 @@ void main() {
             .widget<TextField>(find.widgetWithText(TextField, 'Provider ID'))
             .controller!
             .text,
-        'bedrock-def',
+        'ollama',
       );
       final saveCall = <String, dynamic>{};
       await tester.enterText(
@@ -786,7 +777,7 @@ void main() {
       await tester.pumpAndSettle();
       final call = client.calls.firstWhere((c) => c.action == 'providers.save');
       saveCall.addAll(call.payload ?? <String, dynamic>{});
-      expect(saveCall['kind'], 'aws-bedrock');
+      expect(saveCall['kind'], 'local-server');
     },
   );
 
@@ -816,7 +807,7 @@ void main() {
       find.widgetWithText(TextField, 'Provider ID'),
       'p-invalid',
     );
-    await selectKind(tester, 'Anthropic');
+    await selectKind(tester, 'OpenAI');
     await tester.enterText(
       find.widgetWithText(TextField, 'Model'),
       'bad-model',
@@ -891,22 +882,41 @@ void main() {
           ..._seededProvider(),
           'instanceId': 'inst-2',
           'label': 'Second',
+          'updatedAt': 52,
         },
+        {..._seededProvider(), 'label': 'Second', 'updatedAt': 77},
       ],
     );
     final btn = find.byKey(const Key('delete-instance-inst-2'));
     await reveal(tester, btn);
     tester.widget<TextButton>(btn).onPressed!();
     await tester.pumpAndSettle();
-    // confirm dialog
-    await tester.tap(find.text('Delete').last);
+    expect(find.textContaining('Second (p-openai:inst-2)'), findsOneWidget);
+    expect(client.calls.where((c) => c.action == 'providers.delete'), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
-    final deleteCall = client.calls.firstWhere(
+    final deleteCall = client.calls.singleWhere(
       (c) => c.action == 'providers.delete',
     );
     expect(deleteCall.payload, <String, dynamic>{
-      'id': 'p-openai',
-      'instanceId': 'inst-2',
+      'expectedProviderId': 'p-openai:inst-2',
+      'expectedUpdatedAt': 52,
     });
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final family = await _pump(tester, providers: [
+      {..._seededProvider(), 'updated_at': 91},
+      {..._seededProvider(), 'instanceId': 'work', 'isPrimary': true, 'updatedAt': 92},
+    ]);
+    final defaultButton = find.byKey(const Key('delete-instance-p-openai'));
+    await reveal(tester, defaultButton);
+    tester.widget<TextButton>(defaultButton).onPressed!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(
+      family.calls.singleWhere((c) => c.action == 'providers.delete').payload,
+      {'expectedProviderId': 'p-openai:*', 'expectedUpdatedAt': 91},
+    );
   });
 }

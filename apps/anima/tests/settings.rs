@@ -118,6 +118,8 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
     );
     for query in [
         "zzz-no-match",
+        "live conversation",
+        "gemini live",
         "connection",
         "pairing",
         "artistry",
@@ -131,6 +133,14 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
         assert!(node(&rt.accessibility_json(), "settings-search-empty").is_some());
         rt.click("settings-search-clear");
     }
+    // The unrelated Live2D editor can still match this term.
+    type_text(&mut rt, "live");
+    assert!(
+        !results(&rt)
+            .iter()
+            .any(|id| id == "settings-search-result-area-voice")
+    );
+    rt.click("settings-search-clear");
     for query in ["system", "  SYSTEM  ", "sYsTeM"] {
         type_text(&mut rt, query);
         assert_eq!(
@@ -1598,6 +1608,22 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
             enabled: false, updated_at: 0, instance_id: String::new(), is_primary: false,
         }).unwrap();
     }
+    for (id, kind) in [
+        ("google-gemini", ProviderKind::OpenAiCompatible),
+        ("openai", ProviderKind::GoogleGemini),
+    ] {
+        repo.upsert_instance(&StoredProvider {
+            id: id.into(),
+            kind,
+            label: "Retired search marker".into(),
+            config: json!({"model":"retired-model-marker"}),
+            enabled: true,
+            updated_at: 1,
+            instance_id: "old".into(),
+            is_primary: true,
+        })
+        .unwrap();
+    }
     drop(repo);
     anima_store::CardRepo::new(db)
         .insert("card-1", r#"{"name":"Mika"}"#, "Mika")
@@ -1606,6 +1632,12 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
     let mut rt = test_app_with_runtime("settings", SIZE, profile)
         .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
     rt.frame(DT);
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "settings-provider-status")
+            .and_then(|status| status.get("name"))
+            .and_then(Value::as_str)
+            == Some("Providers: 0 enabled")
+    });
     search(&mut rt, "providers (speech)");
     until(&mut rt, |rt| {
         rt.find("settings-search-result-prov-kokoro-local:")
@@ -1655,6 +1687,9 @@ fn account_categories_come_from_the_registry_not_endpoints_or_private_options() 
         "private-host",
         "private-nested-marker",
         "private-scalar-task",
+        "retired search marker",
+        "retired-model-marker",
+        "google-gemini",
         "42",
         "zzz-no-such-term",
         "/settings/providers/",

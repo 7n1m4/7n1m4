@@ -48,7 +48,7 @@ def case(name="chat sends hello", *, status="pending", feature="chat", line=4):
         "feature": feature,
         "status": status,
     }
-    if status not in {"pending", "retired"}:
+    if status not in {"pending", "retired", "withdrawn"}:
         row["target"] = {
             "package": "anima-runtime",
             "binary": "lib",
@@ -294,6 +294,114 @@ class InventoryValidationTests(unittest.TestCase):
         self.assertEqual(checker.validate(checker.seal([row, asset()]), final=True), [row])
 
 
+class ProductWithdrawalTests(unittest.TestCase):
+    def setUp(self):
+        live = case("live sends audio", feature="voice", status="ported")
+        live["original"].update(skip="Requires a microphone", input="Send a live audio chunk",
+                                expect="The open remote session receives that chunk")
+        live.update(audit=review(), skip_review="Capture replaced with recorded audio",
+                    corrections=["The first witness only opened the session"], coverage="Chunk received")
+        stream = case("streaming transcript — final", feature="voice", line=12)
+        stream["original"].update(input="Finish streamed speech", expect="One final transcript arrives")
+        stream["audit"] = review("strengthen")
+        self.before = [live, stream]
+        self.previous = checker.seal(self.before)
+        self.withdrawn = [
+            dict({key: value for key, value in row.items() if key not in {"target", "coverage"}},
+                 status="withdrawn", current=None, decision="openai-compatible-and-local-only",
+                 reason="ProviderCut: The continuous remote audio session was removed")
+            for row in self.before
+        ]
+        # Authorize only these two synthetic originals; never amend the production decision.
+        originals = sorted(json.dumps(row["original"], sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=False) for row in self.before)
+        digest = hashlib.sha256(("\n".join(originals) + "\n").encode("utf-8")).hexdigest()
+        self.approval = patch.object(checker, "_PROVIDER_CUT", (2, digest))
+
+    def test_full_cohort_preserves_reviews_but_only_retained_targets_run(self):
+        kept = case(status="existing")
+        kept["audit"] = review()
+        with self.approval:
+            rows = checker.seal([*reversed(self.withdrawn), kept])
+            self.assertEqual(checker.validate(rows, self.previous, final=True), [kept])
+            self.assertEqual(checker.validate_audit(rows, feature="voice"), self.withdrawn[::-1])
+            self.assertEqual(checker.validate(rows, feature="voice"), [])
+            with self.assertRaises(ValueError):
+                checker.validate(checker.seal([*self.withdrawn, case()]), final=True)
+
+    def test_unapproved_incomplete_substituted_and_rewritten_cohorts_fail_even_if_resealed(self):
+        with self.assertRaises(ValueError):
+            checker.seal(self.withdrawn)
+        first, second = self.withdrawn
+        other = {**second, "original": case("retained dictation", feature="voice")["original"]}
+        edited = {**second, "original": {**second["original"], "expect": "Any partial transcript"}}
+        with self.approval:
+            for body in [[first], [first, other], [first, edited], [first, second, other]]:
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    checker.seal(body)
+            with self.assertRaises(ValueError):
+                checker.validate(checker.seal(self.withdrawn), checker.seal(self.before[:1]))
+
+    def test_withdrawal_needs_an_explanation_review_removed_source_and_no_credit(self):
+        first, second = self.withdrawn
+        with self.approval:
+            rows = checker.seal(self.withdrawn)
+            for key in ("decision", "reason", "audit", "current", "skip_review"):
+                with self.subTest(missing=key), self.assertRaises(ValueError):
+                    checker.validate_audit([{k: v for k, v in first.items() if k != key}, *rows[1:]])
+            for extra in [{"current": first["original"]}, {"decision": "unknown"}, {"decision": []},
+                          {"reason": "ProviderCut:  "}, {"target": self.before[0]["target"]},
+                          {"retirement": "transport"}, {"coverage": "The session opens"}]:
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    checker.validate([{**first, **extra}, *rows[1:]])
+            with self.assertRaises(ValueError):
+                checker.seal([{**self.before[1], "decision": second["decision"]}])
+
+    def test_compare_prevents_rewriting_reviews_or_restoring_the_whole_cohort(self):
+        first, second = self.withdrawn
+        with self.approval:
+            for change in [{"feature": "chat"}, {"audit": review("adapt")},
+                           {"skip_review": "A different review"}, {"corrections": ["Rewritten"]}]:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    checker.validate(checker.seal([{**first, **change}, second]), self.previous)
+            missing = {key: value for key, value in first.items() if key != "corrections"}
+            with self.assertRaises(ValueError):
+                checker.validate(checker.seal([missing, second]), self.previous)
+            restored = [{**row, "current": row["original"], "reason": "Reopen old mapping"}
+                        for row in self.before]
+            restored[1]["corrections"] = ["Reopen the streaming transcript"]
+            with self.assertRaises(ValueError):
+                checker.validate(checker.seal(restored), checker.seal(self.withdrawn))
+
+    def test_live_source_or_audit_cannot_hide_behind_a_withdrawal(self):
+        source = self.before[1]["original"]
+        with self.approval:
+            alias = dict(case(), current=source, audit=review(), reason="Relocated live case")
+            with self.assertRaises(ValueError):
+                checker.seal([*self.withdrawn, alias])
+            into = {key: source[key] for key in ("file", "name", "line")}
+            retained = dict(case(), audit={**review("merge"), "into": into})
+            with self.assertRaises(ValueError):
+                checker.validate_audit(checker.seal([*self.withdrawn, retained]))
+            for additive in [False, True]:
+                for line in [source["line"], source["line"] + 2]:
+                    incoming = {**self.before[1], "original": {**source, "line": line}}
+                    with self.subTest(additive=additive, line=line), self.assertRaises(ValueError):
+                        checker._discovery_match(self.withdrawn, [incoming], additive=additive)
+
+    def test_only_withdrawals_pass_audit_not_feature_or_final_and_never_invoke_cargo(self):
+        with self.approval, tempfile.TemporaryDirectory() as tmp, patch.object(rune_cargo, "verify") as verify:
+            write_jsonl(Path(tmp) / "previous.jsonl", self.previous)
+            write_jsonl(Path(tmp) / "current.jsonl", checker.seal(self.withdrawn))
+            args = ["--root", tmp, "--inventory", "current.jsonl", "--compare", "previous.jsonl"]
+            self.assertEqual(run_main([*args, "--audit"]), 0)
+            self.assertEqual(run_main(args), 0)
+            for gate in [["--feature", "voice"], ["--final"]]:
+                with self.subTest(gate=gate):
+                    self.assertNotEqual(run_main([*args, *gate]), 0)
+            verify.assert_not_called()
+
+
 class AuditValidationTests(unittest.TestCase):
     def test_audit_requires_review_of_every_selected_case_not_assets(self):
         chat = case()
@@ -512,6 +620,11 @@ class CargoProofTests(unittest.TestCase):
             rune_cargo.verify_output([], self.listing(), self.execution())
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
             rune_cargo.verify([], Path(tmp))
+
+    def test_withdrawn_case_cannot_reclaim_a_passing_target_directly(self):
+        forged = {**self.row, "status": "withdrawn"}
+        with self.assertRaises(ValueError):
+            rune_cargo.verify_output([forged], self.listing(), self.execution())
 
     def test_listing_alone_is_never_success(self):
         with self.assertRaises(ValueError):

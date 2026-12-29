@@ -6,7 +6,6 @@
 //! serialized write worker and use the existing core settings store, including
 //! its transactional provider/consciousness pair writes.
 
-use anima_core::SettingsStore;
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
     ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
@@ -14,6 +13,7 @@ use anima_core::settings::{
     PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
     StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
 };
+use anima_core::SettingsStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
@@ -32,8 +32,8 @@ pub mod render_options;
 mod voice_profiles;
 pub(crate) use voice_profiles::valid_voice_profile_base;
 pub use voice_profiles::{
-    VoiceProfile, VoiceProfileError, VoiceProfileRead, VoiceProfileRevision, VoiceProfiles,
-    valid_voice_profile_id,
+    valid_voice_profile_id, VoiceProfile, VoiceProfileError, VoiceProfileRead,
+    VoiceProfileRevision, VoiceProfiles,
 };
 
 mod sealed {
@@ -509,6 +509,69 @@ fn vision_row(core: &anima_core::AppCore) -> Result<(Value, VisionPreference), S
     ))
 }
 
+/// Preferences may name an unconfigured account, including a local engine.
+/// A retired family or a saved account using a retired protocol is different:
+/// neither may become a new route, even through a generic settings edit.
+pub(crate) fn validate_provider_selection(
+    core: &anima_core::AppCore,
+    provider: &str,
+) -> Result<(), SettingsError> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Ok(());
+    }
+    if anima_core::providers::is_retired_provider_id(provider)
+        || crate::providers::selected_account(&core.provider_repo(), provider)
+            .map_err(|_| SettingsError::Storage)?
+            .is_some_and(|row| !anima_core::providers::is_supported_provider(&row))
+    {
+        return Err(SettingsError::Invalid);
+    }
+    Ok(())
+}
+
+fn validate_edited_section<S: PublicSection>(
+    core: &anima_core::AppCore,
+    before: &Value,
+    after: &Value,
+) -> Result<(), SettingsError> {
+    if S::KEY == SpeechSettings::KEY && before["voiceProfiles"] != after["voiceProfiles"] {
+        voice_profiles::guard_base_changes(core, before, after)?;
+    }
+    // An imported selection remains readable. Volume, VAD and other unrelated
+    // edits must neither reselect the account nor require replacing it.
+    let edited = after
+        .get("activeProvider")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            [
+                "activeProvider",
+                "activeModel",
+                "activeCustomModel",
+                "voice",
+            ]
+            .into_iter()
+            .any(|key| before[key] != after[key])
+                || (after["enabled"] == true && before["enabled"] != true)
+        });
+    if let Some(provider) = edited {
+        if S::KEY == SpeechSettings::KEY && crate::voice::is_virtual_provider(provider) {
+            let speech = SpeechSettings::deserialize(after).map_err(|_| SettingsError::Invalid)?;
+            if let Some(base) = crate::voice::selected_profile(&speech)
+                .and_then(|profile| profile.get("baseProvider")?.as_str())
+            {
+                validate_provider_selection(core, base)?;
+            }
+            return Ok(());
+        }
+        validate_provider_selection(core, provider)?;
+    }
+    // JSON cannot represent non-finite floats. Decode the edited shape before
+    // null can be mistaken for a reset patch.
+    S::deserialize(after).map_err(|_| SettingsError::Invalid)?;
+    Ok(())
+}
+
 /// Number of most recently favorited characters kept on the stage.
 pub const CHARACTER_FAVORITES_LIMIT: usize = 3;
 
@@ -845,8 +908,8 @@ impl crate::RuntimeHandle {
         &self,
         policy: UpdatePolicy,
         change: impl FnOnce(&mut S, &Value, &crate::Services) -> Result<(), SettingsError>
-        + Send
-        + 'static,
+            + Send
+            + 'static,
     ) -> Result<S, SettingsError> {
         self.write(move |services| {
             let store = services.core.settings();
@@ -861,9 +924,7 @@ impl crate::RuntimeHandle {
                 return Err(SettingsError::Invalid);
             }
             let after = serde_json::to_value(&section).map_err(|_| SettingsError::Invalid)?;
-            // JSON cannot represent non-finite floats; rejecting the edited
-            // shape here prevents null from being mistaken for a reset patch.
-            S::deserialize(&after).map_err(|_| SettingsError::Invalid)?;
+            validate_edited_section::<S>(&services.core, &before, &after)?;
             if matches!(policy, UpdatePolicy::EditStrip) {
                 if before != after {
                     let saved = strip_edit(&store, &before, after)?;

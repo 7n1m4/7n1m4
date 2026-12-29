@@ -171,10 +171,16 @@ async fn browsing_metadata_never_probes_and_distinguishes_real_adapters() {
         .any(|f| f.key == "api_key" && f.secret && f.required));
     for id in [
         "amazon-bedrock",
-        "ming3-local",
         "browser-web-speech-api",
         "mimo-audio-transcription",
     ] {
+        assert!(!definitions.iter().any(|definition| definition.id == id));
+        assert!(matches!(
+            handle.provider_capabilities(id).await,
+            Err(ProviderToolsError::UnknownProvider)
+        ));
+    }
+    for id in ["ming3-local", "moss-nano-local"] {
         let unavailable = handle.provider_capabilities(id).await.unwrap();
         assert_eq!(unavailable.availability, Availability::Unavailable, "{id}");
         assert!(
@@ -202,17 +208,16 @@ async fn browsing_metadata_never_probes_and_distinguishes_real_adapters() {
     let voices = handle.provider_voices("kokoro-local").await.unwrap();
     assert!(voices.voices.iter().any(|voice| voice.id == "af_bella"));
     let catalog = handle.provider_catalog().await.unwrap();
-    assert!(catalog
+    assert!(!catalog
         .platforms
         .iter()
         .any(|platform| platform.id == "google"));
-    let gemini = catalog
+    let groq = catalog
         .models
         .iter()
-        .find(|model| model.model_id == "gemini-3.5-flash")
+        .find(|model| model.platform == "groq" && model.model_id == "openai/gpt-oss-120b")
         .unwrap();
-    assert_eq!(gemini.platform, "google");
-    assert_eq!(gemini.limits.as_ref().unwrap().rpm, Some(10));
+    assert_eq!(groq.limits.as_ref().unwrap().rpm, Some(30));
     assert!(catalog
         .transcription_models
         .iter()
@@ -237,6 +242,225 @@ async fn browsing_metadata_never_probes_and_distinguishes_real_adapters() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reserved_on_device_accounts_never_reach_http_adapters() {
+    use anima_core::settings::{ChatProviderSettings, SettingsSection};
+    use anima_runtime::provider_tools::chat_eligible;
+
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let settings = SettingsRepo::new(db.clone());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let ids = [
+        "web-llm",
+        "webllm",
+        "apple-core-ai",
+        "web-rwkv",
+        "moondream-local",
+        "blip-local",
+        "WEB-LLM",
+    ];
+    for id in ids {
+        for (instance, kind) in [
+            ("local", ProviderKind::LocalServer),
+            ("compatible", ProviderKind::OpenAiCompatible),
+        ] {
+            let mut account = row(
+                id,
+                instance,
+                json!({"base_url":endpoint, "api_key":SECRET, "model":"private-model"}),
+            );
+            account.kind = kind;
+            account.is_primary = instance == "local";
+            repo.upsert_instance(&account).unwrap();
+        }
+    }
+    let mut no_url = row("web-llm", "offline", json!({"model":"offline"}));
+    no_url.kind = ProviderKind::LocalServer;
+    repo.upsert_instance(&no_url).unwrap();
+    settings
+        .set(
+            ChatProviderSettings::KEY,
+            &json!({"activeProvider":"web-llm"}),
+        )
+        .unwrap();
+    let before = repo.list().unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let accounts = handle.providers().await.unwrap();
+    assert_eq!(accounts.len(), before.len());
+    assert!(accounts.iter().all(|account| !chat_eligible(account)));
+    assert!(!serde_json::to_string(&accounts).unwrap().contains(SECRET));
+    assert!(handle
+        .select_provider("web-llm:offline", "wrong")
+        .await
+        .is_err());
+    for id in ids {
+        assert!(handle.select_provider(id, "wrong").await.is_err());
+        for instance in ["local", "compatible"] {
+            let selector = format!("{id}:{instance}");
+            assert!(handle.select_provider(&selector, "wrong").await.is_err());
+            let result = async {
+                let discovered = handle.provider_models(id, instance).await;
+                assert!(matches!(discovered, Err(ProviderToolsError::Unavailable)));
+                let check = handle.validate_provider(id, instance, true).await.unwrap();
+                assert_eq!(check.reason, Some(ValidationFailure::Unavailable));
+                assert!(check.has_credentials && !check.valid && !check.bypassed);
+            };
+            tokio::select! {
+                _ = listener.accept() => panic!("an on-device account attempted HTTP"),
+                () = result => {}
+            }
+            let caps = handle.provider_capabilities(&selector).await.unwrap();
+            assert_eq!(caps.availability, Availability::Unavailable);
+            assert!(!caps.chat && !caps.models && !caps.tools);
+            let status = handle.provider_engine_status(id, instance).await.unwrap();
+            assert_eq!(status.state, EngineState::Unavailable);
+        }
+    }
+    // The restriction is on exact engine identities, not the local protocol
+    // or substrings in a user's own server name.
+    let mut custom = row(
+        "my-web-llm",
+        "",
+        json!({"base_url":endpoint, "model":"local-model"}),
+    );
+    custom.kind = ProviderKind::LocalServer;
+    repo.upsert_instance(&custom).unwrap();
+    assert!(
+        handle
+            .provider_capabilities("my-web-llm")
+            .await
+            .unwrap()
+            .chat
+    );
+    let native = handle
+        .provider_capabilities("llama-cpp-local")
+        .await
+        .unwrap();
+    assert_eq!(native.chat, cfg!(feature = "local-llm"));
+    assert!(!native.models);
+    runtime.shutdown().await.unwrap();
+    let core = anima_core::AppCore::new(db);
+    assert!(anima_runtime::providers::selection(&core)
+        .unwrap()
+        .is_none());
+    for account in before {
+        let stored = repo
+            .get_instance(&account.id, &account.instance_id)
+            .unwrap();
+        assert!(stored.as_ref() == Some(&account));
+    }
+}
+
+#[tokio::test]
+async fn retired_accounts_cannot_reuse_cached_validation_discover_or_prepare_a_client() {
+    let (_directory, paths, db) = profile();
+    let repo = ProviderRepo::new(db.clone());
+    let settings = SettingsRepo::new(db);
+    let mut decisions = json!({});
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let cases = [
+        ("google-generative-ai", ProviderKind::OpenAiCompatible),
+        ("anthropic", ProviderKind::LocalServer),
+        ("amazon-bedrock", ProviderKind::OpenAiCompatible),
+        ("typesafe-ai", ProviderKind::OpenAiCompatible),
+        ("deepgram-transcription", ProviderKind::OpenAiCompatible),
+        ("elevenlabs-native", ProviderKind::OpenAiCompatible),
+        ("retired-custom", ProviderKind::AwsBedrock),
+        ("ollama", ProviderKind::Anthropic),
+        ("whisper-local", ProviderKind::GoogleGemini),
+    ];
+    for (id, kind) in cases {
+        let mut account = row(
+            id,
+            "work",
+            json!({"model":"opaque-model", "api_key":SECRET, "base_url":endpoint}),
+        );
+        account.kind = kind;
+        account.is_primary = true;
+        account.updated_at = 13;
+        let key = format!("{id}:work");
+        decisions[&key] = successful_entry(&key, &account.config);
+        repo.upsert_instance(&account).unwrap();
+    }
+    settings.set(VALIDATION, &decisions).unwrap();
+    let before = repo.list().unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let listing = handle.provider_listing().await.unwrap();
+    assert!(listing.accounts.is_empty() && listing.blocked_families.is_empty());
+    for (id, _) in cases {
+        let key = format!("{id}:work");
+        assert!(handle.provider_account(id, "work").await.unwrap().is_none());
+        assert!(handle.provider_validation(id, "work").await.is_err());
+        assert!(handle.prepare_chat_connection(&key).await.is_err());
+        assert!(handle.select_provider(id, "alternate").await.is_err());
+        assert!(handle.select_provider(&key, "alternate").await.is_err());
+        assert!(handle.save_provider(edit(id, "work")).await.is_err());
+        assert!(handle
+            .delete_provider_if_current(id, "work", 13)
+            .await
+            .is_err());
+        for force in [false, true] {
+            assert!(matches!(
+                handle.validate_provider(id, "work", force).await,
+                Err(ProviderToolsError::UnknownProvider)
+            ));
+            assert!(matches!(
+                handle
+                    .set_provider_validation_bypass(id, "work", force)
+                    .await,
+                Err(ProviderToolsError::UnknownProvider)
+            ));
+        }
+        let discovery = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            handle.provider_models_if_current(id, "work", 13),
+        )
+        .await
+        .expect("a retired account must be rejected before contacting its endpoint");
+        assert!(matches!(
+            discovery,
+            Err(ProviderToolsError::UnknownProvider)
+        ));
+        assert!(matches!(
+            handle.provider_engine_status(id, "work").await,
+            Err(ProviderToolsError::UnknownProvider)
+        ));
+        assert!(matches!(
+            handle.load_provider_engine_if_current(id, "work", 13).await,
+            Err(ProviderToolsError::UnknownProvider)
+        ));
+        assert!(matches!(
+            handle.dispose_provider_engine(id, "work").await,
+            Err(ProviderToolsError::UnknownProvider)
+        ));
+    }
+    for id in [
+        "google-generative-ai",
+        "deepgram-transcription",
+        "elevenlabs-native",
+    ] {
+        assert!(handle.save_provider(edit(id, "new")).await.is_err());
+    }
+    runtime.shutdown().await.unwrap();
+    assert!(repo.list().unwrap() == before);
+    assert!(settings.get::<Value>(VALIDATION).unwrap().as_ref() == Some(&decisions));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let reopened = Runtime::open(paths).unwrap();
+    assert!(reopened.handle().providers().await.unwrap().is_empty());
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -483,7 +707,7 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
         .unwrap();
     repo.upsert_instance(&row("ollama", "", json!({"model":"llama3"})))
         .unwrap();
-    repo.upsert_instance(&row("typesafe-ai", "", config()))
+    repo.upsert_instance(&row("laya-local", "", config()))
         .unwrap();
     let (provider, calls) = client(vec![models("probed")]);
     let runtime =
@@ -549,7 +773,7 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
             .cached
     );
     let unsupported = handle
-        .validate_provider("typesafe-ai", "", false)
+        .validate_provider("laya-local", "", false)
         .await
         .unwrap();
     assert!(!unsupported.valid && !unsupported.bypassed);
@@ -561,36 +785,30 @@ async fn bypass_is_explicit_revocable_and_never_substitutes_for_required_credent
 #[tokio::test]
 async fn partial_credentials_replace_a_stale_positive_and_retain_the_cached_missing_key_reason() {
     let (_directory, paths, db) = profile();
-    let mut saved = row(
-        "amazon-bedrock",
+    let saved = row(
+        "cloudflare-workers-ai",
         "work",
-        json!({
-            "aws_access_key_id":SECRET, "region":"us-east-1", "model":"bedrock"
-        }),
+        json!({"api_key":SECRET, "model":"worker"}),
     );
-    saved.kind = ProviderKind::AwsBedrock;
-    ProviderRepo::new(db.clone())
-        .upsert_instance(&saved)
-        .unwrap();
-    let key = "amazon-bedrock:work";
+    let repo = ProviderRepo::new(db.clone());
+    repo.upsert_instance(&saved).unwrap();
+    let key = "cloudflare-workers-ai:work";
     SettingsRepo::new(db)
         .set(
             VALIDATION,
             &json!({(key): successful_entry(key, &saved.config)}),
         )
         .unwrap();
-    let (provider, calls) = client(vec![]);
-    let runtime =
-        Runtime::open_with_providers(paths, HashMap::from([(key.into(), provider)])).unwrap();
+    let runtime = Runtime::open(paths).unwrap();
     let handle = runtime.handle();
     let prior = handle
-        .provider_validation("amazon-bedrock", "work")
+        .provider_validation("cloudflare-workers-ai", "work")
         .await
         .unwrap();
     assert!(prior.has_credentials && prior.validation.is_none());
     for cached in [false, true] {
         let verdict = handle
-            .validate_provider("amazon-bedrock", "work", false)
+            .validate_provider("cloudflare-workers-ai", "work", false)
             .await
             .unwrap();
         assert!(
@@ -599,7 +817,25 @@ async fn partial_credentials_replace_a_stale_positive_and_retain_the_cached_miss
         assert_eq!(verdict.reason, Some(ValidationFailure::MissingCredentials));
         assert_eq!(verdict.cached, cached);
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // A usable account-scoped endpoint may be supplied by either saved shape
+    // or explicitly by the user. Checking admission must not probe those URLs.
+    for mut config in [
+        json!({"accountId":"workspace"}),
+        json!({"extra_json":{"account_id":"workspace"}}),
+        json!({"baseUrl":"https://compatible.invalid/v1"}),
+    ] {
+        config["api_key"] = json!(SECRET);
+        config["model"] = json!("worker");
+        repo.upsert_instance(&row("cloudflare-workers-ai", "work", config))
+            .unwrap();
+        let admitted = handle
+            .set_provider_validation_bypass("cloudflare-workers-ai", "work", true)
+            .await
+            .unwrap();
+        assert!(
+            admitted.has_credentials && admitted.valid && admitted.bypassed && !admitted.validated
+        );
+    }
     runtime.shutdown().await.unwrap();
 }
 
@@ -1724,7 +1960,7 @@ async fn unavailable_lifecycle_actions_never_report_prepared_or_disposed() {
     let (_directory, paths, _db) = profile();
     let runtime = Runtime::open(paths).unwrap();
     let handle = runtime.handle();
-    for id in ["ming3-local", "moss-nano-local", "browser-web-speech-api"] {
+    for id in ["ming3-local", "moss-nano-local", "pocket-tts-local"] {
         for status in [
             handle.provider_engine_status(id, "").await.unwrap(),
             handle.load_provider_engine(id, "").await.unwrap(),

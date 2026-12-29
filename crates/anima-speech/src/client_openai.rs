@@ -14,7 +14,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::client_common::{byte_stream, error_body, url_join};
+use crate::client_common::{byte_stream, error_body, merge_remote_extra, url_join};
 use crate::error::SpeechError;
 use crate::synth::SpeechSynthesizer;
 use crate::types::{AudioStream, SynthesizeOptions};
@@ -67,18 +67,9 @@ impl OpenAiSpeechClient {
                 Value::String(format.as_str().into()),
             );
         }
-        // Verbatim passthrough for provider-specific wire fields (e.g. `instructions`,
-        // `language`, custom voice params). Explicit typed fields always win.
-        for (key, value) in &self.extra {
-            if key == "extra" || key == "game_key" || key == "secret_access_key" || key == "region"
-            {
-                continue;
-            }
-            body.entry(key.clone()).or_insert(value.clone());
-        }
-        for (key, value) in &options.extra {
-            body.entry(key.clone()).or_insert(value.clone());
-        }
+        // Typed fields win over config, then per-call extensions.
+        merge_remote_extra(&mut body, &self.extra);
+        merge_remote_extra(&mut body, &options.extra);
         Value::Object(body)
     }
 }
@@ -147,11 +138,16 @@ mod tdd_w015_tests {
         }
     }
 
-    fn client_with(mut c: OpenAiSpeechClient, extra: Map<String, Value>) -> OpenAiSpeechClient { c.extra = extra; c }
+    fn client_with(mut c: OpenAiSpeechClient, extra: Map<String, Value>) -> OpenAiSpeechClient {
+        c.extra = extra;
+        c
+    }
 
     async fn collect(mut stream: crate::types::AudioStream) -> Vec<u8> {
         let mut out = Vec::new();
-        while let Some(chunk) = stream.next().await { out.extend_from_slice(&chunk.expect("audio chunk")); }
+        while let Some(chunk) = stream.next().await {
+            out.extend_from_slice(&chunk.expect("audio chunk"));
+        }
         out
     }
 
@@ -202,7 +198,10 @@ mod tdd_w015_tests {
     #[test]
     fn build_body_model_override_trimmed() {
         let c = make_client("https://x".into());
-        let opts = SynthesizeOptions { model: Some(" tts-1-hd ".into()), ..Default::default() };
+        let opts = SynthesizeOptions {
+            model: Some(" tts-1-hd ".into()),
+            ..Default::default()
+        };
         assert_eq!(c.build_body("hi", "v", &opts)["model"], json!("tts-1-hd"));
     }
 
@@ -210,8 +209,15 @@ mod tdd_w015_tests {
     fn build_body_blank_model_override_falls_back() {
         let c = make_client("https://x".into());
         for m in ["", "   "] {
-            let opts = SynthesizeOptions { model: Some(m.into()), ..Default::default() };
-            assert_eq!(c.build_body("hi", "v", &opts)["model"], json!("tts-1"), "model={m:?}");
+            let opts = SynthesizeOptions {
+                model: Some(m.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                c.build_body("hi", "v", &opts)["model"],
+                json!("tts-1"),
+                "model={m:?}"
+            );
         }
     }
 
@@ -220,14 +226,20 @@ mod tdd_w015_tests {
     fn build_body_blank_voice_falls_back_to_configured() {
         let c = make_client("https://x".into());
         for v in ["", "  "] {
-            assert_eq!(c.build_body("hi", v, &SynthesizeOptions::default())["voice"], json!("alloy"));
+            assert_eq!(
+                c.build_body("hi", v, &SynthesizeOptions::default())["voice"],
+                json!("alloy")
+            );
         }
     }
 
     #[test]
     fn build_body_voice_trimmed() {
         let c = make_client("https://x".into());
-        assert_eq!(c.build_body("hi", "  echo  ", &SynthesizeOptions::default())["voice"], json!("echo"));
+        assert_eq!(
+            c.build_body("hi", "  echo  ", &SynthesizeOptions::default())["voice"],
+            json!("echo")
+        );
     }
 
     #[test]
@@ -243,14 +255,21 @@ mod tdd_w015_tests {
     fn build_body_configured_voice_trimmed_on_fallback() {
         let mut c = make_client("https://x".into());
         c.voice = "  shimmer ".into();
-        assert_eq!(c.build_body("hi", "", &SynthesizeOptions::default())["voice"], json!("shimmer"));
+        assert_eq!(
+            c.build_body("hi", "", &SynthesizeOptions::default())["voice"],
+            json!("shimmer")
+        );
     }
 
     // ---- build_body: speed / format ----
     #[test]
     fn build_body_speed_and_format_serialized() {
         let c = make_client("https://x".into());
-        let opts = SynthesizeOptions { speed: Some(1.5), response_format: Some(AudioFormat::Opus), ..Default::default() };
+        let opts = SynthesizeOptions {
+            speed: Some(1.5),
+            response_format: Some(AudioFormat::Opus),
+            ..Default::default()
+        };
         let b = c.build_body("hi", "v", &opts);
         assert_eq!(b["speed"], json!(1.5));
         assert_eq!(b["response_format"], json!("opus"));
@@ -259,25 +278,46 @@ mod tdd_w015_tests {
     #[test]
     fn build_body_all_response_formats() {
         let c = make_client("https://x".into());
-        for (fmt, tag) in [(AudioFormat::Mp3, "mp3"), (AudioFormat::Aac, "aac"), (AudioFormat::Flac, "flac"), (AudioFormat::Wav, "wav"), (AudioFormat::Pcm, "pcm")] {
-            let opts = SynthesizeOptions { response_format: Some(fmt), ..Default::default() };
-            assert_eq!(c.build_body("hi", "v", &opts)["response_format"], json!(tag));
+        for (fmt, tag) in [
+            (AudioFormat::Mp3, "mp3"),
+            (AudioFormat::Aac, "aac"),
+            (AudioFormat::Flac, "flac"),
+            (AudioFormat::Wav, "wav"),
+            (AudioFormat::Pcm, "pcm"),
+        ] {
+            let opts = SynthesizeOptions {
+                response_format: Some(fmt),
+                ..Default::default()
+            };
+            assert_eq!(
+                c.build_body("hi", "v", &opts)["response_format"],
+                json!(tag)
+            );
         }
     }
 
     #[test]
     fn build_body_speed_zero_and_negative_pass_through() {
         let c = make_client("https://x".into());
-        let opts = SynthesizeOptions { speed: Some(0.0), ..Default::default() };
+        let opts = SynthesizeOptions {
+            speed: Some(0.0),
+            ..Default::default()
+        };
         assert_eq!(c.build_body("hi", "v", &opts)["speed"], json!(0.0));
-        let opts = SynthesizeOptions { speed: Some(-0.5), ..Default::default() };
+        let opts = SynthesizeOptions {
+            speed: Some(-0.5),
+            ..Default::default()
+        };
         assert_eq!(c.build_body("hi", "v", &opts)["speed"], json!(-0.5));
     }
 
     #[test]
     fn build_body_nan_speed_becomes_null() {
         let c = make_client("https://x".into());
-        let opts = SynthesizeOptions { speed: Some(f32::NAN), ..Default::default() };
+        let opts = SynthesizeOptions {
+            speed: Some(f32::NAN),
+            ..Default::default()
+        };
         assert_eq!(c.build_body("hi", "v", &opts)["speed"], Value::Null);
     }
 
@@ -285,7 +325,10 @@ mod tdd_w015_tests {
     fn build_body_infinite_speed_becomes_null() {
         let c = make_client("https://x".into());
         for s in [f32::INFINITY, f32::NEG_INFINITY] {
-            let opts = SynthesizeOptions { speed: Some(s), ..Default::default() };
+            let opts = SynthesizeOptions {
+                speed: Some(s),
+                ..Default::default()
+            };
             assert_eq!(c.build_body("hi", "v", &opts)["speed"], Value::Null);
         }
     }
@@ -298,7 +341,10 @@ mod tdd_w015_tests {
         extra.insert("voice".into(), json!("evil-voice"));
         extra.insert("speed".into(), json!(9.0));
         let c = client_with(make_client("https://x".into()), extra);
-        let opts = SynthesizeOptions { speed: Some(2.0), ..Default::default() };
+        let opts = SynthesizeOptions {
+            speed: Some(2.0),
+            ..Default::default()
+        };
         let b = c.build_body("hi", "real", &opts);
         assert_eq!(b["model"], json!("tts-1"));
         assert_eq!(b["voice"], json!("real"));
@@ -332,8 +378,34 @@ mod tdd_w015_tests {
         opts.extra.insert("lang_only_opt".into(), json!(42));
         let b = c.build_body("hi", "v", &opts);
         assert_eq!(b["language"], json!("en"));
-        assert_eq!(b["shared"], json!("from-config"), "config extra inserted first wins via entry().or_insert");
+        assert_eq!(
+            b["shared"],
+            json!("from-config"),
+            "config extra inserted first wins via entry().or_insert"
+        );
         assert_eq!(b["lang_only_opt"], json!(42));
+    }
+
+    #[test]
+    fn per_call_extras_cannot_reintroduce_account_secrets() {
+        let client = make_client("https://example.invalid".into());
+        let mut options = SynthesizeOptions::default();
+        options
+            .extra
+            .insert("secret_access_key".into(), json!("private"));
+        options.extra.insert("game_key".into(), json!("private"));
+        options
+            .extra
+            .insert("extra_body".into(), json!({"app": {"token": "private"}}));
+        let body = client.build_body("hi", "v", &options);
+        assert!(!body.to_string().contains("private"));
+        options
+            .extra
+            .insert("extra_body".into(), json!({"sample_rate": 24000}));
+        assert_eq!(
+            client.build_body("hi", "v", &options)["extra_body"]["sample_rate"],
+            24000
+        );
     }
 
     #[test]
@@ -357,9 +429,14 @@ mod tdd_w015_tests {
     #[test]
     fn build_body_ignores_unsupported_typed_fields() {
         let c = make_client("https://x".into());
-        let opts = SynthesizeOptions { pitch: Some(1.0), style: Some(0.5), stability: Some(0.5), similarity_boost: Some(0.5), speaker_boost: Some(true), intonation: Some(0.5), volume: Some(0.5), ..Default::default() };
+        let opts = SynthesizeOptions {
+            pitch: Some(1.0),
+            intonation: Some(0.5),
+            volume: Some(0.5),
+            ..Default::default()
+        };
         let b = c.build_body("hi", "v", &opts);
-        for k in ["pitch", "style", "stability", "similarity_boost", "speaker_boost", "intonation", "volume"] {
+        for k in ["pitch", "intonation", "volume"] {
             assert!(b.get(k).is_none(), "unsupported field leaked: {k}");
         }
     }
@@ -370,8 +447,15 @@ mod tdd_w015_tests {
         let server = MockHttpServer::start([] as [MockResponse; 0]).await;
         let c = make_client(server.base_url());
         for text in ["", "   ", "\n\t "] {
-            let err = c.synthesize(text, "v", &SynthesizeOptions::default()).await.err().expect("empty text must error");
-            assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")), "got: {err:?}");
+            let err = c
+                .synthesize(text, "v", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("empty text must error");
+            assert!(
+                matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty")),
+                "got: {err:?}"
+            );
         }
         assert!(server.requests().is_empty());
     }
@@ -379,10 +463,20 @@ mod tdd_w015_tests {
     // ---- synthesize: happy path ----
     #[tokio::test]
     async fn synthesize_happy_path_bearer_auth_and_body() {
-        let server = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![1, 2, 3, 4])]).await;
+        let server =
+            MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![1, 2, 3, 4])]).await;
         let c = make_client(server.base_url());
-        let opts = SynthesizeOptions { speed: Some(1.25), response_format: Some(AudioFormat::Mp3), ..Default::default() };
-        let audio = collect(c.synthesize("hello world", "nova", &opts).await.expect("synthesize ok")).await;
+        let opts = SynthesizeOptions {
+            speed: Some(1.25),
+            response_format: Some(AudioFormat::Mp3),
+            ..Default::default()
+        };
+        let audio = collect(
+            c.synthesize("hello world", "nova", &opts)
+                .await
+                .expect("synthesize ok"),
+        )
+        .await;
         assert_eq!(audio, vec![1, 2, 3, 4]);
         let reqs = server.requests();
         assert_eq!(reqs.len(), 1);
@@ -403,12 +497,21 @@ mod tdd_w015_tests {
         let server = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![9])]).await;
         let mut c = make_client(server.base_url());
         c.api_key = None;
-        let audio = collect(c.synthesize("hi", "", &SynthesizeOptions::default()).await.expect("ok")).await;
+        let audio = collect(
+            c.synthesize("hi", "", &SynthesizeOptions::default())
+                .await
+                .expect("ok"),
+        )
+        .await;
         assert_eq!(audio, vec![9]);
         let reqs = server.requests();
         assert_eq!(reqs.len(), 1);
         assert!(reqs[0].header("Authorization").is_none());
-        assert_eq!(reqs[0].body_json()["voice"], json!("alloy"), "fallback voice used");
+        assert_eq!(
+            reqs[0].body_json()["voice"],
+            json!("alloy"),
+            "fallback voice used"
+        );
     }
 
     #[tokio::test]
@@ -416,15 +519,26 @@ mod tdd_w015_tests {
         let server = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![7])]).await;
         let mut c = make_client(server.base_url());
         c.api_key = Some(String::new());
-        let _ = collect(c.synthesize("hi", "v", &SynthesizeOptions::default()).await.expect("ok")).await;
+        let _ = collect(
+            c.synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .expect("ok"),
+        )
+        .await;
         assert_eq!(server.requests()[0].header("Authorization"), Some("Bearer"));
     }
 
     #[tokio::test]
     async fn synthesize_base_url_with_trailing_slash_and_prefix() {
-        let server = MockHttpServer::start([MockResponse::bytes(200, "audio/wav", vec![5, 6])]).await;
+        let server =
+            MockHttpServer::start([MockResponse::bytes(200, "audio/wav", vec![5, 6])]).await;
         let c = make_client(format!("{}/", server.base_url()));
-        let audio = collect(c.synthesize("hi", "v", &SynthesizeOptions::default()).await.expect("ok")).await;
+        let audio = collect(
+            c.synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .expect("ok"),
+        )
+        .await;
         assert_eq!(audio, vec![5, 6]);
         assert_eq!(server.requests()[0].path, "/audio/speech");
     }
@@ -433,7 +547,12 @@ mod tdd_w015_tests {
     async fn synthesize_empty_audio_body_yields_empty_stream() {
         let server = MockHttpServer::start([MockResponse::empty(200)]).await;
         let c = make_client(server.base_url());
-        let audio = collect(c.synthesize("hi", "v", &SynthesizeOptions::default()).await.expect("ok")).await;
+        let audio = collect(
+            c.synthesize("hi", "v", &SynthesizeOptions::default())
+                .await
+                .expect("ok"),
+        )
+        .await;
         assert!(audio.is_empty());
     }
 
@@ -443,11 +562,50 @@ mod tdd_w015_tests {
         let mut cfg_extra = Map::new();
         cfg_extra.insert("instructions".into(), json!("whisper"));
         cfg_extra.insert("region".into(), json!("blocked"));
+        cfg_extra.insert("extra_json".into(), json!({
+            "secret_access_key": "private-config",
+            "region": "eu",
+            "layers": [
+                {"awsAccessKeyId": "private-id", "maxTokens": 256},
+                [{"headers": {"AUTHORIZATION": "private-auth", "X-Api-Key": "private-key", "x-region": "eu"}}],
+                null, 7
+            ]
+        }));
         let c = client_with(make_client(server.base_url()), cfg_extra);
-        let mut opts = SynthesizeOptions { model: Some("tts-1-hd".into()), ..Default::default() };
+        let mut opts = SynthesizeOptions {
+            model: Some("tts-1-hd".into()),
+            ..Default::default()
+        };
         opts.extra.insert("language".into(), json!("fr"));
+        opts.extra.insert(
+            "extra_body".into(),
+            json!({
+                "app": {"token": "private-token", "mode": "narration"},
+                "voices": [{"accessToken": "private-access", "gain": 1.5}],
+                "sample_rate": 24000
+            }),
+        );
         let _ = collect(c.synthesize("bonjour", "", &opts).await.expect("ok")).await;
-        let body = server.requests()[0].body_json();
+        let requests = server.requests();
+        assert_eq!(
+            requests[0].header("Authorization"),
+            Some("Bearer sk-test-key")
+        );
+        assert!(!requests[0].body_text().contains("private-"));
+        let body = requests[0].body_json();
+        assert_eq!(
+            body["extra_json"],
+            json!({
+                "region": "eu",
+                "layers": [{"maxTokens": 256}, [{"headers": {"x-region": "eu"}}], null, 7]
+            })
+        );
+        assert_eq!(
+            body["extra_body"],
+            json!({
+                "app": {"mode": "narration"}, "voices": [{"gain": 1.5}], "sample_rate": 24000
+            })
+        );
         assert_eq!(body["model"], json!("tts-1-hd"));
         assert_eq!(body["instructions"], json!("whisper"));
         assert_eq!(body["language"], json!("fr"));
@@ -457,9 +615,14 @@ mod tdd_w015_tests {
     // ---- synthesize: HTTP errors ----
     #[tokio::test]
     async fn synthesize_401_provider_error_with_body() {
-        let server = MockHttpServer::start([MockResponse::json(401, r#"{"error":"bad key"}"#)]).await;
+        let server =
+            MockHttpServer::start([MockResponse::json(401, r#"{"error":"bad key"}"#)]).await;
         let c = make_client(server.base_url());
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("401 must error");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("401 must error");
         let msg = err.to_string();
         assert!(msg.contains("401"), "status in msg: {msg}");
         assert!(msg.contains("openai-test"), "id in msg: {msg}");
@@ -471,19 +634,44 @@ mod tdd_w015_tests {
     async fn synthesize_500_provider_error() {
         let server = MockHttpServer::start([MockResponse::text(500, "internal boom")]).await;
         let c = make_client(server.base_url());
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("500 must error");
-        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("500") && m.contains("internal boom")), "got: {err:?}");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("500 must error");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("500") && m.contains("internal boom")),
+            "got: {err:?}"
+        );
     }
 
     #[tokio::test]
     async fn synthesize_404_and_429_provider_error() {
         // enqueue two scripted responses; FIFO order
-        let server = MockHttpServer::start([MockResponse::text(404, "no model"), MockResponse::text(429, "slow down")]).await;
+        let server = MockHttpServer::start([
+            MockResponse::text(404, "no model"),
+            MockResponse::text(429, "slow down"),
+        ])
+        .await;
         let c = make_client(server.base_url());
-        let e1 = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("404");
-        assert!(matches!(&e1, SpeechError::Provider(m) if m.contains("404") && m.contains("no model")), "{e1:?}");
-        let e2 = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("429");
-        assert!(matches!(&e2, SpeechError::Provider(m) if m.contains("429") && m.contains("slow down")), "{e2:?}");
+        let e1 = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("404");
+        assert!(
+            matches!(&e1, SpeechError::Provider(m) if m.contains("404") && m.contains("no model")),
+            "{e1:?}"
+        );
+        let e2 = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("429");
+        assert!(
+            matches!(&e2, SpeechError::Provider(m) if m.contains("429") && m.contains("slow down")),
+            "{e2:?}"
+        );
         assert_eq!(server.requests().len(), 2);
     }
 
@@ -492,33 +680,66 @@ mod tdd_w015_tests {
         let long = "x".repeat(600);
         let server = MockHttpServer::start([MockResponse::text(400, format!("  {long}  "))]).await;
         let c = make_client(server.base_url());
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("400");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("400");
         // error_body trims and truncates at 512 chars + ellipsis; Provider may contain the ellipsis char
-        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("400") && m.chars().count() < 600), "got len={:?}", if let SpeechError::Provider(m) = &err { m.chars().count() } else { 0 });
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("400") && m.chars().count() < 600),
+            "got len={:?}",
+            if let SpeechError::Provider(m) = &err {
+                m.chars().count()
+            } else {
+                0
+            }
+        );
     }
 
     #[tokio::test]
     async fn synthesize_redirect_3xx_is_provider_error() {
         let server = MockHttpServer::start([MockResponse::empty(302)]).await;
         let c = make_client(server.base_url());
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("3xx not success");
-        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("302")), "got: {err:?}");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("3xx not success");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("302")),
+            "got: {err:?}"
+        );
     }
 
     #[tokio::test]
     async fn synthesize_drop_connection_transport_error() {
         let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
         let c = make_client(server.base_url());
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("drop must error");
-        assert!(matches!(err, SpeechError::Transport(_)), "expected Transport, got: {err:?}");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("drop must error");
+        assert!(
+            matches!(err, SpeechError::Transport(_)),
+            "expected Transport, got: {err:?}"
+        );
     }
 
     #[tokio::test]
     async fn synthesize_unreachable_port_transport_error() {
         // Start then drop server to get a closed loopback port promptly.
-        let url = { let s = MockHttpServer::start([] as [MockResponse; 0]).await; s.base_url() };
+        let url = {
+            let s = MockHttpServer::start([] as [MockResponse; 0]).await;
+            s.base_url()
+        };
         let c = make_client(url);
-        let err = c.synthesize("hi", "v", &SynthesizeOptions::default()).await.err().expect("unreachable must error");
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("unreachable must error");
         assert!(matches!(err, SpeechError::Transport(_)), "got: {err:?}");
     }
 }

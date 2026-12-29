@@ -220,14 +220,14 @@ void main() {
       await tapLoad(tester);
 
       await selectDropdown(tester, 'executionMode', 'remote');
-      await selectDropdown(tester, 'voiceCall', 'gemini');
+      await selectDropdown(tester, 'voiceCall', 'off');
       await tapSave(tester);
 
       final settingsSet = settingsSetCalls(env.server);
       expect(settingsSet, hasLength(1));
       final patch = lastSettingsPatch(settingsSet);
       expect(patch['executionMode'], 'remote');
-      expect(patch['voiceCall'], 'gemini');
+      expect(patch['voiceCall'], 'off');
       expect(patch['chatMode'], 'followup');
       expect(patch['voiceMode'], 'puppet');
     });

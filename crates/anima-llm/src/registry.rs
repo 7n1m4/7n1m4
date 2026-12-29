@@ -2,13 +2,9 @@
 
 //! Data-driven provider registry.
 //!
-//! Static [`PROVIDER_DEFS`] list mirroring the deleted Vue `defineProvider()`
-//! fleet in `packages/stage-ui/src/libs/providers/providers/` (web-death C3,
-//! `f40c2d277`). Provider ids match
-//! `docs/port-manifest/providers.md` (44 ids) plus the port-native `llama-cpp-local`
-//! registry row (45 total). OpenAI-compatible providers are
-//! config rows, not new code: [`LlmProviderKind::OpenAiCompatible`] and
-//! [`LlmProviderKind::LocalServer`] share one client implementation.
+//! [`PROVIDER_DEFS`] lists OpenAI-compatible services and local engines.
+//! [`LlmProviderKind::OpenAiCompatible`] and [`LlmProviderKind::LocalServer`]
+//! share one HTTP client for rows with [`CompatFlags::chat`] enabled.
 //!
 //! Implemented-vs-stubbed status per row lives in the crate-level docs
 //! (see [`crate`]) and in each row's [`CompatFlags::note`].
@@ -21,12 +17,6 @@ use serde::{Deserialize, Serialize};
 pub enum LlmProviderKind {
     /// OpenAI-compatible `POST {base}/chat/completions` (+ `GET {base}/models`).
     OpenAiCompatible,
-    /// Anthropic Messages API (`POST {base}/messages`, `anthropic-version` header).
-    Anthropic,
-    /// Google Gemini native API (`POST {base}/models/{model}:streamGenerateContent?alt=sse`).
-    GoogleGemini,
-    /// AWS Bedrock (SigV4-signed; not wired yet).
-    AwsBedrock,
     /// Local server (Ollama / LM Studio). OpenAI-compatible wire; may need no API key.
     LocalServer,
 }
@@ -79,20 +69,6 @@ const OPENAI_STANDARD: &[CredentialField] = &[API_KEY_REQUIRED, BASE_URL_OPTIONA
 const OPENAI_COMPATIBLE: &[CredentialField] =
     &[API_KEY_REQUIRED, BASE_URL_REQUIRED, MODEL_REQUIRED];
 const OLLAMA_LOCAL: &[CredentialField] = &[BASE_URL_OPTIONAL, MODEL_REQUIRED];
-const ANTHROPIC_FIELDS: &[CredentialField] = &[API_KEY_REQUIRED, BASE_URL_OPTIONAL, MODEL_REQUIRED];
-const GEMINI_FIELDS: &[CredentialField] = &[API_KEY_REQUIRED, BASE_URL_OPTIONAL, MODEL_REQUIRED];
-const BEDROCK_FIELDS: &[CredentialField] = &[
-    field("region", "AWS Region", false, true, Some("us-east-1")),
-    field("aws_access_key_id", "AWS Access Key ID", true, true, None),
-    field(
-        "aws_secret_access_key",
-        "AWS Secret Access Key",
-        true,
-        true,
-        None,
-    ),
-    MODEL_REQUIRED,
-];
 const CLOUDFLARE_FIELDS: &[CredentialField] = &[
     API_KEY_REQUIRED,
     field("account_id", "Cloudflare Account ID", false, true, None),
@@ -113,7 +89,6 @@ const AZURE_FIELDS: &[CredentialField] = &[
 const POLLINATIONS_FIELDS: &[CredentialField] =
     &[API_KEY_OPTIONAL, BASE_URL_OPTIONAL, MODEL_REQUIRED];
 const LOCAL_ENGINE_FIELDS: &[CredentialField] = &[];
-const TYPESAFE_FIELDS: &[CredentialField] = &[API_KEY_REQUIRED, BASE_URL_OPTIONAL, MODEL_REQUIRED];
 
 impl CredentialSchema {
     /// Standard hosted OpenAI-compatible credential set: `api_key` required,
@@ -135,27 +110,6 @@ impl CredentialSchema {
     pub const fn ollama_local() -> Self {
         Self {
             fields: OLLAMA_LOCAL,
-        }
-    }
-
-    /// Anthropic Messages API key.
-    pub const fn anthropic() -> Self {
-        Self {
-            fields: ANTHROPIC_FIELDS,
-        }
-    }
-
-    /// Google AI Studio API key (sent via `x-goog-api-key` header, never the URL).
-    pub const fn gemini() -> Self {
-        Self {
-            fields: GEMINI_FIELDS,
-        }
-    }
-
-    /// AWS Bedrock credentials (SigV4 not wired yet — see [`crate::build_client`]).
-    pub const fn bedrock() -> Self {
-        Self {
-            fields: BEDROCK_FIELDS,
         }
     }
 
@@ -187,13 +141,6 @@ impl CredentialSchema {
         }
     }
 
-    /// TypeSafe AI (System-1 decision engine; not a chat provider).
-    pub const fn typesafe() -> Self {
-        Self {
-            fields: TYPESAFE_FIELDS,
-        }
-    }
-
     /// `true` when the schema requires an API key.
     pub fn requires_api_key(&self) -> bool {
         self.fields.iter().any(|f| f.key == "api_key" && f.required)
@@ -208,10 +155,9 @@ impl CredentialSchema {
 /// Capability/intent flags for a provider.
 ///
 /// `vision`/multimodal support is deliberately *not* declared: it is a
-/// per-model property, not per-provider. `chat: false` marks registry rows
-/// that are not chat providers at all (System-1 decision engine) or whose
-/// on-device engines are not wired yet; `build_client` maps those to an
-/// [`crate::LlmError::UnsupportedProvider`] stub instead of a fake client.
+/// per-model property, not per-provider. `chat: false` marks on-device engines
+/// that are not served by the HTTP client. [`crate::build_client`] maps them
+/// to [`crate::UnsupportedChatClient`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CompatFlags {
     /// Provider can serve chat completions via a wired client today.
@@ -335,14 +281,11 @@ const ARK_NOTE: Option<&'static str> = Some(
     "Volcengine Ark wire is OpenAI-compatible (createOpenAI in the deleted stage-ui, web-death C3 f40c2d277); manifest's OpenAI-compatible:no reflects custom validators, not the wire protocol",
 );
 
-/// Static registry of the 44 provider ids from `docs/port-manifest/providers.md` plus
-/// the port-native `llama-cpp-local` row (45 total).
+/// Static registry of OpenAI-compatible providers and local engines.
 pub static PROVIDER_DEFS: &[ProviderDef] = &[
     def("302-ai", "302.AI", LlmProviderKind::OpenAiCompatible, Some("https://api.302.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("aihubmix", "AIHubMix", LlmProviderKind::OpenAiCompatible, Some("https://aihubmix.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("alibaba-cloud", "Alibaba Cloud", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::openai_standard(), wire(Some("workspace-scoped compatible-mode endpoint; set base_url to your DashScope/Bailian workspace URL"))),
-    def("amazon-bedrock", "Amazon Bedrock", LlmProviderKind::AwsBedrock, None, CredentialSchema::bedrock(), no_chat("SigV4-signed Converse/InvokeModel APIs; arrives in a later phase — do not fake with OpenAI wire")),
-    def("anthropic", "Anthropic", LlmProviderKind::Anthropic, Some("https://api.anthropic.com/v1"), CredentialSchema::anthropic(), CompatFlags { note: None, ..OPENAI_WIRE }),
     def("atlascloud", "Atlas Cloud", LlmProviderKind::OpenAiCompatible, Some("https://api.atlascloud.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     alias("azure-ai-foundry", "Azure AI Foundry", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed")), "azure-openai"),
     def("azure-openai", "Azure OpenAI", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed"))),
@@ -354,7 +297,6 @@ pub static PROVIDER_DEFS: &[ProviderDef] = &[
     def("deepseek", "DeepSeek", LlmProviderKind::OpenAiCompatible, Some("https://api.deepseek.com"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("featherless-ai", "Featherless.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.featherless.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("fireworks-ai", "Fireworks.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.fireworks.ai/inference/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("google-generative-ai", "Google Gemini", LlmProviderKind::GoogleGemini, Some("https://generativelanguage.googleapis.com/v1beta"), CredentialSchema::gemini(), CompatFlags { note: None, ..OPENAI_WIRE }),
     def("groq", "Groq", LlmProviderKind::OpenAiCompatible, Some("https://api.groq.com/openai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("kilo", "Kilo", LlmProviderKind::OpenAiCompatible, Some("https://api.kilo.ai/api/gateway/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("laya-local", "Local Laya (On-Device)", LlmProviderKind::LocalServer, None, CredentialSchema::local_engine(), no_chat("on-device ONNX engine; lands in a later phase")),
@@ -379,7 +321,6 @@ pub static PROVIDER_DEFS: &[ProviderDef] = &[
     def("perplexity-ai", "Perplexity", LlmProviderKind::OpenAiCompatible, Some("https://api.perplexity.ai"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("pollinations", "Pollinations AI", LlmProviderKind::OpenAiCompatible, Some("https://text.pollinations.ai/openai"), CredentialSchema::pollinations(), wire(Some("keyless by default; api_key optional for the paid tier"))),
     def("together-ai", "Together.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.together.xyz/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("typesafe-ai", "TypeSafe AI (Jev)", LlmProviderKind::OpenAiCompatible, Some("https://api.typesafe.ai/v1/systemone"), CredentialSchema::typesafe(), no_chat("System-1 cognitive decision engine, not a chat provider")),
     alias("volcengine-coding-plan", "Volcengine Coding Plan", LlmProviderKind::OpenAiCompatible, Some("https://ark.cn-beijing.volces.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE), "byteplus"),
     def("xai", "xAI", LlmProviderKind::OpenAiCompatible, Some("https://api.x.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("zai", "Z.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.z.ai/api/paas/v4"), CredentialSchema::openai_standard(), OPENAI_WIRE),
@@ -435,7 +376,7 @@ impl From<StoredConfig> for ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// Look up a raw extra field (e.g. `account_id`, `region`) from `extra_json`.
+    /// Look up a raw extra field (e.g. `account_id`) from `extra_json`.
     pub fn extra_str<'a>(&'a self, key: &str) -> Option<&'a str> {
         self.extra_json.get(key).and_then(|v| v.as_str())
     }
@@ -487,14 +428,9 @@ mod tdd_w024_tests {
         let openai = r.get("openai").expect("openai present");
         assert_eq!(openai.kind, LlmProviderKind::OpenAiCompatible);
         assert_eq!(openai.base_url, Some("https://api.openai.com/v1"));
-        assert_eq!(r.get("anthropic").unwrap().kind, LlmProviderKind::Anthropic);
         assert_eq!(
-            r.get("google-generative-ai").unwrap().kind,
-            LlmProviderKind::GoogleGemini
-        );
-        assert_eq!(
-            r.get("amazon-bedrock").unwrap().kind,
-            LlmProviderKind::AwsBedrock
+            r.get("lm-studio").unwrap().kind,
+            LlmProviderKind::LocalServer
         );
         assert_eq!(r.get("ollama").unwrap().kind, LlmProviderKind::LocalServer);
     }
@@ -508,19 +444,19 @@ mod tdd_w024_tests {
     }
 
     #[test]
-    fn catalog_has_45_unique_nonempty_ids_matching_len() {
+    fn catalog_has_41_unique_nonempty_ids_matching_len() {
         let r = ProviderRegistry::new();
-        assert_eq!(r.len(), 45);
+        assert_eq!(r.len(), 41);
         assert!(!r.is_empty());
-        assert_eq!(r.all().len(), 45);
+        assert_eq!(r.all().len(), 41);
         let ids: Vec<_> = r.ids().collect();
-        assert_eq!(ids.len(), 45);
+        assert_eq!(ids.len(), 41);
         for (i, id) in ids.iter().enumerate() {
             assert!(!id.is_empty());
             assert!(!ids[..i].contains(id), "duplicate id {id}");
         }
         // Default registry is stateless-equivalent.
-        assert_eq!(ProviderRegistry.len(), 45);
+        assert_eq!(ProviderRegistry.len(), 41);
     }
 
     #[test]
@@ -533,7 +469,10 @@ mod tdd_w024_tests {
                 assert!(canon.alias_of.is_none(), "alias chain via {}", d.id);
             }
         }
-        assert_eq!(r.get("azure-ai-foundry").unwrap().alias_of, Some("azure-openai"));
+        assert_eq!(
+            r.get("azure-ai-foundry").unwrap().alias_of,
+            Some("azure-openai")
+        );
         assert_eq!(r.get("byteplus").unwrap().alias_of, None);
     }
 
@@ -560,24 +499,22 @@ mod tdd_w024_tests {
     }
 
     #[test]
-    fn compat_flags_chat_vs_no_chat_and_bedrock_cloudflare_fields() {
+    fn compat_flags_chat_vs_no_chat_and_cloudflare_fields() {
         let r = ProviderRegistry::new();
         let openai = r.get("openai").unwrap();
         assert!(openai.compat.chat && openai.compat.streaming && openai.compat.tools);
         assert!(openai.compat.models_endpoint);
-        let bedrock = r.get("amazon-bedrock").unwrap();
-        assert!(!bedrock.compat.chat);
-        assert!(bedrock.compat.note.is_some());
-        assert!(bedrock
-            .credential
-            .field("aws_secret_access_key")
-            .unwrap()
-            .secret);
         let cf = r.get("cloudflare-workers-ai").unwrap();
         assert!(cf.credential.field("account_id").unwrap().required);
         // Every chat:false row carries an explanatory note; wire rows may not.
         for d in r.all() {
-            if !d.compat.chat && d.id != "llama-cpp-local" {
+            if !d.compat.chat {
+                assert_eq!(
+                    d.kind,
+                    LlmProviderKind::LocalServer,
+                    "{} is not local",
+                    d.id
+                );
                 assert!(d.compat.note.is_some(), "no_chat row {} lacks note", d.id);
             }
         }

@@ -155,7 +155,7 @@ pub struct IntentOptions {
     pub behavior: IntentBehavior,
 }
 
-/// Input to the same queue for synthesized utterances and Live/media clips.
+/// Input to the same queue for synthesized utterances and decoded media clips.
 #[derive(Debug)]
 pub enum SpeechInput {
     /// Original display text; UST and chunking occur only on the spoken copy.
@@ -276,7 +276,7 @@ impl Default for Revision {
 #[derive(Clone)]
 pub struct VoiceRoute {
     pub(crate) handle: crate::RuntimeHandle,
-    pub(crate) input: watch::Receiver<()>,
+    input: watch::Receiver<()>,
     pub(crate) output: watch::Receiver<()>,
 }
 
@@ -636,9 +636,7 @@ impl Voice {
     }
 
     pub(crate) fn invalidate_provider(&self, id: &str) {
-        if id == "google-generative-ai" {
-            self.invalidate_routes();
-        } else if id == "whisper-local" || id.ends_with("-transcription") {
+        if id == "whisper-local" || crate::provider_tools::cloud_transcription(id).is_some() {
             self.invalidate_settings(HearingSettings::KEY);
         } else if crate::engines::speech_family(id) {
             self.stop();

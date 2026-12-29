@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 
 import '../connection/connection_settings.dart';
+import '../features/providers/provider_policy.dart';
 import 'direct_websocket_transport.dart';
 import 'protocol.dart';
 import 'reconnect_policy.dart';
@@ -34,6 +35,82 @@ export 'reconnect_policy.dart' show ReconnectPolicy;
 export 'rpc.dart' show CoreStatus, RpcError, RpcReply, RpcRequest;
 export 'transport.dart'
     show DaemonTransport, DaemonTransportFactory, TransportClosed;
+
+// The channel bounds the entire UTF-8 WebSocket message, not just its audio.
+const _maxTranscriptionFrame = 1 << 20;
+
+/// Coarse pre-encoding limit. JSON and metadata must also fit the frame.
+const maxTranscriptionClipBytes = _maxTranscriptionFrame ~/ 4 * 3;
+
+const _oversizeTranscription = DaemonClientException(
+  kind: DaemonFailureKind.protocol,
+  code: 'transcription_frame_too_large',
+  message: 'Transcription exceeds the 1 MiB request limit. Shorten the clip or model name.',
+);
+
+// Mirror anima_stt::stt::openai::is_local_model_path. A slash or filename
+// suffix alone is valid in a hosted model name (e.g. organization/model.bin).
+final _localTranscriptionPath = RegExp(
+  r'^(?:/|\./|\.\./|~/|[a-z]:/|file:)|\\',
+  caseSensitive: false,
+);
+
+/// Shared before recording consent and again before audio dispatch. Errors
+/// deliberately do not include a model path or account details.
+String? transcriptionSelectionError(String providerId, String? model) {
+  if (!supportsTranscription(providerId)) {
+    return 'Choose a supported transcription provider in Hearing.';
+  }
+  if (providerId.trim() != 'whisper-local' &&
+      model != null && _localTranscriptionPath.hasMatch(model.trim())) {
+    return 'Choose a hosted model in Hearing instead of a local file.';
+  }
+  return null;
+}
+
+/// The only account details needed for one cloud microphone grant.
+typedef DictationAccount = ({String selector, int updatedAt});
+
+const _invalidDictationAccount = DaemonClientException(
+  kind: DaemonFailureKind.protocol,
+  message: 'Could not verify the transcription account.',
+);
+
+// Never redact or trim an identity into a different account on a consent
+// prompt. Reject control characters, direction overrides and credential text.
+final _unsafeConsentText = RegExp(
+  r'[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]'
+  r'|://|\b(?:sk-|ghp_|bearer\s+)\S+|(?:api[_-]?key|token|password)\s*=',
+  caseSensitive: false,
+);
+
+/// Reject unsafe microphone or account text instead of hiding part of the
+/// identity the user is being asked to approve.
+bool isSafeDictationLabel(String label) => !_unsafeConsentText.hasMatch(label);
+
+bool _matchesDictationAccount(String? original, String? exact, int? updatedAt) {
+  if (original == null || exact == null || updatedAt == null || updatedAt <= 0) return false;
+  final separator = exact.indexOf(':');
+  return separator > 0 &&
+      (original == exact || original == exact.substring(0, separator)) &&
+      supportsTranscription(exact) &&
+      isSafeDictationLabel(exact);
+}
+
+bool _transcriptionFrameFits(String frame) {
+  // Dart length is UTF-16 units. Each costs one to three UTF-8 bytes. Count
+  // only the excess for large frames without allocating another audio copy.
+  if (frame.length <= _maxTranscriptionFrame ~/ 3) return true;
+  var remaining = _maxTranscriptionFrame - frame.length;
+  if (remaining < 0) return false;
+  for (final rune in frame.runes) {
+    if (rune < 0x80) continue;
+    // A supplementary scalar takes four bytes but already counted two units.
+    remaining -= rune < 0x800 ? 1 : 2;
+    if (remaining < 0) return false;
+  }
+  return true;
+}
 
 /// One page of a list RPC. [nextCursor] is only set when the daemon says the
 /// list was truncated, so callers never page past the end. Cursor shape is
@@ -1026,9 +1103,13 @@ class DaemonClient {
     _pending[id] = completer;
     try {
       try {
-        transport.send(
-          RpcRequest(action: action, payload: payload, id: id).toWire(),
-        );
+        final frame = RpcRequest(action: action, payload: payload, id: id).toWire();
+        if (action == 'stt.transcribe' && !_transcriptionFrameFits(frame)) {
+          throw _oversizeTranscription;
+        }
+        transport.send(frame);
+      } on DaemonClientException {
+        rethrow;
       } catch (e) {
         throw DaemonClientException(
           kind: DaemonFailureKind.transport,
@@ -1446,15 +1527,32 @@ class DaemonClient {
     return _requiredString(reply, 'id');
   }
 
-  /// Delete a provider (`providers.delete`). Returns whether a row was removed;
-  /// a missing id is `false`, not an error, so a stale row is an idempotent
-  /// delete.
-  Future<bool> providersDelete(String id, {String? instanceId}) async {
-    final payload = <String, dynamic>{'id': id};
-    if (instanceId != null) payload['instanceId'] = instanceId;
+  /// Delete a provider (`providers.delete`). A missing row returns false.
+  /// A reviewed deletion pins the exact instance (`*` for the default) and
+  /// the revision the user saw, never the primary at the time of deletion.
+  Future<bool> providersDelete(
+    String id, {
+    String? instanceId,
+    int? expectedUpdatedAt,
+  }) async {
+    if (expectedUpdatedAt != null &&
+        (expectedUpdatedAt <= 0 || instanceId == null || instanceId.isEmpty ||
+            id.contains(':') || !isProviderSelector('$id:$instanceId'))) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Review the provider account again before deleting it.',
+      );
+    }
+    // An older host ignores unknown guard fields. Omit every legacy ID
+    // from a reviewed delete so it must refuse rather than delete blindly.
     final reply = await _callOk(
       'providers.delete',
-      payload: payload,
+      payload: expectedUpdatedAt == null
+          ? <String, dynamic>{'id': id, if (instanceId != null) 'instanceId': instanceId}
+          : <String, dynamic>{
+              'expectedProviderId': '$id:$instanceId',
+              'expectedUpdatedAt': expectedUpdatedAt,
+            },
     );
     return _requiredBool(
       reply,
@@ -2233,6 +2331,12 @@ class DaemonClient {
     String? responseFormat,
     Map<String, dynamic>? extra,
   }) async {
+    if (providerId.trim().isEmpty || isRetiredProvider(providerId)) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.rpc,
+        message: 'Choose a supported speech provider.',
+      );
+    }
     // Pinned to gateway `speech.synthesize` payload keys (snake_case):
     // provider_id, api_key, base_url, response_format. Do not rename.
     final payload = <String, dynamic>{
@@ -2256,9 +2360,38 @@ class DaemonClient {
     );
   }
 
-  /// Transcribe audio through the daemon's `stt.transcribe` verb. Accepts a
-  /// file [path] or base64 [audio]/[data] payload and returns the transcript
-  /// text.
+  /// Resolve the saved cloud selector before consent. An older host may
+  /// ignore dictationReview and return an ordinary account with config;
+  /// never accept that as evidence it will enforce the guard at Finish.
+  Future<DictationAccount> reviewDictationAccount(String providerId) async {
+    if (!supportsTranscription(providerId) || providerId.trim() == 'whisper-local') {
+      throw _invalidDictationAccount;
+    }
+    const action = 'providers.get_instance';
+    final reply = await _callOk(action, payload: {
+      'providerId': providerId,
+      'dictationReview': true,
+    });
+    final data = reply.data;
+    if (reply.action != action || data is! Map<String, dynamic> || data.length != 5 ||
+        data['guardedTranscription'] != true || data['enabled'] != true) {
+      throw _invalidDictationAccount;
+    }
+    final id = data['id'];
+    final instance = data['instanceId'];
+    final updatedAt = data['updatedAt'];
+    if (id is! String || id.contains(':') || instance is! String || instance == '*' ||
+        updatedAt is! int) {
+      throw _invalidDictationAccount;
+    }
+    final exact = '$id:${instance.isEmpty ? '*' : instance}';
+    if (!_matchesDictationAccount(providerId, exact, updatedAt)) throw _invalidDictationAccount;
+    return (selector: exact, updatedAt: updatedAt);
+  }
+
+  /// Transcribe a file [path] or base64 [audio]/[data]. Cloud dictation
+  /// includes both reviewed fields alongside the original [providerId];
+  /// local Whisper and legacy batch requests omit both.
   Future<String> sttTranscribe({
     String? path,
     String? audio,
@@ -2266,8 +2399,29 @@ class DaemonClient {
     int? sampleRate,
     String? language,
     String? providerId,
+    String? expectedProviderId,
+    int? expectedUpdatedAt,
     String? model,
   }) async {
+    // No hint is the existing local WAV path. Never turn an explicit stale
+    // selection into a default provider or send its audio for resolution.
+    // Reject impossible requests before even serializing the audio. The final
+    // check in call() includes escaping, non-ASCII metadata and the actual id.
+    if ((audio?.length ?? 0) + (data?.length ?? 0) + (path?.length ?? 0) +
+        (language?.length ?? 0) + (model?.length ?? 0) + (providerId?.length ?? 0) +
+        (expectedProviderId?.length ?? 0) >= _maxTranscriptionFrame) {
+      throw _oversizeTranscription;
+    }
+    if ((expectedProviderId != null || expectedUpdatedAt != null) &&
+        !_matchesDictationAccount(providerId, expectedProviderId, expectedUpdatedAt)) {
+      throw _invalidDictationAccount;
+    }
+    if (providerId != null) {
+      final error = transcriptionSelectionError(providerId, model);
+      if (error != null) {
+        throw DaemonClientException(kind: DaemonFailureKind.rpc, message: error);
+      }
+    }
     final payload = <String, dynamic>{};
     if (path != null) payload['path'] = path;
     if (audio != null) payload['audio'] = audio;
@@ -2275,6 +2429,8 @@ class DaemonClient {
     if (sampleRate != null) payload['sample_rate'] = sampleRate;
     if (language != null) payload['language'] = language;
     if (providerId != null) payload['providerId'] = providerId;
+    if (expectedProviderId != null) payload['expectedProviderId'] = expectedProviderId;
+    if (expectedUpdatedAt != null) payload['expectedUpdatedAt'] = expectedUpdatedAt;
     if (model != null) payload['model'] = model;
     final reply = await _callOk('stt.transcribe', payload: payload);
     final d = reply.data;

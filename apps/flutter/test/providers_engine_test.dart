@@ -238,6 +238,10 @@ void main() {
       client.calls.any((c) => c.action == 'providers.get_instance'),
       isTrue,
     );
+    expect(
+      client.calls.singleWhere((c) => c.action == 'providers.get_instance').payload,
+      {'providerId': 'p-openai', 'instanceId': '*'},
+    );
     expect(client.calls.any((c) => c.action == 'providers.voices'), isTrue);
     expect(
       client.calls.any((c) => c.action == 'providers.capabilities'),
@@ -289,7 +293,7 @@ void main() {
               {..._seeded(), 'enabled': false},
               <String, dynamic>{
                 'id': 'p-other',
-                'kind': 'other-kind',
+                'kind': 'local-server',
                 'model': 'other-model',
                 'baseUrl': 'https://other.example/v1',
                 'enabled': true,
@@ -305,7 +309,7 @@ void main() {
           if (providerId == 'p-other') {
             return _ok(action, <String, dynamic>{
               'id': 'p-other',
-              'kind': 'other-kind',
+              'kind': 'local-server',
               'config': <String, dynamic>{'model': 'other-model'},
               'enabled': true,
               'updatedAt': 1700000000000,
@@ -341,7 +345,7 @@ void main() {
 
       // Open B's detail first.
       await tapKey(tester, const Key('detail-p-other'));
-      expect(find.text('other-kind · enabled'), findsOneWidget);
+      expect(find.text('local-server · enabled'), findsOneWidget);
       expect(find.text('instance p-other'), findsOneWidget);
 
       // Reopening the disabled A restores A's fields, marked disabled.
@@ -362,7 +366,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('instance p-openai'), findsOneWidget);
-      expect(find.text('other-kind · enabled'), findsNothing);
+      expect(find.text('local-server · enabled'), findsNothing);
       expect(find.text('instance p-other'), findsNothing);
       final keys = find.text('config keys: baseUrl, model');
       await reveal(tester, keys, dragOffset: const Offset(0, 400));
@@ -376,7 +380,10 @@ void main() {
   ) async {
     final client = await _pumpEngine(tester);
     await tapKey(tester, const Key('validate-p-openai'));
-    expect(client.calls.any((c) => c.action == 'providers.validate'), isTrue);
+    expect(
+      client.calls.singleWhere((c) => c.action == 'providers.validate').payload,
+      {'definitionId': 'p-openai', 'instanceId': '*'},
+    );
     await reveal(
       tester,
       find.text('Validation: valid'),

@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../legacy/onboarding/use_starter_card_commit.dart';
+import '../providers/provider_policy.dart';
 import 'draft_store.dart';
 import 'onboarding_strings.dart';
 import 'step_defs.dart';
@@ -169,7 +170,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   Future<List<String>> _loadProviderIds() async {
     try {
       final providers = await widget.client.providersList();
-      return providers.map((row) => row['id']).whereType<String>().toList();
+      return [
+        for (final row in providers)
+          if (row['enabled'] == true && isChatAccount(row))
+            row['id'] as String,
+      ];
     } on Object {
       // Discovery is only a fallback hint; it must not prevent setup.
       return const <String>[];
@@ -193,21 +198,26 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   OnboardingStepSpec get _spec =>
       onboardingStepSpecs.firstWhere((spec) => spec.id == _current);
 
-  Future<void> _persist() async {
-    final draft = _draft;
-    if (draft == null) return;
-    await _store.save(draft);
-  }
-
   Future<void> _goTo(int index) async {
+    final draft = _draft;
     final visible = _visible;
-    if (index < 0 || index >= visible.length) return;
-    await _persist();
-    if (!mounted) return;
-    setState(() {
-      _current = visible[index].id;
-      _error = null;
-    });
+    if (_busy || draft == null || index < 0 || index >= visible.length) return;
+    setState(() => _busy = true);
+    try {
+      await _store.save(draft);
+      if (!mounted) return;
+      setState(() {
+        _current = visible[index].id;
+        _error = null;
+        _busy = false;
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = 'Could not save setup. Check your choices and try again.';
+      });
+    }
   }
 
   Future<void> _next() async {
@@ -221,6 +231,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   Future<void> _commit() async {
     final draft = _draft;
     if (draft == null || _busy) return;
+    final provider = draft.llmProvider?.trim() ?? '';
+    if (provider.isNotEmpty && !isProviderSelector(provider)) {
+      setState(() => _error = 'Choose a supported provider in Consciousness.');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;

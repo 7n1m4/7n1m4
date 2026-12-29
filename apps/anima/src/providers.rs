@@ -9,8 +9,9 @@ use anima_core::settings::ChatProviderSettings;
 use anima_runtime::provider_tools::{
     Availability, EngineState, EngineStatus, ProviderCapabilities, ProviderCatalog,
     ProviderCategory, ProviderDefinition, ProviderModel, ValidationResult, VoiceCatalog,
+    chat_eligible,
 };
-use anima_runtime::providers::{ProviderEdit, ProviderError, ProviderValidation};
+use anima_runtime::providers::{ProviderEdit, ProviderError, ProviderListing, ProviderValidation};
 use anima_runtime::settings::{ModelFavoritesSettings, SettingsError};
 use anima_types::ProviderInfo;
 use rune::{Cx, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
@@ -46,7 +47,7 @@ pub(crate) enum AccountStatus {
 pub struct Providers {
     rows: Vec<ProviderInfo>,
     pub(crate) account_status: AccountStatus,
-    chat_accounts: HashSet<String>,
+    blocked_families: HashSet<String>,
     reload: Reload,
     load_generation: u64,
     editor_generation: u64,
@@ -141,7 +142,7 @@ struct ModelTicket {
 }
 
 struct Loaded {
-    accounts: Option<(Vec<ProviderInfo>, HashSet<String>)>,
+    accounts: Option<ProviderListing>,
     saved: Option<ChatProviderSettings>,
     favorites: Option<ModelFavoritesSettings>,
 }
@@ -166,6 +167,7 @@ fn account_name(row: &ProviderInfo) -> &str {
 
 pub(crate) fn find_selection<'a>(
     rows: &'a [ProviderInfo],
+    blocked_families: &HashSet<String>,
     selected: &str,
 ) -> Option<&'a ProviderInfo> {
     if let Some((family, instance)) = selected.split_once(':') {
@@ -176,6 +178,10 @@ pub(crate) fn find_selection<'a>(
         rows.iter().find(|row| {
             row.id == family && row.instance_id.as_deref().unwrap_or_default() == instance
         })
+    } else if blocked_families.contains(selected) {
+        // Only a bare selector follows the primary. A hidden primary must not
+        // promote the visible default, which is still addressable as `id:*`.
+        None
     } else {
         rows.iter()
             .filter(|row| {
@@ -338,9 +344,9 @@ impl Providers {
                 saved,
                 favorites,
             }) => {
-                if let Some((rows, chat_accounts)) = accounts {
-                    self.rows = rows;
-                    self.chat_accounts = chat_accounts;
+                if let Some(listing) = accounts {
+                    self.rows = listing.accounts;
+                    self.blocked_families = listing.blocked_families;
                     self.invalidate_stale_editor();
                     // A discovery started while the account refresh was in flight
                     // still belongs to the revision the user saw before the read.
@@ -361,7 +367,11 @@ impl Providers {
                         }
                         // A bare legacy family is a lookup, not an editable identity.
                         // Never rebind a draft to a newly promoted sibling.
-                        let row = find_selection(&self.rows, &saved.active_provider);
+                        let row = find_selection(
+                            &self.rows,
+                            &self.blocked_families,
+                            &saved.active_provider,
+                        );
                         let chosen = row
                             .map(identity)
                             .unwrap_or_else(|| saved.active_provider.clone());
@@ -449,16 +459,19 @@ impl Providers {
         .then_some(row)
     }
 
+    fn account(&self, selected: &str) -> Option<&ProviderInfo> {
+        find_selection(&self.rows, &self.blocked_families, selected)
+    }
+
     fn chat_account(&self, selected: &str) -> Option<&ProviderInfo> {
-        find_selection(&self.rows, selected)
-            .filter(|row| row.enabled && self.chat_accounts.contains(&identity(row)))
+        self.account(selected)
+            .filter(|row| row.enabled && chat_eligible(row))
     }
 
     fn choose(&mut self, key: String) {
-        if !self.chat_accounts.contains(&key) {
-            return;
-        }
-        let Some(account) = find_selection(&self.rows, &key).filter(|row| row.enabled) else {
+        let Some(account) = find_selection(&self.rows, &self.blocked_families, &key)
+            .filter(|row| row.enabled && chat_eligible(row))
+        else {
             return;
         };
         self.pending_edit = None;
@@ -560,9 +573,17 @@ impl Providers {
         if self.busy.is_some() {
             return None;
         }
-        let editor = self.editor.as_ref().filter(|editor| !editor.stale)?;
+        let editor = self.editor.as_mut().filter(|editor| !editor.stale)?;
         if editor.id.text.trim().is_empty() || editor.id.text.contains(':') {
             self.error = Some("Enter a provider ID without a colon.");
+            return None;
+        }
+        if anima_core::providers::is_retired_provider_id(&editor.id.text) {
+            // A replacement provider must never inherit the rejected key.
+            editor.key = TextEdit::new("").secure();
+            self.error = Some(
+                "This provider is no longer supported. Choose an OpenAI-compatible or local provider.",
+            );
             return None;
         }
         if editor.revision.is_none() && editor.label.text.trim().is_empty() {
@@ -672,30 +693,17 @@ fn dispatch_load(s: &mut State, ticket: Option<LoadTicket>) {
         move |runtime| async move {
             let mut status = AccountStatus::Loading;
             let accounts = if ticket.accounts {
-                let Ok(rows) = runtime.providers().await else {
+                let Ok(listing) = runtime.provider_listing().await else {
                     return (
                         AccountStatus::Unavailable,
                         Err("Could not load provider accounts."),
                     );
                 };
-                let mut chat_accounts = HashSet::new();
-                let mut enabled = 0;
-                for row in rows.iter().filter(|row| row.enabled) {
-                    enabled += 1;
-                    let key = identity(row);
-                    if runtime
-                        .provider_capabilities(&key)
-                        .await
-                        .is_ok_and(|caps| caps.chat)
-                    {
-                        chat_accounts.insert(key);
-                    }
-                }
                 status = AccountStatus::Ready {
-                    enabled,
-                    total: rows.len(),
+                    enabled: listing.accounts.iter().filter(|row| row.enabled).count(),
+                    total: listing.accounts.len(),
                 };
-                Some((rows, chat_accounts))
+                Some(listing)
             } else {
                 None
             };
@@ -779,7 +787,7 @@ fn toggle_enabled(s: &mut State, key: &str) {
     if !s.ready() {
         return;
     }
-    let Some(row) = find_selection(&s.providers.rows, key) else {
+    let Some(row) = s.providers.account(key) else {
         return;
     };
     let revision = row.updated_at;
@@ -1069,7 +1077,8 @@ fn save_favorite(s: &mut State) {
     };
     // Retain a legacy family favorite only when it still resolves to this account.
     let mut provider = identity(row);
-    let mut alias = find_selection(&p.rows, &row.id)
+    let mut alias = p
+        .account(&row.id)
         .filter(|resolved| resolved.instance_id == row.instance_id)
         .map(|_| row.id.clone());
     if let Some(settings) = &p.favorites {
@@ -1607,10 +1616,11 @@ fn catalog(s: &State) -> El {
         let query = s.providers.catalog_search.text.trim().to_lowercase();
         let mut found = false;
         let mut matching = catalog.models.iter().filter(|model| {
-            query.is_empty()
-                || model.model_id.to_lowercase().contains(&query)
-                || model.display_name.to_lowercase().contains(&query)
-                || model.platform.to_lowercase().contains(&query)
+            model.enabled
+                && (query.is_empty()
+                    || model.model_id.to_lowercase().contains(&query)
+                    || model.display_name.to_lowercase().contains(&query)
+                    || model.platform.to_lowercase().contains(&query))
         });
         for model in matching.by_ref().take(s.providers.catalog_visible.max(40)) {
             found = true;
@@ -1641,18 +1651,7 @@ fn catalog(s: &State) -> El {
                         .font(TextStyle::new(16.0, 500.0))
                         .wrap(),
                     )
-                    .child(theme::hint(
-                        t,
-                        &format!(
-                            "{platform} · {}{}",
-                            model.model_id,
-                            if model.enabled {
-                                ""
-                            } else {
-                                " · Not enabled in this catalog"
-                            }
-                        ),
-                    )),
+                    .child(theme::hint(t, &format!("{platform} · {}", model.model_id))),
             );
         }
         if !found {
@@ -1758,7 +1757,6 @@ fn account_list(s: &State) -> El {
         if !busy && s.providers.load_error.is_none() {
             let id = account.id.clone();
             let instance = account.instance_id.clone().unwrap_or_default();
-            let choice = key.clone();
             let toggle = key.clone();
             let mut actions = col()
                 .key(format!("account-actions-{}", account.updated_at))
@@ -1780,7 +1778,7 @@ fn account_list(s: &State) -> El {
                 },
                 move |s| toggle_enabled(s, &toggle),
             ));
-            if !s.providers.selection_error && s.providers.chat_accounts.contains(&key) {
+            if !s.providers.selection_error && account.enabled && chat_eligible(account) {
                 actions = actions.child(theme::button(
                     t,
                     &format!("provider-choose-{key}"),
@@ -1789,7 +1787,7 @@ fn account_list(s: &State) -> El {
                     } else {
                         "Choose for chat"
                     },
-                    move |s| s.providers.choose(choice.clone()),
+                    move |s| s.providers.choose(key.clone()),
                 ));
             }
             card = card.child(actions);
@@ -1817,7 +1815,8 @@ fn account_list(s: &State) -> El {
             .fill(t.surface)
             .child(theme::title(t, "Chat provider"))
             .child(theme::hint(t, "Use for chat saves this account and model in your profile. It does not edit your character cards."));
-        if let Some(account) = find_selection(&s.providers.rows, &s.providers.chosen) {
+        let selected = s.providers.account(&s.providers.chosen);
+        if let Some(account) = selected {
             picker = picker.child(theme::hint(
                 t,
                 &format!("Selected account: {}", account_name(account)),
@@ -1832,14 +1831,23 @@ fn account_list(s: &State) -> El {
                     t,
                     "This account is disabled. Enable it or choose another account.",
                 ));
-            } else if !s.providers.chat_accounts.contains(&identity(account)) {
+            } else if !chat_eligible(account) {
                 picker = picker.child(theme::hint(
                     t,
                     "This account is not available for chat. Choose another account.",
                 ));
             }
+        } else if !s.providers.chosen.is_empty() {
+            picker = picker.child(
+                theme::hint(
+                    t,
+                    "This chat account is unavailable. Choose another account to use for chat.",
+                )
+                .key("provider-chat-unavailable")
+                .role("alert"),
+            );
         } else {
-            picker = picker.child(theme::hint(t, "Choose an account above. A missing saved account will not be replaced automatically."));
+            picker = picker.child(theme::hint(t, "Choose an account above."));
         }
         if busy {
             picker = picker.child(
@@ -1847,7 +1855,7 @@ fn account_list(s: &State) -> El {
                     .key("provider-selection-saving")
                     .role("status"),
             );
-        } else {
+        } else if selected.is_some() || s.providers.chosen.is_empty() {
             picker = picker
                 .child(theme::field_changed(
                     t,
@@ -1941,7 +1949,9 @@ fn account_list(s: &State) -> El {
                 let Some((provider, model)) = favorite_pair(record) else {
                     continue;
                 };
-                let label = find_selection(&s.providers.rows, provider)
+                let label = s
+                    .providers
+                    .account(provider)
                     .map(account_name)
                     .unwrap_or(provider);
                 let mut favorite = col()
@@ -2142,6 +2152,7 @@ fn editor_view(s: &State, editor: &Editor) -> El {
     if editor.stale {
         return body.child(theme::hint(t, "This saved account changed or was removed. Your draft has not been applied. Cancel this edit and reopen the account.").key("provider-stale").role("alert"));
     }
+    let primary_blocked = s.providers.blocked_families.contains(editor.id.text.trim());
     body = body.child(col().w_full().gap(8.0)
             .child(theme::hint(t, "API key (write-only)"))
             .child(text_input(&editor.key, TextStyle::new(14.0, 400.0)).key("provider-key")
@@ -2154,7 +2165,10 @@ fn editor_view(s: &State, editor: &Editor) -> El {
         }))
         .child(theme::button(t, "provider-primary", if editor.primary { "Primary account: on" } else { "Primary account: off" }, |s| {
             if let Some(editor) = s.providers.editor.as_mut() { editor.primary = !editor.primary; }
-        }));
+        }).disabled(primary_blocked && !editor.primary));
+    if primary_blocked {
+        body = body.child(theme::hint(t, "This provider’s saved primary account is unavailable. Leave Primary off and choose this account directly."));
+    }
     body = body.child(theme::button(
         t,
         "provider-advanced",
@@ -2370,7 +2384,10 @@ fn editor_view(s: &State, editor: &Editor) -> El {
             }
         }
     }
-    body = body.child(theme::primary(t, "provider-save", "Save account", save));
+    body = body.child(
+        theme::primary(t, "provider-save", "Save account", save)
+            .disabled(primary_blocked && editor.primary),
+    );
     if editor.revision.is_some() {
         body = body.child(theme::button(
             t,
@@ -2631,7 +2648,6 @@ mod tests {
             row("work", "work-default"),
             row("personal", "personal-default"),
         ];
-        providers.chat_accounts = providers.rows.iter().map(identity).collect();
         providers.choose("openai:work".into());
         let work = providers.begin_models().unwrap();
         providers.choose("openai:personal".into());
@@ -2668,19 +2684,16 @@ mod tests {
     }
 
     #[test]
-    fn late_openai_failure_does_not_replace_anthropic_choices_or_show_an_error() {
-        let mut anthropic = row("work", "");
-        anthropic.id = "anthropic".into();
-        anthropic.kind = "anthropic".into();
-        let rows = vec![row("work", "model-a"), anthropic];
+    fn late_openai_failure_does_not_replace_groq_choices_or_show_an_error() {
+        let mut groq = row("work", "");
+        groq.id = "groq".into();
         let mut providers = Providers {
-            chat_accounts: rows.iter().map(identity).collect(),
-            rows,
+            rows: vec![row("work", "model-a"), groq],
             ..Default::default()
         };
         providers.choose("openai:work".into());
         let old = providers.begin_models().unwrap();
-        providers.choose("anthropic:work".into());
+        providers.choose("groq:work".into());
         assert!(providers.model.text.is_empty());
         let latest = providers.begin_models().unwrap();
         providers.finish_models(
@@ -2691,7 +2704,7 @@ mod tests {
             }]),
         );
         providers.finish_models(old, Err(()));
-        assert_eq!(providers.chosen, "anthropic:work");
+        assert_eq!(providers.chosen, "groq:work");
         assert!(!providers.models_loading);
         assert!(!providers.models_error);
         assert_eq!(providers.models[0].id, "picked-model");
@@ -2702,7 +2715,6 @@ mod tests {
     fn discovering_models_keeps_an_unlisted_saved_choice_and_empty_refresh_clears_old_results() {
         let mut providers = Providers::default();
         providers.rows = vec![row("work", "work-default")];
-        providers.chat_accounts = providers.rows.iter().map(identity).collect();
         providers.choose("openai:work".into());
         providers.model.replace_text("saved-unlisted-model");
         let first = providers.begin_models().unwrap();
@@ -2725,7 +2737,6 @@ mod tests {
     fn failed_favorite_resumes_interrupted_account_read_without_losing_the_model_draft() {
         let mut p = Providers::default();
         p.rows = vec![row("work", "original"), row("retired", "retired-model")];
-        p.chat_accounts = p.rows.iter().map(identity).collect();
         p.choose("openai:work".into());
         p.model.replace_text("draft-model");
         let stale = p.begin_load(Reload::Selection).unwrap();
@@ -2740,9 +2751,9 @@ mod tests {
         p.finish_load(
             resumed,
             Ok(Loaded {
-                accounts: resumed.accounts.then(|| {
-                    let chat = rows.iter().map(identity).collect();
-                    (rows, chat)
+                accounts: resumed.accounts.then_some(ProviderListing {
+                    accounts: rows,
+                    ..Default::default()
                 }),
                 saved: Some(ChatProviderSettings {
                     active_provider: "openai:home".into(),
@@ -2778,7 +2789,6 @@ mod tests {
     fn selection_arriving_during_favorite_save_rebases_the_picker_and_rejects_late_models() {
         let mut p = Providers::default();
         p.rows = vec![row("work", "work-model"), row("home", "home-model")];
-        p.chat_accounts = p.rows.iter().map(identity).collect();
         p.chosen = "openai:work".into();
         p.chosen_revision = Some(0);
         p.model.replace_text("work-model");
@@ -2822,7 +2832,6 @@ mod tests {
     fn late_reload_cannot_replace_a_newer_picker_choice_or_its_model() {
         let mut providers = Providers::default();
         providers.rows = vec![row("work", "work-model"), row("personal", "personal-model")];
-        providers.chat_accounts = providers.rows.iter().map(identity).collect();
         let older = providers.begin_load(Reload::Accounts).unwrap();
         let newer = providers.begin_load(Reload::Accounts).unwrap();
         providers.choose("openai:personal".into());
@@ -2841,7 +2850,10 @@ mod tests {
         providers.finish_load(
             newer,
             Ok(Loaded {
-                accounts: Some((providers.rows.clone(), providers.chat_accounts.clone())),
+                accounts: Some(ProviderListing {
+                    accounts: providers.rows.clone(),
+                    ..Default::default()
+                }),
                 saved: Some(saved),
                 favorites: None,
             }),

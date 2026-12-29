@@ -132,7 +132,7 @@ void main() {
       final modelsCall = client.calls.firstWhere(
         (c) => c.action == 'providers.models',
       );
-      expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai'});
+      expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai:*'});
       expect(find.text('gpt-4o'), findsOneWidget);
       expect(find.text('openai'), findsOneWidget);
       expect(find.text('gpt-4o-mini'), findsOneWidget);

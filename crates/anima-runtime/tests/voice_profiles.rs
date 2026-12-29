@@ -65,6 +65,10 @@ async fn blank_duplicate_and_unsafe_profile_ids_never_persist_or_revoke_playback
         "piper: work",
         "virtual-audio-studio",
         "virtual-audio-studio:work",
+        "speech-noop",
+        "elevenlabs-native:work",
+        "google-gemini-audio-speech",
+        "openai-audio-transcription",
     ] {
         let mut draft = profile("valid-id");
         draft.base_provider = provider.into();
@@ -96,6 +100,47 @@ async fn blank_duplicate_and_unsafe_profile_ids_never_persist_or_revoke_playback
     );
     assert_eq!(h.voice_profiles().await.unwrap(), saved);
     assert!(!route.output_changed());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retired_base_stays_readable_for_repair_but_cannot_be_reactivated_or_redirect_playback() {
+    let original = json!({
+        "activeProvider":"elevenlabs:work", "enabled":false, "voice":"narrator",
+        "voiceProfiles":[{"id":"reader", "baseProvider":"elevenlabs:archive",
+            "baseVoice":"narrator", "effects":{"tone":3}}]
+    });
+    let (_root, paths, runtime) = open(Some(original.clone()));
+    let h = runtime.handle();
+    let route = h.voice_route().unwrap();
+    let saved = h.voice_profiles().await.unwrap();
+    let old = saved.profiles[0].clone();
+    assert_eq!(old.base_provider, "elevenlabs:archive");
+    assert_eq!(saved.selected_id, None);
+    assert_eq!(
+        h.select_voice_profile(old.clone()).await.unwrap_err(),
+        VoiceProfileError::InvalidBase
+    );
+    let rejected = h
+        .update::<SpeechSettings>(|speech| {
+            speech.voice_profiles[0]["baseProvider"] = json!("google-gemini-audio-speech:work");
+        })
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(anima_runtime::settings::SettingsError::Invalid)
+    ));
+    assert_eq!(stored(&paths), original);
+    assert!(!route.output_changed());
+
+    let mut repair = old.clone();
+    repair.base_provider = "piper-local:reader".into();
+    let repaired = h.edit_voice_profile(old, repair).await.unwrap();
+    assert_eq!(repaired.selected_id, None);
+    let mut expected = original;
+    expected["voiceProfiles"][0]["baseProvider"] = json!("piper-local:reader");
+    assert_eq!(stored(&paths), expected);
+    assert!(route.output_changed());
     runtime.shutdown().await.unwrap();
 }
 

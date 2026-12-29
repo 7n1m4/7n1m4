@@ -4,7 +4,7 @@ Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust arc
 
 ## Rune and runtime skill map
 
-Start at the [57 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
+Start at the [56 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
 
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |
 | Providers and integrations | `providers.rs`, `integrations.rs` | `providers.rs`, `provider_tools.rs`, `integrations.rs` |
 | Voice profiles and spoken-text preview | `voice.rs`, `voice/profiles.rs` | `settings/voice_profiles.rs`, `voice.rs`, `engines.rs` |
-| Audio and Live | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs`, `live.rs` |
+| [Dictation, transcription and playback](../.agents/skills/airi-audio-pipeline/SKILL.md) | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs` |
 | Memory and local transfer | `memory.rs`, `data.rs` | `memory.rs`, `transfer.rs` |
 
 Use the [coordinator runbook](./agents/hillclimb-runbook.md) for Rune PNGs and scoped checks, and the [feature checklist](./feature-parity-checklist.md) for cutover status. Names and files do not prove feature parity.
@@ -97,7 +97,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | Concept | Path | Notes |
 | :--- | :--- | :--- |
 | `CoreService` (daemon-owned core) | `crates/anima-daemon/src/core.rs` | Clone, Arc<Mutex<CoreInner>>; ONLY place daemon touches core state. `open(profile)` fails closed; `snapshot()`; `status_reply()`. |
-| `Gateway` (holds core) | `crates/anima-daemon/src/gateway.rs` | `renderer_handlers(&self.core, &self.publisher, …)` (line 978) registers **110** `renderer.*` RPC handler insertions (110 literal `m.insert("...")` names, all distinct; `mcp.tools_call` is a literal insert at `gateway.rs:3962`): `core.status`, `providers.*`, `settings.get`/`.set`, `display-model.resolve`, `vault.*`, `sessions.media.scrub`, `chat.send`/`.cancel`/`.history`, `stmm.*`, `journal.*`, `retrieval.status`, `cards.*`, `sessions.*`, `discord.status`/`.start`/`.stop`, 7 `mcp.*` names (`config.get`/`config.set`/`list_servers`/`status`/`test`/`tools_call`/`tools_list`), 13 `acp.*` names (`acp.answer_permission`/`.cancel`/`.close_session`/`.create_session`/`.delete_session`/`.list_agents`/`.list_sessions`/`.load_session`/`.prompt`/`.resume_session`/`.run`/`.set_config_option`/`.set_mode`), `dating_sim.get`/`.set`/`.evaluate`/`.generate_narrative`, `echo.upsert`/`.list`/`.delete`, `speech.synthesize`, `stt.transcribe`, `live_session.connect`/`.send`/`.close`, `stt_session.connect`/`.send`/`.close`, `llm.complete`, `vision.describe`. Mutating/exec verbs are gated by `allowActions: true` + `allowRemoteActions: true` beyond loopback (`gated(...)` at `gateway.rs:1022`); `acp.list_agents`, `sessions.auto_title` and `providers.models` are implemented, not stubs. `crates/anima-channel/src/dispatch.rs` separately registers **6** built-ins (`runtime.ping`, `runtime.status`, `gateway.config`, `gateway.auth`, `event.subscribe`, `event.unsubscribe`). |
+| `Gateway` (holds core) | `crates/anima-daemon/src/gateway.rs` | `renderer_handlers` registers legacy `renderer.*` RPCs, including `core.status`, `providers.*`, `settings.get`/`.set`, `display-model.resolve`, `vault.*`, `sessions.media.scrub`, `chat.send`/`.cancel`/`.history`, `stmm.*`, `journal.*`, `retrieval.status`, `cards.*`, `sessions.*`, `discord.status`/`.start`/`.stop`, 7 `mcp.*` names (`config.get`/`config.set`/`list_servers`/`status`/`test`/`tools_call`/`tools_list`), 13 `acp.*` names (`acp.answer_permission`/`.cancel`/`.close_session`/`.create_session`/`.delete_session`/`.list_agents`/`.list_sessions`/`.load_session`/`.prompt`/`.resume_session`/`.run`/`.set_config_option`/`.set_mode`), `dating_sim.get`/`.set`/`.evaluate`/`.generate_narrative`, `echo.upsert`/`.list`/`.delete`, `speech.synthesize`, `stt.transcribe`, `llm.complete`, `vision.describe`. Mutating/exec verbs are gated by `allowActions: true` + `allowRemoteActions: true` beyond loopback (`gated(...)`); `acp.list_agents`, `sessions.auto_title` and `providers.models` are implemented, not stubs. `crates/anima-channel/src/dispatch.rs` separately registers **6** built-ins (`runtime.ping`, `runtime.status`, `gateway.config`, `gateway.auth`, `event.subscribe`, `event.unsubscribe`). |
 | `CoreStatusReply` (wire DTO) | `crates/anima-channel/src/wire.rs` | additive, read-only, no secrets. |
 | `core.status` (RPC action) | `crates/anima-channel/src/dispatch.rs` | resolves via renderer-handler registry by exact action name. |
 | `core.status` client call | Flutter `DaemonClient` RPC (`apps/flutter/lib/daemon_client/daemon_client.dart`); the former Rust channel `client.rs` (`GatewayClient`) retired in w7380 Ra — `GatewayClientFrame` wire type in `wire.rs` survives | resolves via the renderer-handler registry; mirrors `runtime_status` reply shape. |
@@ -110,7 +110,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Actor Stage** | `apps/flutter/lib/features/stage/stage_screen.dart` + `apps/flutter/lib/ui/model_stage.dart` (native backend `packages/flutter_anima_render`) |
 | **Chatbox** | `apps/flutter/lib/features/chat/chat_screen.dart` + `chat_composer_controller.dart` (daemon `chat.send`/`chat.history`/`chat.cancel`) |
 | **Control Island (Original)** | ❌ **DEPRECATED / REMOVED** — `stage-islands/controls-island/` removed in `e10223f2e`; successor retired with web-death C1–C3. Live: Control Strip above. |
-| **Gemini Control Island** | ❌ **DEPRECATED / REMOVED** — `gemini-controls.vue` removed in `e10223f2e`; successor retired web-death C3. Live: Flutter live-session surfaces under `apps/flutter/lib/features/speech/`. |
+| **Gemini Control Island** | **RETIRED** — `gemini-controls.vue` removed in `e10223f2e`; successor retired web-death C3. The later Flutter session UI is also retired. |
 | **Whisperbox (Input)** | RETIRED — `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` (web-death C3). Live: Flutter chat composer (`chat_composer_controller.dart`). |
 | **Resource Island** | `apps/flutter/lib/features/stage/resource_status_island.dart` |
 | **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
@@ -118,7 +118,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Former harness `crates/anima-core/src/live2d_dsl/tests_harness.rs` RETIRED w7387. |
 | **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux) + [`docs/design-spine-model.md`](./design-spine-model.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
 | **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
-| **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). Live: Flutter `apps/flutter/lib/features/speech/` live-session controller. |
+| **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). No current session controller. |
 | **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
 | **Caption Overlay** | `apps/anima/src/stage/captions.rs`; Flutter comparison: `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart` |
 | **Widgets Host** | RETIRED as host windows (web-death C1); live GenUI surfaces `apps/flutter/lib/features/chat/genui_surface_controller.dart` |
@@ -205,11 +205,11 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 
 ## 6. Provider System
 
-The provider architecture lets TTS, LLM, STT, vision, and image generation backends be registered as interchangeable "providers."
+The former web architecture registered TTS, LLM, STT, vision and image generation backends as interchangeable “providers.”
 
-For a complete, categorized index of every registered provider, see **[`docs/provider-catalog.md`](./provider-catalog.md)**.
+The [provider catalog](./provider-catalog.md) records the deleted web registry. For current OpenAI-compatible routes and local engines see the [native registry guide](../.agents/skills/airi-provider-core-registry/SKILL.md). A saved account is not evidence of a supported adapter.
 
-> **Modular Provider Registry (RETIRED):** the TS `defineProvider()` registry under `packages/stage-ui/src/libs/providers/` was deleted web-death C2 (`f5d2d3a2`, Batch F) + C3 (`f40c2d277`). Live registry: daemon `providers.*` RPC (`crates/anima-daemon/src/gateway.rs`) + Flutter `apps/flutter/lib/features/providers/providers_screen.dart`; provider definitions/catalog live in `crates/anima-core/src/providers.rs`.
+> **Modular Provider Registry (RETIRED):** the TS `defineProvider()` registry under `packages/stage-ui/src/libs/providers/` was deleted web-death C2 (`f5d2d3a2`, Batch F) + C3 (`f40c2d277`). The daemon and Flutter references below describe the legacy build. Rune uses `apps/anima/src/providers.rs` and `crates/anima-runtime/src/provider_tools.rs`.
 | **Provider Registry & API** | RETIRED — `packages/stage-ui/src/libs/providers/providers/registry.ts` (web-death C2/C3). Live: daemon `providers.list`/`.save`/`.delete` + Flutter `providers_screen.dart` |
 | **Provider Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/providers/<provider-id>/index.ts` (web-death C2/C3). Live: `crates/anima-core/src/providers.rs` + `crates/anima-speech/src/lib.rs` (TTS registry) |
 | **Provider Store & Catalog** | RETIRED — `packages/stage-ui/src/stores/provider-catalog.ts` (web-death C2/C3). Live: daemon `providers.catalog` RPC |
@@ -337,11 +337,11 @@ These use `localStorage` for settings and are **not** serialized inside the AIRI
 
 | Module | Store File | Settings Page | Settings Key |
 | :--- | :--- | :--- | :--- |
-| **Hearing (STT)** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` | `modules/hearing` RETIRED (web-death C1) | `settings/hearing/*` (daemon section) |
+| **Hearing (STT)** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); native: `crates/anima-stt` + Rune `apps/anima/src/voice.rs` | `modules/hearing` RETIRED (web-death C1) | `settings/hearing/*` (daemon section) |
 | **Vision (VLM)** | RETIRED — `packages/stage-ui/src/stores/modules/vision.ts` (web-death C3); live: Flutter `features/vision/` | `modules/vision` RETIRED (web-death C1) | `settings/vision/*` (daemon section) |
 | **Discord** | RETIRED — `packages/stage-ui/src/stores/modules/discord.ts` (web-death C3); live: daemon `discord.*` + Flutter `features/modules/discord_settings_patch.dart` | `modules/messaging-discord` RETIRED (web-death C1) | `settings/discord/*` (daemon section) |
 | **Twitter** | RETIRED — `packages/stage-ui/src/stores/modules/twitter.ts` (web-death C3); no live home | — | `settings/twitter/*` RETIRED |
-| **Live Session (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `crates/anima-daemon/src/live_relay.rs` + Flutter `live_session_client.dart` | `notice/gemini` RETIRED (web-death C1) | `settings/gemini/*` RETIRED |
+| **Live Session (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); the later relay and direct session are also retired | `notice/gemini` RETIRED (web-death C1) | `settings/gemini/*` RETIRED |
 | **Artistry Autonomous** | RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled | — | in-memory (director notes in IndexedDB) RETIRED |
 | **Gaming: Factorio** | RETIRED — `packages/stage-ui/src/stores/modules/gaming-factorio.ts` (web-death C3); no live home | — | `settings/factorio/*` RETIRED |
 | **System 1 (Jev / Laya)** | RETIRED — `packages/stage-ui/src/stores/modules/system-one.ts` (web-death C3; Laya Batch B `9322ccba6`); no live home | `modules/system-one` RETIRED (web-death C1) | `settings/system-one/*` RETIRED (fast non-autoregressive discrete decisions; see `docs/design-jev-integrations.md`) |
@@ -368,7 +368,9 @@ Implementation guides: [speech runtime](../.agents/skills/airi-speech-runtime/SK
 
 `libs/pacing/turn-pacing-coordinator.ts` keeps retry diagnostics (`cacheMissReason` / `cacheMissError`) separate from terminal `cutoffReason`; setting the latter on a recoverable miss prevents the playback bridge from admitting subsequent fillers. In `use-turn-pacing.ts`, coordinator cancellation callbacks stop bridge preparation/playback without recursively canceling the turn. `pacing-playback-bridge.ts` checks cancellation after cache lookup and decode, and persists fallback bytes only after successful decoding and duration validation. `maxFillerSynthesisBudgetMs` independently budgets uncached phrases, so saved `maxSynthesisBudgetMs` values only constrain dynamic asides. Keep the synthesis budget defaults and bounds aligned across `types/pacing.ts`, `types/card.schema.ts`, and the card editor.
 
-### STT Flow (Input) — RETIRED as web pipeline (deleted web-death C3 `f40c2d277`); live: `crates/anima-stt` + Flutter `stt_session_controller.dart`:
+### STT Flow (Input) — RETIRED as web pipeline (deleted web-death C3 `f40c2d277`)
+
+For Rune dictation see the [audio pipeline](../.agents/skills/airi-audio-pipeline/SKILL.md). The flow below is historical:
 ```text
 Microphone → VadDetector → AudioBuffer → STTProvider inference → text → chatOrchestrator.ingest
 ```
@@ -377,7 +379,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 | Concept | Path |
 | :--- | :--- |
 | **Speech provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3); live: daemon `providers.*` + Flutter `features/providers/providers_engine.dart` (the former `lib/speech/speech_provider_registry.dart` retired in w7378 D2) |
-| **Hearing provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
+| **Hearing provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); native: `crates/anima-runtime/src/engines.rs` + `crates/anima-stt` |
 | **Speech runtime** | RETIRED — `packages/stage-ui/src/stores/speech-runtime.ts` (web-death C3); live: Flutter `speech_intent_queue.dart` + daemon `crates/anima-speech` |
 | **Audio context / character speaking** | RETIRED — `packages/stage-ui/src/stores/audio.ts` (web-death C3); live: Flutter `lib/speech/` (amplitude/lip-sync) |
 | **Audio input devices** | RETIRED — `packages/stage-ui/src/stores/settings/audio-device.ts` (web-death C3); live: Flutter `features/settings/` (`audio-device` section) |
@@ -485,8 +487,8 @@ Canonical contract (upstream-aligned, historical):
 | **Spine Store** | RETIRED — `packages/stage-ui-spine/src/stores/spine.ts` (web-death C3); live: `crates/anima-render/src/spine/` + `packages/flutter_anima_render` |
 | **MMD Store** | RETIRED — `packages/stage-ui-mmd/src/stores/mmd.ts` (web-death C3); live: `crates/anima-render/src/mmd_native/` + `packages/flutter_anima_render` |
 | **Character Artistry DNA** | RETIRED — `packages/stage-ui/src/constants/prompts/character-defaults.ts` (web-death C3); native starter data: `crates/anima-runtime/src/onboarding/starters.rs`; Flutter reference: `apps/flutter/lib/legacy/onboarding/starter_cards.dart` |
-| **STT / Microphone** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/index.vue` (T3-5a) + `apps/stage-web/src/pages/index.vue` (web-death C1); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
-| **Gemini Live (Bidi WebSocket)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` + Flutter `live_session_client.dart` |
+| **STT / Microphone** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/index.vue` (T3-5a) + `apps/stage-web/src/pages/index.vue` (web-death C1); native: `apps/anima/src/voice.rs` + `crates/anima-runtime/src/device.rs` |
+| **Gemini Live (Bidi WebSocket)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); no current relay or direct session |
 | **LLM Meta-Tools** | RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/` (T3-5a); live: daemon tool bridge (`crates/anima-core/src/tool_bridge.rs`) |
 | **Multi-Step Tool Gating** | RETIRED — `packages/stage-ui/src/stores/llm.ts` — `maxSteps: 10` (web-death C3); live: daemon chat/tool handling (`crates/anima-core/src/chat.rs`) |
 
@@ -503,7 +505,7 @@ The "system prompt builder" is the composition layer that templates all the movi
 | **Producer composables** | RETIRED — `packages/stage-ui/src/composables/use-producer.ts` (web-death C3); no live home |
 | **Artistry autonomous** | RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled |
 | **Memory lifetime** | RETIRED — `packages/stage-ui/src/stores/memory-lifetime.ts` (web-death C3); no live home |
-| **Live session** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` |
+| **Live session** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); no current relay |
 
 ### Dating Sim Engine — RETIRED as TS store/UI (web-death C3 `f40c2d277` + C1 `c2abbdff3`); live: pure core `crates/anima-core/src/dating_sim.rs` + `dating_sim_choices.rs` + Flutter `features/dating_sim/dating_screen.dart` (no daemon verb)
 
@@ -550,7 +552,7 @@ A game layer on top of the Actor Stage with deep Live2D integration. Implements 
 | **Renderer bridge** | RETIRED — `packages/stage-ui/src/stores/mcp-tool-bridge.ts` (web-death C3); live: daemon tool bridge |
 | **Builtin meta-tools** | RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/mcp.ts` (T3-5a); live: daemon `mcp.tools_call` |
 | **Settings** | RETIRED — `packages/stage-ui/src/stores/mcp.ts` (web-death C3); live: daemon `mcp.config.*` + Flutter `mcp_config_screen.dart` |
-| **Google Search Grounding (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` |
+| **Google Search Grounding (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); no current relay |
 
 ---
 
@@ -751,7 +753,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | Removed path | Removed in | Replaced by | Why removed |
 | :--- | :--- | :--- | :--- |
 | `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/index.vue` | `e10223f2e` | RETIRED successor — was `packages/stage-ui/src/components/scenes/ControlStripHost.vue` + settings stores (web-death C3); live: Flutter control strip (§2) | Control UI consolidated into the Control Strip + settings stores; stray "island" assets removed in the captions overhaul |
-| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/gemini-controls.vue` | `e10223f2e` | RETIRED successor — was `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `stores/modules/live-session.ts` (T3-5a/web-death C3); live: Flutter live-session surfaces | Gemini Bidi session UI moved to a dedicated `notice` panel, out of the island overlay |
+| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/gemini-controls.vue` | `e10223f2e` | RETIRED successor — was `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `stores/modules/live-session.ts` (T3-5a/web-death C3); Flutter successor also retired | Gemini Bidi session UI moved to a dedicated `notice` panel, out of the island overlay |
 | `packages/stage-ui/src/components/scenes/Stage.vue` | `0cd85fb09` | RETIRED successor — was `packages/stage-ui/src/components/scenes/RendererStage.vue` (web-death C3); live: Flutter `ui/model_stage.dart` | Stage/background layer rewritten; the WYSIWYG selfie/camera capture feature landed on `RendererStage.vue` |
 | `apps/stage-web` + `packages/stage-ui*` + `packages/stage-pages` + `packages/stage-layouts` + `packages/stage-shared` | web-death C1 `c2abbdff3`, C2 `864e17d21`, C3 `f40c2d277` | Flutter `apps/flutter` + daemon `crates/` | Web tree deleted 2026-12-13; git history is the sole behaviour reference |
 | `apps/stage-tamagotchi` | T3-5a `7c945b5d4` | Flutter `apps/flutter` + daemon gateway | Electrobun desktop deleted; daemon WS/wss is the data plane |

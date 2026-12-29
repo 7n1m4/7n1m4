@@ -14,7 +14,7 @@ use crate::types::{AudioStream, SynthesizeOptions};
 /// [`crate::build_tts_client`] share these semantics.
 #[async_trait::async_trait]
 pub trait SpeechSynthesizer: Send + Sync {
-    /// The registry id this instance was built for (e.g. `elevenlabs`).
+    /// The registry id this instance was built for (e.g. `voicevox`).
     fn id(&self) -> &str;
 
     /// Provider health note for callers (e.g. Kokoro degraded G2P).
@@ -218,7 +218,7 @@ mod tdd_w005_tests {
 
     #[test]
     fn default_degraded_reason_is_none() {
-        let fake = HealthyFake::new("elevenlabs", vec![]);
+        let fake = HealthyFake::new("voicevox", vec![]);
         assert_eq!(fake.degraded_reason(), None);
     }
 
@@ -303,10 +303,7 @@ mod tdd_w005_tests {
     async fn synthesize_is_repeatable_on_same_instance() {
         let fake = HealthyFake::new("again", vec![Bytes::from_static(b"ab")]);
         for _ in 0..2 {
-            let stream = fake
-                .synthesize("hi", "", &default_options())
-                .await
-                .unwrap();
+            let stream = fake.synthesize("hi", "", &default_options()).await.unwrap();
             assert_eq!(collect_ok(stream).await, vec![Bytes::from_static(b"ab")]);
         }
     }
@@ -416,7 +413,12 @@ mod tdd_w005_tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(
             calls[0],
-            ("say this".to_string(), String::new(), Some("tts-1".to_string()), Some(1.25))
+            (
+                "say this".to_string(),
+                String::new(),
+                Some("tts-1".to_string()),
+                Some(1.25)
+            )
         );
         assert_eq!(
             calls[1],

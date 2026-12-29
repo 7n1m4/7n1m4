@@ -1,27 +1,15 @@
 // SPDX-License-Identifier: MIT
 
-//! Static catalog of every speech provider id in the AIRI port manifest
-//! (`docs/port-manifest/speech.md`) plus the builder that turns a
-//! [`TtsProviderConfig`] into a boxed [`SpeechSynthesizer`].
-//!
-//! The catalog mirrors the Vue registry's `speech.ts` metadata: base URLs, default
-//! models and credential requirements are the ones the frontend ships. Wire-shape
-//! fidelity per family is documented on each def and in the phase note.
+//! Catalog and client selection for OpenAI-compatible and local speech providers.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::client_common::http_client;
-use crate::client_elevenlabs::ElevenLabsClient;
-use crate::client_gemini_tts::GeminiTtsClient;
-use crate::client_mimo::MimoAudioClient;
-use crate::client_minimax::MinimaxClient;
+use crate::client_common::{http_client, local_http_client};
 use crate::client_openai::OpenAiSpeechClient;
 use crate::client_openrouter::OpenRouterAudioClient;
 use crate::client_player2::Player2Client;
-use crate::client_polly::PollyClient;
-use crate::client_unspeech::{UnspeechBackend, UnspeechProxyClient};
 use crate::client_voicevox::VoicevoxClient;
 use crate::error::SpeechError;
 use crate::synth::SpeechSynthesizer;
@@ -32,28 +20,15 @@ use crate::synth::SpeechSynthesizer;
 pub enum TtsProviderKind {
     /// `POST {base}/audio/speech`, `Authorization: Bearer` — the xsai `generateSpeech` shape.
     OpenAiCompatible,
-    /// ElevenLabs native `POST /v1/text-to-speech/{voiceId}`.
-    ElevenLabsNative,
-    /// OpenAI-compatible via the unspeech proxy with provider-prefixed model ids
-    /// (`microsoft/…`, `deepgram/…`, `alibaba/…`, `volcengine/…`) and a nested `extra_body`.
-    UnspeechProxy(UnspeechBackend),
     /// VOICEVOX-family two-step `audio_query` → `synthesis` (VOICEVOX, AivisSpeech).
     VoicevoxFamily,
     /// Player2 local endpoint (`POST {base}/tts/speak`, JSON `{data: base64}` response).
     Player2,
-    /// MiniMax native `POST {base}/t2a_v2` with hex-audio SSE stream.
-    Minimax,
-    /// Xiaomi MiMo chat-completions-with-audio.
-    MimoAudio,
-    /// Google Gemini native `generateContent` with `responseModalities: ["AUDIO"]`.
-    GeminiNative,
     /// OpenRouter `chat/completions` streaming audio deltas (PCM16, wrapped to WAV).
     OpenRouterAudio,
-    /// AWS Polly `POST https://polly.{region}.amazonaws.com/v1/speech` with SigV4.
-    Polly,
     /// In-process Kokoro-82M ONNX inference (P9 lane 3). No network at inference time.
     KokoroLocal,
-    /// Registered but intentionally not ported (see phase note); builds to a stub error.
+    /// Local catalog entry without a standalone synthesizer.
     Unsupported,
     /// AIRI `speech-noop` ("None"): synthesizes an empty WAV, no network.
     Noop,
@@ -68,8 +43,7 @@ pub struct TtsProviderConfig {
     pub id: String,
     /// Explicit family override. When `None`, the family is looked up from `id`.
     pub kind: Option<TtsProviderKind>,
-    /// API key. Transport/meaning is family-specific (Bearer for OpenAI-compatible,
-    /// `xi-api-key` for ElevenLabs native, `api-key` for MiMo, SigV4 access key id for Polly…).
+    /// Bearer credential for OpenAI-compatible speech or chat audio.
     pub api_key: Option<String>,
     /// Base URL override. Falls back to the registry default for `id`.
     pub base_url: Option<String>,
@@ -77,7 +51,7 @@ pub struct TtsProviderConfig {
     pub model: Option<String>,
     /// Voice override. Falls back to the per-call voice argument.
     pub voice: Option<String>,
-    /// Free-form provider extras (region, secret access key, `extra_body`, voice settings…).
+    /// Provider-specific options such as voice settings or instructions.
     /// Keys are family-specific; see each client.
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -118,8 +92,7 @@ pub enum TtsStatus {
     Unsupported,
 }
 
-/// The complete catalog — every id from the Vue speech registry (26 ids; the plan said 27,
-/// the registry in this repo defines 26).
+/// OpenAI-compatible services, local engines, composition and the off selection.
 pub const TTS_PROVIDER_DEFS: &[TtsProviderDef] = &[
     TtsProviderDef { id: "speech-noop", name: "None", kind: TtsProviderKind::Noop, default_base_url: "", default_model: "noop", default_voice: "", requires_api_key: false, status: TtsStatus::Ported, note: "Empty WAV; plays silence. Matches the Vue noop semantics (empty buffer).", alias_of: None },
     TtsProviderDef { id: "virtual-audio-studio", name: "Audio Studio (Virtual)", kind: TtsProviderKind::Unsupported, default_base_url: "", default_model: "virtual", default_voice: "", requires_api_key: false, status: TtsStatus::Unsupported, note: "Vue-only composition over other engines with JS premium FX; no HTTP contract exists.", alias_of: None },
@@ -134,20 +107,32 @@ pub const TTS_PROVIDER_DEFS: &[TtsProviderDef] = &[
     TtsProviderDef { id: "comet-api-speech", name: "CometAPI Speech", kind: TtsProviderKind::OpenAiCompatible, default_base_url: "https://api.cometapi.com/v1/", default_model: "tts-1", default_voice: "alloy", requires_api_key: true, status: TtsStatus::Ported, note: "OpenAI-compatible hosted gateway.", alias_of: None },
     TtsProviderDef { id: "xai-audio-speech", name: "xAI", kind: TtsProviderKind::OpenAiCompatible, default_base_url: "https://api.x.ai/v1/", default_model: "grok-2-tts", default_voice: "Ara", requires_api_key: true, status: TtsStatus::Ported, note: "xAI has no model selection; grok-2-tts is the Vue-listed model id.", alias_of: None },
     TtsProviderDef { id: "index-tts-vllm", name: "Index-TTS by Bilibili", kind: TtsProviderKind::OpenAiCompatible, default_base_url: "http://localhost:11996/tts/", default_model: "IndexTTS-1.5", default_voice: "", requires_api_key: false, status: TtsStatus::Ported, note: "Vue calls xsai generateSpeech against {base}/tts/ → POST localhost:11996/tts/audio/speech. There is NO /synthesize endpoint anywhere in this repo; the Control Center label was not verifiable. Voices at GET {base}/audio/voices.", alias_of: None },
-    TtsProviderDef { id: "elevenlabs", name: "ElevenLabs", kind: TtsProviderKind::ElevenLabsNative, default_base_url: "https://api.elevenlabs.io/v1/", default_model: "eleven_multilingual_v2", default_voice: "", requires_api_key: true, status: TtsStatus::Ported, note: "Native API (xi-api-key); voice id in URL path; voice_settings mapped from options.", alias_of: None },
-    TtsProviderDef { id: "microsoft-speech", name: "Microsoft / Azure Speech", kind: TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft), default_base_url: "https://unspeech.hyp3r.link/v1/", default_model: "v1", default_voice: "", requires_api_key: true, status: TtsStatus::Ported, note: "unspeech proxy; model microsoft/{model}; extra_body: deployment_id/region/sample_rate/(lang,gender,voice|disable_ssml).", alias_of: None },
-    TtsProviderDef { id: "deepgram-tts", name: "Deepgram", kind: TtsProviderKind::UnspeechProxy(UnspeechBackend::Deepgram), default_base_url: "https://unspeech.hyp3r.link/v1/", default_model: "aura-2", default_voice: "", requires_api_key: true, status: TtsStatus::Ported, note: "unspeech proxy; model deepgram/{model}.", alias_of: None },
-    TtsProviderDef { id: "alibaba-cloud-model-studio", name: "Alibaba Cloud Model Studio", kind: TtsProviderKind::UnspeechProxy(UnspeechBackend::Alibaba), default_base_url: "https://unspeech.hyp3r.link/v1/", default_model: "cosyvoice-v2", default_voice: "", requires_api_key: true, status: TtsStatus::Ported, note: "unspeech proxy; model alibaba/{model}; extra_body: pitch/rate/sample_rate/volume.", alias_of: None },
-    TtsProviderDef { id: "volcengine", name: "Volcengine", kind: TtsProviderKind::UnspeechProxy(UnspeechBackend::Volcengine), default_base_url: "https://unspeech.hyp3r.link/v1/", default_model: "v1", default_voice: "", requires_api_key: true, status: TtsStatus::Ported, note: "unspeech proxy; model volcengine/{model}; extra_body {app:{appid,token},user?,audio?}; requires extra.app_id (Vue: config.app.appId).", alias_of: None },
     TtsProviderDef { id: "voicevox", name: "VOICEVOX", kind: TtsProviderKind::VoicevoxFamily, default_base_url: "http://localhost:50021/", default_model: "default", default_voice: "", requires_api_key: false, status: TtsStatus::Ported, note: "Two-step audio_query → synthesis; speed/pitch/intonation/volume mapped to *Scale fields.", alias_of: None },
     TtsProviderDef { id: "aivis-speech", name: "AivisSpeech", kind: TtsProviderKind::VoicevoxFamily, default_base_url: "http://localhost:10101/", default_model: "default", default_voice: "", requires_api_key: false, status: TtsStatus::Ported, note: "Identical VOICEVOX-family contract on port 10101.", alias_of: Some("voicevox") },
     TtsProviderDef { id: "player2-speech", name: "Player2 Speech", kind: TtsProviderKind::Player2, default_base_url: "http://localhost:4315/v1/", default_model: "player2-tts", default_voice: "", requires_api_key: false, status: TtsStatus::Ported, note: "Vue uses @xsai-ext createPlayer2: POST {base}/tts/speak, body {audio_format?, play_in_app:false, speed?, text, voice_ids:[voice]}, response JSON {data: base64}. game_key header defaults to 'airi'.", alias_of: None },
-    TtsProviderDef { id: "minimax-speech", name: "MiniMax Speech", kind: TtsProviderKind::Minimax, default_base_url: "https://api.minimax.io", default_model: "speech-2.8-hd", default_voice: "English_Graceful_Lady", requires_api_key: true, status: TtsStatus::Ported, note: "POST /v1/t2a_v2 stream:true; hex audio in SSE events (status != 2); mp3 out; music yields 32 kHz mono.", alias_of: None },
-    TtsProviderDef { id: "mimo-audio-speech", name: "Xiaomi MiMo", kind: TtsProviderKind::MimoAudio, default_base_url: "https://api.xiaomimimo.com/v1/", default_model: "mimo-v2.5-tts", default_voice: "mimo_default", requires_api_key: true, status: TtsStatus::Ported, note: "chat/completions with audio {voice, format:'wav'}; 'api-key' header (not Bearer); base64 WAV in choices[0].message.audio.data.", alias_of: None },
-    TtsProviderDef { id: "google-gemini-audio-speech", name: "Google Gemini", kind: TtsProviderKind::GeminiNative, default_base_url: "https://generativelanguage.googleapis.com/v1beta/", default_model: "gemini-2.5-flash-preview-tts", default_voice: "Kore", requires_api_key: true, status: TtsStatus::Ported, note: "Native generateContent responseModalities [AUDIO]; inlineData base64 PCM16 24 kHz mono wrapped to WAV. Dedicated key only (Vue also falls back to the Gemini chat key — not wired here).", alias_of: None },
     TtsProviderDef { id: "openrouter-audio-speech", name: "OpenRouter", kind: TtsProviderKind::OpenRouterAudio, default_base_url: "https://openrouter.ai/api/v1/", default_model: "openai/gpt-audio-mini", default_voice: "alloy", requires_api_key: true, status: TtsStatus::Ported, note: "chat/completions modalities [text,audio] stream:true; SSE delta.audio.data base64 PCM16 24 kHz wrapped to WAV (mirrors the Vue wrapper).", alias_of: None },
-    TtsProviderDef { id: "aws-polly-tts", name: "Amazon AWS Polly", kind: TtsProviderKind::Polly, default_base_url: "", default_model: "neural", default_voice: "Ivy", requires_api_key: true, status: TtsStatus::Partial, note: "SigV4-signed POST https://polly.{region}.amazonaws.com/v1/speech {Engine,OutputFormat:mp3,Text,VoiceId}. api_key = Access Key ID; extra.secret_access_key + extra.region required. Signature is self-graded (no AWS test vector in-repo); verify against a live account before relying on it.", alias_of: None },
 ];
+
+// Match the speech families reserved by anima-core's provider policy. A caller
+// can supply a qualified account id directly, without going through the store.
+fn is_retired_speech_id(id: &str) -> bool {
+    let family = id.split_once(':').map_or(id, |(family, _)| family).trim();
+    [
+        "elevenlabs",
+        "elevenlabs-native",
+        "microsoft-speech",
+        "azure-speech",
+        "deepgram-tts",
+        "alibaba-cloud-model-studio",
+        "volcengine",
+        "minimax-speech",
+        "mimo-audio-speech",
+        "google-gemini-audio-speech",
+        "aws-polly-tts",
+    ]
+    .iter()
+    .any(|retired| family.eq_ignore_ascii_case(retired))
+}
 
 /// Look up a registry def by id.
 #[must_use]
@@ -228,7 +213,8 @@ fn merged_voice(
 
 /// Build a boxed synthesizer for a provider configuration.
 ///
-/// Resolution order for family: `cfg.kind` → catalog lookup of `cfg.id` → error.
+/// Explicit kinds allow custom endpoints, but cannot repurpose retired account ids.
+/// Local engine protocols require a loopback host and never follow redirects.
 /// Resolution order for `base_url`/`model`: explicit config → catalog default → family default.
 ///
 /// # Errors
@@ -251,11 +237,15 @@ pub fn build_tts_client_with_voice(
     call_voice: &str,
 ) -> Result<Arc<dyn SpeechSynthesizer>, SpeechError> {
     let def = find_tts_provider(&cfg.id);
-    let kind = match cfg.kind {
-        Some(k) => k,
-        None => def.map(|d| d.kind).ok_or_else(|| {
-            SpeechError::InvalidConfig(format!("unknown speech provider id: {}", cfg.id))
-        })?,
+    let kind = match (cfg.kind, def) {
+        (Some(kind), _) if def.is_some() || !is_retired_speech_id(&cfg.id) => kind,
+        (None, Some(def)) => def.kind,
+        _ => {
+            return Err(SpeechError::InvalidConfig(format!(
+                "unknown speech provider id: {}",
+                cfg.id
+            )));
+        }
     };
 
     let api_key = cfg
@@ -313,74 +303,33 @@ pub fn build_tts_client_with_voice(
                 http: http_client(120)?,
             }))
         }
-        TtsProviderKind::ElevenLabsNative => Ok(Arc::new(ElevenLabsClient {
-            id: cfg.id.clone(),
-            base_url: base_url.unwrap_or_else(|| "https://api.elevenlabs.io/v1/".into()),
-            api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "eleven_multilingual_v2".into()),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::UnspeechProxy(backend) => Ok(Arc::new(UnspeechProxyClient {
-            id: cfg.id.clone(),
-            backend,
-            base_url: base_url.unwrap_or_else(|| "https://unspeech.hyp3r.link/v1/".into()),
-            api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_default(),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::VoicevoxFamily => Ok(Arc::new(VoicevoxClient {
-            id: cfg.id.clone(),
-            family_name: def.map(|d| d.name).unwrap_or("VOICEVOX").to_string(),
-            base_url: base_url.unwrap_or_else(|| "http://localhost:50021/".into()),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::Player2 => Ok(Arc::new(Player2Client {
-            id: cfg.id.clone(),
-            base_url: base_url.unwrap_or_else(|| "http://localhost:4315/v1/".into()),
-            voice,
-            game_key: cfg
-                .extra
-                .get("game_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("airi")
-                .to_string(),
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::Minimax => Ok(Arc::new(MinimaxClient {
-            id: cfg.id.clone(),
-            base_url: base_url.unwrap_or_else(|| "https://api.minimax.io".into()),
-            api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "speech-2.8-hd".into()),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::MimoAudio => Ok(Arc::new(MimoAudioClient {
-            id: cfg.id.clone(),
-            base_url: base_url.unwrap_or_else(|| "https://api.xiaomimimo.com/v1/".into()),
-            api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "mimo-v2.5-tts".into()),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
-        TtsProviderKind::GeminiNative => Ok(Arc::new(GeminiTtsClient {
-            id: cfg.id.clone(),
-            base_url: base_url
-                .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta/".into()),
-            api_key: api_key.unwrap_or_default(),
-            model: model.unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
-            voice,
-            extra: cfg.extra,
-            http: http_client(120)?,
-        })),
+        TtsProviderKind::VoicevoxFamily => {
+            let base_url = base_url.unwrap_or_else(|| "http://localhost:50021/".into());
+            Ok(Arc::new(VoicevoxClient {
+                id: cfg.id,
+                family_name: def.map(|d| d.name).unwrap_or("VOICEVOX").to_string(),
+                http: local_http_client(&base_url)?,
+                base_url,
+                voice,
+                extra: cfg.extra,
+            }))
+        }
+        TtsProviderKind::Player2 => {
+            let base_url = base_url.unwrap_or_else(|| "http://localhost:4315/v1/".into());
+            Ok(Arc::new(Player2Client {
+                id: cfg.id,
+                http: local_http_client(&base_url)?,
+                base_url,
+                voice,
+                game_key: cfg
+                    .extra
+                    .get("game_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("airi")
+                    .to_string(),
+                extra: cfg.extra,
+            }))
+        }
         TtsProviderKind::OpenRouterAudio => Ok(Arc::new(OpenRouterAudioClient {
             id: cfg.id.clone(),
             base_url: base_url.unwrap_or_else(|| "https://openrouter.ai/api/v1/".into()),
@@ -390,45 +339,12 @@ pub fn build_tts_client_with_voice(
             extra: cfg.extra,
             http: http_client(180)?,
         })),
-        TtsProviderKind::Polly => {
-            // Vue maps config.apiKey onto accessKeyId; secret + region are separate fields.
-            let secret = cfg
-                .extra
-                .get("secret_access_key")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    SpeechError::InvalidConfig(
-                        "aws-polly-tts requires extra.secret_access_key (config.api_key is the Access Key ID)".into(),
-                    )
-                })?;
-            let region = cfg
-                .extra
-                .get("region")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("us-east-1")
-                .to_string();
-            Ok(Arc::new(PollyClient {
-                id: cfg.id.clone(),
-                region,
-                access_key_id: api_key.unwrap_or_default(),
-                secret_access_key: secret,
-                model: model.unwrap_or_else(|| "neural".into()),
-                voice,
-                http: http_client(120)?,
-            }))
-        }
     }
 }
 
 #[cfg(test)]
 mod tdd_w002_tests {
     use super::*;
-    use crate::client_unspeech::UnspeechBackend;
     use std::collections::HashSet;
 
     static RICH_DEF: TtsProviderDef = TtsProviderDef {
@@ -491,8 +407,8 @@ mod tdd_w002_tests {
     // ---- catalog / find_tts_provider ----
 
     #[test]
-    fn catalog_has_26_unique_ids() {
-        assert_eq!(TTS_PROVIDER_DEFS.len(), 26);
+    fn catalog_has_unique_ids() {
+        assert_eq!(TTS_PROVIDER_DEFS.len(), 17);
         let ids: HashSet<&str> = TTS_PROVIDER_DEFS.iter().map(|d| d.id).collect();
         assert_eq!(ids.len(), TTS_PROVIDER_DEFS.len());
     }
@@ -553,26 +469,15 @@ mod tdd_w002_tests {
         assert_eq!(noop.kind, TtsProviderKind::Noop);
         assert!(!noop.requires_api_key);
 
-        let polly = find_tts_provider("aws-polly-tts").expect("polly def");
-        assert_eq!(polly.kind, TtsProviderKind::Polly);
-        assert_eq!(polly.status, TtsStatus::Partial);
-        assert!(polly.requires_api_key);
-        assert_eq!(polly.default_voice, "Ivy");
-
         let byo = find_tts_provider("openai-compatible-audio-speech").expect("byo def");
         assert_eq!(byo.default_base_url, "");
         assert!(!byo.requires_api_key);
         assert_eq!(byo.alias_of, Some("openai-audio-speech"));
 
-        let eleven = find_tts_provider("elevenlabs").expect("elevenlabs def");
-        assert_eq!(eleven.kind, TtsProviderKind::ElevenLabsNative);
-        assert_eq!(eleven.default_model, "eleven_multilingual_v2");
-
-        let ms = find_tts_provider("microsoft-speech").expect("microsoft def");
-        assert_eq!(
-            ms.kind,
-            TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft)
-        );
+        let audio = find_tts_provider("openrouter-audio-speech").expect("chat audio def");
+        assert_eq!(audio.kind, TtsProviderKind::OpenRouterAudio);
+        assert_eq!(audio.default_model, "openai/gpt-audio-mini");
+        assert!(audio.requires_api_key);
     }
 
     #[test]
@@ -616,7 +521,7 @@ mod tdd_w002_tests {
 
     #[test]
     fn cloned_config_is_independent() {
-        let mut cfg = cfg_with("elevenlabs", None);
+        let mut cfg = cfg_with("openai-audio-speech", None);
         cfg.api_key = Some("original".to_owned());
         let mut clone = cfg.clone();
         clone.api_key = Some("changed".to_owned());
@@ -625,23 +530,18 @@ mod tdd_w002_tests {
             .insert("region".to_owned(), serde_json::json!("eu-west-1"));
         assert_eq!(cfg.api_key.as_deref(), Some("original"));
         assert!(!cfg.extra.contains_key("region"));
-        assert_eq!(clone.id, "elevenlabs");
+        assert_eq!(clone.id, "openai-audio-speech");
     }
 
-    // ---- serde: TtsProviderKind / UnspeechBackend / TtsStatus ----
+    // ---- serde: TtsProviderKind / TtsStatus ----
 
     #[test]
     fn kind_serializes_to_kebab_case_and_round_trips() {
         let cases: &[(TtsProviderKind, &str)] = &[
             (TtsProviderKind::OpenAiCompatible, "open-ai-compatible"),
-            (TtsProviderKind::ElevenLabsNative, "eleven-labs-native"),
             (TtsProviderKind::VoicevoxFamily, "voicevox-family"),
             (TtsProviderKind::Player2, "player2"),
-            (TtsProviderKind::Minimax, "minimax"),
-            (TtsProviderKind::MimoAudio, "mimo-audio"),
-            (TtsProviderKind::GeminiNative, "gemini-native"),
             (TtsProviderKind::OpenRouterAudio, "open-router-audio"),
-            (TtsProviderKind::Polly, "polly"),
             (TtsProviderKind::KokoroLocal, "kokoro-local"),
             (TtsProviderKind::Unsupported, "unsupported"),
             (TtsProviderKind::Noop, "noop"),
@@ -656,25 +556,6 @@ mod tdd_w002_tests {
     }
 
     #[test]
-    fn unspeech_proxy_kind_round_trips_each_backend() {
-        let cases: &[(UnspeechBackend, &str)] = &[
-            (UnspeechBackend::Microsoft, "microsoft"),
-            (UnspeechBackend::Deepgram, "deepgram"),
-            (UnspeechBackend::Alibaba, "alibaba"),
-            (UnspeechBackend::Volcengine, "volcengine"),
-        ];
-        for (backend, wire) in cases {
-            let kind = TtsProviderKind::UnspeechProxy(*backend);
-            let encoded = serde_json::to_string(&kind).expect("serialize unspeech kind");
-            assert_eq!(encoded, format!("{{\"unspeech-proxy\":\"{wire}\"}}"));
-            let decoded: TtsProviderKind =
-                serde_json::from_str(&encoded).expect("deserialize unspeech kind");
-            assert_eq!(decoded, kind);
-            assert_eq!(backend.model_prefix(), *wire);
-        }
-    }
-
-    #[test]
     fn kind_deserialize_rejects_unknown_and_non_kebab_names() {
         for bad in [
             "\"bogus\"",
@@ -684,6 +565,12 @@ mod tdd_w002_tests {
             "\"\"",
             "42",
             "{\"unspeech-proxy\":\"bogus\"}",
+            "{\"unspeech-proxy\":\"microsoft\"}",
+            "\"eleven-labs-native\"",
+            "\"minimax\"",
+            "\"mimo-audio\"",
+            "\"gemini-native\"",
+            "\"polly\"",
         ] {
             assert!(
                 serde_json::from_str::<TtsProviderKind>(bad).is_err(),
@@ -780,11 +667,8 @@ mod tdd_w002_tests {
             Some("def-model")
         );
         // Real catalog def.
-        let eleven = find_tts_provider("elevenlabs");
-        assert_eq!(
-            merged_model(&cfg, eleven).as_deref(),
-            Some("eleven_multilingual_v2")
-        );
+        let openai = find_tts_provider("openai-audio-speech");
+        assert_eq!(merged_model(&cfg, openai).as_deref(), Some("tts-1"));
     }
 
     #[test]
@@ -951,11 +835,6 @@ mod tdd_w002_tests {
 
     #[test]
     fn explicit_kind_with_unknown_id_bypasses_catalog_lookup() {
-        // No def => no key requirement; family hardcoded fallbacks apply.
-        let mut cfg = cfg_with("totally-custom", Some(TtsProviderKind::ElevenLabsNative));
-        cfg.api_key = Some("  key-123  ".to_owned());
-        assert_eq!(built_id(build_tts_client(cfg)), "totally-custom");
-
         let cfg = cfg_with("totally-custom", Some(TtsProviderKind::VoicevoxFamily));
         assert_eq!(built_id(build_tts_client(cfg)), "totally-custom");
     }
@@ -1013,16 +892,8 @@ mod tdd_w002_tests {
     #[test]
     fn explicit_remote_family_fallbacks_build_with_unknown_id() {
         let kinds = [
-            TtsProviderKind::ElevenLabsNative,
-            TtsProviderKind::UnspeechProxy(UnspeechBackend::Microsoft),
-            TtsProviderKind::UnspeechProxy(UnspeechBackend::Deepgram),
-            TtsProviderKind::UnspeechProxy(UnspeechBackend::Alibaba),
-            TtsProviderKind::UnspeechProxy(UnspeechBackend::Volcengine),
             TtsProviderKind::VoicevoxFamily,
             TtsProviderKind::Player2,
-            TtsProviderKind::Minimax,
-            TtsProviderKind::MimoAudio,
-            TtsProviderKind::GeminiNative,
             TtsProviderKind::OpenRouterAudio,
         ];
         for kind in kinds {
@@ -1039,14 +910,7 @@ mod tdd_w002_tests {
     #[test]
     fn catalog_remote_providers_build_with_key() {
         for id in [
-            "elevenlabs",
-            "microsoft-speech",
-            "deepgram-tts",
-            "alibaba-cloud-model-studio",
-            "volcengine",
-            "minimax-speech",
-            "mimo-audio-speech",
-            "google-gemini-audio-speech",
+            "openai-audio-speech",
             "openrouter-audio-speech",
             "comet-api-speech",
             "xai-audio-speech",
@@ -1134,84 +998,35 @@ mod tdd_w002_tests {
         );
     }
 
-    // ---- build_tts_client: Polly arm ----
-
-    fn polly_catalog_cfg() -> TtsProviderConfig {
-        let mut cfg = cfg_with("aws-polly-tts", None);
-        cfg.api_key = Some("AKIDEXAMPLE".to_owned());
-        cfg
-    }
-
     #[test]
-    fn polly_requires_secret_access_key() {
-        // Missing secret.
-        let msg = invalid_msg(build_tts_client(polly_catalog_cfg()));
-        assert!(msg.contains("extra.secret_access_key"), "{msg}");
-
-        // Blank secret.
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("   "));
-        assert!(invalid_msg(build_tts_client(cfg)).contains("extra.secret_access_key"));
-
-        // Non-string secret.
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!(123));
-        assert!(invalid_msg(build_tts_client(cfg)).contains("extra.secret_access_key"));
-    }
-
-    #[test]
-    fn polly_with_secret_builds_with_region_variants() {
-        // No region (defaults internally).
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
-
-        // Blank region (defaults internally).
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        cfg.extra
-            .insert("region".to_owned(), serde_json::json!("  "));
-        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
-
-        // Explicit padded region; non-string region also defaults.
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra.insert(
-            "secret_access_key".to_owned(),
-            serde_json::json!("  s3cr3t  "),
-        );
-        cfg.extra
-            .insert("region".to_owned(), serde_json::json!(" eu-west-1 "));
-        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
-
-        let mut cfg = polly_catalog_cfg();
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        cfg.extra.insert("region".to_owned(), serde_json::json!(7));
-        assert_eq!(built_id(build_tts_client(cfg)), "aws-polly-tts");
-    }
-
-    #[test]
-    fn polly_catalog_key_requirement_precedes_secret_check() {
-        // No api_key at all: the API-key error wins over the secret error.
-        let mut cfg = cfg_with("aws-polly-tts", None);
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        let msg = invalid_msg(build_tts_client(cfg));
-        assert_eq!(msg, "API key required for speech provider aws-polly-tts");
-    }
-
-    #[test]
-    fn polly_explicit_kind_unknown_id_needs_secret_but_not_key() {
-        let mut cfg = cfg_with("my-polly", Some(TtsProviderKind::Polly));
-        // No def => no api_key requirement; secret still demanded.
-        assert!(invalid_msg(build_tts_client(cfg.clone())).contains("extra.secret_access_key"));
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("s3cr3t"));
-        assert_eq!(built_id(build_tts_client(cfg)), "my-polly");
+    fn local_protocols_reject_non_loopback_and_ambiguous_endpoints() {
+        for id in ["voicevox", "aivis-speech", "player2-speech"] {
+            for base in [
+                "https://localhost.example.invalid/",
+                "https://127.0.0.1@example.invalid/",
+                "http://user@localhost:50021/",
+                "http://[::2]/",
+                "file://localhost/data",
+                "http://localhost/?query",
+                "http://localhost/#fragment",
+                "not a url",
+            ] {
+                let mut cfg = cfg_with(id, None);
+                cfg.base_url = Some(base.to_owned());
+                let message = invalid_msg(build_tts_client(cfg));
+                assert!(message.contains("loopback"), "{id}: {base}");
+                assert!(!message.contains(base));
+            }
+            for base in [
+                "http://127.0.0.1:50022/",
+                "http://[::1]/v1/",
+                "https://LOCALHOST/",
+            ] {
+                let mut cfg = cfg_with(id, None);
+                cfg.base_url = Some(base.to_owned());
+                assert_eq!(built_id(build_tts_client(cfg)), id);
+            }
+        }
     }
 
     // ---- whole-catalog sweep ----
@@ -1219,12 +1034,6 @@ mod tdd_w002_tests {
     #[test]
     fn every_catalog_entry_builds_or_reports_unsupported() {
         for def in TTS_PROVIDER_DEFS {
-            let mut extra = serde_json::Map::new();
-            extra.insert(
-                "secret_access_key".to_owned(),
-                serde_json::json!("test-secret"),
-            );
-            extra.insert("region".to_owned(), serde_json::json!("us-east-1"));
             let cfg = TtsProviderConfig {
                 id: def.id.to_owned(),
                 kind: None,
@@ -1232,7 +1041,7 @@ mod tdd_w002_tests {
                 base_url: Some("http://127.0.0.1:9/v1/".to_owned()),
                 model: None,
                 voice: None,
-                extra,
+                extra: Default::default(),
             };
             let res = build_tts_client(cfg);
             match def.kind {

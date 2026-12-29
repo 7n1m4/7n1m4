@@ -2,26 +2,21 @@
 
 // Speech playground: the feature caller for the daemon's `speech.synthesize`
 // and `stt.transcribe` verbs. Text + voice go in, returned audio plays back;
-// a picked WAV file goes in, the transcript comes back. The live-relay
-// section below also captures the microphone (record plugin, slice B) while
-// connected; permission denial surfaces honestly instead of a fake mic.
+// a picked WAV or one consented recording returns a single transcript.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../daemon_client/daemon_client.dart';
-import '../../daemon_client/live_session_client.dart';
-import '../../daemon_client/stt_session_client.dart';
 import '../../speech/mic_input.dart';
 import '../../speech/pcm_player.dart';
-import '../../speech/record_mic_input.dart';
 import '../../speech/wav_pcm_source.dart';
-import 'live_session_controller.dart';
-import 'stt_session_controller.dart';
+import '../providers/provider_policy.dart';
+import 'dictation_controller.dart';
 
 /// One picked audio file. Decouples the native picker from tests, which can
 /// supply bytes directly (same shape as `CardFileSelection` in cards).
@@ -77,66 +72,6 @@ class SpeechPlaygroundPorts {
   final Future<void> Function()? disposePlayer;
 }
 
-/// Injectable live-relay surface so widget tests never touch the network
-/// or an audio device. Production wraps [LiveSessionRelayClient] in a
-/// [LiveSessionController] with the record-plugin mic wired (slice B).
-class LiveRelayPorts {
-  LiveRelayPorts({
-    required this.start,
-    required this.stop,
-    required this.sendText,
-    required this.stateStream,
-    required this.transcripts,
-    required this.unavailableReason,
-    this.micActive,
-    this.micUnavailableReason,
-    this.dispose,
-  });
-
-  final Future<LiveSessionState> Function() start;
-  final Future<void> Function() stop;
-  final Future<bool> Function(String text) sendText;
-  final Stream<LiveSessionState> stateStream;
-  final Stream<LiveTranscriptLine> transcripts;
-  final String? Function() unavailableReason;
-
-  /// Whether mic capture is running. Null in tests that do not model a mic.
-  final bool Function()? micActive;
-
-  /// Why the mic is unavailable (e.g. permission denied), or null when it is
-  /// capturing / not attempted.
-  final String? Function()? micUnavailableReason;
-  final Future<void> Function()? dispose;
-}
-
-/// Injectable live-transcribe (streaming STT) surface so widget tests never
-/// touch the network or an audio device. Production wraps
-/// [SttSessionClient] in a [SttSessionController] with the record-plugin
-/// mic wired (16 kHz PCM16).
-class SttSessionPorts {
-  SttSessionPorts({
-    required this.start,
-    required this.stop,
-    required this.stateStream,
-    required this.transcripts,
-    required this.unavailableReason,
-    required this.micActive,
-    required this.micUnavailableReason,
-    this.interimText,
-    this.dispose,
-  });
-
-  final Future<SttSessionState> Function() start;
-  final Future<void> Function() stop;
-  final Stream<SttSessionState> stateStream;
-  final Stream<SttTranscriptLine> transcripts;
-  final String? Function() unavailableReason;
-  final bool Function() micActive;
-  final String? Function() micUnavailableReason;
-  final String? Function()? interimText;
-  final Future<void> Function()? dispose;
-}
-
 Future<SpeechAudioPick?> _pickWavFile() async {
   final file = await FilePicker.pickFile(
     dialogTitle: 'Pick a WAV file to transcribe',
@@ -144,7 +79,17 @@ Future<SpeechAudioPick?> _pickWavFile() async {
     allowedExtensions: const <String>['wav'],
   );
   if (file == null) return null;
-  return SpeechAudioPick(name: file.name, bytes: await file.readAsBytes());
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in file.readAsByteStream()) {
+    if (chunk.length + bytes.length >= maxTranscriptionClipBytes) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'WAV too large for transcription. Choose a shorter clip.',
+      );
+    }
+    bytes.add(chunk);
+  }
+  return SpeechAudioPick(name: file.name, bytes: bytes.takeBytes());
 }
 
 /// Minimal speech test bench. Synthesized audio is requested as WAV so it can
@@ -155,23 +100,13 @@ class SpeechPlaygroundScreen extends StatefulWidget {
     super.key,
     required this.client,
     this.ports,
-    this.liveRelay,
-    this.sttSession,
     this.micInput,
   });
 
   /// Injected in tests; production builds [SpeechPlaygroundPorts.production].
   final SpeechPlaygroundPorts? ports;
 
-  /// Injected live-relay ports in tests; production builds a controller.
-  final LiveRelayPorts? liveRelay;
-
-  /// Injected live-transcribe ports in tests; production builds a controller.
-  final SttSessionPorts? sttSession;
-
-  /// Capture override for tests/headless builds, mirroring chat's
-  /// `micInput` seam. Production defaults to [RecordMicInput] for the
-  /// live-transcribe controller.
+  /// Capture override for tests; production opens the mic only after consent.
   final MicInput? micInput;
   final DaemonClient client;
 
@@ -187,118 +122,35 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     text: 'openai-compatible-audio-speech',
   );
   final TextEditingController _voiceController = TextEditingController();
-  final TextEditingController _liveTextController = TextEditingController();
+  final TextEditingController _transcript = TextEditingController();
 
   SpeechPlaygroundPorts? _ownPorts;
   bool _synthBusy = false;
   bool _transcribeBusy = false;
   String? _status;
   String? _error;
-  String? _transcript;
   String? _pickedName;
-
-  LiveSessionController? _liveController;
-  StreamSubscription<LiveSessionState>? _liveStateSub;
-  StreamSubscription<LiveTranscriptLine>? _liveTranscriptSub;
-  LiveSessionState _liveState = LiveSessionState.idle;
-  String? _liveReason;
-  bool _liveMicActive = false;
-  String? _liveMicReason;
-  final List<LiveTranscriptLine> _liveLines = <LiveTranscriptLine>[];
-
-  SttSessionController? _sttController;
-  StreamSubscription<SttSessionState>? _sttStateSub;
-  StreamSubscription<SttTranscriptLine>? _sttTranscriptSub;
-  SttSessionState _sttState = SttSessionState.idle;
-  String? _sttReason;
-  bool _sttMicActive = false;
-  String? _sttMicReason;
-  String _sttInterim = '';
-  final List<String> _sttFinalLines = <String>[];
+  DictationController? _dictation;
 
   SpeechPlaygroundPorts get _ports =>
       widget.ports ??
       (_ownPorts ??= SpeechPlaygroundPorts.production(widget.client));
 
-  LiveRelayPorts get _livePorts {
-    final injected = widget.liveRelay;
-    if (injected != null) return injected;
-    final controller = _liveController ??= LiveSessionController(
-      client: LiveSessionRelayClient(client: widget.client),
-      mic: RecordMicInput(),
-    );
-    return LiveRelayPorts(
-      start: controller.start,
-      stop: controller.stop,
-      sendText: controller.sendText,
-      stateStream: controller.stateStream,
-      transcripts: controller.transcripts,
-      unavailableReason: () => controller.unavailableReason,
-      micActive: () => controller.micActive,
-      micUnavailableReason: () => controller.micUnavailableReason,
-      dispose: controller.dispose,
-    );
-  }
-
-  SttSessionPorts get _sttPorts {
-    final injected = widget.sttSession;
-    if (injected != null) return injected;
-    final controller = _sttController ??= SttSessionController(
-      client: SttSessionClient(client: widget.client),
-      mic: widget.micInput ?? RecordMicInput(),
-    );
-    return SttSessionPorts(
-      start: controller.start,
-      stop: controller.stop,
-      stateStream: controller.stateStream,
-      transcripts: controller.transcripts,
-      unavailableReason: () => controller.unavailableReason,
-      micActive: () => controller.micActive,
-      micUnavailableReason: () => controller.micUnavailableReason,
-      interimText: () => controller.interimText,
-      dispose: controller.dispose,
-    );
+  @override
+  void didUpdateWidget(SpeechPlaygroundScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client || oldWidget.micInput != widget.micInput) {
+      unawaited(_dictation?.dispose());
+      _dictation = null;
+    }
   }
 
   @override
-  void initState() {
-    super.initState();
-    _liveStateSub = _livePorts.stateStream.listen((state) {
-      if (!mounted) return;
-      setState(() {
-        _liveState = state;
-        _liveReason = _livePorts.unavailableReason();
-        _liveMicActive = _livePorts.micActive?.call() ?? false;
-        _liveMicReason = _livePorts.micUnavailableReason?.call();
-      });
-    });
-    _liveTranscriptSub = _livePorts.transcripts.listen((line) {
-      if (!mounted) return;
-      setState(() => _liveLines.add(line));
-    });
-    _sttStateSub = _sttPorts.stateStream.listen((state) {
-      if (!mounted) return;
-      setState(() {
-        _sttState = state;
-        _sttReason = _sttPorts.unavailableReason();
-        _sttMicActive = _sttPorts.micActive();
-        _sttMicReason = _sttPorts.micUnavailableReason();
-      });
-    });
-    _sttTranscriptSub = _sttPorts.transcripts.listen((line) {
-      if (!mounted) return;
-      setState(() {
-        switch (line.kind) {
-          case SttTranscriptKind.interim:
-            _sttInterim = line.text;
-          case SttTranscriptKind.finalLine:
-            _sttInterim = '';
-            _sttFinalLines.add(line.text);
-          case SttTranscriptKind.error:
-            _sttReason = line.text;
-        }
-      });
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!Visibility.of(context) || !TickerMode.valuesOf(context).enabled) {
+      _dictation?.cancel();
+    }
   }
 
   @override
@@ -306,66 +158,26 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     _textController.dispose();
     _providerController.dispose();
     _voiceController.dispose();
-    _liveTextController.dispose();
-    _liveStateSub?.cancel();
-    _liveTranscriptSub?.cancel();
-    _livePorts.dispose?.call();
-    _sttStateSub?.cancel();
-    _sttTranscriptSub?.cancel();
-    _sttPorts.dispose?.call();
+    _transcript.dispose();
+    unawaited(_dictation?.dispose());
     _ownPorts?.disposePlayer?.call();
     super.dispose();
   }
 
-  bool get _liveActive =>
-      _liveState == LiveSessionState.connecting ||
-      _liveState == LiveSessionState.connected;
-
-  Future<void> _toggleLive() async {
-    if (_liveActive) {
-      await _livePorts.stop();
-    } else {
-      setState(() => _liveLines.clear());
-      await _livePorts.start();
+  void _toggleMic() {
+    final mic = _dictation ??= DictationController(
+      client: widget.client,
+      mic: widget.micInput,
+      onChanged: () => setState(() {}),
+    );
+    if (mic.recording) {
+      unawaited(mic.finish());
+    } else if (!mic.active) {
+      _error = null;
+      _pickedName = null;
+      _transcript.clear();
+      unawaited(mic.request((text) => setState(() => _transcript.text = text)));
     }
-    if (!mounted) return;
-    setState(() {
-      _liveReason = _livePorts.unavailableReason();
-      _liveMicActive = _livePorts.micActive?.call() ?? false;
-      _liveMicReason = _livePorts.micUnavailableReason?.call();
-    });
-  }
-
-  bool get _sttActive =>
-      _sttState == SttSessionState.connecting ||
-      _sttState == SttSessionState.connected;
-
-  Future<void> _toggleStt() async {
-    if (_sttActive) {
-      await _sttPorts.stop();
-    } else {
-      setState(() {
-        _sttFinalLines.clear();
-        _sttInterim = '';
-      });
-      await _sttController?.applyVadSettings(widget.client.settingsGet);
-      await _sttPorts.start();
-    }
-    if (!mounted) return;
-    setState(() {
-      _sttReason = _sttPorts.unavailableReason();
-      _sttMicActive = _sttPorts.micActive();
-      _sttMicReason = _sttPorts.micUnavailableReason();
-      _sttInterim = _sttPorts.interimText?.call() ?? _sttInterim;
-    });
-  }
-
-  Future<void> _sendLiveText() async {
-    final text = _liveTextController.text.trim();
-    if (text.isEmpty) return;
-    await _livePorts.sendText(text);
-    if (!mounted) return;
-    setState(() => _liveTextController.clear());
   }
 
   String _failureText(Object error) =>
@@ -376,6 +188,10 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     final providerId = _providerController.text.trim();
     if (text.isEmpty || providerId.isEmpty) {
       setState(() => _error = 'Enter test text and a provider id first.');
+      return;
+    }
+    if (isRetiredProvider(providerId)) {
+      setState(() => _error = 'Choose a supported speech provider.');
       return;
     }
     setState(() {
@@ -428,7 +244,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       setState(() => _pickedName = pick.name);
       final text = await _ports.transcribe(pick.bytes);
       if (!mounted) return;
-      setState(() => _transcript = text);
+      setState(() => _transcript.text = text);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _error = _failureText(error));
@@ -440,6 +256,9 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
   @override
   Widget build(BuildContext context) {
     final error = _error;
+    final mic = _dictation;
+    final recording = mic?.recording ?? false;
+    final active = mic?.active ?? false;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
@@ -485,7 +304,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
-          onPressed: _transcribeBusy ? null : _pickAndTranscribe,
+          onPressed: _transcribeBusy || active ? null : _pickAndTranscribe,
           icon: _transcribeBusy
               ? const SizedBox(
                   width: 18,
@@ -495,11 +314,20 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
               : const Icon(Icons.upload_file),
           label: const Text('Pick WAV and transcribe'),
         ),
-        if (_transcript != null) ...<Widget>[
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          key: const Key('speech-mic-button'),
+          onPressed: _transcribeBusy || (active && !recording) ? null : _toggleMic,
+          icon: Icon(recording ? Icons.stop : Icons.mic),
+          label: Text(recording ? 'Finish dictation' : 'Dictate with microphone'),
+        ),
+        if (mic != null && (active || mic.error != null))
+          DictationNotice(controller: mic),
+        if (_transcript.text.isNotEmpty) ...<Widget>[
           const SizedBox(height: 12),
           TextField(
             key: const Key('speech-transcript'),
-            controller: TextEditingController(text: _transcript),
+            controller: _transcript,
             readOnly: true,
             decoration: const InputDecoration(labelText: 'Transcript'),
             maxLines: null,
@@ -511,103 +339,6 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
             error,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
-        ],
-        const SizedBox(height: 24),
-        const Text(
-          'Live relay (voice + text)',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        Text('State: ${_liveState.name}'),
-        if (_liveReason != null) Text('Unavailable: $_liveReason'),
-        Row(
-          children: <Widget>[
-            Icon(
-              _liveMicActive ? Icons.mic : Icons.mic_off,
-              key: const Key('live-relay-mic-icon'),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _liveMicActive
-                    ? 'Microphone capturing'
-                    : _liveMicReason != null
-                    ? 'Microphone unavailable: $_liveMicReason'
-                    : 'Microphone idle',
-                key: const Key('live-relay-mic-state'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _toggleLive,
-          icon: Icon(_liveActive ? Icons.stop : Icons.play_arrow),
-          label: Text(_liveActive ? 'Stop live relay' : 'Start live relay'),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const Key('live-relay-text'),
-          controller: _liveTextController,
-          enabled: _liveState == LiveSessionState.connected,
-          decoration: const InputDecoration(labelText: 'Live text'),
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _liveState == LiveSessionState.connected
-              ? _sendLiveText
-              : null,
-          icon: const Icon(Icons.send),
-          label: const Text('Send'),
-        ),
-        if (_liveLines.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          for (final line in _liveLines) Text('${line.role}: ${line.text}'),
-        ],
-        const SizedBox(height: 24),
-        const Text(
-          'Live transcribe',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        Text('Transcribe state: ${_sttState.name}'),
-        if (_sttReason != null) Text('Unavailable: $_sttReason'),
-        Row(
-          children: <Widget>[
-            Icon(
-              _sttMicActive ? Icons.record_voice_over : Icons.mic_none,
-              key: const Key('live-transcribe-mic-icon'),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _sttMicActive
-                    ? 'Transcribe mic capturing'
-                    : _sttMicReason != null
-                    ? 'Transcribe mic unavailable: $_sttMicReason'
-                    : 'Transcribe mic idle',
-                key: const Key('live-transcribe-mic-state'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        FilledButton.icon(
-          onPressed: _toggleStt,
-          icon: Icon(_sttActive ? Icons.stop : Icons.play_arrow),
-          label: Text(
-            _sttActive ? 'Stop live transcribe' : 'Start live transcribe',
-          ),
-        ),
-        if (_sttInterim.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          Text(
-            _sttInterim,
-            key: const Key('live-transcribe-interim'),
-            style: const TextStyle(fontStyle: FontStyle.italic),
-          ),
-        ],
-        if (_sttFinalLines.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          for (final line in _sttFinalLines) Text(line),
         ],
       ],
     );

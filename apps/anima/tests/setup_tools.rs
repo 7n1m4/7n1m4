@@ -86,8 +86,8 @@ fn setup(
             .await
             .unwrap();
         for (id, instance, enabled, primary) in [
-            ("google-generative-ai", "", false, false),
-            ("google-generative-ai", "work", true, true),
+            ("groq", "", false, false),
+            ("groq", "work", true, true),
             ("ollama", "", true, false),
         ] {
             handle
@@ -119,7 +119,7 @@ fn server_status_is_neither_a_tool_count_nor_a_grant() {
         &executor,
         json!({
             "currentStep":"tools", "modules":{"tools":true},
-            "llmProvider":"google-generative-ai", "llmModel":"gemma-4-31b-it"
+            "llmProvider":"groq", "llmModel":"allam-2-7b"
         }),
         [false, true].map(|enabled| McpEdit {
             name: format!("private-canary-{enabled}"),
@@ -284,8 +284,8 @@ fn image_preferences_keep_the_named_account_separate_from_chat() {
         &executor,
         json!({
             "currentStep":"vision", "modules":{"tools":true,"vision":true},
-            "llmProvider":"google-generative-ai:*", "llmModel":"gemini-3.5-flash",
-            "visionProvider":"google-generative-ai:work", "visionModel":"gemini-3.5-flash"
+            "llmProvider":"groq:*", "llmModel":"qwen/qwen3.8-27b",
+            "visionProvider":"groq:work", "visionModel":"qwen/qwen3.8-27b"
         }),
         [],
     );
@@ -296,7 +296,7 @@ fn image_preferences_keep_the_named_account_separate_from_chat() {
         local.contains("Local server · Ollama")
             && local.contains("does not guarantee offline chat")
     );
-    assert!(cloud.contains("Cloud · Google") && cloud.contains("can receive your pictures"));
+    assert!(cloud.contains("Cloud · Groq") && cloud.contains("can receive your pictures"));
     assert!(
         tree.to_string()
             .contains("attach a non-sensitive sample in chat")
@@ -306,7 +306,7 @@ fn image_preferences_keep_the_named_account_separate_from_chat() {
         node(&ui.accessibility_json(), "setup-vision-provider")
             .unwrap()
             .to_string()
-            .contains("google-generative-ai:work")
+            .contains("groq:work")
     );
     let status = inspect(&mut ui);
     assert!(status.contains("Conversation: The selected account is disabled"));
@@ -330,7 +330,7 @@ fn image_preferences_keep_the_named_account_separate_from_chat() {
         .draft;
     assert_eq!(draft["visionProvider"], "ollama");
     assert_eq!(draft["visionModel"], "");
-    assert_eq!(draft["llmProvider"], "google-generative-ai:*");
+    assert_eq!(draft["llmProvider"], "groq:*");
     assert!(inspect(&mut ui).contains("MCP servers: 0 saved"));
 }
 
@@ -341,8 +341,8 @@ fn model_names_do_not_borrow_another_platforms_image_support() {
         &executor,
         json!({
             "currentStep":"vision", "modules":{"vision":true},
-            "llmProvider":"ollama", "llmModel":"gemini-3.5-flash",
-            "visionProvider":"google-generative-ai:missing", "visionModel":"gemini-3.5-flash"
+            "llmProvider":"ollama", "llmModel":"qwen/qwen3.8-27b",
+            "visionProvider":"groq:missing", "visionModel":"qwen/qwen3.8-27b"
         }),
         [],
     );

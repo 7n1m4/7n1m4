@@ -20,6 +20,23 @@ pub const OPENAI_DEFAULT_MODEL: &str = "whisper-1";
 #[deprecated(note = "use OPENAI_DEFAULT_MODEL")]
 pub const DEFAULT_MODEL: &str = OPENAI_DEFAULT_MODEL;
 
+/// Identifies local model paths that must not be sent to a transcription endpoint.
+/// Recognize paths from other platforms too: a saved selection may have moved
+/// between devices. A hosted ID such as `org/model.gguf` is not a path by itself.
+#[must_use]
+pub fn is_local_model_path(model: &str) -> bool {
+    let model = model.trim();
+    model.starts_with('/')
+        || model.starts_with("./")
+        || model.starts_with("../")
+        || model.starts_with("~/")
+        || model.contains('\\')
+        || model
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        || matches!(model.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
 /// OpenAI-compatible transcription client.
 pub struct OpenAiTranscribeClient {
     http: reqwest::Client,
@@ -78,13 +95,18 @@ impl SttClient for OpenAiTranscribeClient {
                 "cannot transcribe an empty PCM blob".into(),
             ));
         }
+        if is_local_model_path(req.model.as_deref().unwrap_or(&self.model)) {
+            return Err(SttError::Config(
+                "a local model path cannot be used for remote transcription".into(),
+            ));
+        }
         let wav = wav_bytes(&req.pcm_s16le, req.sample_rate);
         let file_part = reqwest::multipart::Part::bytes(wav)
             .file_name("audio.wav")
             .mime_str("audio/wav")
             .map_err(|e| SttError::Config(format!("invalid wav mime: {e}")))?;
 
-        let model = req.model.as_deref().unwrap_or(&self.model).to_string();
+        let model = req.model.unwrap_or_else(|| self.model.clone());
         let mut form = reqwest::multipart::Form::new()
             .part("file", file_part)
             .text("model", model)
@@ -136,7 +158,6 @@ fn truncate(body: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stt::s16le_bytes;
 
     #[test]
     fn short_wav_has_exact_rate_and_count() {
@@ -170,8 +191,7 @@ mod tests {
         let wav = wav_bytes(&samples, crate::SAMPLE_RATE_HZ);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(wav.len(), 44 + samples.len() * 2);
-        // The s16le helper is what the streaming clients put on the wire.
-        assert_eq!(s16le_bytes(&samples).len(), samples.len() * 2);
+        assert!(wav[44..].iter().all(|&byte| byte == 0));
     }
 
     #[test]
@@ -366,7 +386,10 @@ mod tdd_w039_tests {
         for blank in ["", "   ", "\t\n ", "\r"] {
             let client =
                 OpenAiTranscribeClient::new("https://example.test", Some(blank.to_string()));
-            assert!(client.api_key.is_none(), "blank key {blank:?} must become None");
+            assert!(
+                client.api_key.is_none(),
+                "blank key {blank:?} must become None"
+            );
         }
         let client =
             OpenAiTranscribeClient::new("https://example.test", Some("sk-real".to_string()));
@@ -415,7 +438,10 @@ mod tdd_w039_tests {
         assert!(debug.contains("https://example.test/v1"), "got: {debug}");
         assert!(debug.contains("custom-model"), "got: {debug}");
         assert!(debug.contains("api_key_configured: true"), "got: {debug}");
-        assert!(!debug.contains("sk-super-secret-value"), "key leaked: {debug}");
+        assert!(
+            !debug.contains("sk-super-secret-value"),
+            "key leaked: {debug}"
+        );
 
         let without_key = OpenAiTranscribeClient::new("https://example.test", None);
         let debug = format!("{without_key:?}");
@@ -471,11 +497,57 @@ mod tdd_w039_tests {
     }
 
     #[tokio::test]
+    async fn local_model_paths_rejected_before_upload() {
+        let endpoint = closed_loopback_url();
+        let client = OpenAiTranscribeClient::new(&endpoint, None);
+        for path in [
+            " /private/whisper.bin ",
+            "./private",
+            "../private",
+            "~/private",
+            r"C:\private\model",
+            r"models\private",
+            "z:/private",
+            "FiLe:///private",
+            "file:anima-managed/whisper",
+        ] {
+            let mut request = sample_request();
+            request.model = Some(path.into());
+            let err = client.transcribe_pcm(request).await.unwrap_err();
+            assert!(matches!(err, SttError::Config(msg) if !msg.contains(path.trim())));
+        }
+
+        let configured = client.with_model("/private/saved-model");
+        let err = configured
+            .transcribe_pcm(sample_request())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SttError::Config(msg) if !msg.contains("private")));
+    }
+
+    #[tokio::test]
+    async fn hosted_model_ids_remain_usable_verbatim() {
+        for model in ["org/model", "org/model.bin", "org/model.gguf", "model.bin"] {
+            let (url, captured) = serve_once(200, "OK", r#"{"text":"ok"}"#.to_string());
+            let client = OpenAiTranscribeClient::new(url, None).with_model("/private/unused");
+            let mut request = sample_request();
+            request.model = Some(model.into());
+            assert_eq!(client.transcribe_pcm(request).await.unwrap(), "ok");
+            let upload = recv(&captured);
+            assert!(upload.body_contains(format!("\r\n\r\n{model}\r\n").as_bytes()));
+            assert!(!upload.body_contains(b"/private/unused"));
+        }
+    }
+
+    #[tokio::test]
     async fn transcribe_success_returns_unicode_and_empty_text() {
         for (body, expected) in [
             (r#"{"text":"héllo 🎧"}"#.to_string(), "héllo 🎧"),
             (r#"{"text":""}"#.to_string(), ""),
-            (r#"{"text":"line1\nline2 \"quoted\""}"#.to_string(), "line1\nline2 \"quoted\""),
+            (
+                r#"{"text":"line1\nline2 \"quoted\""}"#.to_string(),
+                "line1\nline2 \"quoted\"",
+            ),
         ] {
             let (base_url, _captured) = serve_once(200, "OK", body);
             let client = OpenAiTranscribeClient::new(&base_url, None);
@@ -489,7 +561,8 @@ mod tdd_w039_tests {
 
     #[tokio::test]
     async fn transcribe_success_on_201_created() {
-        let (base_url, _captured) = serve_once(201, "Created", r#"{"text":"created ok"}"#.to_string());
+        let (base_url, _captured) =
+            serve_once(201, "Created", r#"{"text":"created ok"}"#.to_string());
         let client = OpenAiTranscribeClient::new(&base_url, None);
         let text = client
             .transcribe_pcm(sample_request())
@@ -500,7 +573,11 @@ mod tdd_w039_tests {
 
     #[tokio::test]
     async fn non_json_success_body_is_protocol_error() {
-        for body in ["not json at all".to_string(), "".to_string(), "{oops".to_string()] {
+        for body in [
+            "not json at all".to_string(),
+            "".to_string(),
+            "{oops".to_string(),
+        ] {
             let (base_url, _captured) = serve_once(200, "OK", body);
             let client = OpenAiTranscribeClient::new(&base_url, None);
             let err = client
@@ -694,7 +771,9 @@ mod tdd_w039_tests {
             .expect("transcription must succeed");
         let captured = recv(&captured);
         assert!(
-            captured.request_line.starts_with("POST /audio/transcriptions "),
+            captured
+                .request_line
+                .starts_with("POST /audio/transcriptions "),
             "unexpected request line: {}",
             captured.request_line
         );

@@ -21,30 +21,37 @@ Runtime behavior lives in `crates/anima-runtime/src/providers.rs` and
 - `Editor::new` creates a named instance with a UUID; `Editor::from_row` uses
   the exact saved instance. `take_key` replaces the secure editor, moves the
   new value into the write-only edit and zeroizes discarded blank/masked input.
-- `refresh` loads `runtime.providers()` and
-  `runtime.settings::<ChatProviderSettings>()`; `begin_load`/`finish_load`
-  reject stale responses and do not overwrite an unsaved selection.
+- `refresh` → `dispatch_load` reads `runtime.provider_listing()` plus chat
+  settings and favorites. `finish_load` installs `accounts` and `blocked_families`
+  together from the accepted listing. A selection-only reload retains that pair.
+  Reject stale responses and preserve an unsaved choice.
+- `find_selection` must not promote a visible default when a hidden primary
+  blocks a bare family, including for favorites. A deliberate picker choice
+  uses `family:*` for the default or `family:instance` for a named account.
+  `family:` is invalid. `chat_account` also requires `enabled` and `chat_eligible`.
 - `new_account`, `definitions` and `load_definitions` show only supported chat
   definitions that the current single-key editor can represent. The curated
   `catalog` is separate display metadata, loaded on demand.
 - `prepare_save` trims id/label/model/URL, rejects malformed identity and blank
   new labels, takes the write-only key, and prevents double submission.
-  `finish_save` preserves a failed draft but never restores the submitted key.
+  A retired provider ID clears the key before another provider can inherit it.
+  `save_provider_if_current` checks the reviewed revision. `finish_save`
+  preserves a failed draft but never restores the submitted key.
   An unchanged public URL must become `ProviderEdit.base_url = None`; sending
   the redacted URL back would erase private endpoint parameters on a rename.
 - `choose`, `begin_models` and `finish_models` fence model discovery by exact
   account and generation. An empty result clears old choices; a failure retains
   the user's saved or typed model and displays a safe error.
-- `select` requires an enabled account and nonblank model, then calls
-  `RuntimeHandle::select_provider`; only a successful typed result changes the
-  saved selection. `delete` requires confirmation and removes one instance.
+- `select` sends the exact account, nonblank model and reviewed revision to
+  `select_provider_if_current`. Only success changes the saved selection.
+  After confirmation, `delete_provider_if_current` removes one reviewed instance.
 - `stage_favorite` fills the picker without saving or contacting the provider.
   A family favorite follows the saved primary; a named favorite must not hop
   to a sibling. Confirm the exact account and model before Use for chat.
   `save_favorite` rejects missing accounts and wildcard models. `change_favorite`
-  uses `RuntimeHandle::update::<ModelFavoritesSettings>` to edit the latest
-  record, preserving its id, options and existing search preference. Confirm
-  removal before adding both `provider::model` and `provider:model` tombstones;
+  uses `update_favorites_checked` to edit the latest record, preserving its
+  id, options and existing search preference. Removal must still match the
+  confirmed record before adding both `provider::model` and `provider:model` tombstones;
   re-adding clears both. An unreadable favorites section must not hide accounts.
 - `advanced`, `load_validation`, `validate`, `bypass`, `load_details` and
   `engine_action` use the last saved row, never unsaved fields. The UI
@@ -63,6 +70,12 @@ lookup is the explicit `Find models` action. The legacy Flutter post-save
 `providersModels(savedId)` probe is a known behavior difference, not permission
 to restore implicit network access. Keep the saved row and let the user run
 explicit discovery or validation.
+
+If a saved provider is retired, distinguish that record from choices available
+under **Add account**. A favorite or catalog entry cannot restore an adapter.
+Direct the user to a supported account and model for the affected task, not to
+rename the old account or copy its key to another service. Chat, speech and
+transcription selections are independent.
 
 Do not auto-select a missing/disabled account, refresh a stale model list onto a
 new account, or turn a capability flag into an authorization decision. The

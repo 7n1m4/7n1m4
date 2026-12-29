@@ -329,7 +329,7 @@ void main() {
       expect(s.stepsVesselFiltersAll, 'All Avatars');
       expect(s.stepsVesselFiltersInstalled, 'Installed Only');
       expect(s.stepsConsciousnessTitle, 'Consciousness & Reasoning Brain');
-      expect(s.stepsConsciousnessTabsCloud, 'Cloud Providers (Recommended)');
+      expect(s.stepsConsciousnessProviderId, 'Provider ID (OpenAI-compatible or local)');
       expect(s.stepsConsciousnessTabsLocal, 'Local Engines (Offline & Private)');
       expect(s.stepsPersonaTitle, 'Character Soul & Persona');
       expect(s.stepsPersonaPresetCardsAiri, 'Anima (Default Autonomous Spirit)');
@@ -341,8 +341,8 @@ void main() {
     test('hearing, speech, thinking, emotions headers', () {
       expect(s.stepsHearingTitle, 'Hearing & Voice Recognition');
       expect(s.stepsSpeechTitle, 'Speech & Voice Synthesis');
-      expect(s.stepsSpeechVoiceCardsKokoro, 'Kokoro TTS (Local WebGPU / WASM)');
-      expect(s.stepsSpeechVoiceCardsEdge, 'Edge TTS (Free Cloud)');
+      expect(s.stepsSpeechVoiceCardsKokoro, 'Kokoro TTS (local)');
+      expect(s.stepsSpeechVoiceCardsOpenai, 'OpenAI speech (cloud)');
       expect(s.stepsSpeechPreviewVoice, 'Listen to Voice Sample');
       expect(s.stepsThinkingTitle, 'Thinking & Conversational Pacing');
       expect(s.stepsThinkingPresetsSnappyTitle, 'Snappy');

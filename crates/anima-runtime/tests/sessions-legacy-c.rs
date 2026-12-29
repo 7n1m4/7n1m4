@@ -1,59 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Session lifecycle, cue parsing, and unavailable-dictation behaviors carried over from the legacy suite.
-
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+//! Session lifecycle and cue parsing behaviors carried over from the legacy suite.
 
 use anima_runtime::events::CueParser;
-use anima_runtime::voice::VoiceError;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, MessageRepo, SessionRepo, StoredMessage};
 use anima_types::CueKind;
 use serde_json::json;
-use tokio::sync::mpsc;
 
 fn profile() -> (tempfile::TempDir, ProfilePaths) {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
     (directory, paths)
-}
-
-#[tokio::test]
-async fn dictation_without_an_admitted_provider_is_unavailable_and_emits_nothing() {
-    let (_directory, paths) = profile();
-    let runtime = Runtime::open(paths).unwrap();
-    let handle = runtime.handle();
-    let (input, receiver) = mpsc::channel(1);
-    let (events, mut received) = mpsc::channel(4);
-    let result = handle
-        .run_dictation(receiver, events, Arc::new(AtomicBool::new(false)))
-        .await;
-    assert!(matches!(result, Err(VoiceError::Unavailable)));
-    assert!(
-        received.recv().await.is_none(),
-        "no transcript or error event is invented"
-    );
-    assert!(
-        input.send(Vec::<i16>::new()).await.is_err(),
-        "the input side is closed"
-    );
-    runtime.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn cancelled_dictation_never_opens_a_provider_session_or_emits_transcripts() {
-    let (_directory, paths) = profile();
-    let runtime = Runtime::open(paths).unwrap();
-    let handle = runtime.handle();
-    let (input, receiver) = mpsc::channel(1);
-    let (events, mut received) = mpsc::channel(4);
-    let result = handle
-        .run_dictation(receiver, events, Arc::new(AtomicBool::new(true)))
-        .await;
-    assert!(matches!(result, Err(VoiceError::Cancelled)));
-    assert!(received.recv().await.is_none());
-    assert!(input.send(Vec::<i16>::new()).await.is_err());
-    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The local V3 companion setup. Only the runtime commits a companion.
 
+use anima_core::providers::is_retired_provider_id;
 use anima_core::settings::{OnboardingSettings, onboarding_module_preset};
 use anima_runtime::onboarding::{OnboardingError, StarterReview};
+use anima_runtime::provider_tools::is_reserved_on_device;
 use rune::{Cx, El, ScrollSpec, TextEdit, col, el, row};
 use serde_json::{Value, json};
 
@@ -735,6 +737,14 @@ fn perform(s: &mut State, action: Action) {
                         "Enter a known catalog ID, not a file path. Choose a model file with “Import local model” or continue without a body."
                     }
                 }
+                OnboardingError::InvalidReasoning => {
+                    s.setup.go(Step::Consciousness);
+                    "This reasoning provider is unavailable. Choose another before launching."
+                }
+                OnboardingError::InvalidVision => {
+                    s.setup.go(Step::Vision);
+                    "This image provider is unavailable. Choose another before launching."
+                }
                 OnboardingError::InvalidHearing if s.setup.enabled("hearing") => {
                     s.setup.go(Step::Hearing);
                     "Check your transcription provider and model before launching."
@@ -943,11 +953,8 @@ fn choice(s: &State, key: &str, label: &str, field: &'static str, value: &'stati
     let step = s.setup.step;
     let press = move |s: &mut State| {
         if active(s, step) {
-            if field == "sttProvider" && selected {
-                // Re-selecting a displayed default must not replace an inherited account.
-                s.setup.invalidate_preview(false);
-                return;
-            }
+            // Re-selecting the displayed default confirms it without clearing
+            // its model, including when a retired saved route blocked Launch.
             if s.setup.draft[field] != value {
                 match field {
                     "sttProvider" => {

@@ -6,8 +6,8 @@ pub mod provider_validation;
 mod tdd_w041_tests {
     use super::core::{
         mask_argv, mask_secret_arg, normalize_speech_provider_id, sanitize_provider_error,
-        settings_section_names, settings_section_requires_actions, MCP_SECRET_MASK,
-        SPEECH_SYNTHESIZE_ALLOWED,
+        settings_section_names, settings_section_requires_actions, speech_synthesize_admits,
+        MCP_SECRET_MASK,
     };
     use super::provider_validation::{
         config_hash, ProviderValidationState, HASH_ALGORITHM, SETTINGS_KEY,
@@ -21,7 +21,11 @@ mod tdd_w041_tests {
         // No duplicate wire keys: a duplicate would make settings.get/set
         // routing ambiguous for gateway consumers.
         let unique: BTreeSet<&&str> = names.iter().collect();
-        assert_eq!(unique.len(), names.len(), "duplicate section names: {names:?}");
+        assert_eq!(
+            unique.len(),
+            names.len(),
+            "duplicate section names: {names:?}"
+        );
         for expected in ["general", "chat", "mcp", "discord", "twitter", "voices"] {
             assert!(names.contains(&expected), "missing section {expected}");
         }
@@ -70,16 +74,29 @@ mod tdd_w041_tests {
         // Bare secret flag masks the following element only; an env-var
         // reference is pass-through in both bare and equals forms.
         let items = serde_json::json!([
-            "--token", "s3cr3t", "--model", "gpt-4", "${TOKEN}",
-            "--api-key=abc123", "--token=${TOKEN}", "plain-positional", 42
+            "--token",
+            "s3cr3t",
+            "--model",
+            "gpt-4",
+            "${TOKEN}",
+            "--api-key=abc123",
+            "--token=${TOKEN}",
+            "plain-positional",
+            42
         ]);
         let masked = mask_argv(items.as_array().unwrap(), |v| v.clone());
         assert_eq!(
             serde_json::Value::Array(masked),
             serde_json::json!([
-                "--token", MCP_SECRET_MASK, "--model", "gpt-4", "${TOKEN}",
+                "--token",
+                MCP_SECRET_MASK,
+                "--model",
+                "gpt-4",
+                "${TOKEN}",
                 format!("--api-key={MCP_SECRET_MASK}"),
-                "--token=${TOKEN}", "plain-positional", 42
+                "--token=${TOKEN}",
+                "plain-positional",
+                42
             ])
         );
         assert_eq!(
@@ -135,7 +152,10 @@ mod tdd_w041_tests {
             Some("openai:*")
         );
         assert_eq!(obj.get("isConfigured"), Some(&serde_json::json!(true)));
-        assert_eq!(obj.get("validationBypassed"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            obj.get("validationBypassed"),
+            Some(&serde_json::json!(true))
+        );
         assert!(!obj.contains_key("lastValidated"));
         for forbidden in ["apiKey", "config", "secret", "token"] {
             assert!(!obj.contains_key(forbidden), "state leaked {forbidden}");
@@ -146,32 +166,24 @@ mod tdd_w041_tests {
     }
 
     #[test]
-    fn crate_root_speech_aliases_normalize_into_allowed_table() {
-        // Every TS alias normalizes to an id the synthesize gate admits, so
-        // validate/capabilities/synthesize cannot drift on alias handling.
+    fn crate_root_speech_aliases_preserve_client_only_and_direct_synthesis_distinction() {
         for (alias, canonical) in [
-            ("kokoro", "kokoro-local"),
-            ("elevenlabs-native", "elevenlabs"),
             ("moss", "moss-nano-local"),
             ("pocket", "pocket-tts-local"),
             ("ming3", "ming3-local"),
         ] {
-            assert_eq!(normalize_speech_provider_id(alias), canonical, "{alias}");
-            assert!(
-                SPEECH_SYNTHESIZE_ALLOWED.contains(&canonical),
-                "{alias} -> {canonical} not admitted"
-            );
+            let id = normalize_speech_provider_id(alias);
+            assert_eq!(id, canonical);
+            assert!(!speech_synthesize_admits(&id));
         }
-        // Whitespace is trimmed; unknown and differently-cased ids pass
-        // through unchanged (gate then rejects them honestly).
-        assert_eq!(normalize_speech_provider_id("  kokoro  "), "kokoro-local");
-        assert_eq!(normalize_speech_provider_id("totally-bogus"), "totally-bogus");
-        assert_eq!(normalize_speech_provider_id("Kokoro"), "Kokoro");
-        assert!(!SPEECH_SYNTHESIZE_ALLOWED.contains(&"Kokoro"));
-
-        // The admission table itself has no duplicates to hide behind.
-        let unique: BTreeSet<&&str> = SPEECH_SYNTHESIZE_ALLOWED.iter().collect();
-        assert_eq!(unique.len(), SPEECH_SYNTHESIZE_ALLOWED.len());
-        assert!(SPEECH_SYNTHESIZE_ALLOWED.contains(&"speech-noop"));
+        let id = normalize_speech_provider_id("  kokoro  ");
+        assert_eq!(id, "kokoro-local");
+        assert!(speech_synthesize_admits(&id));
+        assert!(speech_synthesize_admits("speech-noop"));
+        for rejected in ["totally-bogus", "Kokoro", "elevenlabs-native"] {
+            assert!(!speech_synthesize_admits(&normalize_speech_provider_id(
+                rejected
+            )));
+        }
     }
 }

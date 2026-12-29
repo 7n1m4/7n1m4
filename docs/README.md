@@ -37,7 +37,10 @@ Only for legacy wire changes, Rust and Flutter share serde JSON fixtures in `cra
 - **Architecture blueprints** — how things work today or the approved design for what
   lands next. Prefixes: `arch-*` (subsystem architecture), `design-*` (feature/system
   design; the authoritative ones), `research-*` / `analysis-*` / `blueprint-*`
-  (investigations and viability reports), `feat-*`, `catalog-*`, `provider-catalog.md`.
+  (investigations and viability reports), `feat-*`, `catalog-*`.
+  The [old provider catalog](./provider-catalog.md) is historical. Use the
+  [provider registry guide](../.agents/skills/airi-provider-core-registry/SKILL.md)
+  for supported APIs and local engines.
   A `design-*` / `decision-*` file whose filename names a retired renderer is a
   historical record: it carries a status banner and is not an active contract.
 - **Active proposals** (`proposal-*`, `project-*`): RFCs and plans still being executed.

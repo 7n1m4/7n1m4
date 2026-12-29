@@ -26,6 +26,7 @@ class _FlowClient extends FakeChatClient {
 
   final List<Map<String, dynamic>> settingsWrites = <Map<String, dynamic>>[];
   Object? skipError;
+  bool rejectDraft = false;
   Completer<void>? skipGate;
 
   final List<({String name, Map<String, dynamic> document})> commitCalls =
@@ -47,6 +48,7 @@ class _FlowClient extends FakeChatClient {
     Map<String, dynamic> settings,
   ) async {
     settingsWrites.add(settings);
+    if (rejectDraft && settings.containsKey(onboardingDraftKey)) return false;
     if (settings.containsKey(onboardingSkippedKey)) {
       final gate = skipGate;
       if (gate != null) await gate.future;
@@ -282,10 +284,32 @@ void main() {
 
     testWidgets('Continue advances and persists, Back returns, chip jumps',
         (tester) async {
-      final client = _FlowClient();
+      final client = _FlowClient()
+        ..settingsToReturn = {
+          onboardingDraftKey: {
+            'llmProvider': 'anthropic:old',
+            'visionProvider': 'google',
+            'ttsProvider': 'elevenlabs',
+            'speechProvider': 'aws-polly-tts',
+            'sttProvider': 'deepgram',
+            'hearingProvider': 'browser',
+            'userName': 'Mira',
+          },
+        }
+        ..rejectDraft = true;
       addTearDown(client.dispose);
       await _pumpFlow(tester, client);
       expect(_currentStepId(tester), OnboardingStepId.welcome);
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(_currentStepId(tester), OnboardingStepId.welcome);
+      expect(find.textContaining('Could not save setup.'), findsOneWidget);
+      expect(client.settingsWrites.single[onboardingDraftKey], {
+        'userName': 'Mira',
+        'modules': onboardingModulePreset('casual'),
+      });
+      client.settingsWrites.clear();
+      client.rejectDraft = false;
 
       await tester.tap(find.text('Continue'));
       await tester.pump();

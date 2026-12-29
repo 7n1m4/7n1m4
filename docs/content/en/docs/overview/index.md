@@ -30,8 +30,8 @@ The character has an identity that can be carried, senses that can be changed, a
 | **Identity** | Portable AIRI Cards, character profiles, acting cues, and per-character configurations |
 | **Continuity** | 8-layer memory architecture: Short-Term Awareness (STMM), Text Journals, Lifetime Archives, and Echo Chips |
 | **Perception** | Hearing, screen vision perception, image understanding, desktop awareness, and attention gating |
-| **Mind** | Interchangeable cloud or local LLM brains, prompt synthesis, and cognitive streaming pipelines |
-| **Voice** | Swappable speech (TTS) and transcription (STT) engines, voice profiles, Audio Studio, and sub-second live audio |
+| **Mind** | Chat with a local model or an OpenAI-compatible service |
+| **Voice** | Dictate a draft, transcribe a recording or hear completed replies with a selected voice |
 | **Body** | Native VRM (3D), Spine, and MMD rendering on the Linux host with tactile touch, expressions, and wardrobe customization; Live2D rendering is a license-gated stub |
 | **Agency** | Proactivity heartbeats, MCP tools, roleplay directors, and autonomous background loops (image generation is disabled/deprecated) |
 | **World** | Flutter desktop/mobile stage with docked Control Strip; Discord is a local status/settings stub, not a bot integration. There is no web or pocket-companion client |
@@ -41,7 +41,13 @@ The character has an identity that can be carried, senses that can be changed, a
 
 ## Getting Started
 
-Anima ships one live client: the **Flutter app** (`apps/flutter`), the primary and sole active renderer on desktop and mobile, talking to the Rust daemon (`crates/anima-daemon`). The Vue web stage (`apps/stage-web`) and Electrobun desktop app (`apps/stage-tamagotchi`) were deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference. The Flutter app is the full stage experience — docked Control Strip, daemon-owned memory/providers/speech, native character/model rendering, background vision, and system sensor telemetry flow through the daemon.
+In the **Rune preview**, [choose a chat provider and set up voice](../manual/config/index).
+Chat, transcription and speech use separate settings. Gemini Live is retired;
+dictation gives you text to review, not a two-way call.
+
+### Earlier Flutter client
+
+The Flutter guides below describe the separate client and daemon, not the Rune preview.
 
 <div flex gap-2 w-full justify-center text-xl>
   <div w-full flex flex-col items-center gap-2 border="2 solid gray-500/10" rounded-lg px-2 pt-6 pb-4>

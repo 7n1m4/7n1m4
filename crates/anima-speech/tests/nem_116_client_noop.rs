@@ -37,7 +37,10 @@ async fn noop_synthesize_never_errors_and_is_text_voice_agnostic() {
         ("", "af_heart"),
         ("hello", "af_heart"),
         ("\n\tunicode 🎧 newline\t", "weird/voice_42"),
-        ("a very long sentence that should not change anything at all", "anything"),
+        (
+            "a very long sentence that should not change anything at all",
+            "anything",
+        ),
     ];
     let mut baseline: Option<Vec<u8>> = None;
     for (text, voice) in cases {
@@ -64,19 +67,18 @@ async fn noop_synthesize_ignores_all_options() {
         speed: Some(2.5),
         pitch: Some(-0.5),
         response_format: Some(AudioFormat::Mp3),
-        style: Some(0.9),
-        stability: Some(0.1),
-        speaker_boost: Some(false),
+        intonation: Some(1.5),
         volume: Some(0.25),
         extra,
-        ..SynthesizeOptions::default()
     };
     let plain = drain_stream(
-        client.synthesize("hi", "v", &SynthesizeOptions::default()).await.expect("ok"),
+        client
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .expect("ok"),
     )
     .await;
-    let with_options =
-        drain_stream(client.synthesize("hi", "v", &noisy).await.expect("ok")).await;
+    let with_options = drain_stream(client.synthesize("hi", "v", &noisy).await.expect("ok")).await;
     assert_eq!(with_options, plain);
     assert_eq!(with_options.len(), 44);
 }
@@ -84,12 +86,20 @@ async fn noop_synthesize_ignores_all_options() {
 #[tokio::test]
 async fn noop_synthesize_is_deterministic_across_calls() {
     let client = build_tts_client(noop_cfg()).expect("noop client must build");
-    let first =
-        drain_stream(client.synthesize("a", "b", &SynthesizeOptions::default()).await.expect("ok"))
-            .await;
-    let second =
-        drain_stream(client.synthesize("a", "b", &SynthesizeOptions::default()).await.expect("ok"))
-            .await;
+    let first = drain_stream(
+        client
+            .synthesize("a", "b", &SynthesizeOptions::default())
+            .await
+            .expect("ok"),
+    )
+    .await;
+    let second = drain_stream(
+        client
+            .synthesize("a", "b", &SynthesizeOptions::default())
+            .await
+            .expect("ok"),
+    )
+    .await;
     assert_eq!(first, second);
     assert_eq!(client.id(), "speech-noop");
     assert_eq!(client.degraded_reason(), None);
@@ -102,10 +112,17 @@ async fn noop_stream_emits_one_chunk_then_terminates() {
         .synthesize("hi", "", &SynthesizeOptions::default())
         .await
         .expect("noop synthesize must succeed");
-    let first = stream.next().await.expect("exactly one chunk expected").expect("chunk ok");
+    let first = stream
+        .next()
+        .await
+        .expect("exactly one chunk expected")
+        .expect("chunk ok");
     assert_eq!(first.len(), 44);
     assert!(stream.next().await.is_none(), "stream must terminate");
-    assert!(stream.next().await.is_none(), "terminated stream stays ended");
+    assert!(
+        stream.next().await.is_none(),
+        "terminated stream stays ended"
+    );
 }
 
 #[tokio::test]

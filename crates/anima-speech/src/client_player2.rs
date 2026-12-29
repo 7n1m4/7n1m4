@@ -208,7 +208,10 @@ mod tdd_w017_tests {
                 .await
                 .err()
                 .expect("empty text must error");
-            assert!(matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty text")), "{err:?}");
+            assert!(
+                matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty text")),
+                "{err:?}"
+            );
         }
         assert!(server.requests().is_empty());
     }
@@ -304,18 +307,35 @@ mod tdd_w017_tests {
     async fn blocked_extra_keys_skipped_and_core_fields_not_overridden() {
         let server = MockHttpServer::start([MockResponse::json(200, audio_json(&[1]))]).await;
         let mut c = client(server.base_url());
-        for k in ["game_key", "secret_access_key", "region", "extra_body", "app_id"] {
-            c.extra.insert(k.to_string(), Value::String("LEAK".to_string()));
+        for k in [
+            "game_key",
+            "secret_access_key",
+            "region",
+            "extra_body",
+            "app_id",
+        ] {
+            c.extra
+                .insert(k.to_string(), Value::String("LEAK".to_string()));
         }
-        c.extra.insert("text".to_string(), Value::String("override".to_string()));
+        c.extra
+            .insert("text".to_string(), Value::String("override".to_string()));
         c.extra.insert("play_in_app".to_string(), Value::Bool(true));
-        c.extra.insert("custom".to_string(), Value::String("kept".to_string()));
+        c.extra
+            .insert("custom".to_string(), Value::String("kept".to_string()));
         let mut opts = SynthesizeOptions::default();
-        opts.extra.insert("speed".to_string(), serde_json::json!(9.9));
-        opts.extra.insert("custom2".to_string(), Value::String("kept2".to_string()));
+        opts.extra
+            .insert("speed".to_string(), serde_json::json!(9.9));
+        opts.extra
+            .insert("custom2".to_string(), Value::String("kept2".to_string()));
         let _ = c.synthesize("real text", "v", &opts).await.expect("ok");
         let body = server.requests()[0].body_json();
-        for k in ["game_key", "secret_access_key", "region", "extra_body", "app_id"] {
+        for k in [
+            "game_key",
+            "secret_access_key",
+            "region",
+            "extra_body",
+            "app_id",
+        ] {
             assert!(body.get(k).is_none(), "blocked key {k} leaked: {body}");
         }
         // Body built before extra insertion uses entry().or_insert, so core fields win.
@@ -360,7 +380,10 @@ mod tdd_w017_tests {
                 ..Default::default()
             };
             let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
-            assert_eq!(server.requests()[0].body_json()["speed"], serde_json::json!(1));
+            assert_eq!(
+                server.requests()[0].body_json()["speed"],
+                serde_json::json!(1)
+            );
         }
     }
 
@@ -383,8 +406,7 @@ mod tdd_w017_tests {
 
     #[tokio::test]
     async fn empty_base64_data_yields_empty_audio() {
-        let server =
-            MockHttpServer::start([MockResponse::json(200, "{\"data\":\"\"}")]).await;
+        let server = MockHttpServer::start([MockResponse::json(200, "{\"data\":\"\"}")]).await;
         let c = client(server.base_url());
         let stream = c
             .synthesize("hi", "v", &SynthesizeOptions::default())
@@ -423,7 +445,10 @@ mod tdd_w017_tests {
             .await
             .err()
             .expect("must error");
-        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("404")), "{err:?}");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("404")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -505,17 +530,13 @@ mod tdd_w017_tests {
         let opts = SynthesizeOptions {
             model: Some("some-model".to_string()),
             pitch: Some(0.5),
-            style: Some(0.5),
-            stability: Some(0.5),
-            similarity_boost: Some(0.5),
-            speaker_boost: Some(true),
             intonation: Some(0.5),
             volume: Some(0.5),
             ..Default::default()
         };
         let _ = c.synthesize("hi", "v", &opts).await.expect("ok");
         let body = server.requests()[0].body_json();
-        for k in ["model", "pitch", "style", "stability", "similarity_boost", "speaker_boost", "intonation", "volume"] {
+        for k in ["model", "pitch", "intonation", "volume"] {
             assert!(body.get(k).is_none(), "ignored option {k} present: {body}");
         }
     }

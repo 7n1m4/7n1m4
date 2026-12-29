@@ -16,6 +16,7 @@ import '../dating_sim/dating_screen.dart';
 import '../data/data_screen.dart';
 import '../memory/memory_screen.dart';
 import '../modules/modules_screen.dart';
+import '../providers/provider_policy.dart';
 import '../providers/providers_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../stage/stage_control_strip_state.dart';
@@ -331,7 +332,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     List<Map<String, dynamic>> providers;
     try {
       runtime = await widget.client.runtimeStatus();
-      providers = await widget.client.providersList();
+      providers = (await widget.client.providersList())
+          .where(isChatAccount)
+          .toList(growable: false);
     } catch (_) {
       runtime = null;
       providers = const <Map<String, dynamic>>[];

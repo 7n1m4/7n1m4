@@ -20,6 +20,13 @@ an installed profile. No Flutter client, Anima service, pairing or gateway is
 needed. Rune views call typed runtime operations in the same process. For
 an offscreen preview without a live session, see [Rune PNG snapshots](./docs/agents/hillclimb-runbook.md#inspect-a-rune-png-without-driving-the-desktop).
 
+For chat, open **Providers** and select a local engine or an account that uses
+an OpenAI-compatible API. Configure transcription and speech separately in
+**Voice**. Gemini Live and remote inference adapters that require a different
+API are retired. If a saved provider is unavailable,
+[choose a supported account and model](./docs/content/en/docs/manual/config/index.md#choose-a-chat-provider-in-the-rune-preview)
+for that task. You don't need to delete the old account.
+
 The [architecture](./ARCHITECTURE.md) defines the replacement and its release
 gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
 native evidence from earlier Flutter coverage. The existing Flutter/daemon build

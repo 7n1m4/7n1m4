@@ -13,7 +13,7 @@ const Map<String, List<String>> discordChoiceValues = <String, List<String>>{
   'executionMode': <String>['local', 'remote'],
   'chatMode': <String>['followup', 'steer', 'collect'],
   'voiceMode': <String>['puppet', 'voicenote', 'none'],
-  'voiceCall': <String>['classic', 'gemini', 'off'],
+  'voiceCall': <String>['classic', 'off'],
 };
 
 /// Build a typed PATCH from a token-free masked view plus user edits.

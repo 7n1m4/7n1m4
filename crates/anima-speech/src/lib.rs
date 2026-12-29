@@ -1,51 +1,20 @@
 // SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
-//! AIRI speech (TTS) crate — P5 lane.
+//! Text-to-speech synthesis for OpenAI-compatible services and local engines.
 //!
-//! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`,
-//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients.
+//! [`build_tts_client`] selects a [`SpeechSynthesizer`] from [`TTS_PROVIDER_DEFS`].
+//! OpenAI and compatible services use `POST /audio/speech`; OpenRouter audio uses
+//! OpenAI chat completions with streamed PCM16 audio. For a custom speech endpoint,
+//! choose `openai-compatible-audio-speech` and supply the service's API base URL.
+//! The configured model id is sent unchanged, including any provider prefix.
 //!
-//! - `SpeechSynthesizer`: the provider trait. Implementations are plain HTTP clients
-//!   (plus one noop) and, with the default `kokoro` feature, an in-process ONNX
-//!   engine, `KokoroSynthesizer`; the
-//!   in-process/WASM adapters the Vue app has (Moss, Pocket TTS, Ming) are not here.
-//! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
-//!   is the full registry catalog (26 ids) with per-provider port status.
-//!
-//! Layering: no toolkit, no `airi-core`.
-//!
-//! # Provider support
-//!
-//! [`TTS_PROVIDER_DEFS`] is the catalog; per-family wire notes live on each client
-//! module (`client_openai`, `client_elevenlabs`, `client_unspeech`, `client_voicevox`,
-//! `client_player2`, `client_minimax`, `client_mimo`, `client_gemini_tts`,
-//! `client_openrouter`, `client_polly`, `client_kokoro`, `client_noop`).
-//!
-//! - **Ported:** every OpenAI-compatible id (`openai-audio-speech`,
-//!   `openai-compatible-audio-speech`, `comet-api-speech`, `xai-audio-speech`,
-//!   `airi-audio-server`, `chatterbox`, `index-tts-vllm`), `elevenlabs`,
-//!   the unspeech-proxy ids (`microsoft-speech`, `deepgram-tts`,
-//!   `alibaba-cloud-model-studio`, `volcengine`), the VOICEVOX family
-//!   (`voicevox`, `aivis-speech`), `player2-speech`, `minimax-speech`,
-//!   `mimo-audio-speech`, `google-gemini-audio-speech`, `openrouter-audio-speech`,
-//!   and `speech-noop` (a 44-byte silent WAV, no network).
-//! - **Partial:** `aws-polly-tts` (SigV4 signed locally with HMAC-SHA256, covered by
-//!   unit tests only — never verified against live AWS) and `kokoro-local`
-//!   (in-process ONNX; model + voices fetched on first run, never committed).
-//!   Disabling default features excludes ONNX Runtime and the Kokoro module/exports;
-//!   the catalog keeps `kokoro-local`, and selecting it returns an explicit
-//!   `SpeechError::UnsupportedProvider` explaining the required `kokoro` feature.
-//! - **Unsupported:** `moss-nano-local`, `pocket-tts-local`, `ming3-local` (in-process
-//!   adapters, no wire contract) and `virtual-audio-studio` (Vue-only FX composition).
-//!   They stay in the catalog so a UI can enumerate and explain them;
-//!   [`build_tts_client`] yields `SpeechError::UnsupportedProvider` with the reason.
-//!
-//! Stub convention (single, crate-wide; mirrors `anima-llm`): catalog rows
-//! with no port fail at [`build_tts_client`] with
-//! `SpeechError::UnsupportedProvider` carrying the row note — there is no
-//! buildable stub synthesizer and no faked wire. `speech-noop` is a real
-//! synthesizer (silent WAV), not a stub.
+//! VOICEVOX, AivisSpeech and Player2 use their own protocols on loopback only.
+//! Synthesis requests never follow redirects. Kokoro runs locally when the
+//! `kokoro` feature is enabled. `speech-noop` returns an empty WAV without I/O.
+//! Composition is handled by the calling application, not a separate HTTP service.
+//! Entries without a standalone engine return [`SpeechError::UnsupportedProvider`]
+//! rather than substituting another provider.
 //!
 //! # Configuration
 //!
@@ -63,41 +32,14 @@
 //! })?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
-//!
-//! For Polly, `api_key` is the Access Key ID and `extra.secret_access_key` /
-//! `extra.region` (default `us-east-1`) are required. For unspeech Volcengine,
-//! `extra.app_id` is required. `extra.extra_body` (object, wire-shaped keys) is merged
-//! into unspeech requests verbatim.
-//!
-//! # Known gaps
-//!
-//! - No streaming-into-playback: every client collects bytes, then decodes.
-//! - The AWS Polly signature is unverified against the live service, and
-//!   VOICEVOX/AivisSpeech/Player2 have no sandbox here — their ports are byte-faithful
-//!   from the Vue/xsai sources but not desk-verified against live engines.
-//! - `speech-noop` emits WAV silence rather than an empty buffer (an empty buffer does not
-//!   decode), which differs from the Vue provider whose output never reaches a decoder.
-//! - `anima-core` does not re-export this crate yet (integration step for a later phase),
-//!   and the stage app does not depend on it — `--smoke` (the GUI tour) is unaffected.
-//! - The plan said "27 providers"; this repo's registry defines **26** ids.
-//!
-//! # Testing
-//!
-//! `cargo test -p anima-speech --all-targets` — Polly signing unit tests.
 
 mod client_common;
-mod client_elevenlabs;
-mod client_gemini_tts;
 #[cfg(feature = "kokoro")]
 mod client_kokoro;
-mod client_mimo;
-mod client_minimax;
 mod client_noop;
 mod client_openai;
 mod client_openrouter;
 mod client_player2;
-mod client_polly;
-mod client_unspeech;
 mod client_voicevox;
 mod config;
 mod error;
@@ -126,7 +68,6 @@ mod tdd_w001_tests {
     };
     #[cfg(feature = "kokoro")]
     use super::{KokoroConfig, KokoroSynthesizer};
-    use crate::client_unspeech::UnspeechBackend;
     use crate::config::{build_tts_client_with_voice, TtsStatus};
     use crate::error::SpeechError;
     #[cfg(feature = "kokoro")]
@@ -152,13 +93,13 @@ mod tdd_w001_tests {
     }
 
     #[test]
-    fn catalog_has_26_unique_ids() {
-        assert_eq!(TTS_PROVIDER_DEFS.len(), 26);
+    fn catalog_has_unique_ids() {
+        assert_eq!(TTS_PROVIDER_DEFS.len(), 17);
         let mut seen = HashSet::new();
         for def in TTS_PROVIDER_DEFS {
             assert!(seen.insert(def.id), "duplicate catalog id {}", def.id);
         }
-        assert_eq!(seen.len(), 26);
+        assert_eq!(seen.len(), TTS_PROVIDER_DEFS.len());
     }
 
     #[test]
@@ -169,8 +110,8 @@ mod tdd_w001_tests {
                 .filter(|d| d.status == status)
                 .count()
         };
-        assert_eq!(count(TtsStatus::Ported), 20);
-        assert_eq!(count(TtsStatus::Partial), 2);
+        assert_eq!(count(TtsStatus::Ported), 12);
+        assert_eq!(count(TtsStatus::Partial), 1);
         assert_eq!(count(TtsStatus::Unsupported), 4);
     }
 
@@ -229,14 +170,9 @@ mod tdd_w001_tests {
     fn tts_provider_kind_serializes_kebab_case_and_round_trips() {
         let cases = [
             (TtsProviderKind::OpenAiCompatible, "\"open-ai-compatible\""),
-            (TtsProviderKind::ElevenLabsNative, "\"eleven-labs-native\""),
             (TtsProviderKind::VoicevoxFamily, "\"voicevox-family\""),
             (TtsProviderKind::Player2, "\"player2\""),
-            (TtsProviderKind::Minimax, "\"minimax\""),
-            (TtsProviderKind::MimoAudio, "\"mimo-audio\""),
-            (TtsProviderKind::GeminiNative, "\"gemini-native\""),
             (TtsProviderKind::OpenRouterAudio, "\"open-router-audio\""),
-            (TtsProviderKind::Polly, "\"polly\""),
             (TtsProviderKind::KokoroLocal, "\"kokoro-local\""),
             (TtsProviderKind::Unsupported, "\"unsupported\""),
             (TtsProviderKind::Noop, "\"noop\""),
@@ -250,20 +186,6 @@ mod tdd_w001_tests {
                 serde_json::from_str::<TtsProviderKind>(expected).expect("deserialize kind"),
                 kind
             );
-        }
-        for backend in [
-            UnspeechBackend::Microsoft,
-            UnspeechBackend::Deepgram,
-            UnspeechBackend::Alibaba,
-            UnspeechBackend::Volcengine,
-        ] {
-            let kind = TtsProviderKind::UnspeechProxy(backend);
-            let text = serde_json::to_string(&kind).expect("serialize unspeech kind");
-            assert_eq!(
-                serde_json::from_str::<TtsProviderKind>(&text).expect("unspeech round trip"),
-                kind
-            );
-            assert!(text.contains(backend.model_prefix()), "{text}");
         }
         assert!(serde_json::from_str::<TtsProviderKind>("\"banana\"").is_err());
     }
@@ -312,24 +234,24 @@ mod tdd_w001_tests {
         assert!(cfg.extra.is_empty());
 
         let mut cfg = TtsProviderConfig {
-            id: "aws-polly-tts".to_owned(),
-            kind: Some(TtsProviderKind::Polly),
-            api_key: Some("AKIDEXAMPLE".to_owned()),
+            id: "openai-compatible-audio-speech".to_owned(),
+            kind: Some(TtsProviderKind::OpenAiCompatible),
+            api_key: Some("test-key".to_owned()),
             base_url: Some("https://example.invalid/".to_owned()),
-            model: Some("neural".to_owned()),
-            voice: Some("Ivy".to_owned()),
+            model: Some("tts-1".to_owned()),
+            voice: Some("nova".to_owned()),
             extra: serde_json::Map::new(),
         };
         cfg.extra
-            .insert("region".to_owned(), serde_json::json!("eu-west-1"));
+            .insert("instructions".to_owned(), serde_json::json!("softly"));
         let cloned = cfg.clone();
-        assert_eq!(cloned.id, "aws-polly-tts");
-        assert_eq!(cloned.kind, Some(TtsProviderKind::Polly));
-        assert_eq!(cloned.api_key.as_deref(), Some("AKIDEXAMPLE"));
+        assert_eq!(cloned.id, "openai-compatible-audio-speech");
+        assert_eq!(cloned.kind, Some(TtsProviderKind::OpenAiCompatible));
+        assert_eq!(cloned.api_key.as_deref(), Some("test-key"));
         assert_eq!(cloned.base_url.as_deref(), Some("https://example.invalid/"));
-        assert_eq!(cloned.model.as_deref(), Some("neural"));
-        assert_eq!(cloned.voice.as_deref(), Some("Ivy"));
-        assert_eq!(cloned.extra["region"], serde_json::json!("eu-west-1"));
+        assert_eq!(cloned.model.as_deref(), Some("tts-1"));
+        assert_eq!(cloned.voice.as_deref(), Some("nova"));
+        assert_eq!(cloned.extra["instructions"], serde_json::json!("softly"));
     }
 
     #[test]
@@ -339,10 +261,6 @@ mod tdd_w001_tests {
         assert_eq!(opts.speed, None);
         assert_eq!(opts.pitch, None);
         assert_eq!(opts.response_format, None);
-        assert_eq!(opts.style, None);
-        assert_eq!(opts.stability, None);
-        assert_eq!(opts.similarity_boost, None);
-        assert_eq!(opts.speaker_boost, None);
         assert_eq!(opts.intonation, None);
         assert_eq!(opts.volume, None);
         assert!(opts.extra.is_empty());
@@ -352,10 +270,6 @@ mod tdd_w001_tests {
             speed: Some(1.25),
             pitch: Some(-0.5),
             response_format: Some(AudioFormat::Flac),
-            style: Some(0.1),
-            stability: Some(0.2),
-            similarity_boost: Some(0.3),
-            speaker_boost: Some(true),
             intonation: Some(0.4),
             volume: Some(0.9),
             extra: serde_json::Map::new(),
@@ -367,10 +281,6 @@ mod tdd_w001_tests {
         assert_eq!(cloned.speed, Some(1.25));
         assert_eq!(cloned.pitch, Some(-0.5));
         assert_eq!(cloned.response_format, Some(AudioFormat::Flac));
-        assert_eq!(cloned.style, Some(0.1));
-        assert_eq!(cloned.stability, Some(0.2));
-        assert_eq!(cloned.similarity_boost, Some(0.3));
-        assert_eq!(cloned.speaker_boost, Some(true));
         assert_eq!(cloned.intonation, Some(0.4));
         assert_eq!(cloned.volume, Some(0.9));
         assert_eq!(cloned.extra["instructions"], serde_json::json!("calm"));
@@ -463,22 +373,6 @@ mod tdd_w001_tests {
             }
         }
 
-        let mut cfg = cfg_for("elevenlabs");
-        match build_tts_client(cfg.clone()) {
-            Err(SpeechError::InvalidConfig(msg)) => {
-                assert!(msg.contains("elevenlabs"), "{msg}");
-            }
-            Err(other) => panic!("expected InvalidConfig for elevenlabs key, got {other:?}"),
-            Ok(_) => panic!("expected InvalidConfig for elevenlabs key, got Ok"),
-        }
-        cfg.api_key = Some("sk-test".to_owned());
-        assert_eq!(
-            build_tts_client(cfg)
-                .expect("elevenlabs builds with key")
-                .id(),
-            "elevenlabs"
-        );
-
         match build_tts_client(cfg_for("openai-compatible-audio-speech")) {
             Err(SpeechError::InvalidConfig(msg)) => {
                 assert!(
@@ -500,42 +394,6 @@ mod tdd_w001_tests {
     }
 
     #[test]
-    fn build_polly_requires_secret_access_key_then_builds() {
-        let mut cfg = cfg_for("aws-polly-tts");
-        cfg.api_key = Some("AKIDEXAMPLE".to_owned());
-        match build_tts_client(cfg.clone()) {
-            Err(SpeechError::InvalidConfig(msg)) => {
-                assert!(msg.contains("secret_access_key"), "{msg}");
-            }
-            Err(other) => panic!("expected InvalidConfig without secret, got {other:?}"),
-            Ok(_) => panic!("expected InvalidConfig without secret, got Ok"),
-        }
-
-        cfg.extra
-            .insert("secret_access_key".to_owned(), serde_json::json!("   "));
-        match build_tts_client(cfg) {
-            Err(SpeechError::InvalidConfig(msg)) => {
-                assert!(msg.contains("secret_access_key"), "{msg}");
-            }
-            Err(other) => panic!("expected InvalidConfig for blank secret, got {other:?}"),
-            Ok(_) => panic!("expected InvalidConfig for blank secret, got Ok"),
-        }
-
-        let mut cfg = cfg_for("aws-polly-tts");
-        cfg.api_key = Some("AKIDEXAMPLE".to_owned());
-        cfg.extra.insert(
-            "secret_access_key".to_owned(),
-            serde_json::json!("test-secret"),
-        );
-        assert_eq!(
-            build_tts_client(cfg)
-                .expect("polly builds with secret")
-                .id(),
-            "aws-polly-tts"
-        );
-    }
-
-    #[test]
     fn factory_dispatches_every_catalog_id() {
         for def in TTS_PROVIDER_DEFS {
             // Kokoro needs an explicit on-disk config; covered separately below
@@ -548,10 +406,6 @@ mod tdd_w001_tests {
             if def.default_base_url.is_empty() && def.kind == TtsProviderKind::OpenAiCompatible {
                 cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
             }
-            cfg.extra.insert(
-                "secret_access_key".to_owned(),
-                serde_json::json!("test-secret"),
-            );
             let result = build_tts_client(cfg);
             if def.status == TtsStatus::Unsupported {
                 match result {

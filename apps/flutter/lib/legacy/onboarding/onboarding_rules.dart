@@ -6,6 +6,8 @@
 /// retained for the historical quick-start regressions, not native setup.
 library;
 
+import '../../features/providers/provider_policy.dart';
+
 /// One pinned entry of the official starter triad.
 ///
 /// Mirrors the `StarterCompanion` interface in `quick-start.vue:49-59`. An
@@ -146,6 +148,7 @@ String initialLlmProvider(
   if (nativePlatform) return 'apple-core-ai';
   String? fallback;
   for (final id in availableProviders) {
+    if (isRetiredProvider(id)) continue;
     if (id == 'web-llm' || id == 'webllm') return 'web-llm';
     if (fallback == null || id == 'kilo') fallback = id;
   }

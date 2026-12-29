@@ -38,10 +38,8 @@ impl OpenAiCompatibleClient {
         Ok(Self { def, config, http })
     }
 
-    fn base_url(&self) -> String {
-        // Validated in `new`; fall back rather than panic.
+    fn base_url(&self) -> Result<String, LlmError> {
         common::effective_base_url(&self.def, &self.config)
-            .unwrap_or_else(|_| "http://127.0.0.1:1234/v1".to_owned())
     }
 
     fn api_key(&self) -> Option<String> {
@@ -56,7 +54,7 @@ impl ChatProvider for OpenAiCompatibleClient {
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        let mut req = self.http.get(format!("{}/models", self.base_url()));
+        let mut req = self.http.get(format!("{}/models", self.base_url()?));
         if let Some(key) = self.api_key() {
             req = req.bearer_auth(key);
         }
@@ -87,7 +85,7 @@ impl ChatProvider for OpenAiCompatibleClient {
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ChatStream, LlmError> {
-        let base = self.base_url();
+        let base = self.base_url()?;
         let mut body = serde_json::Map::new();
         let tools = common::openai_tools(&req)?;
         body.insert("model".into(), req.model.into());
@@ -241,7 +239,7 @@ mod tdd_w029_tests {
         )
         .expect("valid config");
         assert_eq!(client.id(), "openai");
-        assert_eq!(client.base_url(), "https://example.test/v1");
+        assert_eq!(client.base_url().unwrap(), "https://example.test/v1");
         assert_eq!(client.api_key().as_deref(), Some("sk-test"));
     }
 
@@ -249,7 +247,7 @@ mod tdd_w029_tests {
     fn new_uses_registry_default_base_url_when_unset() {
         let client = OpenAiCompatibleClient::new(def("lm-studio"), config(None, None))
             .expect("keyless local provider");
-        assert_eq!(client.base_url(), "http://localhost:1234/v1");
+        assert_eq!(client.base_url().unwrap(), "http://localhost:1234/v1");
         assert_eq!(client.api_key(), None);
     }
 
@@ -265,6 +263,25 @@ mod tdd_w029_tests {
             }
             other => panic!("expected InvalidConfig, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn clearing_a_required_endpoint_does_not_redirect_requests_to_a_local_server() {
+        let mut client = OpenAiCompatibleClient::new(
+            def("openai-compatible"),
+            config(Some("sk-test"), Some("https://example.test/v1")),
+        )
+        .unwrap();
+        client.config.base_url = None;
+        assert!(matches!(
+            client.models().await,
+            Err(LlmError::InvalidConfig(_))
+        ));
+        let req = ChatRequest::new("model", vec![ChatMessage::text(Role::User, "hi")]);
+        assert!(matches!(
+            client.stream(req).await,
+            Err(LlmError::InvalidConfig(_))
+        ));
     }
 
     #[test]
@@ -320,7 +337,10 @@ mod tdd_w029_tests {
         body.insert("model".into(), req.model.clone().into());
         body.insert(
             "messages".into(),
-            serde_json::Value::Array(common::openai_messages(req.system.clone(), req.messages.clone())),
+            serde_json::Value::Array(common::openai_messages(
+                req.system.clone(),
+                req.messages.clone(),
+            )),
         );
         body.insert("stream".into(), true.into());
         if let Some(t) = req.temperature {
@@ -341,11 +361,23 @@ mod tdd_w029_tests {
         assert_eq!(body["temperature"], 0.5);
         assert_eq!(body["max_tokens"], 128);
         assert_eq!(body["top_p"], 0.9);
-        assert_eq!(body["messages"][0], serde_json::json!({"role":"system","content":"be brief"}));
-        assert_eq!(body["messages"][1], serde_json::json!({"role":"user","content":"hi"}));
+        assert_eq!(
+            body["messages"][0],
+            serde_json::json!({"role":"system","content":"be brief"})
+        );
+        assert_eq!(
+            body["messages"][1],
+            serde_json::json!({"role":"user","content":"hi"})
+        );
         assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call-1");
-        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["name"], "get_weather");
-        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"city\":\"Paris\"}");
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["name"],
+            "get_weather"
+        );
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{\"city\":\"Paris\"}"
+        );
         assert_eq!(
             body["messages"][3],
             serde_json::json!({"role":"tool","content":"sunny","tool_call_id":"call-1"})
@@ -363,7 +395,10 @@ mod tdd_w029_tests {
         bad.tools = vec![ToolSpec::new("broken", "d", "not-json")];
         match common::openai_tools(&bad) {
             Err(LlmError::InvalidConfig(msg)) => {
-                assert!(msg.contains("broken") && msg.contains("not valid JSON"), "{msg}")
+                assert!(
+                    msg.contains("broken") && msg.contains("not valid JSON"),
+                    "{msg}"
+                )
             }
             other => panic!("expected InvalidConfig, got {other:?}"),
         }

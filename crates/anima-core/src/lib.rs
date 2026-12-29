@@ -211,15 +211,10 @@ impl AppCore {
         req: ChatRequest,
     ) -> Result<anima_llm::ChatStream> {
         let provider = self
-            .providers
-            .lock()
-            .expect("providers mutex poisoned")
-            .get(provider_id)
-            .cloned()
+            .chat
+            .provider(provider_id)
             .with_context(|| format!("provider not registered: {provider_id}"))?;
-        let request = req;
-        let stream = provider.stream(request).await?;
-        Ok(stream)
+        Ok(provider.stream(req).await?)
     }
 }
 
@@ -641,6 +636,32 @@ mod tdd_w064_tests {
             format!("{err:#}").contains("provider not registered: nope"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn registered_client_cannot_override_retired_account_or_lend_its_key_to_a_sibling() {
+        let (_dir, core, _db) = test_core();
+        let seen = register_echo(&core, "not authorized", false);
+        let mut row = anima_store::StoredProvider {
+            id: "echo".into(),
+            kind: anima_store::ProviderKind::GoogleGemini,
+            config: serde_json::json!({}),
+            enabled: true,
+            updated_at: 0,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
+        };
+        let request = || ChatRequest::new("m", vec![ChatMessage::text(Role::User, "private")]);
+        let repo = core.provider_repo();
+        repo.upsert_instance(&row).unwrap();
+        assert!(core.stream_chat("echo", request()).await.is_err());
+        row.kind = anima_store::ProviderKind::OpenAiCompatible;
+        row.instance_id = "work".into();
+        row.is_primary = true;
+        repo.upsert_instance(&row).unwrap();
+        assert!(core.stream_chat("echo", request()).await.is_err());
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

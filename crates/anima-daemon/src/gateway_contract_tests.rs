@@ -1021,6 +1021,205 @@ mod tests {
     }
 
     #[test]
+    fn dictation_review_exposes_only_marked_account_identity() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let id = "openai-compatible-audio-transcription";
+        call(
+            &fixture,
+            "providers.save",
+            serde_json::json!({
+                "id": id, "kind": "open-ai-compatible", "enabled": true,
+                "apiKey": "private-token", "baseUrl": "http://127.0.0.1:1/private-path",
+                "model": "whisper-1", "label": "private-label"
+            }),
+        );
+        let method = "providers.get_instance";
+        let original = call(&fixture, method, serde_json::json!({ "providerId": id }));
+        assert!(original.get("guardedTranscription").is_none());
+        let stamp = original["updatedAt"].as_i64().unwrap();
+        assert!(stamp > 0);
+        let review = serde_json::json!({ "providerId": id, "dictationReview": true });
+        let identity = call(&fixture, method, review.clone());
+        assert_eq!(
+            identity,
+            serde_json::json!({
+                "id": id, "instanceId": "", "enabled": true,
+                "updatedAt": stamp, "guardedTranscription": true
+            })
+        );
+        for invalid in [
+            serde_json::json!({ "providerId": id, "dictationReview": false }),
+            serde_json::json!({ "providerId": id, "dictationReview": "true" }),
+            serde_json::json!({ "providerId": id, "dictation_review": true }),
+            serde_json::json!({ "provider_id": id, "dictationReview": true }),
+            serde_json::json!({ "providerId": id, "dictationReview": true, "instanceId": "*" }),
+            serde_json::json!({ "providerId": id, "dictationReview": true, "id": "private-alias" }),
+        ] {
+            let error = dispatch(&fixture, method, &invalid)
+                .expect_err("no downgrade to a full account read");
+            assert_eq!(error.code(), "rpc_handler_error");
+            assert!(!error.message().contains("private-"));
+        }
+        call(
+            &fixture,
+            "providers.save",
+            serde_json::json!({ "id": id, "enabled": false }),
+        );
+        let error = dispatch(&fixture, method, &review)
+            .expect_err("disabled account cannot authorize capture");
+        assert_eq!(error.code(), "rpc_handler_error");
+        assert!(!error.message().contains("private-"));
+    }
+
+    #[test]
+    fn reviewed_delete_requires_exact_instance_and_current_positive_revision() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let repo = anima_store::ProviderRepo::new(fixture.core.db().unwrap());
+        let save = |instance: &str, model: &str| {
+            call(
+                &fixture,
+                "providers.save",
+                serde_json::json!({
+                    "id": "openai", "instanceId": instance, "model": model, "kind": "open-ai-compatible"
+                }),
+            );
+            repo.get_instance("openai", instance).unwrap().unwrap()
+        };
+        let method = "providers.delete";
+        let reject = |invalid: &serde_json::Value| {
+            let error = dispatch(&fixture, method, invalid)
+                .expect_err("a review cannot widen or silently lose its guard");
+            assert_eq!(error.code(), "rpc_handler_error");
+            assert!(!error.message().contains("private-alias"));
+        };
+        let sibling = save("desk", "sibling");
+        for (instance, suffix) in [("", "*"), ("desk:mic", "desk:mic")] {
+            let first = save(instance, "first");
+            let current = save(instance, "replacement");
+            let stamp = current.updated_at;
+            assert!(stamp > first.updated_at);
+            let exact = format!("openai:{suffix}");
+            let reviewed =
+                serde_json::json!({ "expectedProviderId": exact, "expectedUpdatedAt": stamp });
+            for revision in [
+                serde_json::json!(first.updated_at),
+                serde_json::Value::Null,
+                serde_json::json!(0),
+                serde_json::json!(-1),
+                serde_json::json!(stamp.to_string()),
+                serde_json::json!(stamp as f64),
+                serde_json::json!(u64::MAX),
+            ] {
+                reject(
+                    &serde_json::json!({ "expectedProviderId": exact, "expectedUpdatedAt": revision }),
+                );
+            }
+            for invalid in [
+                serde_json::json!({ "expectedProviderId": exact }),
+                serde_json::json!({ "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "expectedProviderId": null, "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "expectedProviderId": "openai", "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "expectedProviderId": "openai:", "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "expectedProviderId": format!("{exact} "), "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "expectedProviderId": format!("openai:{exact}"), "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "id": "openai", "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "id": "openai", "instanceId": instance, "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "id": "openai", "instanceId": suffix, "expectedUpdatedAt": stamp }),
+                serde_json::json!({ "id": "openai", "expected_provider_id": exact }),
+                serde_json::json!({ "id": "openai", "instanceId": suffix, "expected_updated_at": stamp }),
+                serde_json::json!({ "id": "openai", "providerId": "private-alias", "instanceId": suffix, "expectedUpdatedAt": stamp }),
+            ] {
+                reject(&invalid);
+            }
+            // Even a matching legacy selector would authorize unguarded
+            // deletion on a host that ignores both review fields.
+            for (key, value) in [
+                ("id", "openai"),
+                ("providerId", "openai"),
+                ("provider_id", "openai"),
+                ("instanceId", suffix),
+                ("instance_id", suffix),
+                ("expected_provider_id", exact.as_str()),
+                ("expected_updated_at", "1"),
+                ("extra", "private-alias"),
+            ] {
+                let mut mixed = reviewed.clone();
+                mixed[key] = value.into();
+                reject(&mixed);
+            }
+            assert_eq!(
+                repo.get_instance("openai", instance).unwrap(),
+                Some(current)
+            );
+            assert_eq!(call(&fixture, method, reviewed.clone())["deleted"], true);
+            assert!(repo.get_instance("openai", instance).unwrap().is_none());
+            reject(&reviewed);
+            assert_eq!(
+                repo.get_instance("openai", "desk").unwrap().as_ref(),
+                Some(&sibling)
+            );
+        }
+    }
+
+    #[test]
+    fn retired_streaming_actions_are_unknown_directly_and_via_renderer() {
+        let fixture = isolated_gateway();
+        let handlers = Arc::new(verbs(&fixture));
+        let context = RpcContext::new("127.0.0.1", 6121);
+        let payload = serde_json::json!({ "sessionId": "ghost", "apiKey": "private-credential" });
+        let invoke = |method: &str| RpcRegistry::dispatch(&context, method, &payload, &handlers);
+        assert_eq!(invoke("stt.transcribe"), Err(RpcError::actions_disabled()));
+        enable_actions(&fixture);
+        for method in [
+            "live_session.connect",
+            "live_session.send",
+            "live_session.close",
+            "stt_session.connect",
+            "stt_session.send",
+            "stt_session.close",
+        ] {
+            assert_eq!(invoke(method), Err(RpcError::unknown_method(method)));
+            assert_eq!(
+                invoke(&format!("renderer.{method}")),
+                Err(RpcError::renderer_not_implemented(method))
+            );
+        }
+        let err = invoke("stt.transcribe").expect_err("whole-clip STT must refuse client keys");
+        assert_eq!(err.code(), "rpc_handler_error");
+        assert!(err.message().contains("client-supplied credentials"));
+        assert!(!err.message().contains("private-credential"));
+    }
+
+    #[test]
+    fn summary_rebuild_refuses_retired_automatic_provider() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let _provider_env = ProviderEnvGuard::override_with("", "");
+        let providers = anima_store::ProviderRepo::new(fixture.core.db().unwrap());
+        // A supported row behind the retired one must not be silently promoted.
+        for (id, updated_at) in [("openai", 1), ("google-generative-ai", 2)] {
+            providers
+                .upsert(&anima_store::StoredProvider {
+                    id: id.into(),
+                    kind: anima_store::ProviderKind::OpenAiCompatible,
+                    config: serde_json::json!({}),
+                    enabled: true,
+                    updated_at,
+                    instance_id: String::new(),
+                    label: String::new(),
+                    is_primary: false,
+                })
+                .unwrap();
+        }
+        let err = dispatch(&fixture, "stmm.rebuild", &serde_json::json!({}))
+            .expect_err("a refused selection must not take the no-provider pruning path");
+        assert_eq!(err.code(), "rpc_handler_error");
+        assert_eq!(err.message(), "stmm.rebuild: unsupported provider");
+    }
+
+    #[test]
     fn rpc_unknown_method_for_cards_returns_rpc_unknown_method() {
         let fixture = isolated_gateway();
         for method in ["cards.unknown", "cards.getUnknown", "cardz.list"] {
@@ -2075,13 +2274,13 @@ mod tests {
             (
                 "consciousness",
                 serde_json::json!({
-                    "activeProvider": "anthropic",
-                    "activeModel": "claude-x",
+                    "activeProvider": "openai",
+                    "activeModel": "gpt-test",
                     "activeCustomModel": "custom-llm",
                 }),
                 serde_json::json!({
-                    "activeProvider": "anthropic",
-                    "activeModel": "claude-x",
+                    "activeProvider": "openai",
+                    "activeModel": "gpt-test",
                     "activeCustomModel": "custom-llm",
                 }),
                 "activeProvider",
@@ -2177,6 +2376,62 @@ mod tests {
             assert!(settings.get("lastHeartbeat").is_none());
             assert!(settings.get("micOwner").is_none());
         }
+    }
+
+    #[test]
+    fn sparse_module_edits_preserve_opaque_options_until_explicit_clear() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let save = |section: &str, settings: serde_json::Value| {
+            call(
+                &fixture,
+                "settings.set",
+                serde_json::json!({ "section": section, "settings": settings }),
+            );
+        };
+        let read = |section: &str| -> serde_json::Value {
+            let reply = call(
+                &fixture,
+                "settings.get",
+                serde_json::json!({ "section": section }),
+            );
+            serde_json::from_str(reply["settings"].as_str().unwrap()).unwrap()
+        };
+        let capture = serde_json::json!({ "device": { "id": u64::MAX, "channels": [1, 3] } });
+        let recognition = serde_json::json!({ "language": "ja", "hints": ["Airi"] });
+        save(
+            "hearing",
+            serde_json::json!({
+                "speechProviderSettings": capture,
+                "transcriptionProviderSettings": recognition,
+            }),
+        );
+        save(
+            "hearing",
+            serde_json::json!({
+                "activeProvider": "openai-audio-transcription", "activeModel": "whisper-1"
+            }),
+        );
+        let hearing = read("hearing");
+        assert_eq!(hearing["activeProvider"], "openai-audio-transcription");
+        assert_eq!(hearing["speechProviderSettings"], capture);
+        assert_eq!(hearing["transcriptionProviderSettings"], recognition);
+        save(
+            "hearing",
+            serde_json::json!({ "speechProviderSettings": null }),
+        );
+        let hearing = read("hearing");
+        assert_eq!(hearing["speechProviderSettings"], serde_json::json!({}));
+        assert_eq!(hearing["transcriptionProviderSettings"], recognition);
+
+        let advanced = serde_json::json!({ "quality": { "detail": "high" } });
+        save("vision", serde_json::json!({ "activeAdvanced": advanced }));
+        save("vision", serde_json::json!({ "contextWindow": 4 }));
+        assert_eq!(read("vision")["activeAdvanced"], advanced);
+        save("vision", serde_json::json!({ "activeAdvanced": {} }));
+        let vision = read("vision");
+        assert_eq!(vision["contextWindow"], 4);
+        assert_eq!(vision["activeAdvanced"], serde_json::json!({}));
     }
 
     #[test]

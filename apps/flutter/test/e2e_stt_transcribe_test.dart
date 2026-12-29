@@ -4,6 +4,7 @@
 // an in-memory ScriptedTransport. No socket, no daemon, no device.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,6 +96,162 @@ void main() {
     );
 
     expect(await result, 'hello world');
+  });
+
+  test('full dictation fits the channel and oversized requests leave it usable', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(transportFactory: () => fake);
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+    final before = fake.sent.length;
+    const limit = 1 << 20;
+    final audio = base64Encode(Uint8List(24 * 16000 * 2));
+    final rejected = throwsA(isA<DaemonClientException>().having(
+      (error) => error.message,
+      'reason',
+      contains('1 MiB request limit'),
+    ));
+    // The UTF-16 length fits, but the serialized UTF-8 metadata does not.
+    await expectLater(client.sttTranscribe(audio: audio, model: '話' * 8300), rejected);
+    // Base64 fits by itself; the RPC envelope alone takes this clip over.
+    await expectLater(client.sttTranscribe(data: 'A' * (limit - 4)), rejected);
+    await expectLater(client.sttTranscribe(audio: 'A' * (limit + 4)), rejected);
+    expect(fake.sent, hasLength(before));
+    expect(fake.connected, isTrue);
+    final result = client.sttTranscribe(
+      audio: audio,
+      sampleRate: 16000,
+      providerId: 'openai-compatible-audio-transcription:primary',
+      model: 'transcribe',
+    );
+    await _pump();
+    expect(fake.sent, hasLength(before + 1));
+    expect(utf8.encode(fake.sent.last).length, lessThanOrEqualTo(limit));
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['payload']['audio'], audio);
+    fake.receive(jsonEncode({
+      'type': 'rpc', 'action': 'stt.transcribe', 'id': frame['id'],
+      'ok': true, 'data': {'text': 'all words'},
+    }));
+    expect(await result, 'all words');
+  });
+
+  test('partial or mismatched cloud guards never send audio', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(transportFactory: () => fake);
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+    final before = fake.sent.length;
+    const family = 'openai-compatible-audio-transcription';
+    const named = '$family:desk';
+    for (final (original, exact, revision) in <(String?, String?, int?)>[
+      (null, named, 1),
+      (family, null, 1),
+      (family, named, null),
+      (family, named, 0),
+      (family, family, 1),
+      (family, 'openai-audio-transcription:desk', 1),
+      (named, '$family:*', 1),
+      ('$family:*', named, 1),
+      ('whisper-local', named, 1),
+    ]) {
+      await expectLater(
+        client.sttTranscribe(
+          audio: 'AQI=',
+          providerId: original,
+          expectedProviderId: exact,
+          expectedUpdatedAt: revision,
+        ),
+        throwsA(isA<DaemonClientException>().having(
+          (error) => error.kind, 'kind', DaemonFailureKind.protocol,
+        )),
+      );
+    }
+    expect(fake.sent, hasLength(before));
+  });
+
+  test('the 1 MiB frame includes the reviewed account and permits a full guarded take', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(transportFactory: () => fake);
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+    final before = fake.sent.length;
+    const family = 'openai-compatible-audio-transcription';
+    final audio = base64Encode(Uint8List(24 * 16000 * 2));
+    await expectLater(
+      client.sttTranscribe(
+        audio: audio,
+        providerId: family,
+        expectedProviderId: '$family:${'話' * 8200}',
+        expectedUpdatedAt: 123,
+      ),
+      throwsA(isA<DaemonClientException>().having(
+        (error) => error.message, 'reason', contains('1 MiB request limit'),
+      )),
+    );
+    expect(fake.sent, hasLength(before));
+    final result = client.sttTranscribe(
+      audio: audio,
+      sampleRate: 16000,
+      providerId: family,
+      expectedProviderId: '$family:*',
+      expectedUpdatedAt: 123,
+    );
+    await _pump();
+    expect(fake.sent, hasLength(before + 1));
+    expect(utf8.encode(fake.sent.last).length, lessThanOrEqualTo(1 << 20));
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['payload'], {
+      'audio': audio,
+      'sample_rate': 16000,
+      'providerId': family,
+      'expectedProviderId': '$family:*',
+      'expectedUpdatedAt': 123,
+    });
+    fake.receive(jsonEncode({
+      'type': 'rpc', 'action': 'stt.transcribe', 'id': frame['id'],
+      'ok': true, 'data': {'text': 'reviewed words'},
+    }));
+    expect(await result, 'reviewed words');
+  });
+
+  test('retired voice routes never send text or audio', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(transportFactory: () => fake);
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+    final before = fake.sent.length;
+    for (final id in ['deepgram-transcription:old', 'browser', '', 'unknown']) {
+      await expectLater(
+        client.sttTranscribe(providerId: id, audio: 'AQI='),
+        throwsA(isA<DaemonClientException>().having(
+          (error) => error.message,
+          'rejection',
+          contains('supported transcription provider'),
+        )),
+      );
+    }
+    await expectLater(
+      client.sttTranscribe(
+        providerId: 'openai-compatible-audio-transcription:desk',
+        model: '/home/private/whisper.bin',
+        audio: 'AQI=',
+      ),
+      throwsA(isA<DaemonClientException>().having(
+        (error) => error.message,
+        'rejection',
+        allOf(contains('hosted model'), isNot(contains('/home/private'))),
+      )),
+    );
+    await expectLater(
+      client.speechSynthesize(providerId: 'google-gemini-audio-speech:old', text: 'private'),
+      throwsA(isA<DaemonClientException>().having(
+        (error) => error.message,
+        'rejection',
+        contains('supported speech provider'),
+      )),
+    );
+    expect(fake.sent, hasLength(before));
   });
 
   test('sttTranscribe rejects a reply without a string text field', () async {

@@ -288,11 +288,21 @@ void main() {
 
     await tester.enterText(
       find.byKey(const Key('modules-consciousness-activeProvider')),
+      'Google-Generative-AI:old',
+    );
+    await saveSection(tester, 'Consciousness');
+    expect(savedSection, isNull);
+    expect(find.text('Choose a supported provider for Consciousness.'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('modules-consciousness-activeProvider')),
       'openai',
     );
     await saveSection(tester, 'Consciousness');
     expect(savedSection, 'consciousness');
     expect(savedSettings!['activeProvider'], 'openai');
+    expect(savedSettings!['activeModel'], '');
+    expect(savedSettings!['activeCustomModel'], '');
     expect(
       savedSettings!['futureKey'],
       'keep-consciousness',
@@ -317,6 +327,24 @@ void main() {
     expect(savedSection, 'hearing');
     expect(savedSettings!['autoSendDelay'], 1500);
     expect(savedSettings!['detectionMode'], 'vad');
+    expect(savedSettings!.containsKey('activeProvider'), isFalse);
+    await tester.enterText(
+      find.byKey(const Key('modules-hearing-activeModel')),
+      '/private/local/whisper.bin',
+    );
+    await saveSection(tester, 'Hearing');
+    expect(savedSettings!['activeModel'], '/private/local/whisper.bin');
+    await tester.enterText(
+      find.byKey(const Key('modules-hearing-activeProvider')),
+      'openai-audio-transcription',
+    );
+    await saveSection(tester, 'Hearing');
+    expect(savedSettings!['activeProvider'], 'openai-audio-transcription');
+    expect(savedSettings!['activeModel'], 'whisper-1');
+    expect(savedSettings!.toString(), isNot(contains('/private/local/')));
+    await saveSection(tester, 'Hearing');
+    expect(savedSettings!['activeModel'], 'whisper-1');
+    expect(savedSettings!.containsKey('activeProvider'), isFalse);
 
     await tester.enterText(
       find.byKey(const Key('modules-vision-contextWindow')),
@@ -326,6 +354,40 @@ void main() {
     expect(savedSection, 'vision');
     expect(savedSettings!['contextWindow'], 4);
     expect(savedSettings!['witnessEnabled'], false);
+  });
+
+  testWidgets('Consciousness model change clears only an untouched custom override', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final sections = moduleSections();
+    sections['consciousness']!['activeProvider'] = 'openai:team:eu';
+    final writes = <Map<String, dynamic>>[];
+    client.onSet = (section, settings) => writes.add(settings);
+    await tester.pumpWidget(screenWith(sections, client));
+    await tester.pumpAndSettle();
+
+    final model = find.byKey(const Key('modules-consciousness-activeModel'));
+    final custom = find.byKey(const Key('modules-consciousness-activeCustomModel'));
+    await tester.enterText(model, 'new-model');
+    await saveSection(tester, 'Consciousness');
+    expect(writes.single, {
+      'activeModel': 'new-model',
+      'activeCustomModel': '',
+      'futureKey': 'keep-consciousness',
+    });
+    expect(tester.widget<TextField>(custom).controller!.text, isEmpty);
+    await saveSection(tester, 'Consciousness');
+    expect(writes.last['activeCustomModel'], isEmpty);
+    expect(writes.last.containsKey('activeProvider'), isFalse);
+
+    await tester.enterText(model, 'other-model');
+    await tester.enterText(custom, 'chosen-override');
+    await saveSection(tester, 'Consciousness');
+    expect(writes.last['activeCustomModel'], 'chosen-override');
+    await saveSection(tester, 'Consciousness');
+    expect(writes.last['activeCustomModel'], 'chosen-override');
   });
 
   testWidgets('invalid module numbers never reach the daemon', (tester) async {
@@ -465,7 +527,8 @@ void main() {
           'sampleRate': 16000,
         },
       });
-      expect(saved!['activeProvider'], 'whisper-local');
+      // Device edits preserve the saved selector by not reselecting it.
+      expect(saved!.containsKey('activeProvider'), isFalse);
     },
   );
 

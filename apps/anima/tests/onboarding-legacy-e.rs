@@ -343,7 +343,6 @@ async fn speech_provider_aliases_normalize_and_unknown_ids_stay_verbatim() {
         ("pocket", "pocket-tts-local"),
         ("moss", "moss-nano-local"),
         ("ming3", "ming3-local"),
-        ("elevenlabs-native", "elevenlabs"),
     ] {
         assert_eq!(
             handle.provider_capabilities(alias).await.unwrap(),

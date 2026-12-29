@@ -1,5 +1,5 @@
 # Blueprint: Amazon AWS Polly Integration (Preset Provider)
-> **RETIRED (wave58, 2026-12-14):** blueprint against the deleted TS provider layer (`packages/stage-ui`); retained as history only. Live TTS providers are the Rust `crates/anima-speech/` clients (incl. Polly) behind the daemon.
+> **RETIRED (wave58, 2026-12-14):** blueprint against the deleted TS provider layer (`packages/stage-ui`); retained as history only. The dedicated Polly adapter is retired. See the [provider registry guide](../.agents/skills/airi-provider-core-registry/SKILL.md) for supported speech routes.
 
 This blueprint outlines the technical requirements and file changes needed to integrate the local AWS Polly OpenAI-Compatible gateway as a first-class preset provider in the AIRI provider catalog.
 

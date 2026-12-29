@@ -13,11 +13,8 @@
 //! [`EmbeddingError::InvalidConfig`] is added for the missing-base_url case,
 //! matching `airi-llm`'s config error.
 //!
-//! Smoke-style env override: [`EmbeddingClient::from_provider_config`] falls
-//! back to the `AIRI_QT_BASE_URL` / `AIRI_QT_API_KEY` env vars (the same ones
-//! the `--smoke` override uses) when the config does not set them, so a unit
-//! e2e against a mock server is possible in tests. Default tests stay fully
-//! mocked; nothing here phones home.
+//! The selected account owns both the endpoint and the optional key. A
+//! partial configuration must not acquire credentials from another source.
 
 use anima_llm::ProviderConfig;
 use async_trait::async_trait;
@@ -65,34 +62,30 @@ pub struct EmbeddingClient {
 }
 
 impl EmbeddingClient {
-    /// Build a client from a stored/smoke-override provider config.
-    ///
-    /// `model`: the embedding model to request; an empty string selects
-    /// [`DEFAULT_EMBEDDING_MODEL`]. `base_url` comes from `config.base_url`,
-    /// falling back to the `AIRI_QT_BASE_URL` env var; `api_key` comes from
-    /// `config.api_key`, falling back to `AIRI_QT_API_KEY`. Errors with
-    /// [`EmbeddingError::InvalidConfig`] when no base URL is available.
+    /// Build a client from a resolved provider config. An empty embedding
+    /// model selects [`DEFAULT_EMBEDDING_MODEL`]. A missing endpoint is
+    /// [`EmbeddingError::InvalidConfig`]; a missing key stays absent.
     pub fn from_provider_config(
         config: &ProviderConfig,
         model: &str,
     ) -> Result<Self, EmbeddingError> {
         let base_url = config
             .base_url
-            .clone()
-            .or_else(|| std::env::var("AIRI_QT_BASE_URL").ok())
-            .filter(|u| !u.trim().is_empty())
-            .map(|u| u.trim_end_matches('/').to_owned())
-            .ok_or_else(|| {
-                EmbeddingError::InvalidConfig(
-                    "base_url is required (config or AIRI_QT_BASE_URL)".to_owned(),
-                )
-            })?;
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| EmbeddingError::InvalidConfig("base_url is required".to_owned()))?;
+        if crate::providers::provider_endpoint(base_url).is_none() {
+            return Err(EmbeddingError::InvalidConfig(
+                "invalid HTTP(S) base_url".into(),
+            ));
+        }
         let api_key = config
             .api_key
-            .clone()
-            .or_else(|| std::env::var("AIRI_QT_API_KEY").ok())
-            .filter(|k| !k.trim().is_empty());
-        Ok(Self::new(base_url, api_key, model))
+            .as_ref()
+            .filter(|k| !k.trim().is_empty())
+            .cloned();
+        Ok(Self::new(base_url.to_owned(), api_key, model))
     }
 
     /// Build a client directly from explicit parts.
@@ -103,12 +96,15 @@ impl EmbeddingClient {
             model.trim().to_owned()
         };
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(30))
             .timeout(std::time::Duration::from_secs(60))
             .build()
             .expect("reqwest client builder must not fail with static config");
+        let mut base_url = base_url;
+        base_url.truncate(base_url.trim_end_matches('/').len());
         Self {
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url,
             api_key,
             model,
             http,
@@ -306,6 +302,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embedding_redirect_does_not_forward_the_query() {
+        let mut server = mockito::Server::new_async().await;
+        let destination = server
+            .mock("POST", "/other/embeddings")
+            .expect(0)
+            .with_body(r#"{"data":[{"index":0,"embedding":[1.0]}]}"#)
+            .create_async()
+            .await;
+        let endpoint = server
+            .mock("POST", "/embeddings")
+            .with_status(307)
+            .with_header("location", "/other/embeddings")
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(server.url(), Some("account-key".into()), "m");
+        let result = client.embed(&["private query".into()]).await;
+        assert!(matches!(result, Err(EmbeddingError::Decode(reason)) if reason.contains("307")));
+        endpoint.assert_async().await;
+        destination.assert_async().await;
+    }
+
+    #[tokio::test]
     async fn embed_posts_expected_wire_shape() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
@@ -355,7 +373,10 @@ mod tdd_w073_tests {
             serde_json::json!(null),
         ] {
             let msg = decode_message(parse_embeddings_response(&body, 1));
-            assert!(msg.contains("missing `data` array"), "body={body} msg={msg}");
+            assert!(
+                msg.contains("missing `data` array"),
+                "body={body} msg={msg}"
+            );
         }
     }
 
@@ -507,7 +528,6 @@ mod tdd_w073_tests {
 
     #[test]
     fn from_provider_config_trims_url_and_drops_whitespace_api_key() {
-        // config.base_url / api_key are Some, so env fallback is never consulted.
         let config = ProviderConfig {
             api_key: Some("   ".into()),
             base_url: Some("http://127.0.0.1:9999/v1//".into()),
@@ -535,8 +555,6 @@ mod tdd_w073_tests {
 
     #[test]
     fn from_provider_config_whitespace_base_url_is_invalid_config() {
-        // Some("   ") skips the env fallback (or_else only runs on None),
-        // then the empty-after-trim filter rejects it deterministically.
         let config = ProviderConfig {
             api_key: None,
             base_url: Some("   ".into()),
@@ -669,11 +687,7 @@ mod tdd_w073_tests {
         });
 
         // Trailing slash on base_url must not produce `//embeddings`.
-        let client = EmbeddingClient::new(
-            format!("http://127.0.0.1:{port}/"),
-            None,
-            "m-tcp-model",
-        );
+        let client = EmbeddingClient::new(format!("http://127.0.0.1:{port}/"), None, "m-tcp-model");
         let vectors = client.embed(&["hello".to_string()]).await.unwrap();
         assert_eq!(vectors, vec![vec![0.5]]);
 

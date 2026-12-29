@@ -1349,8 +1349,8 @@ async fn discord_valid_choices_and_repeated_token_edits_preserve_exact_ordinary_
     let mut expected = discord_base();
     write_setting(&directory, DiscordSettings::KEY, expected.clone());
     for (execution, chat, voice, call, token) in [
-        ("remote", "steer", "none", "gemini", "tok"),
-        ("local", "collect", "voicenote", "classic", "  tok  "),
+        ("remote", "steer", "none", "classic", "tok"),
+        ("local", "collect", "voicenote", "off", "  tok  "),
         ("local", "followup", "puppet", "classic", "abc123"),
         ("local", "followup", "puppet", "off", "t"),
     ] {
@@ -1405,7 +1405,8 @@ async fn discord_bad_selections_cannot_commit_valid_siblings_or_rotate_a_token()
     write_setting(&directory, DiscordSettings::KEY, original.clone());
     let (view, status) = handle.discord_snapshot().await.unwrap();
     for (execution, chat, voice, call) in [
-        ("magic", "steer", "sideways", "gemini"),
+        ("magic", "steer", "sideways", "classic"),
+        ("local", "followup", "puppet", "gemini"),
         ("magic", "followup", "puppet", "off"),
         ("not-a-mode", "steer", "puppet", "classic"),
         ("local", "nope", "puppet", "off"),
@@ -1457,7 +1458,7 @@ async fn discord_bad_selections_cannot_commit_valid_siblings_or_rotate_a_token()
         .unwrap();
     assert_eq!(handle.discord_settings().await.unwrap(), repaired);
     repaired.chat_mode = "steer".into();
-    repaired.voice_call = "gemini".into();
+    repaired.voice_call = "off".into();
     handle
         .save_discord_if_current(
             receipt,
@@ -1470,7 +1471,7 @@ async fn discord_bad_selections_cannot_commit_valid_siblings_or_rotate_a_token()
         .unwrap();
     assert_eq!(handle.discord_settings().await.unwrap(), repaired);
     original["chatMode"] = json!("steer");
-    original["voiceCall"] = json!("gemini");
+    original["voiceCall"] = json!("off");
     assert!(stored_setting(&directory, DiscordSettings::KEY).unwrap() == original);
     runtime.shutdown().await.unwrap();
 }
@@ -1479,13 +1480,19 @@ async fn discord_bad_selections_cannot_commit_valid_siblings_or_rotate_a_token()
 async fn discord_unknown_stored_choices_require_explicit_repair_before_clear() {
     let (directory, runtime) = profile().await;
     let handle = runtime.handle();
-    for key in ["executionMode", "chatMode", "voiceMode", "voiceCall"] {
+    for (key, value) in [
+        ("executionMode", "bogus"),
+        ("chatMode", "bogus"),
+        ("voiceMode", "bogus"),
+        ("voiceCall", "bogus"),
+        ("voiceCall", "gemini"),
+    ] {
         let mut broken = discord_base();
-        broken[key] = json!("bogus");
+        broken[key] = json!(value);
         broken["token"] = json!(SECRET);
         write_setting(&directory, DiscordSettings::KEY, broken.clone());
         let (settings, base) = handle.discord_snapshot().await.unwrap();
-        assert_eq!(serde_json::to_value(&settings).unwrap()[key], "bogus");
+        assert_eq!(serde_json::to_value(&settings).unwrap()[key], value);
         assert!(matches!(
             handle
                 .save_discord_if_current(
@@ -1840,7 +1847,7 @@ async fn discord_chosen_enums_persist_through_settings_save() {
     view.execution_mode = "remote".into();
     view.chat_mode = "followup".into();
     view.voice_mode = "puppet".into();
-    view.voice_call = "gemini".into();
+    view.voice_call = "off".into();
     handle
         .save_discord(DiscordEdit {
             settings: view,
@@ -1852,7 +1859,7 @@ async fn discord_chosen_enums_persist_through_settings_save() {
     assert_eq!(saved.execution_mode, "remote");
     assert_eq!(saved.chat_mode, "followup");
     assert_eq!(saved.voice_mode, "puppet");
-    assert_eq!(saved.voice_call, "gemini");
+    assert_eq!(saved.voice_call, "off");
     assert!(!saved.has_token);
     runtime.shutdown().await.unwrap();
 }
