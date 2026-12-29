@@ -11,7 +11,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/features/chat/producer_suggestions.dart';
+import 'package:anima_control/legacy/chat/producer_suggestions.dart';
 
 import '../support/fakes.dart';
 

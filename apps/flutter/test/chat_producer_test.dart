@@ -17,7 +17,7 @@ import 'package:anima_control/legacy/settings/chat_values.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
-import 'package:anima_control/features/chat/producer_suggestions.dart';
+import 'package:anima_control/legacy/chat/producer_suggestions.dart';
 
 import 'support/fakes.dart';
 

@@ -28,7 +28,7 @@ import '../../legacy/chat/chat_message_display.dart';
 import 'chat_provider_nudge.dart';
 import '../../legacy/chat/chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
-import 'producer_suggestions.dart';
+import '../../legacy/chat/producer_suggestions.dart';
 
 /// Injectable thinking-filler surface. Production wraps a [TurnPacingController] over the
 /// daemon's `speech.synthesize` verb and a [PcmPlayer]; tests inject fakes so
@@ -228,19 +228,6 @@ class ChatScreenState extends State<ChatScreen> {
     setState(_clearProducerPanel);
   }
 
-  /// Oldest-first user/assistant transcript entries for the producer plain
-  /// prompt. The open streaming assistant bubble is included like any other
-  /// assistant turn; generation is disabled while sending, so it cannot
-  /// break a request in flight.
-  List<ProducerHistoryEntry> _producerHistory() => _messages
-      .map(
-        (message) => ProducerHistoryEntry(
-          role: message.isUser ? 'user' : 'assistant',
-          text: message.text,
-        ),
-      )
-      .toList(growable: false);
-
   /// Start (or retry) a producer generation.
   ///
   /// [guidance] is the draft snapshot used as the "suggestions that feel
@@ -260,10 +247,15 @@ class ChatScreenState extends State<ChatScreen> {
       _producerLastGuidance = effectiveGuidance;
     });
     try {
+      // Screen rows already project every role to user or assistant. Snapshot
+      // only the immutable tail before the card lookup can yield.
+      final start = _messages.length - producerDefaultContextDepth;
       final choices = await generateProducerSuggestions(
         client: widget.client,
-        history: _producerHistory(),
-        guidance: effectiveGuidance.trim().isEmpty ? null : effectiveGuidance,
+        history: List<ProducerHistoryEntry>.unmodifiable(
+          start > 0 ? _messages.skip(start) : _messages,
+        ),
+        guidance: effectiveGuidance,
       );
       if (!mounted ||
           generation != _producerGeneration ||
@@ -2178,13 +2170,11 @@ class ChatScreenState extends State<ChatScreen> {
                         ),
                         TextButton(
                           key: const Key('chat-producer-retry'),
-                          onPressed: _producerLoading
-                              ? null
-                              : () => unawaited(
-                                  _generateProducerSuggestions(
-                                    guidance: _producerLastGuidance,
-                                  ),
-                                ),
+                          onPressed: () => unawaited(
+                            _generateProducerSuggestions(
+                              guidance: _producerLastGuidance,
+                            ),
+                          ),
                           child: const Text('Retry'),
                         ),
                       ],
@@ -2194,9 +2184,7 @@ class ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.only(bottom: 8),
                       child: InkWell(
                         key: Key('chat-producer-choice-$i'),
-                        onTap: _producerLoading
-                            ? null
-                            : () => _applyProducerChoice(_producerChoices[i]),
+                        onTap: () => _applyProducerChoice(_producerChoices[i]),
                         child: Card(
                           margin: EdgeInsets.zero,
                           child: Padding(
@@ -2337,7 +2325,7 @@ class _EmotionCue {
   }
 }
 
-class _ChatMessage {
+class _ChatMessage implements ProducerHistoryEntry {
   const _ChatMessage({
     required this.isUser,
     required this.text,
@@ -2362,6 +2350,9 @@ class _ChatMessage {
   );
 
   final bool isUser;
+  @override
+  String get role => isUser ? 'user' : 'assistant';
+  @override
   final String text;
   final List<String> surfaceIds;
   final bool genUiFailed;

@@ -348,11 +348,9 @@ fn gesture_hint(send: ChatSendMode, suggest: ChatSuggestMode) -> &'static str {
         return hint;
     }
     match (send, suggest) {
-        (_, ChatSuggestMode::Disabled) => {
-            "Only the shortcut is off. The Suggest button still works."
-        }
+        (_, ChatSuggestMode::Disabled) => "Only the shortcut is off. Add → Suggest still works.",
         (ChatSendMode::Enter, ChatSuggestMode::DoubleEnter) => {
-            "Enter sends before a second press can request suggestions. Use the Suggest button."
+            "Enter sends before a second press can request suggestions. Use Add → Suggest."
         }
         _ => "Use the suggestion shortcut to request ideas for your next message.",
     }
@@ -410,7 +408,7 @@ pub(super) fn view(s: &State) -> El {
         if editor.suggest != ChatSuggestMode::Disabled {
             body = body.child(theme::hint(
                 t,
-                "The suggestion shortcut needs text. On a blank draft, use the Suggest button.",
+                "The suggestion shortcut needs text. On a blank draft, use Add → Suggest.",
             ));
         }
         body = body

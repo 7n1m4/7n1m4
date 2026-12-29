@@ -651,6 +651,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         });
     }
+    // Keep the popup outside the conversation's clip and inside the safe/IME boundary.
+    root = chat::add::overlay(s, root);
     if let Some(kind) = s.adaptive.overlay {
         root = root.child(overlay(s, kind, (window_w, window_h), safe, bottom));
     }

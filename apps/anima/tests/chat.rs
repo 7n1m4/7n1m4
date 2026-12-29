@@ -6,7 +6,7 @@ use anima_core::settings::{CardsSettings, ChatSendMode, ChatSettings, ChatSugges
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::{ProfilePaths, Runtime as Companion};
 use rune::rune_json::Value;
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, FileHandle, Key, KeyEvent, Mods, PaintCommand, Runtime};
 use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, VecDeque},
@@ -115,6 +115,24 @@ fn type_text(rt: &mut Runtime<State>, value: &str) {
         rt.key(KeyEvent::from(Key::Text(character.to_string())));
     }
     rt.frame(DT);
+}
+
+fn replace_draft(rt: &mut Runtime<State>, value: &str) {
+    rt.click("composer");
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    type_text(rt, value);
+}
+
+fn choose_add(rt: &mut Runtime<State>, key: &str) {
+    rt.click("chat-add");
+    rt.click(key);
 }
 
 fn editor(rt: &Runtime<State>) -> String {
@@ -396,30 +414,125 @@ fn stopped_partial_survives_and_late_old_session_completion_cannot_finish_the_ne
 }
 
 #[test]
+fn add_menu_is_modal_and_a_held_image_press_cannot_act_on_a_reopened_menu() {
+    let (_directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    rt.click("composer");
+    type_text(&mut rt, "not sent");
+    let (send_x, send_y) = rt.find("send").unwrap();
+    rt.click("chat-add");
+    wait_for(&mut rt, |tree| node(tree, "chat-add-menu").is_some());
+    assert!(rt.file_dialog().is_none());
+    rt.pointer_down(send_x, send_y);
+    rt.pointer_up(send_x, send_y);
+    wait_for(&mut rt, |tree| node(tree, "chat-add-menu").is_none());
+    assert_eq!(editor(&rt), "not sent");
+    assert!(rt.file_dialog().is_none());
+    assert!(node(&rt.accessibility_json(), "stop").is_none());
+
+    rt.update(|_, tx| tx.focus("chat-add", true));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-add-image", "focused"));
+    let tree = rt.accessibility_json();
+    for (key, name) in [("chat-add-image", "Images"), ("chat-suggest", "Suggest")] {
+        let item = node(&tree, key).unwrap();
+        assert_eq!(item.get("role").and_then(Value::as_str), Some("menu-item"));
+        assert_eq!(item.get("name").and_then(Value::as_str), Some(name));
+    }
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let rect = |key: &str| {
+        elements
+            .iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
+    let [x, y, _, _] = rect("chat-add");
+    let [mx, my, mw, mh] = rect("chat-add-menu");
+    assert!(mw >= 200. && (mx - x).abs() <= 1.);
+    assert!((my + mh + 8. - y).abs() <= 1.);
+    let [_, images_y, _, images_h] = rect("chat-add-image");
+    let [_, suggest_y, _, suggest_h] = rect("chat-suggest");
+    assert!(images_h >= 48. && suggest_h >= 48. && images_y + images_h <= suggest_y);
+    rt.key(Key::Down.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-suggest", "focused"));
+    rt.key(Key::Escape.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-add", "focused"));
+    assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-add-image", "focused"));
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("chat-add-image").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    rt.key(Key::Escape.into());
+    wait_for(&mut rt, |tree| node(tree, "chat-add-menu").is_none());
+    rt.update(|_, tx| tx.focus("chat-add", true));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    wait_for(&mut rt, |tree| has_state(tree, "chat-add-image", "focused"));
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("chat-add-image"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(rt.file_dialog().is_none());
+    assert!(node(&rt.accessibility_json(), "chat-add-menu").is_some());
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog_handles(None).unwrap();
+    rt.frame(DT);
+    assert!(rt.file_dialog().is_none());
+    assert_eq!(editor(&rt), "not sent");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn an_external_shortcut_change_makes_enter_suggest_once_without_sending_on_phone() {
+    phone_enter_suggests_once(ChatSendMode::CtrlEnter);
+    phone_enter_suggests_once(ChatSendMode::Enter);
+}
+
+fn phone_enter_suggests_once(send: ChatSendMode) {
     let (provider, inputs) = ControlledProvider::new(1);
     let (_directory, executor, mut rt, handle, session, _) =
-        fixture_scene("phone", ChatSendMode::Enter, Some(provider.clone()));
+        fixture_scene("phone", send, Some(provider.clone()));
     rt.set_viewport((320.0, 884.0), 1.0);
     rt.set_keyboard_inset(240.0);
     wait_for(&mut rt, composer_ready);
     assert!(node(&rt.accessibility_json(), "chat-send-key").is_none());
     rt.click("composer");
-    type_text(&mut rt, "  ");
+    type_text(&mut rt, "   ");
     executor
         .block_on(handle.update::<ChatSettings>(|settings| {
             settings.suggest_mode = ChatSuggestMode::Enter;
         }))
         .unwrap();
     wait_for(&mut rt, |tree| {
-        node(tree, "chat-suggest")
+        node(tree, "chat-add")
             .and_then(|button| button.get("description"))
             .and_then(Value::as_str)
             .is_some_and(|hint| hint.contains("Press Enter with a draft"))
     });
     rt.key(Key::Enter.into());
     rt.frame(DT);
-    assert_eq!(editor(&rt), "  ");
+    assert_eq!(editor(&rt), "   ");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
     assert!(node(&rt.accessibility_json(), "chat-draft-error").is_none());
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
     assert!(provider.requests.lock().unwrap().is_empty());
@@ -428,7 +541,7 @@ fn an_external_shortcut_change_makes_enter_suggest_once_without_sending_on_phone
     rt.key(Key::Enter.into());
     rt.repeat_key(Key::Enter.into());
     wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
-    assert_eq!(editor(&rt), "  gentle advice");
+    assert_eq!(editor(&rt), "   gentle advice");
     inputs[0]
         .send(Ok(ChatChunk::text(
             r#"{"options":[{"title":"Ask","message":"Can we talk?"}]}"#,
@@ -454,7 +567,8 @@ fn disabled_suggestion_shortcut_keeps_blank_button_and_ime_confirmation_independ
     let (provider, inputs) = ControlledProvider::new(2);
     let (_directory, executor, mut rt, handle, session, _) =
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
-    rt.click("chat-suggest");
+    assert_eq!(editor(&rt), "");
+    choose_add(&mut rt, "chat-suggest");
     inputs[0]
         .send(Ok(ChatChunk::text(
             r#"{"options":[{"title":"Ask","message":"Can we talk?"}]}"#,
@@ -462,16 +576,57 @@ fn disabled_suggestion_shortcut_keeps_blank_button_and_ime_confirmation_independ
         .unwrap();
     inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !requests[0].messages[0]
+            .content
+            .contains("wants suggestions that feel like")
+    );
+    drop(requests);
+    assert_eq!(editor(&rt), "");
     rt.click("chat-suggestion-dismiss");
     rt.click("composer");
     type_text(&mut rt, "draft ");
     rt.ime(rune::Ime::Preedit("かな".into(), Some((6, 6)), Vec::new()));
     rt.frame(DT);
+    // A mouse press outside the field commits the preedit before button dispatch.
+    rt.click("chat-add");
+    rt.frame(DT);
+    assert!(rt.focused_preedit().is_none());
+    assert_eq!(editor(&rt), "draft かな");
+    assert!(has_state(&rt.accessibility_json(), "composer", "focused"));
+    assert!(node(&rt.accessibility_json(), "chat-add-menu").is_none());
+    assert!(rt.file_dialog().is_none());
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // Touch defers focus, so tapping Add must leave conversion to the IME.
+    replace_draft(&mut rt, "draft ");
+    rt.ime(rune::Ime::Preedit("かな".into(), Some((6, 6)), Vec::new()));
+    rt.frame(DT);
     rt.key(Key::Enter.into());
     rt.frame(DT);
     assert_eq!(rt.focused_preedit(), Some(("かな", Some((6, 6)))));
+    let (x, y) = rt.find("chat-add").unwrap();
+    rt.touch(1, rune::TouchPhase::Started, x, y, 1.0);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 1.05);
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "chat-add-menu").is_none());
+    assert!(rt.file_dialog().is_none());
+    assert!(has_state(&rt.accessibility_json(), "composer", "focused"));
+    assert_eq!(rt.focused_preedit(), Some(("かな", Some((6, 6)))));
     rt.ime(rune::Ime::Commit("漢字".into()));
     rt.frame(DT);
+    rt.click("chat-add");
+    wait_for(&mut rt, |tree| node(tree, "chat-add-menu").is_some());
+    rt.key(Key::Escape.into());
+    wait_for(&mut rt, |tree| has_state(tree, "composer", "focused"));
     rt.repeat_key(Key::Enter.into());
     rt.frame(DT);
     assert_eq!(editor(&rt), "draft 漢字");
@@ -502,25 +657,50 @@ fn disabled_suggestion_shortcut_keeps_blank_button_and_ime_confirmation_independ
 }
 
 #[test]
+fn suggestion_loading_preserves_guidance_and_typed_over_draft() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    rt.click("composer");
+    type_text(&mut rt, "first guidance");
+    choose_add(&mut rt, "chat-suggest");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-suggestion-loading").is_some()
+    });
+    assert_eq!(editor(&rt), "first guidance");
+    replace_draft(&mut rt, "typed while waiting");
+    inputs[0]
+        .send(Ok(ChatChunk::text(
+            r#"{"options":[{"title":"A","message":"one"}]}"#,
+        )))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    assert_eq!(editor(&rt), "typed while waiting");
+    assert!(node(&rt.accessibility_json(), "chat-suggestion-loading").is_none());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages[0].content.contains("first guidance"));
+    drop(requests);
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn suggestion_completion_preserves_typed_over_draft_and_choice_never_sends_automatically() {
-    let (provider, mut inputs) = ControlledProvider::new(1);
+    let (provider, mut inputs) = ControlledProvider::new(2);
     let (_directory, executor, mut rt, handle, session, _) =
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
     rt.click("composer");
     type_text(&mut rt, "gentle guidance");
-    rt.click("chat-suggest");
+    choose_add(&mut rt, "chat-suggest");
     wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
     assert_eq!(editor(&rt), "gentle guidance");
-    rt.click("composer");
-    rt.key(KeyEvent {
-        key: Key::Command('a'),
-        mods: Mods {
-            ctrl: true,
-            cmd: true,
-            ..Default::default()
-        },
-    });
-    type_text(&mut rt, "my own draft");
+    replace_draft(&mut rt, "my own draft");
     let input = inputs.remove(0);
     input
         .send(Ok(ChatChunk::text(
@@ -544,6 +724,25 @@ fn suggestion_completion_preserves_typed_over_draft_and_choice_never_sends_autom
     rt.click("chat-suggestion-dismiss");
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
     assert_eq!(editor(&rt), "let us go");
+
+    replace_draft(&mut rt, "hint");
+    choose_add(&mut rt, "chat-suggest");
+    inputs[0].send(Ok(ChatChunk::text(
+        r#"{"options":[{"title":"Playful","message":"tell me more"},{"title":"Bold","message":"let us go"}]}"#,
+    ))).unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-1").is_some());
+    assert_eq!(editor(&rt), "");
+    rt.click("chat-suggestion-1");
+    assert_eq!(editor(&rt), "let us go");
+    assert!(node(&rt.accessibility_json(), "chat-suggestions").is_some());
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -553,7 +752,7 @@ fn suggestion_retry_reuses_guidance_without_erasing_a_replacement_draft() {
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
     rt.click("composer");
     type_text(&mut rt, "warm guidance");
-    rt.click("chat-suggest");
+    choose_add(&mut rt, "chat-suggest");
     inputs[0]
         .send(Err(LlmError::Provider("private diagnostic".into())))
         .unwrap();
@@ -562,16 +761,9 @@ fn suggestion_retry_reuses_guidance_without_erasing_a_replacement_draft() {
     });
     assert_eq!(editor(&rt), "warm guidance");
     assert!(!text_in(&rt.accessibility_json(), "private diagnostic"));
-    rt.click("composer");
-    rt.key(KeyEvent {
-        key: Key::Command('a'),
-        mods: Mods {
-            ctrl: true,
-            cmd: true,
-            ..Default::default()
-        },
-    });
-    type_text(&mut rt, "my own draft");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert!(node(&rt.accessibility_json(), "chat-suggestion-dismiss").is_some());
+    replace_draft(&mut rt, "my own draft");
     rt.click("chat-suggestion-retry");
     inputs[1]
         .send(Ok(ChatChunk::text(
@@ -592,10 +784,14 @@ fn suggestion_retry_reuses_guidance_without_erasing_a_replacement_draft() {
     );
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].messages[0].content.contains("warm guidance"));
+    assert!(
+        requests[1].messages[0]
+            .content
+            .contains("The user wants suggestions that feel like: \"warm guidance\"")
+    );
     assert!(!requests[1].messages[0].content.contains("my own draft"));
     drop(requests);
-    rt.click("chat-suggest");
+    rt.click("chat-suggestion-dismiss");
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
     assert_eq!(editor(&rt), "my own draft");
 }
@@ -692,6 +888,45 @@ fn park_writer(
     });
     ready.recv_timeout(Duration::from_secs(8)).unwrap();
     release
+}
+
+#[test]
+fn pending_send_disables_add_and_cannot_request_suggestions() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    rt.click("composer");
+    type_text(&mut rt, "seed");
+    wait_for(&mut rt, |_| {
+        executor.block_on(handle.draft(&session)).unwrap() == "seed"
+    });
+    let release = park_writer(&executor, &handle);
+    rt.click("send");
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "stop").is_some());
+    assert!(is_disabled(&tree, "chat-add"));
+    rt.click("chat-add");
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "chat-add-menu").is_none());
+    assert!(node(&tree, "chat-suggestions").is_none());
+    assert_eq!(editor(&rt), "seed");
+    assert!(provider.requests.lock().unwrap().is_empty());
+    release.send(()).unwrap();
+    inputs[0].send(Ok(ChatChunk::text("Received"))).unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| {
+        text_in(tree, "Received") && !is_disabled(tree, "chat-add")
+    });
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    let rows = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["seed", "Received"]
+    );
 }
 
 #[test]
@@ -811,7 +1046,14 @@ fn dismiss_and_stopping_fit_the_narrow_composer_above_the_keyboard() {
                 .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"))
         };
-        let [left, _, width, _] = find("composer").rect;
+        let container = find(if key == "stop" {
+            "chat-composer"
+        } else {
+            "chat-suggestions"
+        });
+        let [left, top, width, height] = container.rect;
+        let [pl, pt, pr, pb] = container.inset;
+        let [ex, ey, ew, eh] = find("composer").rect;
         let action = find(key);
         assert!(
             elements.iter().any(|el| {
@@ -822,19 +1064,24 @@ fn dismiss_and_stopping_fit_the_narrow_composer_above_the_keyboard() {
             "expected {label}"
         );
         let [x, y, w, h] = action.rect;
-        assert!(w >= 48.0 && h >= 48.0, "{label} lost its touch target");
         assert!(
-            x >= left - 0.5 && x + w <= left + width + 0.5,
-            "{label} outside the editor edges"
+            action.visible[2] >= 48.0 && action.visible[3] >= 48.0,
+            "{label} lost its touch target"
+        );
+        assert!(x >= left + pl - 0.5 && x + w <= left + width - pr + 0.5);
+        assert!(y >= top + pt - 0.5 && y + h <= top + height - pb + 0.5);
+        assert!(
+            x >= ex + ew || y >= ey + eh || x + w <= ex || y + h <= ey,
+            "{label} overlaps editor"
         );
         assert!(y + h <= 884.0 - 240.0 + 0.5, "{label} beneath the keyboard");
     };
     rt.click("composer");
     type_text(&mut rt, "Keep the original question");
-    rt.click("chat-suggest");
+    choose_add(&mut rt, "chat-suggest");
     wait_for(&mut rt, |tree| node(tree, "chat-suggestions").is_some());
-    assert_action(&mut rt, "chat-suggest", "Dismiss");
-    rt.click("chat-suggest");
+    assert_action(&mut rt, "chat-suggestion-dismiss", "Dismiss suggestions");
+    rt.click("chat-suggestion-dismiss");
     assert_eq!(editor(&rt), "Keep the original question");
 
     // Keep admission pending so both Stop labels can be measured without a race.
@@ -871,7 +1118,7 @@ fn choosing_a_new_character_blocks_submission_until_its_own_session_is_bound() {
     rt.click(&character);
     rt.frame(DT);
     assert!(is_disabled(&rt.accessibility_json(), "send"));
-    assert!(is_disabled(&rt.accessibility_json(), "chat-suggest"));
+    assert!(is_disabled(&rt.accessibility_json(), "chat-add"));
     rt.click("send");
     rt.click("composer");
     rt.key(KeyEvent::from(Key::Enter));
@@ -1125,7 +1372,7 @@ fn retry_reuses_failed_image_without_duplicate_user_or_consuming_the_next_draft(
     let (_directory, executor, mut rt, handle, id, _) =
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
     executor.block_on(handle.select_provider("", "")).unwrap();
-    rt.click("chat-add-image");
+    choose_add(&mut rt, "chat-add-image");
     rt.resolve_file_dialog_handles(Some(vec![rune::FileHandle::from_bytes(
         "original.png",
         vec![1, 2, 3, 4],
@@ -1142,6 +1389,10 @@ fn retry_reuses_failed_image_without_duplicate_user_or_consuming_the_next_draft(
         .unwrap();
     rt.click("composer");
     type_text(&mut rt, "Unrelated next question");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("next.png", tiny_png(BLUE))],
+    );
     rt.click("chat-retry-reply");
     inputs[0]
         .send(Ok(ChatChunk::text("Initial description")))
@@ -1175,6 +1426,7 @@ fn retry_reuses_failed_image_without_duplicate_user_or_consuming_the_next_draft(
     assert_eq!(history[1].metadata["turnOutcome"], "failed");
     assert_eq!(history[2].content, "Recovered answer");
     assert_eq!(editor(&rt), "Unrelated next question");
+    assert_preview(&mut rt, 0, "next.png", BLUE);
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
     for index in [0, 2] {
@@ -1638,7 +1890,7 @@ fn preference_events_update_only_the_matching_picker_shortcut_and_provider() {
     let card = executor.block_on(handle.cards()).unwrap().remove(0);
     let entry = format!("chat-character-{}", card.id);
     let shortcut = |tree: &Value, fragment: &str| {
-        node(tree, "chat-suggest")
+        node(tree, "chat-add")
             .and_then(|n| n.get("description"))
             .and_then(Value::as_str)
             .is_some_and(|value| value.contains(fragment))
@@ -2153,7 +2405,7 @@ fn send_key_reflows_on_desktop_and_suggestions_still_win_a_matching_binding() {
     rt.set_viewport((510., 850.), 1.);
     wait_for(&mut rt, |tree| {
         send_key_ready(tree, "Ctrl + Enter")
-            && node(tree, "chat-suggest")
+            && node(tree, "chat-add")
                 .and_then(|n| n.get("description"))
                 .and_then(Value::as_str)
                 .is_some_and(|s| s.contains("Press Enter twice"))
@@ -2175,13 +2427,7 @@ fn send_key_reflows_on_desktop_and_suggestions_still_win_a_matching_binding() {
     rt.settle_all();
     rt.frame(0.);
     let elements = rt.elements();
-    for key in [
-        "chat-add-image",
-        "chat-suggest",
-        "chat-mic",
-        "chat-send-key",
-        "send",
-    ] {
+    for key in ["chat-add", "chat-mic", "chat-send-key", "send"] {
         let button = elements
             .iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
@@ -2388,12 +2634,408 @@ fn switching_sessions_during_a_pending_save_preserves_both_drafts() {
     );
 }
 
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+fn tiny_png(color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn pick_chat_images(rt: &mut Runtime<State>, files: Vec<FileHandle>) {
+    choose_add(rt, "chat-add-image");
+    rt.resolve_file_dialog_handles(Some(files)).unwrap();
+    wait_for(rt, |tree| {
+        node(tree, "chat-image-0").is_some() && node(tree, "chat-image-loading").is_none()
+    });
+}
+
+#[track_caller]
+fn assert_preview(rt: &mut Runtime<State>, slot: usize, name: &str, color: [u8; 4]) {
+    let key = format!("chat-image-preview-{slot}");
+    let frame = rt.frame_snapshot(0.).snapshot;
+    let elements = rt.elements();
+    let (index, preview) = elements
+        .iter()
+        .enumerate()
+        .find(|(_, el)| !el.exiting && el.key.as_ref() == Some(&key))
+        .unwrap_or_else(|| panic!("missing preview for {name} in slot {slot}"));
+    assert_eq!(preview.role, "img");
+    assert_eq!(preview.accessible_name.as_deref(), Some(name));
+    assert!(preview.visible[2] > 0. && preview.visible[3] > 0.);
+    assert!(
+        frame.commands.iter().any(|command| matches!(command,
+            PaintCommand::Image { element_index: Some(i), rgba8, .. }
+                if *i == index && rgba8.starts_with(&color)
+        )),
+        "{name} did not paint its picked pixels"
+    );
+}
+
+fn ten_line_phone_draft(rt: &mut Runtime<State>) -> String {
+    type_text(rt, "keep this");
+    for _ in 0..9 {
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+    }
+    type_text(rt, "draft");
+    let draft = editor(rt);
+    assert_eq!(draft, format!("keep this{}draft", "\n".repeat(9)));
+    draft
+}
+
+#[track_caller]
+fn reveal_phone_action(rt: &mut Runtime<State>, key: &'static str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let button = elements
+        .iter()
+        .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
+        .unwrap();
+    assert!(
+        button.visible[2] >= 48.0 && button.visible[3] >= 48.0,
+        "{key} cannot be revealed: {:?}",
+        button.visible
+    );
+    for (visible, raw) in button.visible.into_iter().zip(button.rect) {
+        assert!((visible - raw).abs() < 0.5, "{key} clipped after scrolling");
+    }
+}
+
+#[test]
+fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
+    fn find<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+        elements
+            .iter()
+            .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+    let check = |rt: &mut Runtime<State>, extra: &[&str]| {
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let [left, top, width, height] = find(&elements, "chat-composer").rect;
+        let [_, strip_top, _, strip_height] = find(&elements, "chat-attachments").rect;
+        assert!(top + height <= 544.5, "composer extends under the keyboard");
+        for key in ["chat-add", "composer", "chat-mic", "send"]
+            .into_iter()
+            .chain(extra.iter().copied())
+        {
+            let target = find(&elements, key);
+            let [x, y, w, h] = target.rect;
+            assert!(
+                target.visible[2] >= 48.0 && target.visible[3] >= 48.0,
+                "{key} lost its touch target: {:?}",
+                target.visible
+            );
+            for (visible, raw) in target.visible.into_iter().zip(target.rect) {
+                assert!((visible - raw).abs() < 0.5, "{key} clipped");
+            }
+            assert!(x >= left - 0.5 && x + w <= left + width + 0.5);
+            assert!(y >= top - 0.5 && y + h <= top + height + 0.5);
+            if !extra.contains(&key) {
+                assert!(y >= strip_top + strip_height, "{key} overlaps the images");
+            }
+        }
+        assert!(find(&elements, "composer").focused);
+    };
+
+    let (_directory, _executor, mut rt, _handle, _, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    rt.set_safe_area([47.0, 0.0, 34.0, 0.0]);
+    rt.set_keyboard_inset(300.0);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, "chat-provider-nudge").is_some()
+    });
+    rt.click("composer");
+    let twin = || FileHandle::from_bytes("duo.png", tiny_png(RED));
+    pick_chat_images(&mut rt, vec![twin(), twin()]);
+    check(&mut rt, &["chat-image-remove-0", "chat-image-remove-1"]);
+    let elements = rt.elements();
+    assert!(find(&elements, "chat-provider-nudge-open-settings").visible[3] >= 48.0);
+    let labels = [0, 1].map(|slot| {
+        assert_preview(&mut rt, slot, "duo.png", RED);
+        let button = find(&elements, &format!("chat-image-remove-{slot}"));
+        let label = button.accessible_name.as_deref().unwrap();
+        assert!(label.contains("Remove") && label.contains("duo.png"));
+        label
+    });
+    assert_ne!(labels[0], labels[1]);
+
+    let draft = ten_line_phone_draft(&mut rt);
+    check(&mut rt, &["chat-image-remove-0", "chat-image-remove-1"]);
+    let elements = rt.elements();
+    let settings = find(&elements, "chat-provider-nudge-open-settings");
+    assert!(settings.visible[2] >= 48.0 && settings.visible[3] >= 48.0);
+    assert_eq!(
+        settings.visible, settings.rect,
+        "nudge clipped by the multiline draft"
+    );
+
+    rt.set_viewport((320.0, 844.0), 1.0);
+    rt.set_safe_area([47.0, 9.0, 34.0, 7.0]);
+    rt.frame(DT);
+    pick_chat_images(
+        &mut rt,
+        vec![
+            FileHandle::from_bytes("bad.png", vec![1, 2, 3]),
+            FileHandle::from_bytes("last.png", tiny_png(BLUE)),
+        ],
+    );
+    assert_eq!(editor(&rt), draft);
+    reveal_phone_action(&mut rt, "chat-provider-nudge-open-settings");
+    assert!(find(&rt.elements(), "chat-image-remove-3").visible[2] < 48.0);
+    rt.update(|_, tx| tx.scroll_into_view("chat-image-3"));
+    rt.frame(DT);
+    check(&mut rt, &["chat-image-remove-3"]);
+    assert_preview(&mut rt, 3, "last.png", BLUE);
+    rt.click("chat-image-remove-3");
+    rt.frame(DT);
+    check(&mut rt, &["chat-image-remove-2"]);
+    assert!(rt.find("chat-image-3").is_none());
+    assert!(text_in(
+        node(&rt.accessibility_json(), "chat-image-2").unwrap(),
+        "bad.png"
+    ));
+    assert_eq!(editor(&rt), draft);
+}
+
+#[test]
+fn phone_suggestion_dismiss_is_reachable_with_images_and_a_multiline_draft() {
+    let (provider, _inputs) = ControlledProvider::new(1);
+    let (_directory, _executor, mut rt, _handle, _, _) =
+        fixture_scene("phone", ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((320.0, 844.0), 1.0);
+    rt.set_safe_area([47.0, 9.0, 34.0, 7.0]);
+    rt.set_keyboard_inset(300.0);
+    wait_for(&mut rt, composer_ready);
+    rt.click("composer");
+    pick_chat_images(
+        &mut rt,
+        (0..4)
+            .map(|_| FileHandle::from_bytes("duo.png", tiny_png(RED)))
+            .collect(),
+    );
+    let draft = ten_line_phone_draft(&mut rt);
+    choose_add(&mut rt, "chat-suggest");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-suggestion-loading").is_some()
+    });
+    reveal_phone_action(&mut rt, "chat-suggestion-dismiss");
+    rt.click("chat-suggestion-dismiss");
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "chat-suggestions").is_none());
+    assert!(has_state(&tree, "composer", "focused"));
+    assert_eq!(editor(&rt), draft);
+    assert_preview(&mut rt, 0, "duo.png", RED);
+}
+
+#[test]
+fn duplicate_image_removal_keeps_the_surviving_preview_and_sends_only_that_image() {
+    let (_directory, executor, mut rt, handle, session, reference) = fixture(ChatSendMode::Enter);
+    let bytes = tiny_png(RED);
+    let image = || FileHandle::from_bytes("twin.png", bytes.clone());
+    pick_chat_images(&mut rt, vec![image(), image()]);
+    assert_preview(&mut rt, 0, "twin.png", RED);
+    assert_preview(&mut rt, 1, "twin.png", RED);
+    rt.click("chat-image-remove-0");
+    assert_preview(&mut rt, 0, "twin.png", RED);
+    assert!(rt.find("chat-image-1").is_none());
+    assert_eq!(editor(&rt), "");
+    assert!(!is_disabled(&rt.accessibility_json(), "send"));
+    rt.click("send");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-provider-setup").is_some() && node(tree, "chat-attachments").is_none()
+    });
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].role, "user");
+    assert_eq!(history[0].content, "");
+    let files = history[0].metadata["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["fileName"], "twin.png");
+    assert_eq!(files[0]["mimeType"], "image/png");
+    // Compare the stored bytes with the original PNG sent directly through the typed API,
+    // bypassing the picker, thumbnail decoder and selection in an independent conversation.
+    let expected = executor.block_on(async {
+        handle
+            .send(anima_types::ChatSendRequest {
+                session_id: reference.clone(),
+                content: String::new(),
+                attachments: vec![anima_types::AttachmentDescriptor {
+                    mime_type: "image/png".into(),
+                    file_name: Some("twin.png".into()),
+                    data: bytes.into(),
+                    url: None,
+                }],
+                gen_ui: false,
+                persona: None,
+                tools_enabled: false,
+                trigger_only: false,
+                scene_hint: None,
+            })
+            .await
+            .unwrap();
+        handle.history(&reference).await.unwrap()
+    });
+    assert_eq!(
+        history[0].metadata["attachments"],
+        expected[0].metadata["attachments"]
+    );
+}
+
+#[test]
+fn an_undecodable_image_does_not_take_the_next_preview_or_change_the_selection() {
+    let (_directory, _executor, mut rt, _handle, _, _) = fixture(ChatSendMode::Enter);
+    pick_chat_images(
+        &mut rt,
+        vec![
+            FileHandle::from_bytes("unreadable.png", vec![1, 2, 3]),
+            FileHandle::from_bytes("real.png", tiny_png(BLUE)),
+        ],
+    );
+    assert!(text_in(
+        node(&rt.accessibility_json(), "chat-image-0").unwrap(),
+        "unreadable.png"
+    ));
+    assert!(rt.find("chat-image-preview-0").is_none());
+    assert_preview(&mut rt, 1, "real.png", BLUE);
+    rt.click("composer");
+    type_text(&mut rt, "keep me");
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(DT);
+    let selection = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .find(|el| el.key.as_deref() == Some("composer"))
+            .unwrap()
+            .edit_range
+    };
+    let selected = selection(&rt);
+    assert!(matches!(selected, Some([0, 7] | [7, 0])));
+    rt.click("chat-image-remove-0");
+    assert_preview(&mut rt, 0, "real.png", BLUE);
+    assert!(rt.find("chat-image-1").is_none());
+    assert_eq!(editor(&rt), "keep me");
+    assert_eq!(selection(&rt), selected);
+}
+
+fn hold_first_remove(rt: &mut Runtime<State>) -> (f32, f32) {
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("chat-image-remove-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    (x, y)
+}
+
+fn release_over_replacement(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("chat-image-remove-0"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+}
+
+#[test]
+fn held_remove_cannot_also_delete_the_image_shifted_into_the_first_slot() {
+    let (_directory, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    pick_chat_images(
+        &mut rt,
+        vec![
+            FileHandle::from_bytes("a.png", tiny_png(RED)),
+            FileHandle::from_bytes("b.png", tiny_png(BLUE)),
+        ],
+    );
+    assert_preview(&mut rt, 0, "a.png", RED);
+    assert_preview(&mut rt, 1, "b.png", BLUE);
+    let held = hold_first_remove(&mut rt);
+    rt.update(|_, tx| tx.focus("chat-image-remove-0", true));
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
+    rt.frame(DT);
+    assert!(rt.find("chat-image-1").is_none());
+    assert_preview(&mut rt, 0, "b.png", BLUE);
+    release_over_replacement(&mut rt, held);
+    assert_preview(&mut rt, 0, "b.png", BLUE);
+    assert!(!is_disabled(&rt.accessibility_json(), "send"));
+    rt.click("chat-image-remove-0");
+    rt.frame(DT);
+    assert!(rt.find("chat-attachments").is_none());
+    assert_eq!(editor(&rt), "");
+    assert!(is_disabled(&rt.accessibility_json(), "send"));
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn held_remove_cannot_delete_the_same_slot_in_another_conversation() {
+    let (_directory, _executor, mut rt, _handle, first, second) = fixture(ChatSendMode::Enter);
+    replace_draft(&mut rt, "first draft");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("same.png", tiny_png(RED))],
+    );
+    rt.update(|s, _| s.open_session(second.clone()));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && field_value(tree, "composer").is_empty()
+    });
+    replace_draft(&mut rt, "second draft");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("same.png", tiny_png(BLUE))],
+    );
+    assert_preview(&mut rt, 0, "same.png", BLUE);
+    let held = hold_first_remove(&mut rt);
+    rt.update(|s, _| s.open_session(first.clone()));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && field_value(tree, "composer") == "first draft"
+    });
+    assert_preview(&mut rt, 0, "same.png", RED);
+    release_over_replacement(&mut rt, held);
+    assert_preview(&mut rt, 0, "same.png", RED);
+    rt.click("chat-image-remove-0");
+    rt.frame(DT);
+    assert!(rt.find("chat-attachments").is_none());
+    assert_eq!(editor(&rt), "first draft");
+    rt.update(|s, _| s.open_session(second.clone()));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && field_value(tree, "composer") == "second draft"
+    });
+    assert_preview(&mut rt, 0, "same.png", BLUE);
+}
+
 #[test]
 fn picker_cancel_and_invalid_image_preserve_draft_then_attachment_stays_with_its_session() {
     let (_directory, executor, mut rt, handle, first, second) = fixture(ChatSendMode::Enter);
     rt.click("composer");
     type_text(&mut rt, "keep the selection");
-    rt.click("chat-add-image");
+    choose_add(&mut rt, "chat-add-image");
     rt.frame(DT);
     assert!(is_disabled(&rt.accessibility_json(), "send"));
     rt.click("composer");
@@ -2411,7 +3053,7 @@ fn picker_cancel_and_invalid_image_preserve_draft_then_attachment_stays_with_its
     assert_eq!(editor(&rt), "keep the selection");
     assert!(!is_disabled(&rt.accessibility_json(), "send"));
     assert!(node(&rt.accessibility_json(), "chat-image-0").is_none());
-    rt.click("chat-add-image");
+    choose_add(&mut rt, "chat-add-image");
     rt.resolve_file_dialog_handles(Some(vec![rune::FileHandle::from_bytes(
         "too-large.png",
         vec![4; anima_types::CHAT_ATTACHMENT_MAX_BYTES + 1],
@@ -2420,7 +3062,7 @@ fn picker_cancel_and_invalid_image_preserve_draft_then_attachment_stays_with_its
     wait_for(&mut rt, |tree| node(tree, "chat-draft-error").is_some());
     assert_eq!(editor(&rt), "keep the selection");
     assert!(node(&rt.accessibility_json(), "chat-image-0").is_none());
-    rt.click("chat-add-image");
+    choose_add(&mut rt, "chat-add-image");
     rt.resolve_file_dialog_handles(Some(vec![rune::FileHandle::from_bytes(
         "original.png",
         vec![1, 2, 3, 4],

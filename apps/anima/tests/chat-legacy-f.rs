@@ -164,6 +164,7 @@ fn picked_images_infer_mime_by_case_insensitive_extension_before_sending() {
     .into_iter()
     .enumerate()
     {
+        rt.click("chat-add");
         rt.click("chat-add-image");
         rt.resolve_file_dialog_handles(Some(vec![FileHandle::from_bytes(name, vec![1, 2, 3])]))
             .unwrap();
@@ -191,6 +192,7 @@ fn picked_images_infer_mime_by_case_insensitive_extension_before_sending() {
 #[test]
 fn picked_images_honor_explicit_uppercase_mime_override() {
     let (_directory, executor, mut rt, handle, session) = fixture();
+    rt.click("chat-add");
     rt.click("chat-add-image");
     rt.resolve_file_dialog_handles(Some(vec![
         FileHandle::from_bytes("x.JPG", vec![1, 2, 3]).with_mime("IMAGE/JPEG"),
@@ -229,6 +231,7 @@ fn rejected_picked_images_keep_the_draft_and_existing_selection() {
     {
         rt.click("composer");
         type_text(&mut rt, "keep me");
+        rt.click("chat-add");
         rt.click("chat-add-image");
         rt.resolve_file_dialog_handles(Some(vec![FileHandle::from_bytes(
             "kept.png",
@@ -236,6 +239,7 @@ fn rejected_picked_images_keep_the_draft_and_existing_selection() {
         )]))
         .unwrap();
         wait_for(&mut rt, |tree| node(tree, "chat-image-0").is_some());
+        rt.click("chat-add");
         rt.click("chat-add-image");
         rt.resolve_file_dialog_handles(Some(batch)).unwrap();
         wait_for(&mut rt, |tree| node(tree, "chat-draft-error").is_some());

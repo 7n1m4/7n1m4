@@ -13,6 +13,7 @@
 import 'dart:convert';
 
 import '../../daemon_client/daemon_client.dart';
+import '../settings/card_preferences.dart';
 
 /// One suggested next user reply.
 class ProducerChoice {
@@ -97,7 +98,6 @@ String sanitizeProducerContent(String text) {
       .replaceAll(RegExp(r'<\|ACT:[^>]*\|>'), ' ')
       .replaceAll(RegExp(r'<\|[^>]+\|>'), ' ')
       .replaceAll(RegExp(r'\[[^\]]+\]'), ' ')
-      .replaceAll('\r', ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 }
@@ -125,20 +125,15 @@ List<Map<String, dynamic>> buildProducerMessages({
   bool shortReplies = producerDefaultShortReplies,
   String template = defaultSystemPromptTemplate,
 }) {
-  final relevant = history
-      .where((entry) => entry.role == 'user' || entry.role == 'assistant')
-      .toList();
-  final window = contextDepth <= 0
-      ? const <ProducerHistoryEntry>[]
-      : relevant.length > contextDepth
-      ? relevant.sublist(relevant.length - contextDepth)
-      : relevant;
-  final chatHistoryText = window
-      .map((entry) {
-        final speaker = entry.role == 'user' ? 'User' : characterName;
-        return '$speaker: ${sanitizeProducerContent(entry.text)}';
-      })
-      .join('\n');
+  final lines = <String>[];
+  for (var i = history.length; i > 0 && lines.length < contextDepth; i--) {
+    final entry = history[i - 1];
+    final role = entry.role;
+    if (role != 'user' && role != 'assistant') continue;
+    final speaker = role == 'user' ? 'User' : characterName;
+    lines.add('$speaker: ${sanitizeProducerContent(entry.text)}');
+  }
+  final chatHistoryText = lines.reversed.join('\n');
   final compiledPrompt = compileProducerPrompt(
     template,
     count: count,
@@ -220,28 +215,19 @@ dynamic decodeProducerResponse(LlmCompleteResult result) {
 /// [producerFallbackCharacterName] and never blocks generation.
 Future<String> resolveProducerCharacterName(DaemonClient client) async {
   try {
-    final settings = await client.settingsGet('cards');
-    final id = settings['activeCardId'] ?? settings['active_card_id'];
-    if (id is! String || id.isEmpty) return producerFallbackCharacterName;
-    final card = await client.cardsGet(id);
-    final name = _cardName(card);
-    if (name == null || name.isEmpty) return producerFallbackCharacterName;
-    return name;
+    final card = (await loadCardPreferences(client)).card;
+    return _trimmedName(card?['name']) ??
+        _trimmedName(cardFields(card?['data'])['name']) ??
+        producerFallbackCharacterName;
   } on Object {
     return producerFallbackCharacterName;
   }
 }
 
-String? _cardName(Map<String, dynamic>? card) {
-  if (card == null) return null;
-  final direct = card['name'];
-  if (direct is String && direct.trim().isNotEmpty) return direct.trim();
-  final data = card['data'];
-  if (data is Map<String, dynamic>) {
-    final nested = data['name'];
-    if (nested is String && nested.trim().isNotEmpty) return nested.trim();
-  }
-  return null;
+String? _trimmedName(Object? value) {
+  if (value is! String) return null;
+  final name = value.trim();
+  return name.isEmpty ? null : name;
 }
 
 /// Generate suggestions for [history] (oldest-first transcript entries).

@@ -420,6 +420,7 @@ fn an_accepted_message_offers_one_setup_path_and_keeps_manual_retry() {
     assert!(element(&ui, NUDGE).is_none());
     assert!(element(&ui, OPEN).is_none());
     assert!(!element(&ui, "chat-retry-reply").unwrap().disabled);
+    ui.click("chat-add");
     ui.click("chat-add-image");
     ui.frame(DT);
     assert!(element(&ui, "chat-retry-reply").unwrap().disabled);

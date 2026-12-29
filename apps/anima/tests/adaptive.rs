@@ -3,7 +3,7 @@
 
 use anima_app::{Screen, State, test_app};
 use rune::rune_json::Value;
-use rune::{BackGestureEvent, ElementInfo, Env, Key, KeyEvent, Runtime, TouchPhase};
+use rune::{BackGestureEvent, BackSwipeEdge, ElementInfo, Env, Key, KeyEvent, Runtime, TouchPhase};
 use std::time::{Duration, Instant};
 
 const DT: f64 = 1.0 / 60.0;
@@ -88,7 +88,7 @@ fn composer_actions_fit_the_padded_phone_and_resized_tablet_without_overlap() {
         let [pl, pt, pr, pb] = panel.inset;
         assert!(x >= pane_x - 0.5 && x + w <= pane_x + pane_w + 0.5);
         assert!(y >= pane_y - 0.5 && y + h <= (pane_y + pane_h).min(bottom) + 0.5);
-        let targets = ["chat-add-image", "chat-suggest", "chat-mic", "send"].map(|key| {
+        let targets = ["chat-add", "composer", "chat-mic", "send"].map(|key| {
             let button = element(ui, key);
             assert!(!button.flying);
             for (visible, raw) in button.visible.into_iter().zip(button.rect) {
@@ -96,6 +96,15 @@ fn composer_actions_fit_the_padded_phone_and_resized_tablet_without_overlap() {
             }
             (key, button.rect)
         });
+        let [field_x, field_y, field_w, field_h] = element(ui, "chat-input").rect;
+        let [mic_x, mic_y, mic_w, mic_h] = element(ui, "chat-mic").rect;
+        assert!(mic_x >= field_x && mic_x + mic_w <= field_x + field_w + 0.5);
+        assert!(mic_y >= field_y && mic_y + mic_h <= field_y + field_h + 0.5);
+        assert!(ui.find("chat-send-key").is_none());
+        for pair in targets.windows(2) {
+            let (_, [x, _, w, _]) = pair[0];
+            assert!(x + w <= pair[1].1[0], "phone actions must stay in one row");
+        }
         for (i, (key, [left, top, width, height])) in targets.iter().copied().enumerate() {
             assert!(
                 width >= 48.0 && height >= 48.0,
@@ -116,6 +125,27 @@ fn composer_actions_fit_the_padded_phone_and_resized_tablet_without_overlap() {
                 );
             }
         }
+        ui.click("chat-add");
+        ui.settle_all();
+        ui.frame(0.);
+        let [_, add_y, _, _] = element(ui, "chat-add").rect;
+        let mut previous_bottom = 0.;
+        for key in ["chat-add-image", "chat-suggest"] {
+            let item = element(ui, key);
+            for (visible, raw) in item.visible.into_iter().zip(item.rect) {
+                close(visible, raw);
+            }
+            let [left, top, width, height] = item.rect;
+            assert!(
+                width >= 48. && height >= 48.,
+                "{key} is not a full touch target"
+            );
+            assert!(left >= pane_x - 0.5 && left + width <= pane_x + pane_w + 0.5);
+            assert!(top >= previous_bottom && top + height <= add_y + 0.5);
+            previous_bottom = top + height;
+        }
+        escape(ui);
+        assert!(ui.file_dialog().is_none());
     };
     let mut phone = app("phone", (390.0, 844.0));
     phone.set_keyboard_inset(300.0);
@@ -129,6 +159,49 @@ fn composer_actions_fit_the_padded_phone_and_resized_tablet_without_overlap() {
     check(&mut tablet, 384.0, 768.0);
     swipe(&mut tablet, "mobile-chat-resize", 100.0, 0.0, false);
     check(&mut tablet, 320.0, 768.0);
+}
+
+#[test]
+fn mobile_add_consumes_back_and_escape_without_blurring_or_losing_the_draft() {
+    let mut rt = app("phone", (320.0, 844.0));
+    rt.update(|s, _| s.screen = Screen::Chat);
+    rt.set_safe_area([47.0, 9.0, 34.0, 7.0]);
+    rt.set_keyboard_inset(300.0);
+    rt.frame(DT);
+    type_text(&mut rt, "Keep me here");
+    let selection = element(&rt, "composer").edit_range;
+    for exit in [Key::BrowserBack, Key::Escape] {
+        rt.click("chat-add");
+        rt.frame(DT);
+        assert!(rt.find("chat-add-menu").is_some());
+        rt.key(exit.into());
+        rt.frame(DT);
+        assert!(rt.find("chat-add-menu").is_none());
+        assert!(element(&rt, "composer").focused);
+        assert_eq!(rt.state.screen, Screen::Chat);
+    }
+    rt.click("chat-add");
+    rt.settle_all();
+    rt.frame(0.);
+    let [x, y, w, h] = element(&rt, "chat-add-menu").rect;
+    assert!(x >= 7.0 && x + w <= 311.5 && y >= 47.0 && y + h <= 544.5);
+    assert!(rt.back_gesture(BackGestureEvent::Started {
+        touch_y: 400.,
+        edge: BackSwipeEdge::Left,
+    }));
+    assert!(rt.back_gesture(BackGestureEvent::Cancelled));
+    rt.frame(DT);
+    assert!(rt.find("chat-add-menu").is_some());
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(rt.find("chat-add-menu").is_none());
+    assert_eq!(rt.state.screen, Screen::Chat);
+    assert!(element(&rt, "composer").focused);
+    assert_eq!(element(&rt, "composer").edit_range, selection);
+    assert_eq!(draft(&rt), "Keep me here");
+    assert!(rt.file_dialog().is_none());
+    assert!(rt.find("chat-suggestions").is_none());
+    assert!(rt.find("stop").is_none());
 }
 
 #[test]

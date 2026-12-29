@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+pub(crate) mod add;
 pub(crate) mod provider_hint;
 mod send_key;
 mod surfaces;
@@ -18,6 +19,7 @@ use anima_types::{AttachmentDescriptor, ChatSendRequest};
 use rune::{
     Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
 };
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::{Deref, DerefMut},
@@ -25,13 +27,29 @@ use std::{
     time::Instant,
 };
 
+// Keep the contiguous descriptor slice for typed validation and submission. A failed
+// thumbnail still occupies its slot; identical descriptors are distinct selections.
+#[derive(Default)]
+struct PickedImages {
+    files: Vec<AttachmentDescriptor>,
+    previews: Vec<Option<rune::Pixels>>,
+}
+
+impl PickedImages {
+    fn decode(files: Vec<AttachmentDescriptor>) -> Result<Self, &'static str> {
+        anima_types::validate_chat_attachments(&files)?;
+        let previews = files.iter().map(image_preview).collect();
+        Ok(Self { files, previews })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SavedDraft {
     pub(crate) input: TextEdit,
     observed: String,
     version: u64,
-    files: Vec<AttachmentDescriptor>,
-    previews: Vec<(AttachmentDescriptor, rune::Pixels)>,
+    images: PickedImages,
+    attachment_revision: u64,
     recall: Recall,
     reading: usize,
     restored: bool,
@@ -69,9 +87,11 @@ impl SavedDraft {
             return;
         }
         self.recall.push(&sent.text);
-        self.files
-            .retain(|file| !sent.files.iter().any(|sent| sent == file));
-        self.previews.retain(|(file, _)| self.files.contains(file));
+        // Text may have changed since admission without replacing the submitted images.
+        if self.attachment_revision == sent.attachment_revision && !self.images.files.is_empty() {
+            self.images = PickedImages::default();
+            self.attachment_revision = self.attachment_revision.wrapping_add(1);
+        }
         if self.version == sent.version && self.input.text == sent.text {
             self.input.replace_text("");
             self.observed.clear();
@@ -79,13 +99,28 @@ impl SavedDraft {
         }
     }
 
-    fn add_files(&mut self, files: Vec<AttachmentDescriptor>) -> Result<(), &'static str> {
-        let mut all = self.files.clone();
-        all.extend(files);
-        anima_types::validate_chat_attachments(&all)?;
-        self.files = all;
+    fn add_files(&mut self, batch: PickedImages) -> Result<(), &'static str> {
+        if self.images.files.is_empty() {
+            self.images = batch;
+        } else {
+            let previous = self.images.files.len();
+            self.images.files.extend(batch.files);
+            if let Err(error) = anima_types::validate_chat_attachments(&self.images.files) {
+                self.images.files.truncate(previous);
+                return Err(error);
+            }
+            self.images.previews.extend(batch.previews);
+        }
+        self.attachment_revision = self.attachment_revision.wrapping_add(1);
         self.version = self.version.wrapping_add(1);
         Ok(())
+    }
+
+    fn remove_file(&mut self, index: usize) {
+        self.images.files.remove(index);
+        self.images.previews.remove(index);
+        self.attachment_revision = self.attachment_revision.wrapping_add(1);
+        self.version = self.version.wrapping_add(1);
     }
 }
 
@@ -94,7 +129,7 @@ struct Submission {
     session: String,
     version: u64,
     text: String,
-    files: Vec<AttachmentDescriptor>,
+    attachment_revision: u64,
     trigger_only: bool,
 }
 
@@ -152,6 +187,7 @@ pub(crate) struct Chat {
     stopping: bool,
     error: Option<&'static str>,
     shortcuts: Shortcuts,
+    add: add::AddMenu,
     send_key_return: Option<&'static str>,
     send_key_epoch: u64,
     settings_epoch: u64,
@@ -204,6 +240,7 @@ impl Default for Chat {
             stopping: false,
             error: None,
             shortcuts: Shortcuts::Loading,
+            add: add::AddMenu::default(),
             send_key_return: None,
             send_key_epoch: 0,
             settings_epoch: 0,
@@ -301,6 +338,7 @@ impl Chat {
         }
         self.reply = None;
         self.follows = true;
+        self.add.close();
         self.send_key_return = None;
         self.enter.reset();
         self.clear_suggestions();
@@ -416,6 +454,7 @@ pub(crate) fn pending_saves(s: &State) -> bool {
 }
 
 pub(crate) fn flush_on_hide(s: &mut State) {
+    s.chat.add.close();
     s.chat.send_key_return = None;
     // A separate visibility task could write its pre-admission snapshot after
     // a successful send had already cleared the draft in this queue.
@@ -528,6 +567,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.chat.send_key_return = None;
     }
     let edited = s.chat.draft.observe();
+    let add_dismissed = add::dismiss_stale(s);
     if edited {
         // An existing conversation can immediately admit a replacement after
         // cancellation. A first Send may already have allocated its session:
@@ -585,7 +625,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             return true;
         }
     }
-    edited || dismissed
+    edited || dismissed || add_dismissed
 }
 
 fn history_revision(s: &State) -> Option<u64> {
@@ -951,7 +991,7 @@ fn send(s: &mut State, trigger_only: bool) {
         attachments: if trigger_only {
             Vec::new()
         } else {
-            s.chat.files.clone()
+            s.chat.images.files.clone()
         },
         tools_enabled: false,
         trigger_only,
@@ -971,7 +1011,7 @@ fn send(s: &mut State, trigger_only: bool) {
         session: s.chat.session.clone(),
         version: s.chat.version,
         text: request.content.clone(),
-        files: request.attachments.clone(),
+        attachment_revision: s.chat.attachment_revision,
         trigger_only,
     };
     let admission = TurnAdmission::default();
@@ -1384,8 +1424,12 @@ fn image_preview(file: &AttachmentDescriptor) -> Option<rune::Pixels> {
     ))
 }
 
+fn can_pick_images(s: &State) -> bool {
+    s.chat.reading == 0 && s.chat.pickers.is_empty()
+}
+
 fn pick_images(s: &mut State, tx: &mut Tx) {
-    if !recipient_ready(s) || s.chat.busy() || s.chat.reading > 0 || !s.chat.pickers.is_empty() {
+    if !recipient_ready(s) || s.chat.busy() || !can_pick_images(s) {
         return;
     }
     let session = s.chat.session.clone();
@@ -1424,19 +1468,12 @@ fn pick_images(s: &mut State, tx: &mut Tx) {
                 file.validate().map_err(|_| ())?;
                 files.push(file);
             }
-            anima_types::validate_chat_attachments(&files).map_err(|_| ())?;
-            tokio::task::spawn_blocking(move || {
-                let previews = files.iter().filter_map(|file| image_preview(file).map(|pixels| (file.clone(), pixels))).collect::<Vec<_>>();
-                (files, previews)
-            }).await.map_err(|_| ())
+            tokio::task::spawn_blocking(move || PickedImages::decode(files))
+                .await.map_err(|_| ())?.map_err(|_| ())
         }, move |s, result| {
             let draft = s.chat.draft_for(&origin);
             draft.reading = draft.reading.saturating_sub(1);
-            let result = result.and_then(|(files, previews)| {
-                draft.add_files(files).map_err(|_| ())?;
-                draft.previews.extend(previews);
-                Ok(())
-            });
+            let result = result.and_then(|batch| draft.add_files(batch).map_err(|_| ()));
             draft.error = result.err().map(|_| "Images could not be added. Use PNG, JPEG, WebP or GIF up to 128 KiB each and 384 KiB total.");
         });
     });
@@ -1851,7 +1888,11 @@ fn suggestion_panel(s: &State) -> El {
         .fill(t.surface)
         .border(1.0, t.border);
     if s.chat.suggesting {
-        panel = panel.child(theme::hint(t, "Finding a few ways to reply…").role("status"));
+        panel = panel.child(
+            theme::hint(t, "Finding a few ways to reply…")
+                .key("chat-suggestion-loading")
+                .role("status"),
+        );
     }
     if s.chat.suggestion_error {
         panel = panel
@@ -1867,9 +1908,7 @@ fn suggestion_panel(s: &State) -> El {
                 |s| suggest(s, true),
             ));
     }
-    let mut choices = col()
-        .key(format!("chat-choices-{}", s.chat.suggestion_generation))
-        .gap(8.0);
+    let mut choices = col().gap(8.0);
     for (index, choice) in s.chat.suggestions.iter().enumerate() {
         let value = choice.message.clone();
         choices = choices.child(
@@ -1904,36 +1943,40 @@ fn suggestion_panel(s: &State) -> El {
     )
 }
 
-fn composer(s: &State) -> El {
-    let t = &s.theme;
-    if s.chat_card_id.is_empty() {
-        return col()
-            .key("chat-choose-character")
-            .padding(16.0)
-            .gap(12.0)
-            .fill(t.surface)
-            .child(theme::hint(
-                t,
-                "Choose a character to begin a conversation.",
-            ))
-            .child(theme::primary(
-                t,
-                "chat-manage-characters",
-                "Choose or create a character",
-                |s| s.navigate(Screen::Cards),
-            ));
+// Desktop appends to its existing containers. Mobile collects the same notices
+// in a single viewport, reserving space only for the controls actually added.
+struct Notices {
+    content: El,
+    min_height: Option<f32>,
+    action_height: f32,
+}
+
+impl Notices {
+    fn new(content: El, action_height: f32) -> Self {
+        Self {
+            content,
+            min_height: None,
+            action_height,
+        }
     }
-    let mut panel = col()
-        .key("chat-composer")
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .radius(20.0)
-        .fill(t.surface)
-        .border(1.0, t.border);
+
+    fn child(mut self, item: El) -> Self {
+        self.min_height.get_or_insert(0.0);
+        self.content.push_child(item);
+        self
+    }
+
+    fn action(mut self, item: El) -> Self {
+        // One full target, including the provider nudge's 4pt top/bottom insets.
+        self.min_height = Some(self.action_height + 8.0);
+        self.child(item)
+    }
+}
+
+fn composer_notices(s: &State, mut panel: Notices) -> Notices {
+    let t = &s.theme;
     if let Some((_, preview)) = &s.chat.reply {
-        panel = panel.child(
+        panel = panel.action(
             col()
                 .key("chat-reply-preview")
                 .gap(6.0)
@@ -1956,7 +1999,7 @@ fn composer(s: &State) -> El {
     }
     if !s.mobile {
         if let Some(issue) = crate::settings::send_key_issue(s) {
-            panel = panel.child(crate::settings::send_key_review(s, issue));
+            panel = panel.action(crate::settings::send_key_review(s, issue));
         }
         if let Shortcuts::Ready(prefs) = &s.chat.shortcuts
             && let Some(hint) = crate::settings::send_key_hint(prefs.send_mode, prefs.suggest_mode)
@@ -1985,42 +2028,145 @@ fn composer(s: &State) -> El {
                 .role("status"),
         );
     }
-    if !s.chat.files.is_empty() {
-        let mut files = row().key("chat-attachments").gap(8.0).w_full().scroll_x();
-        for (index, file) in s.chat.files.iter().enumerate() {
-            let name = file.file_name.as_deref().unwrap_or("Image");
-            let mut preview = col()
-                .key(format!("chat-image-{index}"))
-                .gap(4.0)
-                .padding(8.0)
+    panel
+}
+
+const IMAGE_SIDE: f32 = 80.0;
+const COMPOSER_GAP: f32 = 8.0;
+const CONTROL_SIDE: f32 = 48.0;
+
+fn attachment_strip(s: &State) -> El {
+    let t = &s.theme;
+    let generation = s.chat.generation;
+    let revision = s.chat.attachment_revision;
+    let count = s.chat.images.files.len();
+    let mut tiles = row().gap(COMPOSER_GAP);
+    for (index, file) in s.chat.images.files.iter().enumerate() {
+        let name = file
+            .file_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Image");
+        let preview = if let Some(pixels) = &s.chat.images.previews[index] {
+            el().key(format!("chat-image-preview-{index}"))
+                .size(IMAGE_SIDE, IMAGE_SIDE)
                 .radius(12.0)
-                .fill(t.subtle);
-            if let Some((_, pixels)) = s.chat.previews.iter().find(|(image, _)| image == file) {
-                preview =
-                    preview.child(el().size(72.0, 72.0).pixels(pixels).label(name).role("img"));
-            }
-            files = files.child(
-                preview
-                    .child(text(name).color(t.text).truncate().max_w(130.0))
-                    .child(
-                        theme::button(
-                            t,
-                            &format!("chat-image-remove-{index}"),
-                            "Remove image",
-                            move |s| {
-                                if index < s.chat.files.len() {
-                                    let removed = s.chat.draft.files.remove(index);
-                                    s.chat.draft.previews.retain(|(file, _)| file != &removed);
-                                    s.chat.draft.version = s.chat.version.wrapping_add(1);
-                                }
-                            },
-                        )
-                        .disabled(s.chat.busy())
-                        .preserve_focus_on_press(true),
-                    ),
+                .pixels_fit(pixels, rune::SurfaceFit::Fill)
+                .label(name)
+                .role("img")
+        } else {
+            col()
+                .size(IMAGE_SIDE, IMAGE_SIDE)
+                .padding(4.0)
+                .justify_end()
+                .child(
+                    text(name)
+                        .font(t.kit.ty.small)
+                        .color(t.text)
+                        .wrap_anywhere()
+                        .max_lines(2)
+                        .elide_middle(),
+                )
+        };
+        let remove = el()
+            .key(format!("chat-image-remove-{index}"))
+            .role("button")
+            .label(format!("Remove image {name}, {} of {count}", index + 1))
+            .focusable(true)
+            .press_on_return()
+            .preserve_focus_on_press(true)
+            .disabled(s.chat.busy())
+            .size(CONTROL_SIDE, CONTROL_SIDE)
+            .radius(12.0)
+            .focus_ring(2.0, 0.0, t.accent)
+            .hover_fill(t.surface.alpha(0.12))
+            .press_fill(t.surface.alpha(0.24))
+            .on_press(move |s: &mut State, _: &mut Tx| {
+                if s.chat.generation == generation
+                    && s.chat.attachment_revision == revision
+                    && !s.chat.busy()
+                {
+                    s.chat.draft.remove_file(index);
+                }
+            })
+            .child(
+                el().pin(None, Some(4.0), Some(4.0), None)
+                    .size(24.0, 24.0)
+                    .radius(12.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .center()
+                    .child(text("×").font(t.kit.ty.body_medium).color(t.text)),
             );
-        }
-        panel = panel.child(files);
+        // A release resolves the live handler by path. Retire just the button when
+        // another file or another conversation takes over the indexed slot.
+        tiles = tiles.child(
+            el().key(format!("chat-image-{index}"))
+                .size(IMAGE_SIDE, IMAGE_SIDE)
+                .radius(12.0)
+                .fill(t.subtle)
+                .child(preview)
+                .child(
+                    el().key(format!("remove-{generation}-{revision}-{index}"))
+                        .pin(None, Some(0.0), Some(0.0), None)
+                        .child(remove),
+                ),
+        );
+    }
+    row()
+        .key("chat-attachments")
+        .w_full()
+        .min_w(0.0)
+        .h(IMAGE_SIDE)
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .child(tiles)
+}
+
+fn composer(s: &State, action_height: f32) -> El {
+    let t = &s.theme;
+    if s.chat_card_id.is_empty() {
+        return col()
+            .key("chat-choose-character")
+            .padding(16.0)
+            .gap(12.0)
+            .fill(t.surface)
+            .child(theme::hint(
+                t,
+                "Choose a character to begin a conversation.",
+            ))
+            .child(theme::primary(
+                t,
+                "chat-manage-characters",
+                "Choose or create a character",
+                |s| s.navigate(Screen::Cards),
+            ));
+    }
+    let padding = if s.mobile { 8.0 } else { 12.0 };
+    let mut panel = col()
+        .key("chat-composer")
+        .w_full()
+        .min_w(0.0)
+        .gap(COMPOSER_GAP)
+        .padding(padding)
+        .radius(20.0)
+        .fill(t.surface)
+        .border(1.0, t.border);
+    let has_images = !s.chat.images.files.is_empty();
+    if s.mobile {
+        // Only the multiline field can give up height; keep the strip and every
+        // action above the keyboard even when notices also need to scroll.
+        let strip = if has_images {
+            IMAGE_SIDE + COMPOSER_GAP
+        } else {
+            0.0
+        };
+        panel = panel.shrink().min_h(2.0 * padding + strip + action_height);
+    } else {
+        panel = composer_notices(s, Notices::new(panel, action_height)).content;
+    }
+    if has_images {
+        panel = panel.child(attachment_strip(s));
     }
     let lines = (s
         .chat
@@ -2031,20 +2177,19 @@ fn composer(s: &State) -> El {
         .count()
         + 1)
     .clamp(1, 10) as f32;
+    let height = (lines * 23.0 + 20.0).max(CONTROL_SIDE);
     let editor = text_input(&s.chat.input, t.kit.ty.body)
         .key("composer")
         .label("Message")
         .placeholder("Write a message…", t.muted)
         .color(t.text)
-        .w_full()
-        .h((lines * 23.0 + 20.0).min(250.0))
-        .min_h(48.0)
-        .max_h(250.0)
+        .min_w(0.0)
+        .min_h(CONTROL_SIDE)
         .px(10.0)
         .py(10.0)
         .radius(12.0)
-        .fill(t.bg)
-        .border(1.0, t.border)
+        .fill(if s.mobile { t.bg } else { t.surface })
+        .border(1.0, if s.mobile { t.bg } else { t.surface })
         .focus_border(t.accent)
         .on_edit(|s: &mut State| &mut s.chat.input)
         .on_key_preview(composer_key)
@@ -2058,94 +2203,107 @@ fn composer(s: &State) -> El {
     } else {
         format!("draft-{}-{}", s.chat.request, s.chat.version)
     };
-    let mut controls = row()
-        .key(format!("chat-actions-{}-{action}", s.chat.generation))
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .gap(8.0)
-        .center_y()
-        .justify_end()
-        .child(
-            theme::tx_button(t, "chat-add-image", "Add images", pick_images)
-                .disabled(
-                    !recipient_ready(s)
-                        || s.chat.busy()
-                        || s.chat.reading > 0
-                        || !s.chat.pickers.is_empty(),
-                )
-                .preserve_focus_on_press(true),
-        )
-        .child(
-            theme::button(
-                t,
-                "chat-suggest",
-                if s.chat.suggestions_visible() {
-                    "Dismiss"
-                } else {
-                    "Suggest"
-                },
-                |s| {
-                    if s.chat.suggestions_visible() {
-                        s.chat.clear_suggestions();
-                    } else {
-                        suggest(s, false);
-                    }
-                },
-            )
-            .description(if s.chat.suggestions_visible() {
-                "Close suggestions without changing the draft."
+    let mic = IconButton::new(&glyphs::MIC)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .side(48.)
+        .label("Dictate")
+        .help("Dictate")
+        .press_on_return(true)
+        .disabled(!recipient_ready(s))
+        .on_press(crate::voice::listen)
+        .build(&t.kit)
+        .key("chat-mic");
+    let submit = if s.chat.busy() {
+        theme::primary(
+            t,
+            "stop",
+            if s.chat.stopping() {
+                "Stopping…"
             } else {
-                s.chat.shortcuts.suggest_description()
-            })
-            .disabled(!recipient_ready(s) || s.chat.busy())
-            .preserve_focus_on_press(true),
+                "Stop"
+            },
+            stop,
         )
-        .child(
-            theme::button(t, "chat-mic", "Dictate", crate::voice::listen)
-                .disabled(!recipient_ready(s)),
-        );
-    if !s.mobile {
-        controls = controls.child(send_key::trigger(s));
-    }
-    if s.chat.busy() {
-        controls = controls.child(
-            theme::primary(
-                t,
-                "stop",
-                if s.chat.stopping() {
-                    "Stopping…"
-                } else {
-                    "Stop"
-                },
-                stop,
-            )
-            .disabled(
-                s.chat.stopping()
-                    || (s.chat.submitting.is_none()
-                        && s.chat
-                            .turn
-                            .as_ref()
-                            .is_none_or(|turn| turn.outcome.is_some())),
-            )
-            .preserve_focus_on_press(true),
-        );
+        .disabled(s.chat.stopping())
     } else {
-        controls = controls.child(
-            theme::primary(t, "send", "Send", |s| send(s, false))
-                .disabled(
-                    !can_submit(s)
-                        || (s.chat.input.text.trim().is_empty() && s.chat.files.is_empty()),
-                )
-                .preserve_focus_on_press(true),
-        );
+        theme::primary(t, "send", "Send", |s| send(s, false)).disabled(
+            !can_submit(s)
+                || (s.chat.input.text.trim().is_empty() && s.chat.images.files.is_empty()),
+        )
     }
-    panel.child(editor).child(controls)
+    .preserve_focus_on_press(true);
+    let actions = format!("chat-actions-{}-{action}", s.chat.generation);
+    if s.mobile {
+        // The editor and mic share a field, not a hit box. Keep the editor's
+        // path stable as the actions acquire new draft and turn identities.
+        let field = row()
+            .key("chat-input")
+            .self_stretch()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .items_end()
+            .radius(14.)
+            .fill(t.bg)
+            .border(
+                1.,
+                if s.chat.input.focused {
+                    t.accent
+                } else {
+                    t.border
+                },
+            )
+            .child(editor.self_stretch().grow(1.).shrink())
+            .child(el().key(format!("{actions}-mic")).child(mic));
+        panel.child(
+            row()
+                .w_full()
+                .h(height.max(action_height))
+                .shrink()
+                .min_h(action_height)
+                .items_end()
+                .gap(6.)
+                .child(el().key(format!("{actions}-add")).child(add::trigger(s)))
+                .child(field)
+                .child(el().key(actions).child(submit.px(8.))),
+        )
+    } else {
+        panel.child(editor.h(height).w_full()).child(
+            row()
+                .key(actions)
+                .w_full()
+                .min_w(0.)
+                .flex_wrap()
+                .gap(8.)
+                .center_y()
+                .child(add::trigger(s))
+                .child(el().grow(1.))
+                .child(mic)
+                .child(send_key::trigger(s))
+                .child(submit),
+        )
+    }
 }
 
 /// Shared mobile/desktop conversation: the outer mobile surface owns safe insets.
 pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
     let t = &s.theme;
+    // Kit scales the ExtraLarge buttons used by Send, Stop and the notice actions.
+    // The fixed-size icons set a floor, not a cap, on the height of their row.
+    let action_height = if s.mobile {
+        t.kit
+            .metrics
+            .button
+            .as_ref()
+            .map_or_else(
+                || rune_kit::ButtonMetrics::kit(&t.kit).extra_large.height,
+                |metrics| metrics.extra_large.height,
+            )
+            .max(CONTROL_SIDE)
+    } else {
+        CONTROL_SIDE
+    };
     let mut body = col()
         .key("chat-body")
         .w_full()
@@ -2153,11 +2311,42 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.0)
         .gap(8.0);
-    if !s.mobile {
-        body = body.fill(t.bg);
+    if s.mobile {
+        body = body.child(history(s));
+        // Keep history bounded and the editor outside this viewport. Pending
+        // reply/suggestion controls precede Fork when the keyboard leaves little room.
+        let notices = conversation_notices(s, Notices::new(col().w_full().gap(8.0), action_height));
+        let notices = conversation_tools(s, composer_notices(s, notices));
+        if let Some(min_height) = notices.min_height {
+            let viewport = col()
+                .key(format!(
+                    "chat-notices-{}-{}",
+                    s.chat.generation, s.chat.suggestion_generation
+                ))
+                .w_full()
+                .shrink()
+                .min_h(min_height)
+                .scroll(ScrollSpec::default());
+            // Reveals otherwise land flush against a pixel-snapped clip. Leave
+            // space at the content ends too, where the scroll offset is clamped.
+            body = body.child(if min_height > 0.0 {
+                viewport.scroll_margin(4.0).child(notices.content.py(2.0))
+            } else {
+                viewport.child(notices.content)
+            });
+        }
+    } else {
+        let mut notices = conversation_tools(s, Notices::new(body.fill(t.bg), action_height));
+        notices.content.push_child(history(s));
+        body = conversation_notices(s, notices).content;
     }
+    body.child(composer(s, action_height))
+}
+
+fn conversation_tools(s: &State, mut body: Notices) -> Notices {
+    let t = &s.theme;
     if !s.chat.session.is_empty() && !s.chat.history.is_empty() {
-        body = body.child(
+        body = body.action(
             theme::button(t, "chat-fork", "Fork conversation", |s| {
                 create_conversation(s, Some(ForkPoint::All))
             })
@@ -2168,11 +2357,15 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
     if let Some(status) = s.chat.created {
         body = body.child(theme::hint(t, status).key("chat-created").role("status"));
     }
-    body = body.child(history(s));
+    body
+}
+
+fn conversation_notices(s: &State, mut body: Notices) -> Notices {
+    let t = &s.theme;
     if let Some(message) = s.chat.error {
         body = body
             .child(error(t, "chat-error", message))
-            .child(theme::button(t, "chat-retry", "Try again", retry_saves));
+            .action(theme::button(t, "chat-retry", "Try again", retry_saves));
     }
     if s.chat.history_error {
         body = body
@@ -2181,7 +2374,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
                 "chat-history-error",
                 "Chat history unavailable for this session.",
             ))
-            .child(theme::button(
+            .action(theme::button(
                 t,
                 "chat-history-retry",
                 "Reload messages",
@@ -2196,7 +2389,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
         ));
     }
     if let Some(hint) = provider_hint::view(s) {
-        body = body.child(hint);
+        body = body.action(hint);
     }
     if s.chat.stopped_before_send {
         body = body.child(
@@ -2214,7 +2407,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
                         "chat-reply-error",
                         "The reply could not finish. Any received text is still shown.",
                     ))
-                    .child(
+                    .action(
                         theme::button(t, "chat-retry-reply", "Try reply again", |s| send(s, true))
                             .disabled(!can_submit(s)),
                     );
@@ -2238,7 +2431,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
     }
     if !s.chat.follows {
         let id = format!("chat-history-{}", s.chat.session);
-        body = body.child(
+        body = body.action(
             theme::tx_button(
                 t,
                 "chat-latest",
@@ -2252,9 +2445,17 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
         );
     }
     if s.chat.suggestions_visible() {
-        body = body.child(suggestion_panel(s));
+        // Dismiss and Retry belong to this request just as much as its choices.
+        body = body.action(
+            el().key(format!(
+                "chat-suggestion-request-{}",
+                s.chat.suggestion_generation
+            ))
+            .w_full()
+            .child(suggestion_panel(s)),
+        );
     }
-    body.child(composer(s))
+    body
 }
 
 fn rail(s: &State) -> El {
@@ -2539,7 +2740,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             },
         ));
     }
-    send_key::overlay(s, layout.child(chat))
+    add::overlay(s, send_key::overlay(s, layout.child(chat)))
 }
 
 #[cfg(feature = "ui-test")]
@@ -2769,6 +2970,85 @@ mod tests {
         ui.key(Key::Text(value.to_owned()).into());
         ui.frame(0.);
         assert_eq!(ui.state.chat.input.text, value);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn dismiss_pending_suggestions_discards_the_late_result() {
+        use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct LateSuggestion {
+            calls: AtomicUsize,
+            started: Notify,
+            finish: Notify,
+        }
+        #[async_trait::async_trait]
+        impl ChatProvider for LateSuggestion {
+            fn id(&self) -> &str {
+                "openai-compatible"
+            }
+            async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+                Ok(Vec::new())
+            }
+            async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+                assert!(request.messages[0].content.contains("keep me"));
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.started.notify_one();
+                self.finish.notified().await;
+                Ok(Box::pin(futures_util::stream::iter([
+                    Ok(ChatChunk::text(
+                        r#"{"options":[{"title":"A","message":"late"}]}"#,
+                    )),
+                    Ok(ChatChunk::finish("stop")),
+                ])))
+            }
+        }
+        let provider = Arc::new(LateSuggestion::default());
+        let mut fixture = conversations(Some(provider.clone()));
+        let ui = &mut fixture.ui;
+        let handle = ui.state.runtime_handle().unwrap();
+        ui.state
+            .executor
+            .block_on(handle.update::<ChatSettings>(|prefs| {
+                prefs.suggest_mode = ChatSuggestMode::Disabled;
+            }))
+            .unwrap();
+        replace_draft(ui, "keep me");
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && matches!(&ui.state.chat.shortcuts,
+                Shortcuts::Ready(prefs) if prefs.suggest_mode == ChatSuggestMode::Disabled)
+        });
+        ui.click("chat-add");
+        let gate = park(ui, |ui| ui.click("chat-suggest"));
+        gate.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                provider.started.notified(),
+            )
+            .await
+            .expect("suggestion request did not reach the provider");
+        });
+        assert!(ui.find("chat-suggestion-loading").is_some());
+        ui.click("chat-suggestion-dismiss");
+        assert!(ui.find("chat-suggestions").is_none());
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        provider.finish.notify_one();
+        release(gate);
+        ui.frame(0.);
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+        assert!(ui.find("chat-suggestions").is_none());
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        assert!(
+            ui.state
+                .executor
+                .block_on(handle.history(&fixture.first))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[cfg(feature = "ui-test")]
@@ -3541,7 +3821,7 @@ mod tests {
 
     #[cfg(feature = "ui-test")]
     #[test]
-    fn enlarged_kit_labels_keep_all_four_actions_inside_the_phone_composer() {
+    fn enlarged_kit_labels_keep_phone_actions_and_add_menu_above_keyboard() {
         let size = (320.0, 844.0);
         let mut ui =
             crate::test_app("phone", size).headless_runtime(size, rune::Env::new(true, 1.0));
@@ -3587,7 +3867,7 @@ mod tests {
         let [x, y, w, h] = panel.rect;
         let [left, top, right, bottom] = panel.inset;
         assert!(x >= -0.5 && x + w <= size.0 + 0.5 && y + h <= size.1 - 300.0 + 0.5);
-        for key in ["chat-add-image", "chat-suggest", "chat-mic", "send"] {
+        for key in ["chat-add", "chat-mic", "send"] {
             let button = find(key);
             let [bx, by, bw, bh] = button.rect;
             assert!(
@@ -3603,6 +3883,51 @@ mod tests {
                 "{key} lost its touch target"
             );
         }
+        ui.click("chat-add");
+        ui.settle_all();
+        ui.frame(0.);
+        let elements = ui.elements();
+        for key in ["chat-add-image", "chat-suggest"] {
+            let item = elements
+                .iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap();
+            let [x, y, w, h] = item.visible;
+            assert!(w >= 48. && h >= 48. && x >= 0. && x + w <= size.0 + 0.5);
+            assert!(y >= 0. && y + h <= size.1 - 300. + 0.5);
+        }
+        ui.key(Key::Escape.into());
+        replace_draft(&mut ui, "hold this");
+        until_chat(&mut ui, |ui| settled(&ui.state));
+        let gate = park(&mut ui, |ui| ui.click("send"));
+        for label in ["Stop", "Stopping…"] {
+            ui.settle_all();
+            ui.frame(0.);
+            let elements = ui.elements();
+            let mut previous_right = 0.;
+            for key in ["chat-add", "composer", "chat-mic", "stop"] {
+                let button = elements
+                    .iter()
+                    .find(|el| !el.exiting && !el.flying && el.key.as_deref() == Some(key))
+                    .unwrap();
+                let [x, y, w, h] = button.visible;
+                assert!(w >= 48. && h >= 48., "{key} shrank alongside {label}");
+                assert!(x >= previous_right - 0.5 && x + w <= size.0 + 0.5);
+                assert!(y >= 0. && y + h <= size.1 - 300. + 0.5);
+                previous_right = x + w;
+            }
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| !el.exiting && el.text.as_deref() == Some(label))
+            );
+            if label == "Stop" {
+                ui.click("stop");
+            }
+        }
+        release(gate);
+        until_chat(&mut ui, |ui| !ui.state.chat.busy());
+        assert_eq!(ui.state.chat.input.text, "hold this");
     }
 
     #[cfg(feature = "ui-test")]
@@ -3705,7 +4030,7 @@ mod tests {
             session: "a".into(),
             version: 3,
             text: "retry me".into(),
-            files: Vec::new(),
+            attachment_revision: draft.attachment_revision,
             trigger_only: false,
         };
         draft.input.replace_text("typed while awaiting acceptance");
@@ -3795,21 +4120,28 @@ mod tests {
         draft.input.replace_text("selected draft");
         draft.input.anchor = 2;
         draft.input.focus = 8;
-        draft.files.push(descriptor("keep.png", 1));
+        let mut add = |files| PickedImages::decode(files).and_then(|batch| draft.add_files(batch));
+        add(vec![descriptor("keep.png", 1)]).unwrap();
+        let max = anima_types::CHAT_ATTACHMENT_MAX_BYTES;
+        assert!(add(vec![descriptor("oversized.png", max + 1)]).is_err());
+        // A valid batch can still exceed the aggregate limit with the existing image.
         assert!(
-            draft
-                .add_files(vec![descriptor(
-                    "oversized.png",
-                    anima_types::CHAT_ATTACHMENT_MAX_BYTES + 1
-                )])
-                .is_err()
+            add(vec![
+                descriptor("a.png", max),
+                descriptor("b.png", max),
+                descriptor("c.png", max)
+            ])
+            .is_err()
         );
-        assert_eq!(draft.files.len(), 1);
-        assert_eq!(draft.files[0].file_name.as_deref(), Some("keep.png"));
+        assert_eq!(draft.images.files.len(), 1);
+        assert_eq!(draft.images.files[0].file_name.as_deref(), Some("keep.png"));
         assert_eq!((draft.input.anchor, draft.input.focus), (2, 8));
-        draft.add_files(vec![descriptor("new.png", 20)]).unwrap();
+        draft
+            .add_files(PickedImages::decode(vec![descriptor("new.png", 20)]).unwrap())
+            .unwrap();
         assert_eq!(
             draft
+                .images
                 .files
                 .iter()
                 .map(|file| file.file_name.as_deref().unwrap())
