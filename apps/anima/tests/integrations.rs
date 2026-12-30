@@ -3327,6 +3327,7 @@ fn session_selection_agent() {
                 }
                 match variant {
                     "reason-only" => json!({"stopReason":"cancelled"}),
+                    "max_turns" => json!({"stopReason":"max_turns"}),
                     "text" | "long-text" => {
                         json!({"stopReason":"tc40-unselected-stop-reason-62419", "untrusted":"tc40-untrusted-terminal-field-83726"})
                     }
@@ -3948,7 +3949,14 @@ fn acp_prompt_session_shows_reason_or_honest_empty_completion() {
             ("reason-only", "cancelled"),
             ("empty", ""),
             ("text", "Actual answer wins."),
+            ("max_turns", "max_turns"),
         ] {
+            if variant == "max_turns" {
+                let tree = rt.accessibility_json();
+                let previous = node(&tree, "acp-answer").unwrap().to_string();
+                assert!(previous.contains("Actual answer wins."));
+                assert!(!previous.contains("max_turns"));
+            }
             type_into(&mut rt, "acp-prompt-text", variant);
             manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
             manual_action(&mut rt, "acp-prompt");
@@ -3968,6 +3976,19 @@ fn acp_prompt_session_shows_reason_or_honest_empty_completion() {
                     Some(expected),
                     "successful terminal output was lost for {variant}"
                 );
+                if variant == "max_turns" {
+                    let tree = rt.accessibility_json();
+                    let answer = node(&tree, "acp-answer").unwrap().to_string();
+                    assert!(answer.contains(&serde_json::to_string("max_turns").unwrap()));
+                    for stale in [
+                        "Actual answer wins.",
+                        "cancelled",
+                        "Agent finished without reply text or a stop reason.",
+                    ] {
+                        assert!(!answer.contains(stale));
+                    }
+                    assert!(node(&tree, "integration-error").is_none());
+                }
                 let font = manual_feedback_geometry(&mut rt, expected, size);
                 if label == "desktop" {
                     desktop_fonts.insert(variant.to_owned(), font);
