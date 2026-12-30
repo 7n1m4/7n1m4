@@ -474,6 +474,7 @@ fn companion_stem_vmd_is_discovered_and_loops() {
 fn companion_idle_vmd_is_discovered_case_insensitively() {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("AAA.vmd"), build_vmd_at_z(3.0)).expect("write fallback");
     std::fs::write(dir.path().join("IDLE.VMD"), build_vmd()).expect("write vmd");
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
@@ -483,6 +484,24 @@ fn companion_idle_vmd_is_discovered_case_insensitively() {
     let model = renderer.model(handle).unwrap();
     assert!(model.motion.is_some(), "idle.vmd bound");
     assert!(model.loop_motion);
+
+    // IDLE.VMD moves the centre bone and morphs vertex 0; AAA.vmd stays at z=3.
+    assert_eq!(vertex0_at(&mut renderer, handle, 0.0), [-1.0, 0.0, 0.0]);
+    let keyed = vertex0_at(&mut renderer, handle, 1.0);
+    assert!(
+        keyed[0].abs() < 1e-5 && (keyed[2] - 1.0).abs() < 1e-5,
+        "expected IDLE.VMD frame 30, got {keyed:?}"
+    );
+    let before_wrap = vertex0_at(&mut renderer, handle, 1.5);
+    assert!(
+        before_wrap[2] > 1.0 && before_wrap[2] < 2.0,
+        "expected motion between frames 30 and 60, got {before_wrap:?}"
+    );
+    let wrapped = vertex0_at(&mut renderer, handle, 3.0);
+    assert!(
+        wrapped.iter().zip(keyed).all(|(a, b)| (a - b).abs() < 1e-5),
+        "expected the 1s pose {keyed:?} after looping, got {wrapped:?}"
+    );
 }
 
 #[test]

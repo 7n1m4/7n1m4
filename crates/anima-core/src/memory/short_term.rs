@@ -1910,32 +1910,112 @@ mod tdd_w076_tests {
         );
     }
 
-    #[test]
-    fn session_matches_scope_partial_dimension_matrix() {
+    #[tokio::test]
+    async fn session_matches_scope_partial_dimension_matrix() {
         let scope = |c: Option<&str>, u: Option<&str>| SummaryScope {
             character_id: c.map(str::to_string),
             universe_id: u.map(str::to_string),
         };
         let char_only = bare_session("s", serde_json::json!({"characterId": "hero"}));
-        assert!(session_matches_scope(&char_only, &scope(Some("hero"), None)));
+        assert!(session_matches_scope(
+            &char_only,
+            &scope(Some("hero"), None)
+        ));
         // A dimension the session carries must equal the filter's value:
         // absent filter dimension rejects a stamped session.
         assert!(!session_matches_scope(&char_only, &SummaryScope::all()));
-        assert!(!session_matches_scope(&char_only, &scope(Some("hero"), Some("u1"))));
-        assert!(!session_matches_scope(&char_only, &scope(Some("villain"), None)));
+        assert!(!session_matches_scope(
+            &char_only,
+            &scope(Some("hero"), Some("u1"))
+        ));
+        assert!(!session_matches_scope(
+            &char_only,
+            &scope(Some("villain"), None)
+        ));
 
         let both = bare_session(
             "s",
             serde_json::json!({"characterId": "hero", "universeId": "u1"}),
         );
-        assert!(session_matches_scope(&both, &scope(Some("hero"), Some("u1"))));
+        assert!(session_matches_scope(
+            &both,
+            &scope(Some("hero"), Some("u1"))
+        ));
         assert!(!session_matches_scope(&both, &scope(Some("hero"), None)));
         assert!(!session_matches_scope(&both, &scope(None, Some("u1"))));
 
         let unscoped = bare_session("s", serde_json::json!({}));
         assert!(session_matches_scope(&unscoped, &SummaryScope::all()));
-        assert!(!session_matches_scope(&unscoped, &scope(Some("hero"), None)));
+        assert!(!session_matches_scope(
+            &unscoped,
+            &scope(Some("hero"), None)
+        ));
         assert!(!session_matches_scope(&unscoped, &scope(None, Some("u1"))));
+
+        let (_dir, db) = test_db();
+        let _tz = TzGuard::hold();
+        let now = crate::now_ms();
+        let today = format_local_day_key(now);
+        for (id, text, metadata) in [
+            ("character", "hero alone", char_only.metadata),
+            (
+                "universe",
+                "world alone",
+                serde_json::json!({"universeId": "u1"}),
+            ),
+            ("both", "hero in world", both.metadata),
+            ("plain", "global chat", unscoped.metadata),
+            (
+                "other-character",
+                "villain alone",
+                serde_json::json!({"characterId": "villain"}),
+            ),
+            (
+                "other-universe",
+                "foreign world",
+                serde_json::json!({"universeId": "u2"}),
+            ),
+        ] {
+            let mut session = seed(&db, id, &[("user", text, now)]);
+            set_metadata(&db, &mut session, metadata);
+        }
+
+        let svc = ShortTermMemoryService::new(db.clone());
+        let repo = SummaryRepo::new(db);
+        for (owner, source, transcript, summary) in [
+            (
+                scope(Some("hero"), None),
+                "character",
+                "User: hero alone",
+                "hero summary",
+            ),
+            (
+                scope(None, Some("u1")),
+                "universe",
+                "User: world alone",
+                "world summary",
+            ),
+        ] {
+            let (client, captured) = CaptureClient::scripted(&[summary]);
+            svc.register_client("mock", Arc::new(client));
+            svc.rebuild_today_scoped("mock", ProviderConfig::default(), "mock-model", &owner)
+                .await
+                .unwrap();
+
+            let requests = captured.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            let prompt = &requests[0].messages[1].content;
+            let (_, body) = prompt.split_once("Transcript:\n").unwrap();
+            let (admitted, _) = body.rsplit_once("\n\n").unwrap();
+            assert_eq!(admitted, transcript);
+
+            let rows = repo.list_by_day(&today).unwrap();
+            let row = rows.iter().find(|row| row.content == summary).unwrap();
+            assert_eq!(row.source_session_ids, [source]);
+            assert_eq!(row.character_id, owner.character_id);
+            assert_eq!(row.universe_id, owner.universe_id);
+        }
+        assert_eq!(repo.list_by_day(&today).unwrap().len(), 2);
     }
 
     #[test]

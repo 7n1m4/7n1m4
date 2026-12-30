@@ -431,6 +431,8 @@ mod tdd_w021_tests {
 
     #[tokio::test]
     async fn default_stream_chat_delegates_to_stream() {
+        use futures_util::StreamExt as _;
+
         // Error path: stub via build_client surfaces UnsupportedProvider through stream_chat.
         let stub = build_client(&def("openjev-local"), ProviderConfig::default()).unwrap();
         let req = ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "hi")]);
@@ -446,7 +448,44 @@ mod tdd_w021_tests {
         assert_eq!(fake.models().await.unwrap()[0].id, "only-model");
         let req = ChatRequest::new("only-model", vec![ChatMessage::text(Role::User, "hi")]);
         let stream = fake.stream_chat(req).await.unwrap();
-        assert_eq!(futures_util::StreamExt::count(stream).await, 0);
+        assert_eq!(stream.count().await, 0);
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/chat/completions")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "model": "requested-model",
+                "messages": [{"role": "user", "content": "Count to two"}],
+                "stream": true,
+            })))
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"One\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\" two\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
+        let base = format!("{}/v1", server.url());
+        let client =
+            build_client(&def("openai-compatible"), cfg(Some("sk-test"), Some(&base))).unwrap();
+        let req = ChatRequest::new(
+            "requested-model",
+            vec![ChatMessage::text(Role::User, "Count to two")],
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = client.stream_chat(req).await.unwrap();
+            for (text, reason) in [("One", None), (" two", None), ("", Some("length"))] {
+                let chunk = stream.next().await.expect("missing stream event").unwrap();
+                assert_eq!(chunk.delta, text);
+                assert_eq!(chunk.finish_reason.as_deref(), reason);
+            }
+            assert!(stream.next().await.is_none());
+        })
+        .await
+        .expect("loopback stream must complete");
+        mock.assert_async().await;
     }
 
     #[test]

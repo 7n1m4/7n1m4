@@ -939,6 +939,13 @@ fn spine_unknown_emotion_tag_is_handled_cleanly() {
     }
     let dir = tempfile::tempdir().expect("temp dir");
     let (mut renderer, state, handle) = loaded_bundle_renderer(&dir, "model.bundle");
+    let (control, _) = renderer
+        .load(dir.path().join("model.bundle").to_str().unwrap())
+        .expect("load control");
+    // Start partway through idle so an unintended restart is observable.
+    for model in [handle, control] {
+        renderer.render(model, 0.125).expect("advance idle");
+    }
 
     let stamp = CueStamp {
         seq: 42,
@@ -955,21 +962,27 @@ fn spine_unknown_emotion_tag_is_handled_cleanly() {
     assert!((intensity - 0.7).abs() < 1e-6);
     assert_eq!(readback, stamp);
 
-    // The renderer stays usable afterwards.
     let frame = renderer
         .render(handle, 1.0 / 60.0)
         .expect("render after emotion");
+    let idle = renderer.render(control, 1.0 / 60.0).expect("idle control");
     assert!(!frame.geometry.vertices.is_empty());
+    assert_eq!(frame.geometry, idle.geometry, "unknown tag changed idle");
 
-    // A known animation tag ("happy" exists in the skeleton) also
-    // round-trips.
+    // Sample happy halfway through its authored half-second rotation.
     renderer
         .set_emotion(handle, "happy", "emotion", 0.5, CueStamp::default())
         .expect("known emotion tag");
     let (tag, _, intensity, _) = renderer.emotion(handle).expect("read known emotion");
     assert_eq!(tag, "happy");
     assert!((intensity - 0.5).abs() < 1e-6);
+    let happy = renderer.render(handle, 0.25).expect("render happy");
+    let idle = renderer.render(control, 0.25).expect("continued idle");
+    assert!(!happy.geometry.vertices.is_empty());
+    assert!(!idle.geometry.vertices.is_empty());
+    assert_ne!(happy.geometry.vertices, idle.geometry.vertices);
 
+    renderer.dispose(control).expect("dispose control");
     renderer.dispose(handle).expect("dispose");
     drop(renderer);
     drop_recording_state(state);

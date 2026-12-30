@@ -393,6 +393,56 @@ fn engine_material_params_index_aligned() {
     assert_eq!(engine.material_count(), 1);
     assert_eq!(engine.mtoon(0).unwrap().base_color, [1.0, 1.0, 1.0, 1.0]);
     assert!(engine.mtoon(99).is_none());
+
+    // Reverse material order so using the primitive index as the material fails.
+    let mut bin = Vec::new();
+    let mut triangle = |x: f32| {
+        let mut accessor = positions_accessor(3);
+        accessor["byteOffset"] = bin.len().into();
+        accessor["min"] = serde_json::json!([x, -3.0, 0.0]);
+        accessor["max"] = serde_json::json!([x + 6.0, 3.0, 0.0]);
+        for v in [x, -3.0, 0.0, x + 6.0, -3.0, 0.0, x, 3.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        accessor
+    };
+    let accessors = [triangle(-7.0), triangle(1.0)];
+    let doc = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+        "accessors": accessors,
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}}
+        ],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [
+            {"attributes": {"POSITION": 0}, "material": 1},
+            {"attributes": {"POSITION": 1}, "material": 0}
+        ]}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {"VRMC_vrm": {}}
+    });
+    let (path, _temp) = glb(doc, bin);
+    let engine = Engine::load(&path).unwrap();
+    assert_eq!(engine.material_count(), 2);
+    assert_eq!(engine.mtoon(0).unwrap().base_color, [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(engine.mtoon(1).unwrap().base_color, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(engine.primitive_material(0), Some(1));
+    assert_eq!(engine.primitive_material(1), Some(0));
+
+    let mut target = RasterTarget::new(16, 8);
+    rasterize(
+        &mut target,
+        &engine,
+        &[],
+        &HashMap::new(),
+        &HashMap::new(),
+        &Camera::default(),
+    );
+    assert!(matches!(px(&target, 2, 5), [0, 0, 1..=255, 255]));
+    assert!(matches!(px(&target, 10, 5), [1..=255, 0, 0, 255]));
 }
 
 /// VrmDocument VRM extension round trip through public doc exports.

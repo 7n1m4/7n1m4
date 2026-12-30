@@ -7590,14 +7590,22 @@ mod tests {
             .send_message_with_options_for_test(None, tool_specs(), true)
             .await
             .unwrap();
-        assert!(
-            requests
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|request| !request.tools.is_empty()),
-            "an opted-in turn must advertise tools on the request"
-        );
+        {
+            let recorded = requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1, "expected one opted-in request");
+            let tools = &recorded[0].tools;
+            assert_eq!(
+                tools.len(),
+                1,
+                "only the supplied tool should be advertised"
+            );
+            assert_eq!(tools[0].name, "srv::echo");
+            assert_eq!(tools[0].description, "echo the text back");
+            assert_eq!(
+                tools[0].parameters_schema,
+                r#"{"type":"object","properties":{"text":{"type":"string"}}}"#
+            );
+        }
 
         // Default-off: the same explicit tools are withheld when the flag is
         // false, so the request stays tool-free.
@@ -7609,12 +7617,10 @@ mod tests {
             .send_message_with_options_for_test(None, tool_specs(), false)
             .await
             .unwrap();
+        let recorded = requests2.lock().unwrap();
+        assert_eq!(recorded.len(), 1, "expected one opted-out request");
         assert!(
-            requests2
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|request| request.tools.is_empty()),
+            recorded[0].tools.is_empty(),
             "the default-off path must not advertise tools"
         );
     }

@@ -700,16 +700,41 @@ mod tests {
                 "Textures": []
             }
         });
-        let mut files = HashMap::new();
-        files.insert(
-            "evil.model3.json".to_string(),
-            evil.to_string().into_bytes(),
-        );
-        let source = AssetSource::Zip {
-            prefix: String::new(),
-            files,
-        };
-        assert!(source.read_relative("../outside.moc3").is_err());
+        let doc = evil.to_string();
+        let moc = b"MOC3\x00\x01\xff";
+        let unsafe_path = r#"unsafe asset path: "../outside.moc3""#;
+        // Keep each lookup route independently reachable by the safe name.
+        for (prefix, member) in [
+            ("", "outside.moc3"),
+            ("model", "model/outside.moc3"),
+            ("model", "outside.moc3"),
+            ("model", "assets/outside.moc3"),
+        ] {
+            let document = if prefix.is_empty() {
+                "evil.model3.json"
+            } else {
+                "model/evil.model3.json"
+            };
+            let source = AssetSource::Zip {
+                prefix: prefix.to_string(),
+                files: HashMap::from([
+                    (document.to_string(), doc.as_bytes().to_vec()),
+                    (member.to_string(), moc.to_vec()),
+                ]),
+            };
+            assert_eq!(source.read_relative("outside.moc3").unwrap(), moc);
+            let err = source.read_relative("../outside.moc3").unwrap_err();
+            assert_eq!(err.to_string(), unsafe_path, "member: {member}");
+
+            let bytes = source.read_relative("evil.model3.json").unwrap();
+            let err = load_from_document(&bytes, source).unwrap_err();
+            assert_eq!(err.to_string(), "load moc ../outside.moc3");
+            assert_eq!(
+                err.root_cause().to_string(),
+                unsafe_path,
+                "member: {member}"
+            );
+        }
     }
 
     #[test]

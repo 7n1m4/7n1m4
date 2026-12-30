@@ -1243,6 +1243,46 @@ mod tdd_w068_tests {
             &serde_json::json!(null),
             &serde_json::json!(null)
         ));
+
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("metadata.sqlite")).unwrap();
+        let mut session = sess("s1", 10, "Metadata");
+        session["metadata"] = serde_json::json!({"a":1,"n":{"x":1,"y":2}});
+        let mut first = msg("m1", "s1", "first");
+        first["metadata"] = serde_json::Value::Null;
+        let mut second = msg("m2", "s1", "second");
+        second["metadata"] = serde_json::json!([1, 2]);
+        let original = jsonl(session, &[first, second]);
+        assert_eq!(
+            import_jsonl(&db, &original).unwrap().status,
+            ImportStatus::Applied
+        );
+        let canonical = export_bounded(&db, "s1").unwrap();
+        assert!(matches!(canonical, ExportOutcome::Complete(_)));
+
+        // Reorder the serialized keys so the JSON builder cannot sort them back.
+        let reordered = original.replace(
+            r#"{"a":1,"n":{"x":1,"y":2}}"#,
+            r#"{"n":{"y":2,"x":1},"a":1}"#,
+        );
+        assert_ne!(reordered, original);
+        let changed = original.replace(r#""x":1"#, r#""x":2"#);
+        let reversed = original.replace("[1,2]", "[2,1]");
+        for (incoming, status) in [
+            (&original, ImportStatus::Duplicate),
+            (&reordered, ImportStatus::Duplicate),
+            (&changed, ImportStatus::Conflict),
+            (&reversed, ImportStatus::Conflict),
+        ] {
+            assert_eq!(
+                import_jsonl(&db, incoming).unwrap(),
+                ImportOutcome {
+                    status,
+                    revision: 10
+                }
+            );
+            assert_eq!(export_bounded(&db, "s1").unwrap(), canonical);
+        }
     }
 
     #[test]
