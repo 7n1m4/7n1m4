@@ -300,12 +300,45 @@ mod tdd_w020_tests {
         assert_eq!(c.provider_params().2, 1.1);
     }
 
-    #[test]
-    fn provider_params_non_object_settings_ignored() {
+    #[tokio::test]
+    async fn provider_params_non_object_settings_ignored() {
+        let wav = b"RIFF....WAVE-default-settings".to_vec();
+        let server = MockHttpServer::start([
+            MockResponse::json(200, QUERY_JSON),
+            MockResponse::bytes(200, "audio/wav", wav.clone()),
+        ])
+        .await;
         let mut extra = Map::new();
         extra.insert("voiceSettings".to_string(), json!("nope"));
-        let c = client_with_extra("http://x".to_string(), extra);
+        let c = client_with_extra(server.base_url(), extra);
         assert_eq!(c.provider_params(), (1.0, 0.0, 1.0, 1.0));
+
+        let audio = collect(
+            c.synthesize("hello", "3", &SynthesizeOptions::default())
+                .await
+                .expect("synthesize with non-object settings"),
+        )
+        .await;
+        assert_eq!(audio, wav);
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].path, "/audio_query?speaker=3&text=hello");
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path, "/synthesis?speaker=3");
+        assert_eq!(
+            reqs[1].body_json(),
+            json!({
+                "intonationScale": 1.0,
+                "pitchScale": 0.0,
+                "speedScale": 1.0,
+                "volumeScale": 1.0,
+                "accentPhrases": [],
+                "kana": "テスト",
+                "outputSamplingRate": 24000
+            })
+        );
     }
 
     #[test]

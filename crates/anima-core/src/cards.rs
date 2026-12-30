@@ -2830,6 +2830,36 @@ mod tdd_w067_tests {
         assert_eq!(CardSpec::V3.as_str(), "chara_card_v3");
         assert_eq!(CardSpec::V2.to_string(), "chara_card_v2");
         assert_eq!(format!("{}", CardSpec::V3), "chara_card_v3");
+
+        for (fixture, spec, identifier, version, name, description) in [
+            (
+                r#"{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"V2 traveler","description":"V2 context"}}"#,
+                CardSpec::V2,
+                "chara_card_v2",
+                "2.0",
+                "V2 traveler",
+                "V2 context",
+            ),
+            (
+                r#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"V3 traveler","description":"V3 context"}}"#,
+                CardSpec::V3,
+                "chara_card_v3",
+                "3.0",
+                "V3 traveler",
+                "V3 context",
+            ),
+        ] {
+            let card = parse_card_json(fixture.as_bytes()).expect("literal fixture parses");
+            let bytes = card_to_json_bytes(&card).expect("export card");
+            let exported: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(exported["spec"], identifier);
+            assert_eq!(exported["spec_version"], version);
+            let reimported = parse_card_json(&bytes).expect("exported card reimports");
+            assert_eq!(reimported.spec, spec);
+            assert_eq!(reimported.spec_version.as_deref(), Some(version));
+            assert_eq!(reimported.name(), name);
+            assert_eq!(reimported.data.description, description);
+        }
     }
 
     #[test]

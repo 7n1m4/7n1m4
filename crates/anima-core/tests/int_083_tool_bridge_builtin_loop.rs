@@ -109,6 +109,13 @@ fn allowed_tools_serde_round_trip_preserves_web_search_acl() {
         ..Default::default()
     };
     let json = serde_json::to_string(&known).unwrap();
+    assert_eq!(json, r#"{"allowedTools":["web_search","mcp_web_search"]}"#);
+    let fixture: AiriGenerationKnown =
+        serde_json::from_str(r#"{"allowedTools":["web_search","mcp_web_search"]}"#).unwrap();
+    assert_eq!(
+        fixture.allowed_tools,
+        Some(vec!["web_search".to_string(), "mcp_web_search".to_string()])
+    );
     let back: AiriGenerationKnown = serde_json::from_str(&json).unwrap();
     assert_eq!(known, back);
     assert!(

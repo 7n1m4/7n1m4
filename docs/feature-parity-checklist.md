@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5674 mapped / 10334 retained / 4660 pending**, including **256 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5684 mapped / 10334 retained / 4650 pending**, including **255 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -112,6 +112,16 @@ Native case-ledger snapshot: **5674 mapped / 10334 retained / 4660 pending**, in
 | TC86 row 12072 · voice | Voicevox/Aivis/Player2 reject deceptive hosts, userinfo, non-loopback IPv6, schemes, query/fragment and malformed endpoints with typed sanitized errors; supported loopback counterparts accepted. Admission only, not synthesis, DNS, TLS or traffic proof. | `anima-speech` |
 | TC86 row 12073 · voice | Retired identity/case/qualified/lookalike by absent/OpenAiCompatible/OpenRouter kind matrix rejects with InvalidConfig unknown speech provider without supplied-secret echo. Negative admission only. | `anima-speech` |
 | TC86 row 12075 · voice | Unix/Windows/relative/file-URI paths and saved-model fallback yield sanitized Config before WAV/multipart construction. Typed guard-order preflight, not a counting-network witness. | `anima-stt` |
+| TC87 row 7990 · cards | Literal V2/V3 fixtures parsed, exported and reimported with exact identifiers and versions; V2 distinct outcome, V3 supporting counterpart. Typed-card serialization only, not full-field, PNG or Rune import parity. | `anima-core` |
+| TC87 row 10961 · voice | Unix test-owned executable trailing newlines trimmed via trim_end to exact hɛloː through direct espeak_g2p and KokoroSynthesizer::phonemes delegation. Default kokoro feature executed non-ignored. Trailing-newline and Unix-only witness; no installed eSpeak, model inference or audio. | `anima-speech` |
+| TC87 row 8668 · integrations | Literal canonical allowedTools JSON and independently authored decode fixture preserve exact ordered tool vector. Serialization only, not execution authority. | `anima-core` |
+| TC87 row 8995 · chat | Finite real SSE suppresses PING mapped to None, then emits token exactly once and terminates. Async declaration adaptation; no fragmentation, timing or DONE-versus-EOF claim. | `anima-llm` |
+| TC87 row 11169 · voice | Actual audio_query and synthesis requests apply non-object stored settings as outgoing scales 1/0/1/1, preserve unrelated query data and return exact bytes. No installed engine, inference, WAV or playback claim. | `anima-speech` |
+| TC87 row 12030 · cards | Explicit card selector rejects unrelated caller configuration despite identical dispatch adapter, with zero requests to that endpoint. Concrete account-confusion boundary, not universal selector isolation. | `anima-core` |
+| TC87 row 12037 · providers | Successful family deletion checks exact instances/revision/affected keys, owner pins, opaque JSON, virtual voice, unrelated account and hearing explicit missing-default. Success-path persistence, not crash, reopen or client-cache proof. | `anima-core` |
+| TC87 row 12068 · providers | Four removed LLM registry IDs absent and three removed kind tags rejected during decoding. Catalog/kind admission only, not synthetic ProviderDef or network fallback proof. | `anima-llm` |
+| TC87 row 12074 · voice | Three allowed custom identities construct despite removed-looking substrings, instance suffix and model, preserving exact identity. Construction only, not synthesis or endpoint transmission. | `anima-speech` |
+| TC87 row 12076 · voice | Hosted and file-like model IDs appear verbatim in real multipart; request override succeeds and configured local path omitted. Local HTTP only, not recognition, filesystem inference or counting-network proof. | `anima-stt` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |
