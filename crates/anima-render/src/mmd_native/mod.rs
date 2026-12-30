@@ -3164,9 +3164,36 @@ mod tdd_w159_tests {
 
     #[test]
     fn mmd_native_error_from_mmd_error_is_load() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static REGISTRATIONS: AtomicU32 = AtomicU32::new(0);
+        static RELEASES: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn register(_: *mut c_void, _: u32, _: u32) -> u32 {
+            REGISTRATIONS.fetch_add(1, Ordering::Relaxed) + 1
+        }
+        extern "C" fn release(_: *mut c_void, _: u32) {
+            RELEASES.fetch_add(1, Ordering::Relaxed);
+        }
+
         let err: MmdNativeError = MmdError::BadMagic.into();
         assert!(matches!(err, MmdNativeError::Load(MmdError::BadMagic)));
         assert!(err.to_string().contains("mmd load failed"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.pmx");
+        std::fs::write(&path, b"BAD!").unwrap();
+        let registry = TextureRegistry::new(register, release, std::ptr::null_mut());
+        let mut renderer = MmdNativeRenderer::create(registry);
+        let err = match renderer.load(path.to_str().unwrap()) {
+            Err(err) => err,
+            Ok(_) => panic!("invalid PMX magic must fail the load"),
+        };
+        assert!(matches!(err, MmdNativeError::Load(MmdError::BadMagic)));
+        assert!(err.to_string().contains("mmd load failed: bad PMX magic"));
+        assert_eq!(renderer.model_count(), 0);
+        drop(renderer);
+        assert_eq!(REGISTRATIONS.load(Ordering::Relaxed), 0);
+        assert_eq!(RELEASES.load(Ordering::Relaxed), 0);
     }
 
     // ---- slerp --------------------------------------------------------------

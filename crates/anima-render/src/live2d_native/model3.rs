@@ -988,6 +988,33 @@ mod tdd_w152_tests {
         assert_eq!(number_or(&doc, "c", 9.0), 9.0);
         assert_eq!(number_or(&doc, "d", 9.0), 9.0);
         assert_eq!(number_or(&doc, "missing", 9.0), 9.0);
+
+        let cases: [(&str, &[u8], f32, f32); 3] = [
+            (
+                "Smile",
+                br#"{"Type":"Live2D Expression","FadeInTime":2,"FadeOutTime":-1.5,"Parameters":[]}"#,
+                2.0,
+                -1.5,
+            ),
+            (
+                "Surprise",
+                br#"{"Type":"Live2D Expression","FadeInTime":0,"FadeOutTime":"3","Parameters":[]}"#,
+                0.0,
+                0.3,
+            ),
+            (
+                "Calm",
+                br#"{"Type":"Live2D Expression","FadeInTime":null,"Parameters":[]}"#,
+                0.3,
+                0.3,
+            ),
+        ];
+        for (name, bytes, fade_in, fade_out) in cases {
+            let expression = parse_expression_json(name, bytes).unwrap();
+            assert_eq!(expression.name, name);
+            assert_eq!(expression.fade_in_time, fade_in, "{name} fade in");
+            assert_eq!(expression.fade_out_time, fade_out, "{name} fade out");
+        }
     }
 
     #[test]

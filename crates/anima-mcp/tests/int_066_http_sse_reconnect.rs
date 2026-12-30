@@ -463,15 +463,30 @@ fn http_tools_call_is_error_is_result_not_failure() {
 
 #[test]
 fn http_3xx_not_followed_surfaces_as_http_status() {
-    // Redirects are not followed; a 3xx is surfaced as `McpError::HttpStatus`
-    // rather than chased (which could leak the Authorization header).
     let mut server = mockito::Server::new();
-    server
+    let mut destination = mockito::Server::new();
+    assert_ne!(
+        server.socket_address().port(),
+        destination.socket_address().port()
+    );
+    let location = format!("{}/other", destination.url());
+    let get = destination
+        .mock("GET", mockito::Matcher::Any)
+        .expect(0)
+        .create();
+    let post = destination
+        .mock("POST", mockito::Matcher::Any)
+        .expect(0)
+        .create();
+    let source = server
         .mock("POST", "/mcp")
-        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_body(mockito::Matcher::PartialJson(
+            serde_json::json!({"method": "initialize"}),
+        ))
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_request(|request| request.headers().get_all(SECRET_HEADER_NAME).iter().count() == 1)
         .with_status(302)
-        .with_header("location", "http://127.0.0.1/other")
+        .with_header("location", location.as_str())
         .with_body("moved")
         .expect(1)
         .create();
@@ -482,4 +497,7 @@ fn http_3xx_not_followed_surfaces_as_http_status() {
         Err(McpError::HttpStatus { status, .. }) => assert_eq!(status, 302),
         other => panic!("expected McpError::HttpStatus(302), got {other:?}"),
     }
+    source.assert();
+    get.assert();
+    post.assert();
 }

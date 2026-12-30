@@ -460,6 +460,34 @@ fn vrm_extensions_round_trip_public_exports() {
         extensions,
     };
     assert!(doc.extensions.vrm1.is_some());
+
+    let texture_binds = [serde_json::json!({
+        "material": 0, "scale": [0.5, 1.0], "offset": [0.25, 0.0]
+    })];
+    let authored = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 4}],
+        "nodes": [{"children": [1]}, {}],
+        "materials": [{}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {"VRMC_vrm": {
+            "humanoid": {"humanBones": {"head": {"node": 1}}},
+            "expressions": {
+                "preset": {"happy": {"isBinary": false}},
+                "custom": {"sparkle": {"isBinary": true, "textureBinds": texture_binds}}
+            }
+        }}
+    });
+    let (path, _temp) = glb(authored, vec![0; 4]);
+    let loaded = VrmDocument::load(&path).expect("load authored VRM");
+    let vrm = loaded.extensions.vrm1.expect("VRMC_vrm extension");
+    assert_eq!(vrm.humanoid.bones["head"], 1);
+    let expressions = vrm.expressions;
+    assert_eq!(expressions.preset.len(), 1);
+    assert_eq!(expressions.custom.len(), 1);
+    assert!(!expressions.preset["happy"].is_binary);
+    assert!(expressions.custom["sparkle"].is_binary);
+    assert_eq!(expressions.custom["sparkle"].texture_binds, texture_binds);
 }
 
 // ---------------------------------------------------------------------------

@@ -554,8 +554,8 @@ mod tdd_w073_tests {
         assert_eq!(client.api_key, None);
     }
 
-    #[test]
-    fn from_provider_config_trims_url_and_drops_whitespace_api_key() {
+    #[tokio::test]
+    async fn from_provider_config_trims_url_and_drops_whitespace_api_key() {
         let config = ProviderConfig {
             api_key: Some("   ".into()),
             base_url: Some("http://127.0.0.1:9999/v1//".into()),
@@ -566,6 +566,35 @@ mod tdd_w073_tests {
         assert_eq!(client.base_url, "http://127.0.0.1:9999/v1");
         assert_eq!(client.api_key, None);
         assert_eq!(client.model(), "m-1");
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/embeddings")
+            .match_header("authorization", mockito::Matcher::Missing)
+            .match_body(mockito::Matcher::Json(serde_json::json!({
+                "model": "m-1",
+                "input": ["memory query"],
+            })))
+            .expect(1)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"index":0,"embedding":[0.25,-0.5]}]}"#)
+            .create_async()
+            .await;
+        let config = ProviderConfig {
+            base_url: Some(format!("{}/v1//", server.url())),
+            ..config
+        };
+        let client = EmbeddingClient::from_provider_config(&config, "  m-1 ").unwrap();
+        let vectors = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.embed(&["memory query".to_owned()]),
+        )
+        .await
+        .expect("local embedding request must finish")
+        .unwrap();
+        assert_eq!(vectors, vec![vec![0.25, -0.5]]);
+        mock.assert_async().await;
     }
 
     #[test]

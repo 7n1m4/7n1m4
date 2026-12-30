@@ -135,6 +135,10 @@ fn cleared_frame_has_all_zero_bytes() {
 
 #[test]
 fn individual_pixel_byte_readback_matches_offset_formula() {
+    use anima_render::raster::{
+        rasterize_primitive, sample_base_color, to_rgba, Camera, Image, RasterTarget, Sample,
+    };
+
     let w: u32 = 3;
     let h: u32 = 2;
     let mut p = TexturePayload {
@@ -150,10 +154,10 @@ fn individual_pixel_byte_readback_matches_offset_formula() {
     for y in 0..h {
         for x in 0..w {
             let base = ((y * w + x) * 4) as usize;
-            p.pixels[base] = x as u8;     // R
+            p.pixels[base] = x as u8; // R
             p.pixels[base + 1] = y as u8; // G
-            p.pixels[base + 2] = 128;     // B
-            p.pixels[base + 3] = 255;     // A
+            p.pixels[base + 2] = 128; // B
+            p.pixels[base + 3] = 255; // A
         }
     }
 
@@ -170,6 +174,48 @@ fn individual_pixel_byte_readback_matches_offset_formula() {
             assert_eq!(p.pixels[base + 3], 255, "A at ({x},{y})");
         }
     }
+
+    let pages = [Image {
+        width: w,
+        height: h,
+        pixels: vec![
+            1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, // top
+            31, 32, 33, 34, 41, 42, 43, 44, 51, 52, 53, 54, // bottom
+        ],
+    }];
+    // Mirror U across the full frame so pixel centers sample reversed texel centers.
+    let quad = [
+        ([-1.5, 1.0, 0.0], 1.0, 0.0),
+        ([1.5, 1.0, 0.0], 0.0, 0.0),
+        ([1.5, -1.0, 0.0], 0.0, 1.0),
+        ([-1.5, -1.0, 0.0], 1.0, 1.0),
+    ];
+    let indices = [0, 1, 2, 0, 2, 3].map(u32::to_le_bytes);
+    let mut target = RasterTarget::new(w, h);
+    rasterize_primitive(
+        &mut target,
+        quad.len(),
+        indices.as_flattened(),
+        &Camera::default(),
+        |i| {
+            let (position, u, v) = quad[i];
+            let sample = Sample {
+                u,
+                v,
+                normal: [0.0, 0.0, 1.0],
+                depth: 0.0,
+            };
+            (position, sample)
+        },
+        &|sample| to_rgba(sample_base_color(&pages, Some(0), [1.0; 4], sample)),
+    );
+    assert_eq!(
+        target.pixels,
+        [
+            21, 22, 23, 24, 11, 12, 13, 14, 1, 2, 3, 4, // top
+            51, 52, 53, 54, 41, 42, 43, 44, 31, 32, 33, 34, // bottom
+        ]
+    );
 }
 
 #[test]

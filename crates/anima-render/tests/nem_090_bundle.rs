@@ -235,7 +235,34 @@ fn find_and_read_entry_work_on_hand_constructed_bundle() {
         hash: "aaaa".repeat(16),
         cache_hit: false,
     };
-    let entry = bundle.find_first("png").expect("hand-constructed png entry");
+    let entry = bundle
+        .find_first("png")
+        .expect("hand-constructed png entry");
     assert_eq!(entry.zip_path, "textures/tex.png");
-    assert_eq!(bundle.read_entry(entry).expect("read hand-constructed entry"), b"PNG");
+    assert_eq!(
+        bundle
+            .read_entry(entry)
+            .expect("read hand-constructed entry"),
+        b"PNG"
+    );
+
+    let zip = build_zip(&[
+        ("textures/tex.png", b"PNG"),
+        ("variants/nested/tex.png", b"alternate\0PNG"),
+    ]);
+    let cache = tempfile::tempdir().expect("temporary bundle cache");
+    for cache_hit in [false, true] {
+        let opened = ModelBundle::open_bytes_with_root(&zip, "textures", cache.path())
+            .expect("open texture bundle");
+        assert_eq!(opened.cache_hit, cache_hit);
+        let first = opened.find_first("png").expect("first texture");
+        assert_eq!(first.zip_path, "textures/tex.png");
+        let textures = opened.find(&["png"]);
+        assert_eq!(textures.len(), 2);
+        let second = textures[1];
+        assert_eq!(second.zip_path, "variants/nested/tex.png");
+        assert_ne!(first.extracted_path, second.extracted_path);
+        assert_eq!(opened.read_entry(first).unwrap(), b"PNG");
+        assert_eq!(opened.read_entry(second).unwrap(), b"alternate\0PNG");
+    }
 }

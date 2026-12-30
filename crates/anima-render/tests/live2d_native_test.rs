@@ -560,7 +560,7 @@ fn live2d_fails_loudly_without_cubism_core() {
 #[test]
 fn live2d_loads_renders_and_drives_sinks_with_mock_cubism_core() {
     let dir = tempfile::tempdir().unwrap();
-    let (model3, _zip) = write_bundle(dir.path());
+    write_bundle(dir.path());
     let mock_lib = build_mock_cubism_core(dir.path());
     if run_in_child(
         "live2d_loads_renders_and_drives_sinks_with_mock_cubism_core",
@@ -572,8 +572,43 @@ fn live2d_loads_renders_and_drives_sinks_with_mock_cubism_core() {
     }
 
     // Child: AIRI_CUBISM_CORE_LIB points at the clean-room mock built above.
-    let _ = model3;
-    exercise_mock_pipeline(fixture_dir().join("model.model3.json").to_str().unwrap());
+    let model = fixture_dir().join("model.model3.json");
+    let path = model.to_str().unwrap();
+    exercise_mock_pipeline(path);
+
+    // The callback state outlives the backend, including its final texture cleanup.
+    let mut state = RecordingRegistry::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut backend = RenderBackend::create(kind::LIVE2D, registry);
+    let handle = backend.load(path).expect("load lip-sync control");
+    assert_eq!(state.registered.load(Ordering::SeqCst), 1);
+
+    // Freeze animation time. Both quads use the same coral texture, so measure
+    // the mouth opening in the posed geometry rather than a pixel difference.
+    let [(neutral, closed_span), (speaking, open_span)] = [0.0, 0.5].map(|weight| {
+        backend.set_lip_sync(handle, weight).expect("lip sync");
+        let geometry = backend.render(handle, 0.0).expect("matched frame").geometry;
+        let pages = backend.pages(handle).expect("rasterized output");
+        assert_eq!(pages.len(), 1);
+        assert_red_pixels(&pages[0].pixels);
+        assert_eq!(geometry.draws.len(), 2);
+        let body = geometry.draws[0];
+        let mouth = geometry.draws[1];
+        assert_eq!((body.vertex_offset, body.vertex_count), (0, 4));
+        assert_eq!((mouth.vertex_offset, mouth.vertex_count), (4, 4));
+        let vertices = geometry.vertices;
+        let span = vertices[6].y - vertices[4].y;
+        assert!((span - 2.0 * (0.02 + 0.13 * weight)).abs() < 1e-6);
+        (vertices, span)
+    });
+    assert_eq!(&neutral[..4], &speaking[..4], "lip sync moved the body");
+    assert!(open_span > closed_span, "lip sync must open the mouth");
+
+    assert_eq!(state.released.load(Ordering::SeqCst), 0);
+    backend.dispose(handle).expect("dispose lip-sync control");
+    drop(backend);
+    assert_eq!(state.registered.load(Ordering::SeqCst), 1);
+    assert_eq!(state.released.load(Ordering::SeqCst), 1);
 }
 
 /// Second clean-room Core variant: every symbol except `csmUpdateModel`,
