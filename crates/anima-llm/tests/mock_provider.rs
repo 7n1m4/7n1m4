@@ -311,6 +311,25 @@ async fn unsupported_providers_report_unsupported_at_call_time() {
 
 #[tokio::test]
 async fn ollama_builds_without_api_key() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("authorization", Matcher::Missing)
+        .match_body(Matcher::PartialJson(json!({
+            "model": "llama3",
+            "stream": true,
+            "messages": [{"role": "user", "content": "Say hi"}]
+        })))
+        .with_header("content-type", "text/event-stream")
+        .with_body(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from Ollama\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .expect(1)
+        .create_async()
+        .await;
+
     let reg = ProviderRegistry::new();
     let def = reg.get("ollama").unwrap();
     // No api_key in config; local providers must build fine.
@@ -318,13 +337,21 @@ async fn ollama_builds_without_api_key() {
         def,
         ProviderConfig {
             api_key: None,
-            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            base_url: Some(format!("{}/v1", server.url())),
             model: Some("llama3".into()),
             extra_json: serde_json::Map::new(),
         },
     )
     .unwrap();
     assert_eq!(client.id(), "ollama");
+
+    let mut request = simple_request();
+    request.model = "llama3".into();
+    let mut stream = client.stream(request).await.unwrap();
+    let (deltas, _, finishes) = collect_text(&mut stream).await;
+    assert_eq!(deltas, ["Hello from Ollama"]);
+    assert_eq!(finishes, ["stop"]);
+    mock.assert_async().await;
 }
 
 #[tokio::test]

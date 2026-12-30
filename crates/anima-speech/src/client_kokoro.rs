@@ -749,6 +749,7 @@ mod tests {
         let segments = split_sentences("Hello world. How are you? Fine!");
         assert_eq!(segments.len(), 3);
         assert!(segments[0].ends_with('.'));
+        assert_eq!(segments, ["Hello world.", " How are you?", " Fine!"]);
     }
 
     #[test]

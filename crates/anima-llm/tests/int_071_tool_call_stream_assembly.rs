@@ -217,6 +217,13 @@ fn multi_tool_call_arguments_interleaved_across_splits() {
 
 #[test]
 fn text_and_tool_calls_mixed_across_splits() {
+    use anima_llm::{
+        ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, ToolSpec, build_client,
+    };
+    use futures_util::StreamExt as _;
+    use mockito::{Matcher, Server};
+    use std::fmt::Write as _;
+
     let frame1 = format!(
         "data: {}\n\n",
         serde_json::to_string(&json!({
@@ -279,11 +286,79 @@ fn text_and_tool_calls_mixed_across_splits() {
         let calls = accumulate_tool_calls(&items);
         assert_eq!(calls.len(), 1, "split at byte {split}");
         assert_eq!(
-            calls[0].arguments,
-            r#"{"x":"1"}+="#,
+            calls[0].arguments, r#"{"x":"1"}+="#,
             "split at byte {split}"
         );
     }
+
+    // Put the same three deltas in the adapter's choices envelope.
+    let mut body = String::new();
+    for (index, frame) in [frame1, frame2, frame3].iter().enumerate() {
+        let mut choice: Value =
+            serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap();
+        if index == 2 {
+            choice["finish_reason"] = "tool_calls".into();
+        }
+        writeln!(body, "data: {{\"choices\":[{choice}]}}\n").unwrap();
+    }
+    body.push_str("data: [DONE]\n\n");
+    let mut server = Server::new();
+    let post = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("accept", "text/event-stream")
+        .match_body(Matcher::PartialJson(json!({
+            "model": "mixed-model",
+            "stream": true,
+            "messages": [{"role": "user", "content": "Calculate"}],
+            "tools": [{"type": "function", "function": {"name": "calc"}}]
+        })))
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .create();
+    let client = build_client(
+        ProviderRegistry::new().get("openai-compatible").unwrap(),
+        ProviderConfig {
+            base_url: Some(format!("{}/v1", server.url())),
+            api_key: Some("sk-test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut request = ChatRequest::new(
+        "mixed-model",
+        vec![ChatMessage::text(Role::User, "Calculate")],
+    );
+    request
+        .tools
+        .push(ToolSpec::new("calc", "Calculate", r#"{"type":"object"}"#));
+    let consume = async {
+        let mut stream = client.stream(request).await.unwrap();
+        let mut arguments = String::new();
+        for (index, text) in ["Thinking", ", ", "2"].into_iter().enumerate() {
+            let chunk = stream.next().await.expect("missing mixed delta").unwrap();
+            assert_eq!(chunk.delta, text);
+            assert_eq!(
+                chunk.finish_reason.as_deref(),
+                (index == 2).then_some("tool_calls")
+            );
+            assert_eq!(chunk.tool_calls.len(), 1);
+            let call = &chunk.tool_calls[0];
+            assert_eq!(call.id.as_deref(), Some("call_1"));
+            if index == 0 {
+                assert_eq!(call.name, "calc");
+            }
+            arguments.push_str(&call.arguments);
+        }
+        assert_eq!(arguments, r#"{"x":"1"}+="#);
+        assert!(stream.next().await.is_none());
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), consume).await })
+        .expect("mixed SSE stream timed out");
+    post.assert();
 }
 
 // ---------------------------------------------------------------------------

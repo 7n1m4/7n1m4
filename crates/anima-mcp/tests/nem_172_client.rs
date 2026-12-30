@@ -57,6 +57,36 @@ fn pid_and_is_closed_before_close() {
 fn close_consumes_client_without_panic() {
     let client = McpStdioClient::spawn("/bin/true", &[], None).unwrap();
     client.close();
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        let client = McpStdioClient::spawn("/bin/sleep", &["30"], None).unwrap();
+        let pid = client.pid().expect("sleep child PID");
+        // Pin this process's procfs directory so PID reuse cannot redirect the check.
+        let child = std::fs::File::open(format!("/proc/{pid}")).unwrap();
+        let stat = format!("/proc/self/fd/{}/stat", child.as_raw_fd());
+        let record = std::fs::read_to_string(&stat).unwrap();
+        let (_, fields) = record.rsplit_once(')').unwrap();
+        let mut fields = fields.split_whitespace();
+        let state = fields.next().unwrap();
+        let parent = fields.next().unwrap().parse::<u32>().unwrap();
+        assert_eq!(parent, std::process::id());
+        assert!(
+            !matches!(state, "Z" | "X" | "x"),
+            "child {pid} already exited"
+        );
+
+        client.close();
+
+        // An exited but unreaped child still has a readable stat entry.
+        match std::fs::metadata(&stat) {
+            Err(err) if matches!(err.raw_os_error(), Some(2 | 3)) => {} // ENOENT or ESRCH
+            Err(err) => panic!("cannot verify reaping of child {pid}: {err}"),
+            Ok(_) => panic!("close returned without reaping child {pid}"),
+        }
+    }
 }
 
 #[test]

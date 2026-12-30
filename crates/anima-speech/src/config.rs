@@ -923,23 +923,50 @@ mod tdd_w002_tests {
 
     #[test]
     fn player2_game_key_extra_variants_build() {
-        // String game_key.
-        let mut cfg = cfg_with("player2-speech", None);
-        cfg.extra
-            .insert("game_key".to_owned(), serde_json::json!("my-game"));
-        assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use futures_util::StreamExt as _;
 
-        // Missing game_key (defaults internally).
-        assert_eq!(
-            built_id(build_tts_client(cfg_with("player2-speech", None))),
-            "player2-speech"
-        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for (key, expected) in [
+                (Some(serde_json::json!("my-game")), "my-game"),
+                (None, "airi"),
+                (Some(serde_json::json!(42)), "airi"),
+            ] {
+                let server =
+                    MockHttpServer::start([MockResponse::json(200, r#"{"data":"AQID"}"#)]).await;
+                let mut cfg = cfg_with("player2-speech", None);
+                cfg.base_url = Some(server.base_url());
+                if let Some(key) = key {
+                    cfg.extra.insert("game_key".to_owned(), key);
+                }
+                let client = build_tts_client(cfg).expect("Player2 builds");
+                assert_eq!(client.id(), "player2-speech");
+                let mut stream = client
+                    .synthesize("hello", "voice", &SynthesizeOptions::default())
+                    .await
+                    .expect("local Player2 synthesis");
+                let mut audio = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    audio.extend_from_slice(&chunk.unwrap());
+                }
+                assert_eq!(audio, [1, 2, 3]);
 
-        // Non-string game_key falls back internally.
-        let mut cfg = cfg_with("player2-speech", None);
-        cfg.extra
-            .insert("game_key".to_owned(), serde_json::json!(42));
-        assert_eq!(built_id(build_tts_client(cfg)), "player2-speech");
+                let requests = server.requests();
+                assert_eq!(requests.len(), 1);
+                let request = &requests[0];
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.path, "/tts/speak");
+                assert_eq!(request.header("player2-game-key"), Some(expected));
+                let body = request.body_json();
+                assert_eq!(body["text"], "hello");
+                assert!(body.get("game_key").is_none());
+            }
+        });
     }
 
     fn assert_kokoro_factory(id: &str, result: Result<Arc<dyn SpeechSynthesizer>, SpeechError>) {

@@ -715,7 +715,27 @@ mod tdd_w111_tests {
         let empty = std::path::Path::new("");
         let client = McpStdioClient::spawn_with_cwd("/bin/cat", &[], None, Some(empty))
             .expect("empty cwd must be treated as unset");
-        assert!(client.pid().is_some_and(|pid| pid > 0));
+        let pid = client.pid().expect("empty-cwd child must have a pid");
+        assert!(pid > 0);
+        #[cfg(target_os = "linux")]
+        let empty_cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
         client.close();
+
+        #[cfg(target_os = "linux")]
+        {
+            let unset = cat_client();
+            let pid = unset.pid().expect("unset-cwd child must have a pid");
+            assert!(pid > 0);
+            let unset_cwd = std::fs::read_link(format!("/proc/{pid}/cwd"));
+            unset.close();
+
+            let parent = std::env::current_dir().unwrap().canonicalize().unwrap();
+            let actual = empty_cwd.expect("empty-cwd child directory must be readable");
+            assert_eq!(
+                actual,
+                unset_cwd.expect("unset-cwd child directory must be readable")
+            );
+            assert_eq!(actual, parent);
+        }
     }
 }

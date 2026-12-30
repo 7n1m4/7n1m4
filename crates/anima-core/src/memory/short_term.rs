@@ -2444,6 +2444,15 @@ mod tdd_w076_tests {
         repo.insert(&mk("d10-b", "2026-11-10", Some("u1"))).unwrap();
         repo.insert(&mk("d11", "2026-11-11", None)).unwrap();
         repo.insert(&mk("d12", "2026-11-12", None)).unwrap();
+        let oldest = repo.list_by_day("2026-11-10").unwrap();
+        assert_eq!(oldest.len(), 2);
+        for (id, universe) in [("d10-a", None), ("d10-b", Some("u1"))] {
+            assert!(
+                oldest
+                    .iter()
+                    .any(|row| row.id == id && row.universe_id.as_deref() == universe)
+            );
+        }
 
         let svc = ShortTermMemoryService::with_shared_providers(
             db.clone(),
@@ -2457,8 +2466,15 @@ mod tdd_w076_tests {
         // Pruning to the newest 2 distinct days deletes BOTH rows on the
         // oldest day (the cap counts distinct days, not rows).
         assert_eq!(svc.prune().unwrap(), 2);
-        assert_eq!(repo.count().unwrap(), 2);
         let remaining = repo.count().unwrap();
+        assert_eq!(remaining, 2);
+        assert!(repo.list_by_day("2026-11-10").unwrap().is_empty());
+        for (id, day) in [("d11", "2026-11-11"), ("d12", "2026-11-12")] {
+            let rows = repo.list_by_day(day).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, id);
+            assert_eq!(rows[0].day, day);
+        }
 
         let svc0 = ShortTermMemoryService::with_shared_providers(
             db.clone(),
@@ -2472,6 +2488,9 @@ mod tdd_w076_tests {
         let deleted_all = svc0.prune().unwrap();
         assert_eq!(deleted_all as u64, remaining);
         assert_eq!(repo.count().unwrap(), 0);
+        for day in ["2026-11-11", "2026-11-12"] {
+            assert!(repo.list_by_day(day).unwrap().is_empty());
+        }
         // Pruning an empty table is a no-op success.
         assert_eq!(svc0.prune().unwrap(), 0);
     }
