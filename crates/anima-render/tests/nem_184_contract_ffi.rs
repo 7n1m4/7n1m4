@@ -91,10 +91,45 @@ fn register_texture_zero_dimensions_mints_id() {
 
 #[test]
 fn release_texture_never_fails_even_for_unknown_id() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Register(u32, u32, u32),
+        Release(u32),
+    }
+
+    unsafe extern "C" fn register(ctx: *mut c_void, width: u32, height: u32) -> u32 {
+        // SAFETY: The test owns the trace and callbacks run synchronously.
+        let events = unsafe { &mut *ctx.cast::<Vec<Event>>() };
+        events.push(Event::Register(width, height, 57));
+        57
+    }
+
+    unsafe extern "C" fn release(ctx: *mut c_void, id: u32) {
+        // SAFETY: The same trace remains live through backend destruction.
+        let events = unsafe { &mut *ctx.cast::<Vec<Event>>() };
+        events.push(Event::Release(id));
+    }
+
+    let mut events = Vec::<Event>::with_capacity(3);
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut events).cast());
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let known = backend.register_texture(32, 16).expect("register texture");
+    assert_eq!(known, 57);
     backend
         .release_texture(u32::MAX)
         .expect("release must not fail for an unknown texture id");
+    let expected = [
+        Event::Register(32, 16, 57),
+        Event::Release(u32::MAX),
+        Event::Release(57),
+    ];
+    assert_eq!(events, expected[..2]);
+    backend
+        .release_texture(known)
+        .expect("release known texture");
+    assert_eq!(events, expected);
+    drop(backend);
+    assert_eq!(events, expected);
 }
 
 #[test]

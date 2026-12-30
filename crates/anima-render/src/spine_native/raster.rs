@@ -1788,6 +1788,36 @@ mod tdd_w158_tests {
         assert_eq!(page.width, 0);
         assert_eq!(page.height, 0);
         assert!(page.pixels.is_empty());
+
+        let green = PageImage {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 255, 0, 255],
+        };
+        let mut raster = AnimaSpineRaster::new(vec![page, green], 0.1);
+        let vertices = [(-1.0, -1.0), (1.0, -1.0), (0.0, 1.0)].map(|(x, y)| SpineRasterVertex {
+            x,
+            y,
+            ..Default::default()
+        });
+        let center = ((raster.height / 2 * raster.width + raster.width / 2) * 4) as usize;
+        for (slot, expected) in [(0, [128, 128, 128, 128]), (1, [0, 128, 0, 128])] {
+            let draw = SpineRasterDraw {
+                page: slot,
+                blend: 0,
+                alpha: 0.5,
+                vertex_count: 3,
+                index_count: 3,
+                ..Default::default()
+            };
+            raster.render_frame(&vertices, &[0, 1, 2], &[draw]);
+            assert_eq!(
+                &raster.output_pixels[center..center + 4],
+                &expected,
+                "slot {slot}"
+            );
+            assert_eq!(&raster.output_pixels[..4], &[0, 0, 0, 0], "slot {slot}");
+        }
     }
 
     #[test]

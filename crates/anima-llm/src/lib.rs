@@ -331,14 +331,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compat_chat_client_trait_object() {
-        // airi-core consumes Arc<dyn ChatClient>; ensure the blanket impl works.
+    #[tokio::test]
+    async fn compat_chat_client_trait_object() {
+        use futures_util::StreamExt as _;
+        use mockito::Matcher;
+
         let reg = ProviderRegistry::new();
         let def = reg.get("ollama").unwrap();
-        let compat: Arc<dyn ChatClient> =
-            Arc::new(OpenAiCompatibleClient::new(*def, ProviderConfig::default()).unwrap());
-        let _ = compat;
+        let mut client = OpenAiCompatibleClient::new(*def, ProviderConfig::default()).unwrap();
+        let mut server = mockito::Server::new_async().await;
+        client.config.base_url = Some(format!("{}/v1", server.url()));
+        let compat: Arc<dyn ChatClient> = Arc::new(client);
+
+        let mut completion = |message: &str| {
+            server
+                .mock("POST", "/v1/chat/completions")
+                .match_header("authorization", Matcher::Missing)
+                .match_body(Matcher::Json(serde_json::json!({
+                    "model": "local-model",
+                    "messages": [{"role": "user", "content": message}],
+                    "stream": true,
+                })))
+                .with_header("content-type", "text/event-stream")
+                .expect(1)
+        };
+        let first = completion("first question")
+            .with_body(concat!(
+                "data: {\"error\":{\"message\":\"model unavailable\"}}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"poison\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
+        let second = completion("second question")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"second reply\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
+
+        let request = |message: &str| {
+            ChatRequest::new("local-model", vec![ChatMessage::text(Role::User, message)])
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = compat.stream_chat(request("first question")).await.unwrap();
+            assert!(matches!(
+                stream.next().await,
+                Some(Err(LlmError::Provider(message))) if message == "model unavailable"
+            ));
+            assert!(stream.next().await.is_none(), "late frame after error");
+
+            let mut stream = compat
+                .stream_chat(request("second question"))
+                .await
+                .unwrap();
+            for (text, reason) in [("second reply", None), ("", Some("stop"))] {
+                let chunk = stream
+                    .next()
+                    .await
+                    .expect("missing second-turn event")
+                    .unwrap();
+                assert_eq!(chunk.delta, text);
+                assert_eq!(chunk.finish_reason.as_deref(), reason);
+                assert!(chunk.reasoning.is_none());
+                assert!(chunk.tool_calls.is_empty());
+            }
+            assert!(stream.next().await.is_none());
+        })
+        .await
+        .expect("both loopback streams must terminate");
+        first.assert_async().await;
+        second.assert_async().await;
     }
 }
 

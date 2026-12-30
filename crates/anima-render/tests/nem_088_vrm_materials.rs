@@ -38,6 +38,9 @@ fn plain_material() -> serde_json::Value {
 /// Default material colors and textures are exact and stable.
 #[test]
 fn default_exact_values() {
+    use anima_render::raster::Sample;
+    use anima_render::vrm_native::raster::shading::shade_fragment;
+
     let p = MtoonParams::default();
     assert_eq!(p.base_color, [1.0, 1.0, 1.0, 1.0]);
     assert_eq!(p.shade_color, [0.7, 0.7, 0.7, 1.0]);
@@ -48,6 +51,40 @@ fn default_exact_values() {
     assert_eq!(p.emissive_texture, None);
     assert_eq!(p.rim_mix, 0.0);
     assert_eq!(p.alpha_cutoff, 0.0);
+
+    let document = doc(
+        serde_json::json!([
+            {"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}},
+            {}
+        ]),
+        VrmExtensions::default(),
+    );
+    let materials = extract_mtoon(&document);
+    assert_eq!(materials.len(), 2);
+    let (red, neutral) = (&materials[0], &materials[1]);
+    assert_eq!(red.base_color, [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(neutral.base_color, p.base_color);
+    assert_eq!(neutral.shade_color, p.shade_color);
+    assert_eq!(neutral.toon_shades, p.toon_shades);
+    assert_eq!(neutral.shade_multiply_texture, None);
+    assert_eq!(neutral.main_texture, None);
+    assert_eq!(neutral.emissive, [0.0; 3]);
+    assert_eq!(neutral.emissive_texture, None);
+
+    let sample = Sample {
+        u: 0.0,
+        v: 0.0,
+        normal: [-0.4, 0.6, 0.7],
+        depth: 0.0,
+    };
+    assert_eq!(
+        shade_fragment(Some(red), &sample, red.base_color),
+        [255, 0, 0, 255]
+    );
+    assert_eq!(
+        shade_fragment(Some(neutral), &sample, neutral.base_color),
+        [255, 255, 255, 255]
+    );
 }
 
 /// Empty document yields an empty vec (no materials to iterate).

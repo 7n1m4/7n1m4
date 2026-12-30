@@ -91,27 +91,85 @@ fn tool_content_text_joins_edges() {
 
 #[test]
 fn tool_content_other_preserves_type_and_raw_verbatim() {
-    let raw = json!({"type": "image", "data": "abc", "mime": "image/png"});
-    let block = McpToolContent::Other {
-        content_type: "image".into(),
-        raw: raw.clone(),
-    };
-    match block {
-        McpToolContent::Other { content_type, raw } => {
-            assert_eq!(content_type, "image");
-            assert_eq!(raw, json!({"type": "image", "data": "abc", "mime": "image/png"}));
-        }
-        McpToolContent::Text(_) => panic!("expected Other variant"),
-    }
+    let mut server = mockito::Server::new();
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")}
+            }
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "gallery", "version": "1.0"}
+                }
+            })
+            .to_string(),
+        )
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .with_status(202)
+        .create();
+    let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+    client.initialize().unwrap();
+    initialize.assert();
+    initialized.assert();
 
-    // Absent `type` is surfaced as "unknown" by the caller; here we simply
-    // confirm the field is stored verbatim as supplied.
-    let unknown = McpToolContent::Other {
-        content_type: "unknown".into(),
-        raw: json!({"foo": 1}),
-    };
-    assert!(matches!(unknown, McpToolContent::Other { .. }));
-    assert!(single_text_excludes_other(&[unknown]));
+    let image = json!({"type": "image", "data": "abc", "mime": "image/png"});
+    let untyped = json!({"foo": 1});
+    let call = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "preview", "arguments": {"page": 3}}
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 2,
+                "result": {"content": [
+                    {"type": "text", "text": "before"},
+                    image,
+                    untyped,
+                    {"type": "text", "text": "after"}
+                ]}
+            })
+            .to_string(),
+        )
+        .create();
+    let result = client.tools_call("preview", json!({"page": 3})).unwrap();
+    call.assert();
+
+    assert_eq!(result.text(), "before\nafter");
+    assert_eq!(
+        result.content,
+        [
+            McpToolContent::Text("before".into()),
+            McpToolContent::Other {
+                content_type: "image".into(),
+                raw: image,
+            },
+            McpToolContent::Other {
+                content_type: "unknown".into(),
+                raw: untyped,
+            },
+            McpToolContent::Text("after".into()),
+        ]
+    );
+    let unknown = &result.content[2];
+    assert!(single_text_excludes_other(std::slice::from_ref(unknown)));
 }
 
 fn single_text_excludes_other(blocks: &[McpToolContent]) -> bool {

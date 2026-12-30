@@ -567,8 +567,40 @@ mod tdd_w039_tests {
         }
     }
 
-    #[test]
-    fn with_model_overrides_default_and_preserves_base_and_key() {
+    #[tokio::test]
+    async fn with_model_overrides_default_and_preserves_base_and_key() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        fn model_field<'a>(body: &'a [u8], boundary: &str) -> &'a [u8] {
+            let delimiter = format!("\r\n--{boundary}");
+            let delimiter = delimiter.as_bytes();
+            let mut rest = body
+                .strip_prefix(&delimiter[2..])
+                .expect("initial boundary");
+            let mut model = None;
+            while rest != b"--\r\n" {
+                let part = rest.strip_prefix(b"\r\n").expect("part start");
+                let end = find_subslice(part, delimiter).expect("next boundary");
+                rest = &part[end + delimiter.len()..];
+                let part = &part[..end];
+                let split = find_subslice(part, b"\r\n\r\n").expect("part headers");
+                let headers = std::str::from_utf8(&part[..split]).unwrap();
+                if headers.lines().any(|line| {
+                    line.strip_prefix("Content-Disposition: form-data;")
+                        .is_some_and(|params| {
+                            params.split(';').any(|p| p.trim() == r#"name="model""#)
+                        })
+                }) {
+                    assert!(
+                        model.replace(&part[split + 4..]).is_none(),
+                        "duplicate model"
+                    );
+                }
+            }
+            model.expect("missing model part")
+        }
+
         let client = OpenAiTranscribeClient::new("https://example.test/v1/", Some("k".to_string()))
             .with_model("whisper-large-v3-turbo");
         assert_eq!(client.model, "whisper-large-v3-turbo");
@@ -577,6 +609,64 @@ mod tdd_w039_tests {
         // Chaining a second override replaces rather than appends.
         let client = client.with_model(String::from("other-model"));
         assert_eq!(client.model, "other-model");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let client = OpenAiTranscribeClient {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            ..OpenAiTranscribeClient::new(base, Some("synthetic-key".to_string()))
+        }
+        .with_model("whisper-large-v3-turbo")
+        .with_model(String::from("other-model"));
+
+        for (requested, expected, transcript) in [
+            (Some("request-model"), "request-model", "first recording"),
+            (None, "other-model", "second recording"),
+        ] {
+            let mut request = sample_request();
+            request.model = requested.map(str::to_owned);
+            let upload = client.transcribe_pcm(request);
+            let capture = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new((&mut stream).take(16 * 1024));
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                assert!(headers.starts_with("POST /v1/audio/transcriptions HTTP/"));
+                let header = |key: &str| {
+                    headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                        .expect("request header")
+                        .1
+                        .trim()
+                };
+                assert_eq!(header("authorization"), "Bearer synthetic-key");
+                let boundary = header("content-type")
+                    .strip_prefix("multipart/form-data; boundary=")
+                    .expect("multipart boundary");
+                let length: usize = header("content-length").parse().unwrap();
+                assert!((1..=16 * 1024).contains(&length));
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                assert_eq!(model_field(&body, boundary), expected.as_bytes());
+
+                let reply = format!(r#"{{"text":"{transcript}"}}"#);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(upload, capture)
+            })
+            .await
+            .expect("loopback transcription timed out");
+            assert_eq!(result.unwrap(), transcript);
+        }
     }
 
     #[test]

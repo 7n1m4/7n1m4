@@ -239,16 +239,64 @@ fn delete_one_universe_entry_stays_absent_after_reopen() {
 
 #[test]
 fn stored_journal_entry_constructible() {
-    let _ = StoredJournalEntry {
-        id: "x".to_string(),
-        kind: "note".to_string(),
-        content: "c".to_string(),
-        embedding: None,
-        created_at: 1,
-        updated_at: 1,
-        character_id: None,
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("partial-reopen.sqlite");
+    let global = JournalScope::all();
+    let character = JournalScope {
+        character_id: Some("shared".to_string()),
         universe_id: None,
     };
+    let universe = JournalScope {
+        character_id: None,
+        universe_id: Some("shared".to_string()),
+    };
+    let both = JournalScope {
+        character_id: Some("shared".to_string()),
+        universe_id: Some("shared".to_string()),
+    };
+    let inputs = [
+        (&global, "c"),
+        (&character, "  character note\n"),
+        (&universe, "\nuniverse note  "),
+    ];
+    let (ids, before) = {
+        let repo = JournalRepo::new(Database::open(&path).expect("open db"));
+        let ids = inputs.map(|(scope, content)| {
+            repo.append_scoped("note", content, None, scope)
+                .expect("append note")
+        });
+        let rows = repo.list_recent(10).expect("read persisted notes");
+        (ids, rows)
+    };
+    assert_eq!(before.len(), inputs.len());
+
+    let repo = JournalRepo::new(Database::open(&path).expect("reopen db"));
+    let all = repo.search_scoped(&global, 10).expect("search all");
+    assert_eq!(all.len(), inputs.len());
+    for ((scope, content), id) in inputs.into_iter().zip(ids) {
+        let original: &StoredJournalEntry = before
+            .iter()
+            .find(|row| row.id == id)
+            .expect("persisted note by generated id");
+        assert_eq!(original.kind, "note");
+        assert_eq!(original.content, content);
+        assert_eq!(original.character_id, scope.character_id);
+        assert_eq!(original.universe_id, scope.universe_id);
+        assert_eq!(original.updated_at, original.created_at);
+        assert!(original.embedding.is_none());
+        assert!(
+            all.contains(original),
+            "note {id} changed or missing after reopen"
+        );
+        if scope != &global {
+            let filtered = repo.search_scoped(scope, 10).expect("search partial scope");
+            assert_eq!(filtered.as_slice(), std::slice::from_ref(original));
+        }
+    }
+    assert!(repo
+        .search_scoped(&both, 10)
+        .expect("search pair")
+        .is_empty());
 }
 
 #[test]

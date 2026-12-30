@@ -473,15 +473,29 @@ async fn openrouter_empty_200_body_yields_no_audio_error() {
     }])
     .await;
 
-    let client = build_openrouter_client(&server, Some("sk-empty-body"));
+    let canary = "sk-empty-body";
+    let client = build_openrouter_client(&server, Some(canary));
     let opts = SynthesizeOptions::default();
     let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("empty body must fail"),
         Err(e) => e,
     };
-    assert!(matches!(err, SpeechError::Provider(_)));
-    assert_eq!(server.requests().len(), 1);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].method == "POST" && reqs[0].path == "/chat/completions");
+    let bearer = format!("Bearer {canary}");
+    assert!(reqs[0].header("authorization") == Some(bearer.as_str()));
+
+    let SpeechError::Provider(message) = &err else {
+        panic!("expected a provider error for the empty stream");
+    };
+    assert!(message.contains("openrouter-audio-speech"));
+    assert!(message.contains("no audio deltas"));
+    for text in [message.as_str(), &err.to_string(), &format!("{err:?}")] {
+        assert!(!text.contains(canary) && !text.contains(&bearer));
+    }
 }
 
 // ---- OpenRouter: sequential requests ----
