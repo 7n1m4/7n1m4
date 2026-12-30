@@ -646,16 +646,36 @@ mod tests {
 
     #[tokio::test]
     async fn transcribe_empty_blob_errors_before_model_load() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let client = WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/model.bin")));
-        let req = SttRequest {
-            pcm_s16le: Vec::new(),
+        let request = |pcm_s16le| SttRequest {
+            pcm_s16le,
             sample_rate: crate::SAMPLE_RATE_HZ,
             language: None,
             model: None,
             prompt: None,
         };
-        let err = client.transcribe_pcm(req).await.unwrap_err();
-        assert!(matches!(err, SttError::Config(_)));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reader_count = Arc::clone(&reads);
+        let verified = WhisperLocalClient::from_verified_bytes(move || {
+            reader_count.fetch_add(1, Ordering::Relaxed);
+            Err(SttError::Config("model read refused".into()))
+        });
+        for source in [&client, &verified] {
+            let err = source
+                .transcribe_pcm(request(Vec::new()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, SttError::Config(msg) if msg == "cannot transcribe an empty PCM blob")
+            );
+        }
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+
+        let err = verified.transcribe_pcm(request(vec![1])).await.unwrap_err();
+        assert!(matches!(err, SttError::Config(msg) if msg == "model read refused"));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

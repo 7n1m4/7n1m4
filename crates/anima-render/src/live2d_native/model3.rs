@@ -736,39 +736,51 @@ mod tests {
 
     #[test]
     fn idle_group_is_case_insensitive_with_first_group_fallback() {
+        let mut tap = idle_motion();
+        tap["Curves"][0]["Segments"] = serde_json::json!([0.0, 0.0, 0, 2.0, -20.0]);
+        let tap = tap.to_string();
+        let idle = idle_motion().to_string();
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "m.moc3", b"x");
-        write_file(
-            dir.path(),
-            "idle.motion3.json",
-            idle_motion().to_string().as_bytes(),
-        );
+        write_file(dir.path(), "tap.motion3.json", tap.as_bytes());
+        write_file(dir.path(), "idle.motion3.json", idle.as_bytes());
         let doc = serde_json::json!({
             "FileReferences": {
                 "Moc": "m.moc3",
                 "Textures": [],
-                "Motions": { "iDlE": [{ "File": "idle.motion3.json" }] }
+                "Motions": {
+                    "Tap": [{ "File": "tap.motion3.json" }],
+                    "iDlE": [{ "File": "idle.motion3.json" }]
+                }
             }
         });
         write_file(dir.path(), "g.model3.json", doc.to_string().as_bytes());
-        assert!(load_model(dir.path()).unwrap().idle_motion.is_some());
+        let selected = load_model(dir.path()).unwrap().idle_motion.expect("iDlE");
+        assert_eq!(
+            selected.evaluate("Parameter", "ParamAngleX", 1.0),
+            Some(5.0)
+        );
 
         let dir2 = tempfile::tempdir().unwrap();
         write_file(dir2.path(), "m.moc3", b"x");
-        write_file(
-            dir2.path(),
-            "tap.motion3.json",
-            idle_motion().to_string().as_bytes(),
-        );
+        write_file(dir2.path(), "tap.motion3.json", tap.as_bytes());
+        write_file(dir2.path(), "wave.motion3.json", idle.as_bytes());
         let doc2 = serde_json::json!({
             "FileReferences": {
                 "Moc": "m.moc3",
                 "Textures": [],
-                "Motions": { "Tap": [{ "File": "tap.motion3.json" }] }
+                "Motions": {
+                    "Tap": [{ "File": "tap.motion3.json" }],
+                    "Wave": [{ "File": "wave.motion3.json" }]
+                }
             }
         });
         write_file(dir2.path(), "g.model3.json", doc2.to_string().as_bytes());
-        assert!(load_model(dir2.path()).unwrap().idle_motion.is_some());
+        let fallback = load_model(dir2.path()).unwrap().idle_motion.expect("Tap");
+        assert_eq!(
+            fallback.evaluate("Parameter", "ParamAngleX", 1.0),
+            Some(-10.0)
+        );
     }
 
     #[test]

@@ -398,14 +398,19 @@ mod tdd_w039_tests {
         assert!(none.api_key.is_none());
     }
 
-    #[test]
-    fn new_accepts_string_base_url_and_empty_base_url() {
+    #[tokio::test]
+    async fn new_accepts_string_base_url_and_empty_base_url() {
         let client = OpenAiTranscribeClient::new(String::from("https://example.test/v2/"), None);
         assert_eq!(client.base_url(), "https://example.test/v2");
         let empty = OpenAiTranscribeClient::new("", None);
         assert_eq!(empty.base_url(), "");
         let slashes = OpenAiTranscribeClient::new("///", None);
         assert_eq!(slashes.base_url(), "");
+
+        for invalid in [empty, slashes] {
+            let result = invalid.transcribe_pcm(sample_request()).await;
+            assert!(matches!(result, Err(SttError::Http(err)) if err.is_builder()));
+        }
     }
 
     #[test]

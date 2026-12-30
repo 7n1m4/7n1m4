@@ -148,21 +148,72 @@ fn output_on_null_returns_one() {
 
 #[test]
 fn render_null_raster_is_noop() {
-    let v = SpineRasterVertex::default();
+    let tmp = TempDir::new().expect("temp dir");
+    let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
+    let raster =
+        unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 0.125) };
+    assert!(!raster.is_null());
+
+    // Paint a white triangle on a separate live target before either null call.
+    let vertices = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)].map(|(x, y)| SpineRasterVertex {
+        x,
+        y,
+        z: 0.0,
+        u: (x + 1.0) * 0.5,
+        v: (y + 1.0) * 0.5,
+    });
     let indices: [u32; 3] = [0, 1, 2];
+    let paint = SpineRasterDraw {
+        alpha: 1.0,
+        vertex_count: 3,
+        index_count: 3,
+        ..Default::default()
+    };
+    unsafe {
+        anima_spine_raster_render(raster, vertices.as_ptr(), 3, indices.as_ptr(), 3, &paint, 1)
+    };
+    let before = output_pixels(raster);
+    assert_eq!(pixel(&before.2, before.0, 16, 48), [255; 4]);
+    assert_eq!(pixel(&before.2, before.0, 48, 16), [0; 4]);
+
+    let v = SpineRasterVertex::default();
     let draw = SpineRasterDraw::default();
     // Must not panic even with non-null geometry slices; null raster is a no-op.
+    unsafe { anima_spine_raster_render(ptr::null_mut(), &v, 1, indices.as_ptr(), 3, &draw, 1) };
+    assert_eq!(v, SpineRasterVertex::default());
+    assert_eq!(indices, [0, 1, 2]);
+    assert_eq!(draw, SpineRasterDraw::default());
+    assert!(
+        output_pixels(raster) == before,
+        "null render changed the live frame"
+    );
+
+    // A valid draw at half opacity would visibly replace the control if misdirected.
+    let mut sentinels = vertices;
+    let mut order = [2, 0, 1];
+    let mut draws = [SpineRasterDraw {
+        alpha: 0.5,
+        ..paint
+    }];
+    let inputs = (sentinels, order, draws);
     unsafe {
         anima_spine_raster_render(
             ptr::null_mut(),
-            &v,
-            1,
-            indices.as_ptr(),
+            sentinels.as_mut_ptr(),
             3,
-            &draw,
+            order.as_mut_ptr(),
+            3,
+            draws.as_mut_ptr(),
             1,
         )
     };
+    let after = output_pixels(raster);
+    unsafe { anima_spine_raster_destroy(raster) };
+    assert_eq!((sentinels, order, draws), inputs);
+    assert!(
+        after == before,
+        "null triangle render changed the live frame"
+    );
 }
 
 #[test]

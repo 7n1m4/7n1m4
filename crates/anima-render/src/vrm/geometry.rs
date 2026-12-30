@@ -312,31 +312,74 @@ mod tdd_w136_tests {
 
     #[test]
     fn primitive_without_positions_is_rejected_by_gltf_validation() {
-        // glTF validation (inside gltf::import) requires a POSITION attribute,
-        // so build_primitive's no-positions fallback is unreachable via load.
+        let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+        let load = |json: &serde_json::Value, bin: Option<&[u8]>| {
+            let glb = gltf::binary::Glb {
+                header: gltf::binary::Header {
+                    magic: *b"glTF",
+                    version: 2,
+                    length: 0,
+                },
+                json: serde_json::to_vec(json).unwrap().into(),
+                bin: bin.map(Into::into),
+            };
+            std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+            VrmDocument::load(file.path())
+        };
+        let assert_missing = |err: anyhow::Error, index: usize| {
+            let Some(gltf::Error::Validation(errors)) = err.downcast_ref::<gltf::Error>() else {
+                panic!("expected glTF validation failure, got: {err}");
+            };
+            let path = gltf::json::Path::new()
+                .field("meshes")
+                .index(0)
+                .field("primitives")
+                .index(index)
+                .field("attributes")
+                .key("POSITION");
+            assert_eq!(
+                errors.as_slice(),
+                &[(path, gltf::json::validation::Error::Missing)]
+            );
+        };
+
         let json = serde_json::json!({
             "asset": {"version": "2.0"},
             "materials": [{}],
             "meshes": [{"primitives": [{"material": 0, "attributes": {}}]}]
         });
-        let glb = gltf::binary::Glb {
-            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
-            json: serde_json::to_vec(&json).unwrap().into(),
-            bin: None,
-        };
-        let path = std::env::temp_dir().join(format!(
-            "tdd_w136_nopos_{}.vrm",
-            std::process::id()
-        ));
-        std::fs::write(&path, glb.to_vec().unwrap()).unwrap();
-        let err = VrmDocument::load(PathBuf::from(&path))
-            .expect_err("primitive without POSITION must fail glTF validation");
-        let _ = std::fs::remove_file(&path);
-        let text = err.to_string();
-        assert!(
-            text.contains("POSITION") || text.contains("Missing data") || text.contains("attributes"),
-            "got: {text}"
-        );
+        assert_missing(load(&json, None).unwrap_err(), 0);
+
+        let bin = f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let mut mesh = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "materials": [{}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                           "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+            "meshes": [{"primitives": [
+                {"material": 0, "attributes": {"POSITION": 0}},
+                {"material": 0, "attributes": {"POSITION": 0}}
+            ]}]
+        });
+        let control = load(&mesh, Some(&bin)).expect("both primitives have positions");
+        let primitives = control.gltf.meshes().next().unwrap().primitives();
+        assert_eq!(primitives.len(), 2);
+        for primitive in primitives {
+            assert_eq!(
+                primitive.get(&gltf::Semantic::Positions).unwrap().index(),
+                0
+            );
+        }
+
+        for index in 0..2 {
+            mesh["meshes"][0]["primitives"][index]["attributes"] = serde_json::json!({});
+            let err = load(&mesh, Some(&bin))
+                .expect_err("primitive without POSITION must fail glTF validation");
+            assert_missing(err, index);
+            mesh["meshes"][0]["primitives"][index]["attributes"]["POSITION"] = 0.into();
+        }
     }
 
     #[test]

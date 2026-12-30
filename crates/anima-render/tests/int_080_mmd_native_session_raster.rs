@@ -437,11 +437,24 @@ fn session_geometry_without_render_is_stable() {
     let (mut r, handle) = load_model(dir.path(), &[("あ", "a")]);
 
     let before = r.frame_geometry(handle).expect("geometry before render");
-    let _ = r.render(handle, 1.0 / 60.0).expect("render");
-    let after = r.frame_geometry(handle).expect("geometry after render");
+    let mouth = 0.6;
+    r.set_lip_sync(handle, mouth).expect("queue mouth opening");
+    for _ in 0..2 {
+        assert_eq!(r.frame_geometry(handle).expect("pending geometry"), before);
+        assert_eq!(r.lip_sync(handle).expect("pending lip sync"), mouth);
+    }
 
-    // frame_geometry does not advance time: geometry shape is stable across
-    // calls that don't render, and renders produce the same counts.
+    let rendered = r.render(handle, 1.0 / 60.0).expect("render");
+    // The fixture's あ morph moves vertex 0 by +0.5 along X at full weight.
+    let dx = rendered.geometry.vertices[0].x - before.vertices[0].x;
+    assert!(
+        (dx - 0.5 * 0.7 * mouth).abs() < 1e-6,
+        "mouth displacement: {dx}"
+    );
+    let after = r.frame_geometry(handle).expect("geometry after render");
+    assert_eq!(after, rendered.geometry);
+    assert_eq!(r.frame_geometry(handle).expect("repeat geometry"), after);
+    assert_eq!(r.lip_sync(handle).expect("retained lip sync"), mouth);
     assert_eq!(before.vertices.len(), after.vertices.len());
     assert_eq!(before.indices.len(), after.indices.len());
     assert_eq!(before.draws.len(), after.draws.len());

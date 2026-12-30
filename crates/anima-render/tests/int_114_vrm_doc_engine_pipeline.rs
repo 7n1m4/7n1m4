@@ -337,33 +337,36 @@ fn vrm_engine_tick_stability() {
 /// Applying an expression weight deterministically changes morphed vertices.
 #[test]
 fn vrm_engine_expression_changes_vertices() {
-    let mut engine =
-        Engine::load(temp_vrm(&expression_fixture_bytes()).path()).expect("fixture must load");
+    let file = temp_vrm(&expression_fixture_bytes());
+    let mut engine = Engine::load(file.path()).expect("fixture must load");
+    let mut neutral = Engine::load(file.path()).expect("neutral fixture must load");
     let exprs = engine.available_expressions();
     assert!(!exprs.is_empty(), "fixture should define expressions");
+    assert!(exprs.iter().any(|name| name == "happy"));
 
-    let first_expr = &exprs[0];
-    let before: Vec<Vec<f32>> = (0..engine.primitive_count())
-        .map(|i| engine.vertex_floats(i).unwrap().to_vec())
-        .collect();
-
-    engine.set_expression_weight(first_expr, 1.0);
+    engine.set_expression_weight("happy", 1.0);
     for _ in 0..200 {
         engine.tick(16.0);
+        neutral.tick(16.0);
     }
 
-    let after: Vec<Vec<f32>> = (0..engine.primitive_count())
-        .map(|i| engine.vertex_floats(i).unwrap().to_vec())
-        .collect();
-
-    let changed = before
-        .iter()
-        .zip(after.iter())
-        .any(|(b, a)| b.iter().zip(a.iter()).any(|(x, y)| (x - y).abs() > 1e-4));
+    let happy = engine.vertex_floats(0).unwrap();
+    let rest = neutral.vertex_floats(0).unwrap();
+    let deltas = [0usize, 1, 2].map(|vertex| {
+        let offset = vertex * 16;
+        [0usize, 1, 2].map(|axis| happy[offset + axis] - rest[offset + axis])
+    });
+    let changed = deltas.iter().flatten().any(|delta| delta.abs() > 1e-4);
     assert!(
         changed,
-        "expression '{first_expr}' should morph at least one vertex"
+        "expression 'happy' should morph at least one vertex"
     );
+    for (vertex, [x, y, z]) in deltas.into_iter().enumerate() {
+        assert!(
+            (x - 0.25).abs() < 1e-4 && y.abs() < 1e-4 && z.abs() < 1e-4,
+            "unexpected 'happy' displacement at vertex {vertex}: [{x}, {y}, {z}]"
+        );
+    }
 }
 
 /// Applying five-vowel viseme weights deterministically changes vertices.

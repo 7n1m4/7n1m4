@@ -793,12 +793,15 @@ fn spine_partial_set_options_preserves_untouched_keys() {
     let mut backend = RenderBackend::create(kind::SPINE, registry);
     // Configure everything at load: idle on, speed 0 (frozen), mix 0
     // (no startup blend), scale 0.5.
+    let path = path.to_str().unwrap();
+    let options =
+        r#"{"renderScale":0.5,"animationSpeed":0,"idleAnimationEnabled":true,"mixDuration":0}"#;
     let handle = backend
-        .load_with_options(
-            path.to_str().unwrap(),
-            Some(r#"{"renderScale":0.5,"animationSpeed":0,"idleAnimationEnabled":true,"mixDuration":0}"#),
-        )
+        .load_with_options(path, Some(options))
         .expect("load with full options");
+    let control = backend
+        .load_with_options(path, Some(options))
+        .expect("load control");
     let pages = backend.pages(handle).expect("pages at load");
     assert_eq!((pages[0].width, pages[0].height), (256, 256));
 
@@ -806,12 +809,19 @@ fn spine_partial_set_options_preserves_untouched_keys() {
     let frozen_a = backend.render(handle, 0.5).expect("frozen a");
     let frozen_b = backend.render(handle, 0.5).expect("frozen b");
     assert_eq!(frozen_a.geometry.vertices, frozen_b.geometry.vertices);
+    for frozen in [&frozen_a, &frozen_b] {
+        let expected = backend.render(control, 0.5).expect("frozen control");
+        assert_eq!(frozen.geometry, expected.geometry);
+    }
 
     // Partial update: only animationSpeed. renderScale is untouched,
     // so the output page stays 256x256.
-    backend
-        .set_options(handle, r#"{"animationSpeed":2.0}"#)
-        .expect("partial set_options");
+    let speed = r#"{"animationSpeed":2.0}"#;
+    for model in [handle, control] {
+        backend
+            .set_options(model, speed)
+            .expect("partial set_options");
+    }
     let pages = backend.pages(handle).expect("pages after partial update");
     assert_eq!(
         (pages[0].width, pages[0].height),
@@ -828,14 +838,25 @@ fn spine_partial_set_options_preserves_untouched_keys() {
         "preserved idleAnimationEnabled=true lets the pose advance"
     );
 
-    // mixDuration was 0 at load and untouched: re-asserting the same
-    // speed repeatedly still advances (no blend reset freezes it).
-    backend
-        .set_options(handle, r#"{"animationSpeed":2.0}"#)
-        .expect("repeat partial update");
-    let still = backend.render(handle, 0.25).expect("render after repeat");
-    assert!(!still.geometry.vertices.is_empty());
+    let matched = backend.render(control, 0.25).expect("advanced control");
+    assert_eq!(advanced.geometry, matched.geometry);
 
+    // Repeat only on the subject. Sample at 0.75s, before the 1s idle loop wraps.
+    backend
+        .set_options(handle, speed)
+        .expect("repeat partial update");
+    let expected = backend
+        .render(control, 0.125)
+        .expect("uninterrupted playback");
+    let continued = backend.render(handle, 0.125).expect("render after repeat");
+    assert!(!continued.geometry.vertices.is_empty());
+    assert_ne!(continued.geometry.vertices, advanced.geometry.vertices);
+    assert_ne!(continued.geometry.vertices, frozen_a.geometry.vertices);
+    assert_eq!(continued.geometry, expected.geometry);
+    let pages = backend.pages(handle).expect("pages after repeat");
+    assert_eq!((pages[0].width, pages[0].height), (256, 256));
+
+    backend.dispose(control).expect("dispose control");
     backend.dispose(handle).expect("dispose");
     drop(backend);
     drop_recording_state(state);
