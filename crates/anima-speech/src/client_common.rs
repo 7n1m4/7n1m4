@@ -310,11 +310,90 @@ mod tdd_w007_tests {
 
     // ---- http_client ----------------------------------------------------
 
-    #[test]
-    fn http_client_builds_for_various_timeouts() {
+    #[tokio::test]
+    async fn http_client_builds_for_various_timeouts() {
+        async fn accept_request(
+            listener: &tokio::net::TcpListener,
+            expected_line: &[u8],
+        ) -> tokio::net::TcpStream {
+            let (mut stream, _) = listener.accept().await.expect("accept timeout request");
+            let mut headers = [0_u8; 4096];
+            let mut len = 0;
+            loop {
+                assert!(len < headers.len(), "fixture request headers exceed limit");
+                let read = stream
+                    .read(&mut headers[len..])
+                    .await
+                    .expect("read timeout request");
+                assert_ne!(read, 0, "request closed before headers arrived");
+                len += read;
+                if headers[..len].windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            assert!(headers[..len].starts_with(expected_line));
+            stream
+        }
+
         for secs in [0_u64, 1, 30, 3600] {
             let _client = http_client(secs).expect("http_client should build");
         }
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("bind timeout fixture");
+            let base = format!("http://{}", listener.local_addr().expect("fixture address"));
+            let short_client = http_client(1).expect("short-deadline client builds");
+            let long_client = http_client(30).expect("long-deadline client builds");
+            let (long_arrived_tx, long_arrived_rx) = tokio::sync::oneshot::channel();
+            let (short_arrived_tx, short_arrived_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+
+            let fixture = async {
+                let mut long_stream =
+                    accept_request(&listener, b"GET /long HTTP/1.1\r\n").await;
+                long_arrived_tx.send(()).expect("signal long request arrival");
+                let short_stream =
+                    accept_request(&listener, b"GET /short HTTP/1.1\r\n").await;
+                short_arrived_tx
+                    .send(())
+                    .expect("signal short request arrival");
+                // Neither request gets a response until the short deadline fires.
+                release_rx.await.expect("release delayed response");
+                long_stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\ndelayed-ok")
+                    .await
+                    .expect("write delayed response");
+                long_stream.shutdown().await.expect("close delayed response");
+                drop(short_stream);
+            };
+            let long_request = async {
+                let response = long_client
+                    .get(format!("{base}/long"))
+                    .send()
+                    .await
+                    .expect("long deadline permits the delayed response");
+                assert_eq!(response.status(), reqwest::StatusCode::OK);
+                assert_eq!(response.text().await.expect("delayed body"), "delayed-ok");
+            };
+            let short_request = async {
+                // Start the short budget only after the long request is waiting,
+                // so the successful response outlasts the entire short budget.
+                long_arrived_rx.await.expect("long request reached fixture");
+                let (result, arrived) = tokio::join!(
+                    short_client.get(format!("{base}/short")).send(),
+                    short_arrived_rx,
+                );
+                arrived.expect("short request reached fixture");
+                let error = result.expect_err("withheld response must hit the short deadline");
+                assert!(error.is_timeout(), "expected a request timeout, got {error}");
+                release_tx.send(()).expect("release longer-budget request");
+            };
+            tokio::join!(fixture, long_request, short_request);
+        })
+        .await
+        .expect("timeout fixture completes within its finite guard");
     }
 
     #[tokio::test]

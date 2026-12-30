@@ -507,8 +507,8 @@ mod tdd_w073_tests {
         );
     }
 
-    #[test]
-    fn new_trims_model_and_strips_all_trailing_slashes_from_base_url() {
+    #[tokio::test]
+    async fn new_trims_model_and_strips_all_trailing_slashes_from_base_url() {
         let client = EmbeddingClient::new(
             "http://127.0.0.1:9999/v1///".to_owned(),
             Some("sk-x".to_owned()),
@@ -517,6 +517,34 @@ mod tdd_w073_tests {
         assert_eq!(client.model(), "custom-model");
         assert_eq!(client.base_url, "http://127.0.0.1:9999/v1");
         assert_eq!(client.api_key.as_deref(), Some("sk-x"));
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/embeddings")
+            .match_header("authorization", "Bearer sk-x")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "model": "custom-model",
+                "input": ["normalization query"],
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"index":0,"embedding":[0.125,0.25]}]}"#)
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(
+            format!("{}/v1///", server.url()),
+            Some("sk-x".to_owned()),
+            "  custom-model  ",
+        );
+        let vectors = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.embed(&["normalization query".to_owned()]),
+        )
+        .await
+        .expect("local embedding request must finish")
+        .unwrap();
+        assert_eq!(vectors, vec![vec![0.125, 0.25]]);
+        mock.assert_async().await;
     }
 
     #[test]

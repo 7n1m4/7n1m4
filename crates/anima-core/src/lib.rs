@@ -381,18 +381,28 @@ mod tests {
             metadata: serde_json::json!({}),
         };
         messages.insert(&kept_msg).unwrap();
+        let sessions = anima_store::SessionRepo::new(db.clone());
+        let session_count = sessions.list().unwrap().len();
 
         // Foreign keys reject a message for a nonexistent session.
         let lost_msg = StoredMessage {
+            id: new_id(),
             session_id: "missing".to_string(),
             ..kept_msg.clone()
         };
+        assert_ne!(lost_msg.id, kept_msg.id);
         assert!(messages.insert(&lost_msg).is_err());
 
         let kept = messages.list(&session.id).unwrap();
         assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, kept_msg.id);
+        assert_eq!(kept[0].session_id, kept_msg.session_id);
+        assert_eq!(kept[0].role, kept_msg.role);
         assert_eq!(kept[0].content, "keep-me");
+        assert_eq!(kept[0].created_at, kept_msg.created_at);
+        assert_eq!(kept[0].metadata, kept_msg.metadata);
         assert!(messages.list("missing").unwrap().is_empty());
+        assert_eq!(sessions.list().unwrap().len(), session_count);
         assert_eq!(anima_store::SessionRepo::new(db).list().unwrap().len(), 1);
     }
 }

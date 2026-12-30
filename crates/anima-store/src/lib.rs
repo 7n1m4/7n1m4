@@ -3300,72 +3300,97 @@ mod tests {
     fn memory_embedding_repo_upsert_list_filter_delete() {
         let db = test_db();
         let repo = MemoryEmbeddingRepo::new(db.clone());
-        let latest_by_kind = |kind: Option<&str>| -> Vec<MemoryEmbeddingRecord> {
-            db.with_connection(|conn| {
-                let mut out = Vec::new();
-                match kind {
-                    Some(kind) => {
-                        let mut stmt = conn.prepare(
-                            "select id, kind, content, vector, created_at
-                             from memory_embeddings where kind = ?1 order by created_at desc, rowid desc limit ?2",
-                        )?;
-                        let rows = stmt.query_map(params![kind, 10_i64], read_embedding_row)?;
-                        for row in rows {
-                            out.push(row?);
-                        }
-                    }
-                    None => {
-                        let mut stmt = conn.prepare(
-                            "select id, kind, content, vector, created_at
-                             from memory_embeddings order by created_at desc, rowid desc limit ?1",
-                        )?;
-                        let rows = stmt.query_map(params![10_i64], read_embedding_row)?;
-                        for row in rows {
-                            out.push(row?);
-                        }
-                    }
-                }
-                let collected: Result<Vec<MemoryEmbeddingRecord>> =
-                    out.into_iter().collect();
-                collected
+        let journal = JournalRepo::new(db.clone());
+        let j1 = journal.append("note", "first journal", None).unwrap();
+        let j2 = journal.append("note", "second journal", None).unwrap();
+        SummaryRepo::new(db.clone())
+            .insert(&StoredSummary {
+                id: "2026-11-09".to_string(),
+                day: "2026-11-09".to_string(),
+                content: "daily summary".to_string(),
+                source_session_ids: vec![],
+                token_estimate: 2,
+                created_at: 20,
+                character_id: None,
+                universe_id: None,
             })
-            .unwrap()
-        };
-        for (id, kind, created_at) in [
-            ("j1", "journal", 10_i64),
-            ("summary:2026-11-09", "summary", 20_i64),
-            ("j2", "journal", 30_i64),
+            .unwrap();
+        for (id, kind, content, created_at) in [
+            (j1.as_str(), "journal", "first journal", 10_i64),
+            ("summary:2026-11-09", "summary", "daily summary", 20_i64),
+            (j2.as_str(), "journal", "second journal", 30_i64),
         ] {
             repo.upsert(&MemoryEmbeddingRecord {
                 id: id.to_string(),
                 kind: kind.to_string(),
-                content: format!("content of {id}"),
+                content: content.to_string(),
                 vector: vec![1.0, 0.0],
                 created_at,
             })
             .expect("upsert");
         }
         assert_eq!(repo.count().unwrap(), 3);
-        let journals = latest_by_kind(Some("journal"));
+        let journals = repo
+            .list_for_prompt(10, Some("journal"), &SummaryScope::all())
+            .unwrap();
         assert_eq!(
             journals.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            vec!["j2", "j1"]
+            vec![j2.as_str(), j1.as_str()]
         );
+        let summaries = repo
+            .list_for_prompt(10, Some("summary"), &SummaryScope::all())
+            .unwrap();
+        assert_eq!(
+            summaries.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["summary:2026-11-09"]
+        );
+        let all = repo
+            .list_for_prompt(10, None, &SummaryScope::all())
+            .unwrap();
+        assert_eq!(
+            all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![j2.as_str(), "summary:2026-11-09", j1.as_str()]
+        );
+        // Prompt candidates must match live source text, including after an index overwrite.
+        db.with_connection(|conn| {
+            conn.execute(
+                "update journal_entries set content = ?1 where id = ?2",
+                params!["updated", j1],
+            )?;
+            Ok(())
+        })
+        .unwrap();
         // Upsert overwrites by id.
         repo.upsert(&MemoryEmbeddingRecord {
-            id: "j1".to_string(),
+            id: j1.clone(),
             kind: "journal".to_string(),
             content: "updated".to_string(),
             vector: vec![0.0, 1.0],
             created_at: 40,
         })
         .unwrap();
-        let all = latest_by_kind(None);
-        assert_eq!(all[0].id, "j1");
+        assert_eq!(repo.count().unwrap(), 3);
+        let all = repo
+            .list_for_prompt(10, None, &SummaryScope::all())
+            .unwrap();
+        assert_eq!(all[0].id, j1);
         assert_eq!(all[0].content, "updated");
-        assert!(repo.delete("j1").unwrap());
-        assert!(!repo.delete("j1").unwrap());
+        assert_eq!(all[0].vector, vec![0.0_f32, 1.0]);
+        assert_eq!(all[0].created_at, 40);
+        assert_eq!(
+            all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![j1.as_str(), j2.as_str(), "summary:2026-11-09"]
+        );
+        assert!(repo.delete(&j1).unwrap());
+        assert!(!repo.delete(&j1).unwrap());
         assert_eq!(repo.count().unwrap(), 2);
+        let remaining = repo
+            .list_for_prompt(10, None, &SummaryScope::all())
+            .unwrap();
+        assert_eq!(
+            remaining.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![j2.as_str(), "summary:2026-11-09"]
+        );
     }
 
     #[test]

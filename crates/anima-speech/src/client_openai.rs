@@ -695,6 +695,27 @@ mod tdd_w015_tests {
                 0
             }
         );
+        let expected = format!(
+            "openai-test answered 400 for audio/speech: {}…",
+            "x".repeat(512)
+        );
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m == &expected),
+            "expected exact trimmed response prefix and ellipsis, got: {err:?}"
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path, "/audio/speech");
+        assert_eq!(
+            requests[0].header("Authorization"),
+            Some("Bearer sk-test-key")
+        );
+        assert_eq!(requests[0].header("Content-Type"), Some("application/json"));
+        assert_eq!(
+            requests[0].body_json(),
+            json!({"model": "tts-1", "input": "hi", "voice": "v"})
+        );
     }
 
     #[tokio::test]

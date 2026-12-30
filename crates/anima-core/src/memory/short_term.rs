@@ -1233,10 +1233,54 @@ mod tests {
 
     #[tokio::test]
     async fn summarize_day_rejects_bad_day_and_unknown_provider() {
+        struct RecordingClient {
+            inner: MockChatClient,
+            calls: Mutex<usize>,
+            requests: Mutex<Vec<ChatRequest>>,
+        }
+
+        #[async_trait]
+        impl ChatProvider for RecordingClient {
+            fn id(&self) -> &str {
+                *self.calls.lock().unwrap() += 1;
+                self.inner.id()
+            }
+
+            async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+                *self.calls.lock().unwrap() += 1;
+                self.inner.models().await
+            }
+
+            async fn stream(&self, req: ChatRequest) -> Result<ChatStream, anima_llm::LlmError> {
+                *self.calls.lock().unwrap() += 1;
+                self.requests.lock().unwrap().push(req.clone());
+                self.inner.stream(req).await
+            }
+        }
+
         let (_dir, db) = test_db();
         let session = seed_session(&db, "s", "t", &[("user", "hi")]);
+        let repo = SummaryRepo::new(db.clone());
+        let existing = StoredSummary {
+            id: "existing-summary".to_string(),
+            day: "2026-11-10".to_string(),
+            content: "preserve this summary".to_string(),
+            source_session_ids: vec![session.id.clone()],
+            token_estimate: 4,
+            created_at: 1,
+            character_id: None,
+            universe_id: None,
+        };
+        repo.insert(&existing).unwrap();
+        let before_count = repo.count().unwrap();
+        let client = Arc::new(RecordingClient {
+            inner: MockChatClient::scripted(&["must not be generated"]),
+            calls: Mutex::new(0),
+            requests: Mutex::new(Vec::new()),
+        });
         let svc = ShortTermMemoryService::new(db.clone());
-        assert!(svc
+        svc.register_client("mock", client.clone());
+        let err = svc
             .summarize_day_scoped(
                 "11-10",
                 std::slice::from_ref(&session),
@@ -1246,7 +1290,20 @@ mod tests {
                 &SummaryScope::all(),
             )
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("day must be a YYYY-MM-DD key"),
+            "{err:#}"
+        );
+        assert_eq!(
+            *client.calls.lock().unwrap(),
+            0,
+            "malformed day must be rejected before calling the provider"
+        );
+        assert!(client.requests.lock().unwrap().is_empty());
+        assert_eq!(repo.count().unwrap(), before_count);
+        assert_eq!(repo.list_by_day("2026-11-10").unwrap(), [existing]);
+        assert!(repo.list_by_day("11-10").unwrap().is_empty());
 
         let session2 = seed_session(&db, "s2", "t", &[("user", "hi")]);
         let err = svc

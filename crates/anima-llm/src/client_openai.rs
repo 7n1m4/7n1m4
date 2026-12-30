@@ -302,9 +302,74 @@ mod tdd_w029_tests {
         assert_eq!(client.api_key(), None);
     }
 
-    #[test]
-    fn request_body_helpers_cover_messages_tool_calls_and_stream_flag() {
-        // Mirrors the body `stream()` assembles from these pure helpers.
+    #[tokio::test]
+    async fn request_body_helpers_cover_messages_tool_calls_and_stream_flag() {
+        use futures_util::StreamExt as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind request fixture");
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let client = OpenAiCompatibleClient::new(
+            def("openai-compatible"),
+            config(Some("sk-test"), Some(&base_url)),
+        )
+        .expect("local client config");
+        let capture = async move {
+            let (mut socket, _) = listener.accept().await.expect("accept stream POST");
+            let mut wire = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            let header_end = loop {
+                let count = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("read request headers");
+                assert_ne!(count, 0, "request ended before headers");
+                wire.extend_from_slice(&buffer[..count]);
+                assert!(
+                    wire.len() <= 64 * 1024,
+                    "request headers exceed fixture bound"
+                );
+                if let Some(end) = wire.windows(4).position(|part| part == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = std::str::from_utf8(&wire[..header_end]).expect("HTTP headers");
+            let mut lines = headers.split("\r\n");
+            assert_eq!(lines.next(), Some("POST /v1/chat/completions HTTP/1.1"));
+            let content_length = lines
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .expect("JSON request content length")
+                .1
+                .trim()
+                .parse::<usize>()
+                .expect("numeric content length");
+            assert!(
+                content_length <= 64 * 1024,
+                "request body exceeds fixture bound"
+            );
+            while wire.len() < header_end + content_length {
+                let count = socket.read(&mut buffer).await.expect("read request body");
+                assert_ne!(count, 0, "request ended before body");
+                wire.extend_from_slice(&buffer[..count]);
+            }
+            let body: serde_json::Value =
+                serde_json::from_slice(&wire[header_end..header_end + content_length])
+                    .expect("captured stream request JSON");
+            let sse = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write finite SSE");
+            socket.shutdown().await.expect("close fixture response");
+            body
+        };
         let mut req = ChatRequest::new(
             "gpt-test",
             vec![
@@ -333,29 +398,15 @@ mod tdd_w029_tests {
             "weather lookup",
             "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
         )];
-        let mut body = serde_json::Map::new();
-        body.insert("model".into(), req.model.clone().into());
-        body.insert(
-            "messages".into(),
-            serde_json::Value::Array(common::openai_messages(
-                req.system.clone(),
-                req.messages.clone(),
-            )),
-        );
-        body.insert("stream".into(), true.into());
-        if let Some(t) = req.temperature {
-            body.insert("temperature".into(), t.into());
-        }
-        if let Some(n) = req.max_tokens {
-            body.insert("max_tokens".into(), n.into());
-        }
-        if let Some(p) = req.top_p {
-            body.insert("top_p".into(), p.into());
-        }
-        if let Some(tools) = common::openai_tools(&req).expect("valid tool schema") {
-            body.insert("tools".into(), tools);
-        }
-        let body = serde_json::Value::Object(body);
+        let send = async {
+            let mut stream = client.stream(req).await.expect("open production stream");
+            assert!(stream.next().await.is_none(), "finite SSE ends at DONE");
+        };
+        let (body, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(capture, send)
+        })
+        .await
+        .expect("request capture and SSE finish within fixture deadline");
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["stream"], true);
         assert_eq!(body["temperature"], 0.5);
@@ -369,6 +420,7 @@ mod tdd_w029_tests {
             body["messages"][1],
             serde_json::json!({"role":"user","content":"hi"})
         );
+        assert_eq!(body["messages"][2]["role"], "assistant");
         assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call-1");
         assert_eq!(
             body["messages"][2]["tool_calls"][0]["function"]["name"],
@@ -385,6 +437,14 @@ mod tdd_w029_tests {
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(body["tools"][0]["function"]["name"], "get_weather");
         assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
+        assert_eq!(
+            body["tools"][0]["function"]["description"],
+            "weather lookup"
+        );
+        assert_eq!(
+            body["tools"][0]["function"]["parameters"]["properties"]["city"]["type"],
+            "string"
+        );
     }
 
     #[test]

@@ -2307,12 +2307,28 @@ mod tests {
     #[test]
     fn zip_read_rejects_out_of_range_local_header_offset() {
         let archive = zip_stored(&[("a.txt", b"hello".as_slice())]).expect("zip");
-        // The single central-directory entry's local-header offset lives at +42.
-        let cd_offset = archive.len() - 22 - 46;
-        let mut tampered = archive.clone();
+        assert!(zip_read(&archive).is_ok());
+        let eocd_pos = find_eocd(&archive).expect("end-of-central-directory");
+        let cd_offset =
+            u32::from_le_bytes(archive[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as usize;
+        assert_eq!(&archive[cd_offset..cd_offset + 4], b"PK\x01\x02");
+        // The verified central-directory entry's local-header offset lives at +42.
+        let local_offset =
+            u32::from_le_bytes(archive[cd_offset + 42..cd_offset + 46].try_into().unwrap())
+                as usize;
+        assert_eq!(&archive[local_offset..local_offset + 4], b"PK\x03\x04");
+        let mut tampered = archive;
         tampered[cd_offset + 42..cd_offset + 46].copy_from_slice(&u32::MAX.to_le_bytes());
 
-        assert!(zip_read(&tampered).is_err());
+        let error = zip_read(&tampered)
+            .err()
+            .expect("out-of-range local header must be rejected")
+            .to_string();
+        assert!(
+            error == "truncated local file header for entry \"a.txt\" at offset 4294967295"
+                || error == "local-file-header offset overflow",
+            "unexpected rejection: {error}"
+        );
     }
 
     /// A central directory whose declared size runs past the end of the buffer
