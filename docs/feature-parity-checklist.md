@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5632 mapped / 10334 retained / 4702 pending**, including **269 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5633 mapped / 10334 retained / 4701 pending**, including **268 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -72,6 +72,7 @@ Native case-ledger snapshot: **5632 mapped / 10334 retained / 4702 pending**, in
 | Start an ACP agent after a failed start | After confirmation, if starting the agent fails during initialization, show safe generic failure feedback and restore Start. Choosing Start again requires a fresh confirmation; the failed attempt does not reduce launch requirements. This verifies existing start-failure behavior, without changing launch rules or showing remote state. | `integrations` |
 | Run a discovered External Tool | Enter JSON-object arguments, review the selected tool and server, then confirm to run it once. Cancel keeps the browser and argument draft. Empty result display text reports its content-item count; whitespace is preserved and tool-reported errors remain failures. Long results wrap without changing their text or font. | `integrations` |
 | Read an ACP prompt’s completion | Use Prompt session on an agent started with your confirmation. With an idle local session selected, an empty or whitespace-only message shows “Enter a prompt first.” without sending a prompt. The selected session and draft stay available for correction. Reply text, including whitespace, takes precedence over a safely displayed stop reason. With neither, explicit empty-completion feedback appears instead of a blank reply. A reported “cancelled” reason is attributed to the agent, not the user. | `integrations` |
+| Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |
 | Export a saved character | Choose the destination for the selected card. The file contains the saved JSON, not an unsaved draft. An unavailable card fails before the chooser opens. | `library` |
 | Review or delete a daily summary in Memory | Check the day before confirming. Cancel keeps both summaries. A press begun before Cancel cannot delete a summary after the dialog reopens. Confirming names the day and distinguishes deletion from an already missing summary. A rejected entry, summary or chip must not leave a previous success message showing. Edit vs New keeps the selected day; a missing row shows copy and cannot be resurrected; newer typing is retained for review on conflict; deletion stays confirmed. | `memory` |
