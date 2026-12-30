@@ -3018,7 +3018,10 @@ fn session_selection_agent() {
     let Ok(mode) = std::env::var(REPLY_FIXTURE) else {
         return;
     };
-    let permission_log = if matches!(mode.as_str(), "null-options" | "name-fallback") {
+    let permission_log = if matches!(
+        mode.as_str(),
+        "null-options" | "name-fallback" | "scalar-fallback"
+    ) {
         Some(std::path::PathBuf::from(
             std::env::var_os("ANIMA_RUNE_ACP_PERMISSION_LOG").unwrap(),
         ))
@@ -3142,22 +3145,49 @@ fn session_selection_agent() {
             Some("session/new") if mode == "name-fallback" => {
                 json!({"sessionId":"tc68-private-remote-session-38162"})
             }
+            Some("session/new") if mode == "scalar-fallback" => {
+                json!({"sessionId":"tc69-private-remote-session-48173"})
+            }
             Some("session/new") => json!({"sessionId": "external-id"}),
-            Some("session/prompt") if mode == "name-fallback" => {
+            Some("session/prompt")
+                if matches!(mode.as_str(), "name-fallback" | "scalar-fallback") =>
+            {
+                let scalar = mode == "scalar-fallback";
+                let request_id = if scalar { 969 } else { 968 };
+                let reject = if scalar {
+                    "tc69-reject-once"
+                } else {
+                    "tc68-reject-once"
+                };
+                let allow = if scalar {
+                    "tc69-allow-once"
+                } else {
+                    "tc68-allow-once"
+                };
+                let completion = if scalar {
+                    "Owned scalar permission request rejected."
+                } else {
+                    "Owned permission request rejected."
+                };
+                let tool_call = if scalar {
+                    json!("weird")
+                } else {
+                    json!({"title":"", "name":"run_cmd", "kind":"", "rawInput":{
+                        "body":"tc68-private-raw-input-canary",
+                        "configuration":std::env::var("ANIMA_RUNE_ACP_PRIVATE_CANARY").unwrap()
+                    }})
+                };
                 let mut responses = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(permission_log.as_ref().unwrap())
                     .unwrap();
-                let ask = json!({"jsonrpc":"2.0", "id":968, "method":"session/request_permission", "params":{
+                let ask = json!({"jsonrpc":"2.0", "id":request_id, "method":"session/request_permission", "params":{
                     "sessionId":request["params"]["sessionId"],
-                    "toolCall":{"title":"", "name":"run_cmd", "kind":"", "rawInput":{
-                        "body":"tc68-private-raw-input-canary",
-                        "configuration":std::env::var("ANIMA_RUNE_ACP_PRIVATE_CANARY").unwrap()
-                    }},
+                    "toolCall":tool_call,
                     "options":[
-                        {"optionId":"tc68-allow-once", "kind":"allow_once", "name":"Allow once"},
-                        {"optionId":"tc68-reject-once", "kind":"reject_once", "name":"Reject"}
+                        {"optionId":allow, "kind":"allow_once", "name":"Allow once"},
+                        {"optionId":reject, "kind":"reject_once", "name":"Reject"}
                     ]
                 }});
                 writeln!(responses, "{ask}").unwrap();
@@ -3172,14 +3202,14 @@ fn session_selection_agent() {
                 responses.flush().unwrap();
                 assert_eq!(
                     answer,
-                    json!({"jsonrpc":"2.0", "id":968, "result":{
-                        "outcome":{"outcome":"selected", "optionId":"tc68-reject-once"}
+                    json!({"jsonrpc":"2.0", "id":request_id, "result":{
+                        "outcome":{"outcome":"selected", "optionId":reject}
                     }})
                 );
                 let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
                     "sessionId":request["params"]["sessionId"],
                     "update":{"sessionUpdate":"agent_message_chunk", "content":{
-                        "type":"text", "text":"Owned permission request rejected."
+                        "type":"text", "text":completion
                     }}
                 }});
                 writeln!(out, "{update}").unwrap();
@@ -6221,11 +6251,45 @@ fn acp_registry_refresh_replaces_saved_peers_without_starting_agents() {
 #[cfg(target_os = "linux")]
 #[test]
 fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
+    permission_fallback(PermissionFallbackCase::EmptyTitle);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_scalar_tool_call_uses_fallback_and_keeps_the_owned_request_rejectable() {
+    permission_fallback(PermissionFallbackCase::Scalar);
+}
+
+#[cfg(target_os = "linux")]
+enum PermissionFallbackCase {
+    EmptyTitle,
+    Scalar,
+}
+
+#[cfg(target_os = "linux")]
+fn permission_fallback(case: PermissionFallbackCase) {
     const PEER: &str = "name-fallback-agent";
     const REMOTE: &str = "tc68-private-remote-session-38162";
     const PRIVATE_INPUT: &str = "tc68-private-raw-input-canary";
     const PRIVATE_CONFIG: &str = "tc68-private-configuration-59273";
-    const COMPLETION: &str = "Owned permission request rejected.";
+    let (mode, remote, tool, request_id, reject, completion) = match case {
+        PermissionFallbackCase::EmptyTitle => (
+            "name-fallback",
+            REMOTE,
+            "run_cmd",
+            968,
+            "tc68-reject-once",
+            "Owned permission request rejected.",
+        ),
+        PermissionFallbackCase::Scalar => (
+            "scalar-fallback",
+            "tc69-private-remote-session-48173",
+            "Tool call",
+            969,
+            "tc69-reject-once",
+            "Owned scalar permission request rejected.",
+        ),
+    };
 
     let root = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();
@@ -6245,7 +6309,7 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
         ]),
         env: Some(
             [
-                (REPLY_FIXTURE.into(), "name-fallback".into()),
+                (REPLY_FIXTURE.into(), mode.into()),
                 (
                     "ANIMA_RUNE_ACP_PERMISSION_LOG".into(),
                     responses.to_str().unwrap().into(),
@@ -6281,7 +6345,7 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
         !value(rt, "acp-session-id").is_empty() && rt.find("integrations-loading").is_none()
     });
     let session = value(&rt, "acp-session-id");
-    assert_ne!(session, REMOTE);
+    assert_ne!(session, remote);
     let sessions = run(handle.acp_sessions()).unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].id, session);
@@ -6309,16 +6373,16 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
     manual_action(&mut rt, "acp-prompt");
     until(&mut rt, |rt| {
         run(handle.acp_permissions()).unwrap().len() == 1
-            && rt.accessibility_json().to_string().contains("run_cmd")
+            && rt.accessibility_json().to_string().contains(tool)
     });
     let permissions = run(handle.acp_permissions()).unwrap();
     assert_eq!(permissions.len(), 1);
     let permission = &permissions[0];
     assert_eq!(permission.session_id, session);
-    assert_eq!(permission.tool, "run_cmd");
+    assert_eq!(permission.tool, tool);
     let card_key = format!("permission-{}", permission.id);
     let reject_key = format!("permission-reject-{}", permission.id);
-    let label = format!("Session {session} · run_cmd");
+    let label = format!("Session {session} · {tool}");
     let owner = format!("Agent: {PEER}");
     manual_feedback_geometry(&mut rt, &label, SIZE);
     let tree = rt.accessibility_json();
@@ -6346,7 +6410,8 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
         "kind:",
         PRIVATE_INPUT,
         PRIVATE_CONFIG,
-        REMOTE,
+        remote,
+        "weird",
         responses.to_str().unwrap(),
     ] {
         assert!(!tree.to_string().contains(private));
@@ -6365,15 +6430,16 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
         .collect();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["method"], "session/request_permission");
-    assert_eq!(sent[0]["params"]["sessionId"], REMOTE);
-    assert_eq!(
-        sent[0]["params"]["toolCall"],
-        json!({
+    assert_eq!(sent[0]["params"]["sessionId"], remote);
+    let expected_tool = match case {
+        PermissionFallbackCase::EmptyTitle => json!({
             "title":"", "name":"run_cmd", "kind":"", "rawInput":{
                 "body":PRIVATE_INPUT, "configuration":PRIVATE_CONFIG
             }
-        })
-    );
+        }),
+        PermissionFallbackCase::Scalar => json!("weird"),
+    };
+    assert_eq!(sent[0]["params"]["toolCall"], expected_tool);
     manual_action_geometry(&mut rt, &reject_key, "Reject", SIZE);
     manual_action(&mut rt, &reject_key);
     prompt_result_finished(&mut rt);
@@ -6386,8 +6452,8 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
     assert_eq!(received[0], sent[0]);
     assert_eq!(
         received[1],
-        json!({"jsonrpc":"2.0", "id":968, "result":{
-            "outcome":{"outcome":"selected", "optionId":"tc68-reject-once"}
+        json!({"jsonrpc":"2.0", "id":request_id, "result":{
+            "outcome":{"outcome":"selected", "optionId":reject}
         }})
     );
     let tree = rt.accessibility_json();
@@ -6397,7 +6463,7 @@ fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
         node(&tree, "acp-answer")
             .unwrap()
             .to_string()
-            .contains(&serde_json::to_string(COMPLETION).unwrap())
+            .contains(&serde_json::to_string(completion).unwrap())
     );
     assert!(!rt.elements().iter().any(|element| {
         !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
