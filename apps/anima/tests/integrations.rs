@@ -519,8 +519,10 @@ fn held_registry_search_cannot_activate_a_reopened_registry() {
 
 #[test]
 fn mcp_registry_failure_is_safe_and_empty_requires_an_explicit_retry() {
+    const EMPTY: &str = "The registry returned no listings.";
+
     let server = RegistryHttp::new();
-    let (_root, mut rt) = registry_app(&server);
+    let (root, mut rt) = registry_app(&server);
     rt.click("mcp-registry-search");
     until(&mut rt, |_| server.count() == 1);
     server.reply(503, "registry-private-response-secret-canary");
@@ -537,6 +539,14 @@ fn mcp_registry_failure_is_safe_and_empty_requires_an_explicit_retry() {
     assert!(node(&rt.accessibility_json(), "mcp-registry-error").is_some());
     rt.click("mcp-registry-retry");
     until(&mut rt, |_| server.count() == 2);
+    {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].lines().next(),
+            Some("GET /v0.1/servers?version=latest&limit=50 HTTP/1.1")
+        );
+    }
     server.reply(200, r#"{"servers":[]}"#);
     until(&mut rt, |rt| {
         node(&rt.accessibility_json(), "mcp-registry-empty").is_some()
@@ -547,6 +557,109 @@ fn mcp_registry_failure_is_safe_and_empty_requires_an_explicit_retry() {
         == Some("mcp-registry-search")
         && !element.disabled
         && !element.exiting));
+    manual_feedback_geometry(&mut rt, EMPTY, SIZE);
+    let tree = rt.accessibility_json();
+    assert!(
+        node(&tree, "mcp-registry-empty")
+            .unwrap()
+            .to_string()
+            .contains(&json!(EMPTY).to_string())
+    );
+    let elements = rt.elements();
+    let empty = elements
+        .iter()
+        .find(|element| {
+            !element.exiting
+                && !element.flying
+                && element.key.as_deref() == Some("mcp-registry-empty")
+        })
+        .unwrap();
+    assert_eq!(empty.text.as_deref(), Some(EMPTY));
+    assert!((empty.scale - 1.0).abs() < 0.001 && !empty.text_cut && !empty.truncate);
+    let [width, height] = empty.text_size.unwrap();
+    let x = empty.rect[0] + empty.inset[0];
+    let y = empty.rect[1] + empty.inset[1];
+    assert!(width > 0.0 && height > 0.0);
+    assert!(x >= empty.visible[0].max(0.0) - 0.5);
+    assert!(y >= empty.visible[1].max(0.0) - 0.5);
+    assert!(x + width <= (empty.visible[0] + empty.visible[2]).min(SIZE.0) + 0.5);
+    assert!(y + height <= (empty.visible[1] + empty.visible[3]).min(SIZE.1) + 0.5);
+    for absent in [
+        "mcp-registry-results",
+        "mcp-registry-pending",
+        "mcp-registry-error",
+        "mcp-registry-not-requested",
+    ] {
+        assert!(node(&tree, absent).is_none());
+        assert!(!elements.iter().any(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(absent)
+        }));
+    }
+    assert!(!tree.to_string().contains("mcp-registry-entry-"));
+    assert!(!elements.iter().any(|element| {
+        !element.exiting
+            && !element.flying
+            && element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("mcp-registry-entry-"))
+    }));
+    manual_action_geometry(&mut rt, "mcp-registry-search", "Search", SIZE);
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        server.count(),
+        2,
+        "empty success issued an unsolicited request"
+    );
+    let records = server.requests.lock().unwrap().clone();
+    assert_eq!(records.len(), 2);
+
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    // Do not retain a runtime owner across Quit. The original UI stays alive
+    // until its profile lock, not merely its visible handle, is released.
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "empty-registry profile shutdown failed"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("empty-registry profile release failed: {error:?}"),
+        }
+    });
+    assert_eq!(server.count(), 2);
+    assert_eq!(&*server.requests.lock().unwrap(), &records);
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("empty-registry test retained profile ownership");
+    drop(rt);
+    let handle = reopened.handle();
+    let peers = run(handle.mcp_peers());
+    let sessions = run(handle.acp_sessions());
+    let permissions = run(handle.acp_permissions());
+    drop(handle);
+    let shutdown = run(reopened.shutdown());
+    shutdown.unwrap();
+    assert!(peers.unwrap().is_empty());
+    assert!(sessions.unwrap().is_empty());
+    assert!(permissions.unwrap().is_empty());
+    assert_eq!(server.count(), 2);
+    assert_eq!(&*server.requests.lock().unwrap(), &records);
 }
 
 #[test]
