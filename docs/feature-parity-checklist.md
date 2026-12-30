@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5634 mapped / 10334 retained / 4700 pending**, including **267 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5635 mapped / 10334 retained / 4699 pending**, including **266 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -72,6 +72,7 @@ Native case-ledger snapshot: **5634 mapped / 10334 retained / 4700 pending**, in
 | Start an ACP agent after a failed start | After confirmation, if starting the agent fails during initialization, show safe generic failure feedback and restore Start. Choosing Start again requires a fresh confirmation; the failed attempt does not reduce launch requirements. This verifies existing start-failure behavior, without changing launch rules or showing remote state. | `integrations` |
 | Run a discovered External Tool | Enter JSON-object arguments, review the selected tool and server, then confirm to run it once. Cancel keeps the browser and argument draft. Empty result display text reports its content-item count; whitespace is preserved and tool-reported errors remain failures. Long results wrap without changing their text or font. | `integrations` |
 | Read an ACP prompt’s completion | Use Prompt session on an agent started with your confirmation. With an idle local session selected, an empty or whitespace-only message shows “Enter a prompt first.” without sending a prompt. The selected session and draft stay available for correction. Reply text, including whitespace, takes precedence over a safely displayed stop reason. With neither, explicit empty-completion feedback appears instead of a blank reply. A reported “cancelled” reason is attributed to the agent, not the user. | `integrations` |
+| Correct a whitespace-only ACP prompt | On a session started with confirmation, Prompt rejects whitespace-only text locally with “Enter a prompt first.” and sends no blank prompt to the agent. The native three-space witness preserves the legacy one-space outcome, not exact input bytes or the old invocation counter. | `integrations` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |
