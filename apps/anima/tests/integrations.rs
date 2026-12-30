@@ -6781,6 +6781,383 @@ fn acp_long_string_raw_input_is_omitted_not_truncated_while_request_remains_reje
 
 #[cfg(target_os = "linux")]
 #[test]
+fn acp_imported_auto_all_policy_still_requires_explicit_permission() {
+    use std::io::Read;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::path::Path;
+
+    const PEER: &str = "imported-auto-all-agent";
+    const REMOTE: &str = "tc68-private-remote-session-38162";
+    const PRIVATE_INPUT: &str = "tc68-private-raw-input-canary";
+    const PRIVATE_CONFIG: &str = "tc77-private-configuration-48261";
+    const COMPLETION: &str = "Owned permission request rejected.";
+
+    fn complete_log(path: &Path) -> Option<String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("could not read owned imported-policy log: {error}"),
+        };
+        let mut text = String::new();
+        file.take(16 * 1024 + 1).read_to_string(&mut text).unwrap();
+        assert!(
+            text.len() <= 16 * 1024,
+            "owned imported-policy log exceeded its bound"
+        );
+        text.ends_with('\n').then_some(text)
+    }
+
+    fn events(path: &Path) -> Option<Vec<Json>> {
+        complete_log(path).map(|text| {
+            text.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        })
+    }
+
+    fn private(rt: &Runtime<State>, root: &Path, program: &Path) {
+        let accessible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for forbidden in [
+            PRIVATE_INPUT,
+            PRIVATE_CONFIG,
+            REMOTE,
+            root.to_str().unwrap(),
+            program.to_str().unwrap(),
+            REPLY_FIXTURE,
+            "ANIMA_RUNE_ACP_PERMISSION_LOG",
+            "ANIMA_RUNE_ACP_PRIVATE_CANARY",
+        ] {
+            assert!(
+                !accessible.contains(forbidden),
+                "private imported-policy data reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter(|element| !element.exiting && !element.flying)
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(forbidden)),
+                "private imported-policy data reached rendered text"
+            );
+        }
+    }
+
+    fn readable(rt: &mut Runtime<State>, key: &str, expected: &str) {
+        rt.update(|_, tx| tx.scroll_into_view(key));
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, key)
+                .unwrap()
+                .to_string()
+                .contains(&json!(expected).to_string())
+        );
+        let elements = rt.elements();
+        let index = elements
+            .iter()
+            .position(|element| {
+                !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+            })
+            .unwrap();
+        let line = elements
+            .iter()
+            .enumerate()
+            .find(|(position, element)| {
+                !element.exiting
+                    && !element.flying
+                    && element.text.as_deref() == Some(expected)
+                    && (*position == index
+                        || std::iter::successors(element.parent, |parent| elements[*parent].parent)
+                            .any(|parent| parent == index))
+            })
+            .unwrap()
+            .1;
+        assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+        let font = line.text_style.as_ref().unwrap().size;
+        assert!(font.is_finite() && font > 0.0);
+        let [width, height] = line.text_size.unwrap();
+        let x = line.rect[0] + line.inset[0];
+        let y = line.rect[1] + line.inset[1];
+        assert!(width > 0.0 && height > 0.0);
+        assert!(x >= line.visible[0].max(0.0) - 0.5);
+        assert!(y >= line.visible[1].max(0.0) - 0.5);
+        assert!(x + width <= (line.visible[0] + line.visible[2]).min(SIZE.0) + 0.5);
+        assert!(y + height <= (line.visible[1] + line.visible[3]).min(SIZE.1) + 0.5);
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let registry = paths.data.join("acp.json");
+    let responses = root.path().join("tc77-private-permission-responses.jsonl");
+    let alive_path = responses.with_extension("alive");
+    let program = std::env::current_exe().unwrap();
+    // Seed the imported field before opening the profile. Never Save ACP
+    // settings here: normalization to prompt would erase the tested input.
+    let registry_bytes = serde_json::to_vec(&json!({"agents":{
+        (PEER):{
+            "command":program.to_str().unwrap(),
+            "enabled":true,
+            "permissionPolicy":"auto-all",
+            "args":["--exact", "session_selection_agent", "--nocapture", "--quiet"],
+            "env":{
+                (REPLY_FIXTURE):"name-fallback",
+                "ANIMA_RUNE_ACP_PERMISSION_LOG":responses.to_str().unwrap(),
+                "ANIMA_RUNE_ACP_PRIVATE_CANARY":PRIVATE_CONFIG
+            }
+        }
+    }}))
+    .unwrap();
+    std::fs::create_dir_all(&paths.data).unwrap();
+    std::fs::write(&registry, &registry_bytes).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    let mut child = None;
+    let mut terminal_frames = None;
+    let exercised = catch_unwind(AssertUnwindSafe(|| {
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        let start = format!("acp-start-{PEER}");
+        until(&mut rt, |rt| {
+            rt.find(&start).is_some() && rt.find("integrations-loading").is_none()
+        });
+        let imported = std::fs::read(&registry).unwrap();
+        assert_eq!(imported, registry_bytes);
+        let document: Json = serde_json::from_slice(&imported).unwrap();
+        assert_eq!(document["agents"][PEER]["permissionPolicy"], "auto-all");
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(!responses.exists() && !alive_path.exists());
+        private(&rt, root.path(), &program);
+        manual_action(&mut rt, &start);
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, "integration-confirmation")
+                .unwrap()
+                .to_string()
+                .contains(PEER)
+        );
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(!responses.exists() && !alive_path.exists());
+        assert_eq!(std::fs::read(&registry).unwrap(), registry_bytes);
+        private(&rt, root.path(), &program);
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            !value(rt, "acp-session-id").is_empty()
+                && rt.find("integrations-loading").is_none()
+                && complete_log(&alive_path).is_some()
+        });
+        let session = value(&rt, "acp-session-id");
+        assert_ne!(session, REMOTE);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, PEER);
+        assert!(!sessions[0].busy);
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        let lifetime = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&alive_path)
+            .unwrap();
+        assert!(matches!(
+            lifetime.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        let pid = complete_log(&alive_path)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert_ne!(pid, std::process::id());
+        child = Some((lifetime, pid));
+        assert_eq!(std::fs::read(&registry).unwrap(), registry_bytes);
+        rt.update(|_, tx| tx.scroll_into_view("acp-prompt-text"));
+        rt.frame(DT);
+        type_into(&mut rt, "acp-prompt-text", "hi");
+        assert_eq!(value(&rt, "acp-prompt-text"), "hi");
+        manual_action(&mut rt, "acp-prompt");
+        until(&mut rt, |rt| {
+            let permissions = run(handle.acp_permissions()).unwrap();
+            permissions.len() == 1
+                && rt
+                    .find(&format!("permission-{}", permissions[0].id))
+                    .is_some()
+                && events(&responses).is_some_and(|frames| !frames.is_empty())
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(permissions.len(), 1);
+        let permission = &permissions[0];
+        assert_eq!(permission.session_id, session);
+        assert_eq!(permission.tool, "run_cmd");
+        assert!(permission.can_allow_once);
+        let card = format!("permission-{}", permission.id);
+        let allow = format!("permission-allow-{}", permission.id);
+        let reject = format!("permission-reject-{}", permission.id);
+        readable(&mut rt, &card, &format!("Agent: {PEER}"));
+        readable(&mut rt, &card, &format!("Session {session} · run_cmd"));
+        let tree = rt.accessibility_json();
+        assert!(!discord_flag(&tree, &allow, "disabled"));
+        assert!(!discord_flag(&tree, &reject, "disabled"));
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, PEER);
+        assert!(sessions[0].busy);
+        let sent = events(&responses).unwrap();
+        assert_eq!(
+            sent.len(),
+            1,
+            "imported policy answered without a public decision"
+        );
+        assert_eq!(
+            sent[0],
+            json!({"jsonrpc":"2.0", "id":968, "method":"session/request_permission", "params":{
+                "sessionId":REMOTE,
+                "toolCall":{"title":"", "name":"run_cmd", "kind":"", "rawInput":{
+                    "body":PRIVATE_INPUT, "configuration":PRIVATE_CONFIG
+                }},
+                "options":[
+                    {"optionId":"tc68-allow-once", "kind":"allow_once", "name":"Allow once"},
+                    {"optionId":"tc68-reject-once", "kind":"reject_once", "name":"Reject"}
+                ]
+            }})
+        );
+        manual_action_geometry(&mut rt, &reject, "Reject", SIZE);
+        assert_eq!(events(&responses).unwrap(), sent);
+        assert_eq!(std::fs::read(&registry).unwrap(), registry_bytes);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "acp-answer").is_none());
+        assert!(!tree.to_string().contains(COMPLETION));
+        assert!(!rt.elements().iter().any(|element| {
+            !element.exiting && !element.flying && element.text.as_deref() == Some(COMPLETION)
+        }));
+        private(&rt, root.path(), &program);
+        manual_action(&mut rt, &reject);
+        until(&mut rt, |rt| {
+            rt.find("acp-answer").is_some()
+                && rt.find(&card).is_none()
+                && run(handle.acp_permissions()).unwrap().is_empty()
+                && events(&responses).is_some_and(|frames| frames.len() >= 2)
+        });
+        prompt_result_finished(&mut rt);
+        let received = events(&responses).unwrap();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0], sent[0]);
+        assert_eq!(
+            received[1],
+            json!({"jsonrpc":"2.0", "id":968, "result":{
+                "outcome":{"outcome":"selected", "optionId":"tc68-reject-once"}
+            }})
+        );
+        // The unchanged fixture validates this offered denial before completion.
+        readable(&mut rt, "acp-answer", COMPLETION);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, &card).is_none());
+        assert!(node(&tree, "integration-error").is_none());
+        assert!(!rt.elements().iter().any(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(card.as_str())
+        }));
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        assert_eq!(value(&rt, "acp-prompt-text"), "hi");
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, PEER);
+        assert!(!sessions[0].busy);
+        assert_eq!(std::fs::read(&registry).unwrap(), registry_bytes);
+        private(&rt, root.path(), &program);
+        terminal_frames = Some(received);
+        // Keep the child alive so Quit, not an earlier Stop or UI drop, reaps it.
+        let (lifetime, pid) = child.as_ref().unwrap();
+        assert!(matches!(
+            lifetime.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+    }));
+    let cleaned = catch_unwind(AssertUnwindSafe(|| {
+        if exercised.is_err() {
+            for session in run(handle.acp_sessions()).unwrap() {
+                run(handle.acp_stop(&session.id)).unwrap();
+            }
+        }
+    }));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "imported-policy profile shutdown failed"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("imported-policy profile release failed: {error:?}"),
+        }
+    });
+    let reaped = catch_unwind(AssertUnwindSafe(|| {
+        if let Some((lifetime, pid)) = &child {
+            lifetime
+                .try_lock()
+                .expect("Quit retained the imported-policy child");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "Quit did not reap the imported-policy child"
+            );
+        }
+    }));
+    let closed_registry = std::fs::read(&registry);
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("imported-policy test retained profile ownership");
+    let reopened_registry = std::fs::read(&registry);
+    drop(rt);
+    let reopened_handle = reopened.handle();
+    let sessions = run(reopened_handle.acp_sessions());
+    let permissions = run(reopened_handle.acp_permissions());
+    drop(reopened_handle);
+    let shutdown = run(reopened.shutdown());
+    // Preserve the original assertion if setup failed before any child started.
+    for result in [exercised, cleaned, reaped] {
+        if let Err(error) = result {
+            resume_unwind(error);
+        }
+    }
+    shutdown.unwrap();
+    assert!(sessions.unwrap().is_empty());
+    assert!(permissions.unwrap().is_empty());
+    assert_eq!(closed_registry.unwrap(), registry_bytes);
+    assert_eq!(reopened_registry.unwrap(), registry_bytes);
+    let (_, pid) = child.expect("completed imported-policy exercise has no child identity");
+    assert_eq!(complete_log(&alive_path).unwrap(), format!("{pid}\n"));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    assert_eq!(events(&responses).as_ref(), terminal_frames.as_ref());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn acp_two_pending_permissions_keep_independent_cards_and_route_each_decision() {
     let root = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();
