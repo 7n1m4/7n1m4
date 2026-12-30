@@ -3571,6 +3571,50 @@ mod tests {
         journal.delete(&private).unwrap();
         assert_eq!(latest(Some("a"), Some("v")), global);
         assert_eq!(index.count().unwrap(), 2);
+
+        // Recreate a residual index row after its source has been deleted.
+        index
+            .upsert(&MemoryEmbeddingRecord {
+                id: private.clone(),
+                kind: "journal".into(),
+                content: "private".into(),
+                vector: vec![0.5],
+                created_at: i64::MAX,
+            })
+            .unwrap();
+        let (source_exists, embedding_exists): (bool, bool) = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "select exists(select 1 from journal_entries where id = ?1),
+                            exists(select 1 from memory_embeddings where id = ?1)",
+                    params![private],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert!(!source_exists);
+        assert!(embedding_exists);
+        assert_eq!(index.count().unwrap(), 3);
+
+        // Public retrieval excludes residual rows before applying its limit.
+        assert_eq!(latest(Some("a"), Some("v")), global);
+        let candidates = index
+            .list_for_prompt(
+                10,
+                None,
+                &SummaryScope {
+                    character_id: Some("a".into()),
+                    universe_id: Some("v".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![global.as_str()]
+        );
     }
 
     // Contract: `SummaryRepo::upsert` replaces a same-id block in place, so a

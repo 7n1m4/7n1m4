@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5664 mapped / 10334 retained / 4670 pending**, including **256 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5674 mapped / 10334 retained / 4660 pending**, including **256 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -102,6 +102,16 @@ Native case-ledger snapshot: **5664 mapped / 10334 retained / 4670 pending**, in
 | TC85 row 12067 · lifecycle | After valid construction, cleared required endpoint returns typed InvalidConfig for models and streaming. Admission witness, not measured socket traffic or arbitrary fallback prevention. | `anima-llm` |
 | TC85 row 12070 · voice | Player2 and compatible speech cross-origin 307 fails with one origin request and zero destination requests. No TLS, every-status or all-channel claim. | `anima-speech` |
 | TC85 row 12071 · voice | Production request-body projection excludes supplied top-level/nested secret markers while preserving nested sample_rate=24000. Not observed external transmission or every secret spelling. | `anima-speech` |
+| TC86 row 9107 · chat | Preserves exact first token, establishes response open before drop, then observes EOF/reset release while provider client remains alive. No timing-performance, cancellation, panic or later-token claim. | `anima-llm` |
+| TC86 row 11589 · memory | Residual embedding recreated through public upsert after source deletion; independent SQL proves source absent and embedding stored. Public prompt listings exclude residual and retain global candidate. Retrieval exclusion, not ordinary deletion behavior or garbage collection. | `anima-store` |
+| TC86 row 12028 · stage | Deterministic caption-triggered selection switch to B; A route/credentials required for caption, embedding and answer, B embedding receives zero calls. Reply is reply and stored selection B. No general race or stage-render claim. | `anima-core` |
+| TC86 row 12034 · memory | Injected recording client remains unused for retired-default account and named-primary sibling admission. No external-network, GUI or universal-isolation claim. | `anima-core` |
+| TC86 row 12035 · memory | Typed embedding failure retains 307; origin called and redirected-path POST count zero. Same-origin different-path redirect only, not cross-origin or TLS. | `anima-core` |
+| TC86 row 12038 · providers | Late hearing storage/version/invalid-document failures roll back provider-family deletion and earlier chat writes; exact inventory and chat/hearing JSON/timestamps unchanged. Specific transaction rollback, not crash recovery. | `anima-core` |
+| TC86 row 12069 · providers | Explicit endpoint receives literal google/gemini-2.5-flash, Bearer and /compatible/v1/chat/completions; stream yields Hi and stop. OpenAI-compatible protocol only. | `anima-llm` |
+| TC86 row 12072 · voice | Voicevox/Aivis/Player2 reject deceptive hosts, userinfo, non-loopback IPv6, schemes, query/fragment and malformed endpoints with typed sanitized errors; supported loopback counterparts accepted. Admission only, not synthesis, DNS, TLS or traffic proof. | `anima-speech` |
+| TC86 row 12073 · voice | Retired identity/case/qualified/lookalike by absent/OpenAiCompatible/OpenRouter kind matrix rejects with InvalidConfig unknown speech provider without supplied-secret echo. Negative admission only. | `anima-speech` |
+| TC86 row 12075 · voice | Unix/Windows/relative/file-URI paths and saved-model fallback yield sanitized Config before WAV/multipart construction. Typed guard-order preflight, not a counting-network witness. | `anima-stt` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |

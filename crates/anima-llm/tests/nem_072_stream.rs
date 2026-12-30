@@ -134,32 +134,100 @@ async fn stream_empty_immediately_terminates() {
 
 #[tokio::test]
 async fn stream_drop_mid_stream_is_safe() {
-    let mut server = Server::new_async().await;
-    let sse_body = concat!(
-        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\n\n",
-        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"second\"},\"finish_reason\":null}]}\n\n",
-        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let _mock = server
-        .mock("POST", "/v1/chat/completions")
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body(sse_body)
-        .create_async()
-        .await;
+    use std::io::ErrorKind;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind unfinished SSE fixture");
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
-    let mut stream = client.stream(simple_request()).await.unwrap();
-
-    let first = stream.next().await.expect("first chunk must arrive").expect("first chunk Ok");
-    assert_eq!(first.delta, "first");
-
-    // Drop the stream before termination; must complete without panic or hang.
-    drop(stream);
+    let client = build_client(def, test_config(&base_url)).unwrap();
+    let (received_tx, received_rx) = tokio::sync::oneshot::channel();
+    let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+    let serve = async move {
+        let (mut socket, _) = listener.accept().await.expect("accept stream request");
+        let mut headers = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !headers.ends_with(b"\r\n\r\n") {
+            socket
+                .read_exact(&mut byte)
+                .await
+                .expect("read request headers");
+            headers.push(byte[0]);
+            assert!(headers.len() <= 8192, "fixture request headers too large");
+        }
+        let headers = std::str::from_utf8(&headers).expect("HTTP request headers");
+        assert_eq!(
+            headers.lines().next(),
+            Some("POST /v1/chat/completions HTTP/1.1")
+        );
+        let content_length = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .expect("request content length")
+            .1
+            .trim()
+            .parse::<usize>()
+            .expect("numeric request content length");
+        assert!(
+            content_length <= 64 * 1024,
+            "fixture request body too large"
+        );
+        socket
+            .read_exact(&mut vec![0; content_length])
+            .await
+            .expect("consume complete request body");
+        let first_frame = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\n\n";
+        // Leave the chunked body unfinished: no terminal chunk, finish reason or DONE.
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{first_frame}\r\n",
+            first_frame.len()
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("send first frame");
+        received_rx.await.expect("consumer received first chunk");
+        assert!(
+            matches!(socket.try_read(&mut byte), Err(error) if error.kind() == ErrorKind::WouldBlock),
+            "response connection must remain open before stream drop"
+        );
+        open_tx
+            .send(())
+            .expect("confirm unfinished response is open");
+        match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut byte))
+            .await
+            .expect("stream drop must release the outstanding response")
+        {
+            Ok(0) => {}
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+            other => panic!("expected peer EOF or reset after stream drop, got {other:?}"),
+        }
+    };
+    let consume = async {
+        let mut stream = client.stream(simple_request()).await.unwrap();
+        let first = stream
+            .next()
+            .await
+            .expect("first chunk must arrive")
+            .expect("first chunk Ok");
+        assert_eq!(first.delta, "first");
+        received_tx.send(()).expect("signal first chunk received");
+        open_rx
+            .await
+            .expect("fixture confirmed response remains unfinished");
+        drop(stream);
+    };
+    // Keep the provider client alive while observing release of the stream alone.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(serve, consume)
+    })
+    .await
+    .expect("fixture and stream consumer finish within deadline");
 }
 
 #[tokio::test]
