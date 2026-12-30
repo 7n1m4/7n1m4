@@ -289,8 +289,9 @@ fn redirects_are_not_followed() {
 #[test]
 fn close_sends_authorization_header_to_the_same_endpoint() {
     let mut server = mockito::Server::new();
-    server
+    let delete = server
         .mock("DELETE", "/mcp")
+        .match_header("mcp-session-id", mockito::Matcher::Missing)
         .match_header(
             "authorization",
             mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
@@ -303,6 +304,7 @@ fn close_sends_authorization_header_to_the_same_endpoint() {
 
     let client = McpHttpClient::connect_with_auth(&url, Some(TOKEN)).expect("connect with auth");
     client.close();
+    delete.assert();
 }
 
 #[test]

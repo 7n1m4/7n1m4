@@ -421,66 +421,82 @@ fn scrub_run_insert_duplicate_and_read_back() {
 /// commit atomically in one transaction, and reopen preserves them together.
 #[test]
 fn scrub_run_with_settings_and_card_commit_atomically() {
-    let path = Path::new("/tmp").join("int_010_scrub_vault_boundary.sqlite");
-    let _ = std::fs::remove_file(&path);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite");
     let db = Database::open(&path).expect("open db");
     let cards = CardRepo::new(db.clone());
     let settings = SettingsRepo::new(db.clone());
 
-    db.with_connection(|conn| {
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "insert into scrub_runs (id, started_at, sessions_scanned, images_extracted, bytes_extracted, backup_path)
-             values (?1, ?2, ?3, ?4, ?5, ?6)",
-            params!["boundary-run", 999, 1, 1, 1024, Some("/tmp/vault.zip")],
-        )?;
-        tx.execute(
-            "insert into settings (key, value, updated_at) values (?1, ?2, ?3)",
-            params!["vault.last_run", r#"{"run":"boundary-run"}"#, 999],
-        )?;
-        tx.execute(
-            "insert into cards (id, name, document, created_at, updated_at) values (?1, ?2, ?3, ?4, ?5)",
-            params!["card-boundary", "Boundary Card", "{}", 999, 999],
-        )?;
-        Ok(tx.commit()?)
-    })
-    .unwrap();
-
-    let run_count: i64 = db
-        .with_connection(|conn| {
+    let record_run = |run_id: &str, card_id: &str| {
+        db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            ScrubRunRepo::insert_on(
+                &tx,
+                &StoredScrubRun {
+                    id: run_id.to_owned(),
+                    started_at: 999,
+                    sessions_scanned: 1,
+                    images_extracted: 1,
+                    bytes_extracted: 1024,
+                    backup_path: Some("/tmp/vault.zip".to_owned()),
+                },
+            )?;
+            tx.execute(
+                "insert into cards (id, name, document, created_at, updated_at)
+                 values (?1, ?2, ?3, ?4, ?5)",
+                params![card_id, "Boundary Card", "{}", 999, 999],
+            )?;
+            tx.execute(
+                "insert into settings (key, value, updated_at) values (?1, ?2, ?3)",
+                params!["vault.last_run", json!({"run": run_id}).to_string(), 999],
+            )?;
+            Ok(tx.commit()?)
+        })
+    };
+    let run_count = |db: &Database, id: &str| -> i64 {
+        db.with_connection(|conn| {
             conn.query_row(
                 "select count(*) from scrub_runs where id = ?1",
-                params!["boundary-run"],
+                params![id],
                 |row| row.get(0),
             )
             .map_err(Into::into)
         })
-        .unwrap();
-    assert_eq!(run_count, 1);
+        .unwrap()
+    };
+
+    record_run("boundary-run", "card-boundary").unwrap();
+    assert_eq!(run_count(&db, "boundary-run"), 1);
     assert_eq!(
         settings.get::<serde_json::Value>("vault.last_run").unwrap(),
         Some(json!({"run": "boundary-run"}))
     );
     assert!(cards.get("card-boundary").unwrap().is_some());
 
-    // Reopen: all three tables survive together.
+    // Only the last insert conflicts, after both new rows have been staged.
+    let err = record_run("rejected-run", "card-rejected").unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(code, Some(message)))
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                    && message.contains("settings.key")
+        ),
+        "expected a duplicate settings key, got {err:#}"
+    );
+    drop((cards, settings, db));
+
     let reopened = Database::open(&path).expect("reopen db");
     let scrub2 = ScrubRunRepo::new(reopened.clone());
     let settings2 = SettingsRepo::new(reopened.clone());
     let cards2 = CardRepo::new(reopened.clone());
-    let run_count2: i64 = reopened
-        .with_connection(|conn| {
-            conn.query_row(
-                "select count(*) from scrub_runs where id = ?1",
-                params!["boundary-run"],
-                |row| row.get(0),
-            )
-            .map_err(Into::into)
-        })
-        .unwrap();
-    assert_eq!(run_count2, 1);
+    assert_eq!(run_count(&reopened, "boundary-run"), 1);
+    assert_eq!(run_count(&reopened, "rejected-run"), 0);
+    assert!(cards2.get("card-rejected").unwrap().is_none());
     assert_eq!(
-        settings2.get::<serde_json::Value>("vault.last_run").unwrap(),
+        settings2
+            .get::<serde_json::Value>("vault.last_run")
+            .unwrap(),
         Some(json!({"run": "boundary-run"}))
     );
     assert!(cards2.get("card-boundary").unwrap().is_some());
@@ -503,8 +519,6 @@ fn scrub_run_with_settings_and_card_commit_atomically() {
         })
         .unwrap();
     assert_eq!(run_count3, 2);
-
-    cleanup(&path);
 }
 
 /// §providers/cards/settings: reopen persistence across repos sharing one DB.

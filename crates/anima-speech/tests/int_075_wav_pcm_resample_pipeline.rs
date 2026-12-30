@@ -181,12 +181,19 @@ async fn explicit_noop_kind_custom_id_builds_and_synthesizes() {
     let client = build_tts_client(cfg).expect("explicit noop kind builds");
     assert_eq!(client.id(), "custom-noop-instance");
 
-    let wav = collect_noop_wav().await;
-    // Re-collect against the custom client to confirm it emits the same WAV.
-    let client = build_tts_client(noop_cfg()).expect("speech-noop builds");
-    let _ = client;
+    let mut stream = client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+        .expect("custom noop synthesis");
+    let wav = stream
+        .next()
+        .await
+        .expect("WAV chunk")
+        .expect("valid audio");
+    assert!(stream.next().await.is_none(), "expected one WAV chunk");
     assert_eq!(wav.len(), WAV_HEADER_LEN);
     assert_eq!(&wav[0..4], b"RIFF");
+    assert_riff_pcm_header(&wav, 0, NOOP_SAMPLE_RATE, NOOP_CHANNELS);
 }
 
 #[test]

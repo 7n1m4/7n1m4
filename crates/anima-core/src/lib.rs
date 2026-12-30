@@ -252,19 +252,44 @@ mod tests {
     #[test]
     fn create_session_and_append_message() {
         let dir = tempdir().unwrap();
-        let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
-        let core = AppCore::new(db.clone());
-        let session = core.create_session("Demo").unwrap();
+        let path = dir.path().join("test.sqlite");
+        let core = AppCore::new(anima_store::Database::open(&path).unwrap());
+        let mut session = core.create_session("Demo").unwrap();
+        let mut sibling = core.create_session("Sibling").unwrap();
+        assert_ne!(session.id, sibling.id);
+        assert_eq!(session.title, "Demo");
+        assert_eq!(sibling.title, "Sibling");
+
+        let later = session.updated_at.max(sibling.updated_at) + 1;
+        let control = StoredMessage {
+            id: new_id(),
+            session_id: sibling.id.clone(),
+            role: "assistant".to_string(),
+            content: "sibling reply".to_string(),
+            created_at: later,
+            metadata: serde_json::json!({"source": {"name": "sibling", "index": 2}}),
+        };
+        core.messages.insert(&control).unwrap();
         let msg = StoredMessage {
             id: new_id(),
             session_id: session.id.clone(),
             role: "user".to_string(),
             content: "hello".to_string(),
-            created_at: now_ms(),
+            created_at: later + 1,
             metadata: serde_json::json!({}),
         };
-        anima_store::MessageRepo::new(db).insert(&msg).unwrap();
+        core.messages.insert(&msg).unwrap();
         assert_eq!(msg.content, "hello");
+        drop(core);
+
+        let db = anima_store::Database::open(&path).unwrap();
+        let sessions = SessionRepo::new(db.clone());
+        let messages = MessageRepo::new(db);
+        assert_eq!(messages.list(&session.id).unwrap(), [msg]);
+        assert_eq!(messages.list(&sibling.id).unwrap(), [control]);
+        session.updated_at = later + 1;
+        sibling.updated_at = later;
+        assert_eq!(sessions.list().unwrap(), [session, sibling]);
     }
 
     #[test]

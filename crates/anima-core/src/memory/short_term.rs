@@ -1557,14 +1557,15 @@ mod tests {
     fn prune_uses_configured_max_days() {
         let (_dir, db) = test_db();
         let repo = SummaryRepo::new(db.clone());
-        for i in 0..5 {
+        // Backfill older days later so write order opposes calendar order.
+        for i in (0..5).rev() {
             repo.insert(&StoredSummary {
                 id: format!("s{i}"),
                 day: format!("2026-11-{:02}", 10 + i),
                 content: format!("day {i}"),
                 source_session_ids: vec![],
                 token_estimate: 1,
-                created_at: i64::from(i),
+                created_at: i64::from(4 - i),
                 character_id: None,
                 universe_id: None,
             })
@@ -1582,6 +1583,16 @@ mod tests {
         let deleted = svc.prune().unwrap();
         assert_eq!(deleted, 3);
         assert_eq!(repo.count().unwrap(), 2);
+        for (id, day, content) in [("s4", "2026-11-14", "day 4"), ("s3", "2026-11-13", "day 3")] {
+            let rows = repo.list_by_day(day).unwrap();
+            assert_eq!(rows.len(), 1, "expected one summary for {day}");
+            assert_eq!(rows[0].id, id);
+            assert_eq!(rows[0].day, day);
+            assert_eq!(rows[0].content, content);
+        }
+        for day in ["2026-11-10", "2026-11-11", "2026-11-12"] {
+            assert!(repo.list_by_day(day).unwrap().is_empty(), "retained {day}");
+        }
     }
 
     #[test]

@@ -80,6 +80,12 @@ mod tests {
         let (y, p) = g.tick(1.0);
         assert!(y.abs() <= 30.0 && p.abs() <= 30.0);
         assert!(y < -25.0 && p < -25.0);
+
+        g.target_yaw = 30.0;
+        let (yaw, pitch) = g.tick(0.25);
+        assert!(yaw > 20.0 && yaw < 25.0, "yaw={yaw}");
+        assert!((-30.0..=-29.0).contains(&pitch), "pitch={pitch}");
+        assert!(pitch <= p, "pitch drifted toward center: {p} -> {pitch}");
     }
 }
 

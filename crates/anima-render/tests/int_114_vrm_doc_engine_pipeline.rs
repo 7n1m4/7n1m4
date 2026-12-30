@@ -419,17 +419,34 @@ fn vrm_bundle_valid_extracts_and_locates_entries() {
     assert!(!bundle.cache_hit, "first open must be a cache miss");
     assert!(!bundle.hash.is_empty(), "hash must be recorded");
     assert!(bundle.root.exists(), "cache root must be created");
-    assert!(!bundle.entries.is_empty(), "entries must be extracted");
+    let skeleton: &[u8] = br#"{"bones":[{"name":"root"}]}"#;
+    let expected: [(&str, &[u8]); 3] = [
+        ("skeleton.json", skeleton),
+        ("body.atlas", b"atlas data"),
+        ("tex.png", &[]),
+    ];
+    assert_eq!(bundle.entries.len(), expected.len());
+    for (entry, (name, bytes)) in bundle.entries.iter().zip(expected) {
+        assert_eq!(entry.zip_path, name);
+        assert_eq!(entry.extracted_path, bundle.root.join(name));
+        assert!(entry.extracted_path.is_file(), "missing {name}");
+        assert_eq!(entry.len, bytes.len() as u64, "size of {name}");
+        assert_eq!(
+            bundle.read_entry(entry).expect("read member"),
+            bytes,
+            "{name}"
+        );
+    }
 
     let json_entries = bundle.find(&["json"]);
-    assert!(
-        !json_entries.is_empty(),
-        "must locate skeleton.json by extension"
-    );
-    assert!(
-        bundle.find_first("json").is_some(),
-        "find_first must locate json"
-    );
+    assert_eq!(json_entries.len(), 1);
+    let first = bundle.find_first("json").expect("locate skeleton.json");
+    let skeleton_path = bundle.root.join("skeleton.json");
+    for entry in [json_entries[0], first] {
+        assert_eq!(entry.zip_path, "skeleton.json");
+        assert_eq!(entry.extracted_path, skeleton_path);
+        assert_eq!(bundle.read_entry(entry).expect("read skeleton"), skeleton);
+    }
 }
 
 /// Reopening the same archive bytes hits the cache with the same root, hash,

@@ -928,23 +928,53 @@ fn spine_render_scale_clamp_boundaries_via_set_options() {
 
     let set_scale = |json: &str| {
         let opts = cstring(json);
-        assert_eq!(unsafe { airi_render_set_options(backend, handle, opts.as_ptr()) }, 0, "set_options {json}");
+        assert_eq!(
+            unsafe { airi_render_set_options(backend, handle, opts.as_ptr()) },
+            0,
+            "set_options {json}"
+        );
         page_size(backend, handle)
     };
 
     // Exact bounds and just-inside values.
-    assert_eq!(set_scale(r#"{"renderScale":0.1}"#), (64, 64), "low endpoint 0.1 -> 64px output floor");
-    assert_eq!(set_scale(r#"{"renderScale":0.5}"#), (256, 256), "inside 0.5");
+    assert_eq!(
+        set_scale(r#"{"renderScale":0.1}"#),
+        (64, 64),
+        "low endpoint 0.1 -> 64px output floor"
+    );
+    assert_eq!(
+        set_scale(r#"{"renderScale":0.5}"#),
+        (256, 256),
+        "inside 0.5"
+    );
 
     // Below / above range clamp to the edges.
-    assert_eq!(set_scale(r#"{"renderScale":0.01}"#), (64, 64), "below clamps to 0.1");
-    assert_eq!(set_scale(r#"{"renderScale":0}"#), (64, 64), "zero clamps to 0.1");
-    assert_eq!(set_scale(r#"{"renderScale":-1}"#), (64, 64), "negative clamps to 0.1");
-    // High edge: 4.0x of the 512 base page. Only assert >= 2048 to avoid
-    // pinning rasterizer rounding at the extreme.
+    assert_eq!(
+        set_scale(r#"{"renderScale":0.01}"#),
+        (64, 64),
+        "below clamps to 0.1"
+    );
+    assert_eq!(
+        set_scale(r#"{"renderScale":0}"#),
+        (64, 64),
+        "zero clamps to 0.1"
+    );
+    assert_eq!(
+        set_scale(r#"{"renderScale":-1}"#),
+        (64, 64),
+        "negative clamps to 0.1"
+    );
     let hi = set_scale(r#"{"renderScale":4.0}"#);
-    assert!(hi.0 >= 2048 && hi.1 >= 2048, "high endpoint 4.0 page at least 2048: {hi:?}");
+    assert_eq!(hi, (2048, 2048), "high endpoint 4.0");
+
+    // Shrink first so an ignored above-range request cannot pass by retaining the maximum.
+    assert_eq!(
+        set_scale(r#"{"renderScale":0.5}"#),
+        (256, 256),
+        "shrink from 4.0"
+    );
     let above = set_scale(r#"{"renderScale":99}"#);
+    assert_eq!(above, (2048, 2048), "above-range 99 restores the maximum");
     assert_eq!(above, hi, "above-range clamps to the 4.0 edge");
 
     assert_eq!(unsafe { airi_render_dispose(backend, handle) }, 0);
