@@ -33,6 +33,19 @@ fn mk_req(pcm: Vec<i16>, sample_rate: u32, language: Option<&str>) -> SttRequest
 
 #[test]
 fn stt_request_fields_round_trip_preserves_all_optionals() {
+    #[path = "common/mod.rs"]
+    mod common;
+    use anima_stt::{OpenAiTranscribeClient, SttClient};
+    use std::time::Duration;
+
+    fn split_at_delimiter<'a>(bytes: &'a [u8], delimiter: &[u8]) -> (&'a [u8], &'a [u8]) {
+        let index = bytes
+            .windows(delimiter.len())
+            .position(|window| window == delimiter)
+            .expect("missing multipart delimiter");
+        (&bytes[..index], &bytes[index + delimiter.len()..])
+    }
+
     let original = SttRequest {
         pcm_s16le: vec![1, -2, 3],
         sample_rate: SAMPLE_RATE_HZ,
@@ -53,6 +66,109 @@ fn stt_request_fields_round_trip_preserves_all_optionals() {
 
     // Duration: 3 samples at 16 kHz floors to 0 ms.
     assert_eq!(cloned.duration_ms(), 0);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let short = SttRequest {
+        pcm_s16le: (1..15).chain([-32767]).collect(),
+        ..original.clone()
+    };
+    let full = SttRequest {
+        pcm_s16le: (1..16).chain([-4660]).collect(),
+        ..original
+    };
+    let short_bytes = [
+        1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0,
+        0x01, 0x80,
+    ];
+    let full_bytes = [
+        1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0,
+        15, 0, 0xcc, 0xed,
+    ];
+    for (request, duration, pcm, reply, transcript) in [
+        (
+            cloned,
+            0,
+            &[1_u8, 0, 254, 255, 3, 0][..],
+            r#"{"text":"three"}"#,
+            "three",
+        ),
+        (
+            short,
+            0,
+            &short_bytes[..],
+            r#"{"text":"fifteen"}"#,
+            "fifteen",
+        ),
+        (full, 1, &full_bytes[..], r#"{"text":"sixteen"}"#, "sixteen"),
+    ] {
+        assert_eq!(request.duration_ms(), duration);
+        let (peer, receiver) = common::serve_once(reply);
+        let client = OpenAiTranscribeClient::new(peer, None).with_model("fallback-model");
+        let result = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), client.transcribe_pcm(request))
+                .await
+                .expect("loopback transcription timed out")
+        });
+        assert_eq!(result.unwrap(), transcript);
+        let captured = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(captured.method, "POST");
+        assert_eq!(captured.path, "/audio/transcriptions");
+        assert!(!captured.body_contains(b"fallback-model"));
+        let boundary = captured
+            .header("content-type")
+            .unwrap()
+            .strip_prefix("multipart/form-data; boundary=")
+            .expect("multipart boundary");
+        assert!(!boundary.is_empty());
+        let delimiter = format!("\r\n--{boundary}");
+        let delimiter = delimiter.as_bytes();
+        let mut rest = captured.body.strip_prefix(&delimiter[2..]).unwrap();
+        let mut parts = std::collections::HashMap::new();
+        while rest != b"--\r\n" {
+            let (part, next) = split_at_delimiter(rest.strip_prefix(b"\r\n").unwrap(), delimiter);
+            rest = next;
+            let (headers, body) = split_at_delimiter(part, b"\r\n\r\n");
+            let headers = std::str::from_utf8(headers).unwrap();
+            let disposition = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Disposition: form-data; "))
+                .expect("form-data disposition");
+            let name = disposition
+                .split("; ")
+                .find_map(|param| param.strip_prefix("name=\"")?.strip_suffix('"'))
+                .expect("named part");
+            assert!(parts.insert(name, body).is_none(), "duplicate {name} part");
+            if name == "file" {
+                assert!(disposition
+                    .split("; ")
+                    .any(|p| p == r#"filename="audio.wav""#));
+                assert!(headers
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("content-type: audio/wav")));
+            }
+        }
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts["language"], b"zh");
+        assert_eq!(parts["model"], b"whisper-large-v3");
+        assert_eq!(parts["prompt"], b"names: Anima");
+        assert_eq!(parts["response_format"], b"json");
+
+        let wav = parts["file"];
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[4..8], &(36 + pcm.len() as u32).to_le_bytes());
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(&wav[16..20], &16_u32.to_le_bytes());
+        assert_eq!(&wav[20..24], &[1, 0, 1, 0]); // PCM, mono
+        assert_eq!(&wav[24..28], &16_000_u32.to_le_bytes());
+        assert_eq!(&wav[28..32], &32_000_u32.to_le_bytes());
+        assert_eq!(&wav[32..36], &[2, 0, 16, 0]); // block alignment, bits per sample
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(&wav[40..44], &(pcm.len() as u32).to_le_bytes());
+        assert_eq!(&wav[44..], pcm);
+    }
 }
 
 // ---------------------------------------------------------------------------

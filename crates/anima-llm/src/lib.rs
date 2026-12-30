@@ -276,19 +276,81 @@ mod tests {
 
     #[test]
     fn build_openai_compatible_client() {
+        use futures_util::StreamExt as _;
+        use mockito::{Matcher, Server};
+
+        let mut server = Server::new();
+        let listing = server
+            .mock("GET", "/tenant/v1/models")
+            .match_header("authorization", "Bearer sk-test")
+            .with_status(403)
+            .with_body("listing denied")
+            .expect(1)
+            .create();
+        let chat = server
+            .mock("POST", "/tenant/v1/chat/completions")
+            .match_header("authorization", "Bearer sk-test")
+            .match_header("content-type", "application/json")
+            .match_header("accept", "text/event-stream")
+            .match_body(Matcher::Json(serde_json::json!({
+                "model": "local-model",
+                "messages": [{"role": "user", "content": "Are you available?"}],
+                "stream": true,
+            })))
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Ready to chat\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .expect(1)
+            .create();
         let reg = ProviderRegistry::new();
         let def = reg.get("openai-compatible").unwrap();
         let client = build_client(
             def,
             ProviderConfig {
                 api_key: Some("sk-test".into()),
-                base_url: Some("http://127.0.0.1:1234/v1".into()),
+                base_url: Some(format!("{}/tenant/v1", server.url())),
                 model: Some("local-model".into()),
                 extra_json: serde_json::Map::new(),
             },
         )
         .unwrap();
         assert_eq!(client.id(), "openai-compatible");
+
+        let exercise = async {
+            assert!(matches!(
+                client.models().await,
+                Err(LlmError::Provider(message))
+                    if message.contains("403") && message.contains("listing denied")
+            ));
+            listing.assert_async().await;
+
+            let request = ChatRequest::new(
+                "local-model",
+                vec![ChatMessage::text(Role::User, "Are you available?")],
+            );
+            let mut stream = client.stream(request).await.unwrap();
+            for (text, finish) in [("Ready to chat", None), ("", Some("stop"))] {
+                let chunk = stream.next().await.expect("missing chat event").unwrap();
+                assert_eq!(chunk.delta, text);
+                assert_eq!(chunk.finish_reason.as_deref(), finish);
+                assert!(chunk.reasoning.is_none());
+                assert!(chunk.tool_calls.is_empty());
+            }
+            assert!(stream.next().await.is_none());
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), exercise).await
+            })
+            .expect("loopback discovery and chat timed out");
+        listing.assert();
+        chat.assert();
     }
 
     #[test]

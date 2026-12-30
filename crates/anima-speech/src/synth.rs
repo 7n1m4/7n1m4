@@ -576,6 +576,10 @@ mod tdd_w005_tests {
 
     #[tokio::test]
     async fn synthesize_forwards_text_voice_and_options_verbatim() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use serde_json::json;
+        use tokio::time::{timeout, Duration};
+
         let fake = RecordingFake {
             id: "recorder".to_string(),
             calls: Mutex::new(Vec::new()),
@@ -590,26 +594,82 @@ mod tdd_w005_tests {
             .synthesize("again", "explicit-voice", &default_options())
             .await
             .unwrap();
-        let calls = fake.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(
-            calls[0],
-            (
-                "say this".to_string(),
-                String::new(),
-                Some("tts-1".to_string()),
-                Some(1.25)
-            )
-        );
-        assert_eq!(
-            calls[1],
-            (
-                "again".to_string(),
-                "explicit-voice".to_string(),
-                None,
-                None
-            )
-        );
+        {
+            let calls = fake.calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(
+                calls[0],
+                (
+                    "say this".to_string(),
+                    String::new(),
+                    Some("tts-1".to_string()),
+                    Some(1.25)
+                )
+            );
+            assert_eq!(
+                calls[1],
+                (
+                    "again".to_string(),
+                    "explicit-voice".to_string(),
+                    None,
+                    None
+                )
+            );
+        }
+
+        let server = MockHttpServer::start([
+            MockResponse::bytes(200, "audio/mpeg", [1, 2, 3]),
+            MockResponse::bytes(200, "audio/mpeg", [4, 5, 6]),
+        ])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            model: Some("tts-1-hd".into()),
+            voice: Some("nova".into()),
+            extra: [
+                ("speed".into(), json!(0.875)),
+                ("input".into(), json!("decoy-input")),
+                ("model".into(), json!("decoy-model")),
+                ("voice".into(), json!("decoy-voice")),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+
+        timeout(Duration::from_secs(5), async {
+            let first = client.synthesize("say this", "", &options).await.unwrap();
+            assert_eq!(collect_ok(first).await.concat(), [1, 2, 3]);
+            let second = client
+                .synthesize("again", "explicit-voice", &default_options())
+                .await
+                .unwrap();
+            assert_eq!(collect_ok(second).await.concat(), [4, 5, 6]);
+        })
+        .await
+        .expect("timed out waiting for speech responses");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/audio/speech");
+            assert_eq!(request.header("authorization"), Some("Bearer test-key"));
+        }
+        let first = requests[0].body_json();
+        assert_eq!(first["input"], "say this");
+        assert_eq!(first["voice"], "nova");
+        assert_eq!(first["model"], "tts-1");
+        assert_eq!(first["speed"], 1.25);
+
+        let second = requests[1].body_json();
+        assert_eq!(second["input"], "again");
+        assert_eq!(second["voice"], "explicit-voice");
+        assert_eq!(second["model"], "tts-1-hd");
+        assert_eq!(second["speed"], 0.875);
     }
 
     #[tokio::test]

@@ -470,31 +470,50 @@ fn failed_loads_mint_and_leak_no_textures() {
 
 #[test]
 fn vrm_set_options_on_loaded_model_is_ok_noop() {
-    // Same fixture resolution as vrm_desktop_integration.rs.
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
-    );
-    if !std::path::Path::new(fixture).is_file() {
-        eprintln!("skipping VRM set_options test: fixture absent at {fixture}");
-        return;
+    mod minimal_vrm {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/minimal_vrm.rs"
+        ));
     }
+
+    let fixture = minimal_vrm::expression_fixture();
     let (mut backend, state) = make_backend(kind::VRM);
     let handle = backend
-        .load(fixture)
-        .expect("bundled VRM fixture should load");
-    // VRM takes no options yet: set_options validates the handle and no-ops.
-    backend
-        .set_options(handle, r#"{"renderScale":0.5}"#)
-        .expect("VRM set_options on a loaded model is Ok");
-    backend
-        .set_options(handle, "")
-        .expect("VRM set_options with empty options is Ok");
+        .load(fixture.path().to_str().unwrap())
+        .expect("synthetic VRM fixture should load");
+    let mut baseline = Vec::new();
+    let size = backend
+        .render_rgba_into(handle, 0.0, &mut baseline)
+        .expect("render before setting options");
+    assert_eq!(size, (512, 512));
+    assert_eq!(baseline.len(), 512 * 512 * 4);
+    // The fitted triangle covers the lower-left half, below the diagonal.
+    assert_eq!(baseline[(384 * 512 + 128) * 4 + 3], 255);
+    assert_eq!(baseline[(128 * 512 + 384) * 4 + 3], 0);
+    let minted = minted_count(state);
+    assert!(minted >= 1, "VRM load mints output textures");
+    assert_eq!(released_count(state), 0);
+
+    let mut output = Vec::new();
+    for options in [r#"{"renderScale":0.5}"#, ""] {
+        backend
+            .set_options(handle, options)
+            .expect("VRM accepts unsupported options on a live handle");
+        output.clear();
+        let updated = backend
+            .render_rgba_into(handle, 0.0, &mut output)
+            .expect("render after setting options");
+        assert_eq!(updated, size, "options: {options:?}");
+        assert!(output == baseline, "VRM pixels changed for {options:?}");
+        assert_eq!(minted_count(state), minted);
+        assert_eq!(released_count(state), 0);
+    }
     backend.dispose(handle).expect("dispose VRM");
     backend.dispose(handle).expect("VRM dispose is idempotent");
-    assert!(minted_count(state) >= 1, "VRM load mints output textures");
+    assert_eq!(minted_count(state), minted);
     assert_eq!(
-        minted_count(state),
+        minted,
         released_count(state),
         "VRM dispose must release every minted texture exactly once"
     );

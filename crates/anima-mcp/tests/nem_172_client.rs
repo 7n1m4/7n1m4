@@ -59,6 +59,54 @@ fn pid_and_is_closed_before_close() {
     assert!(client.pid().is_some_and(|pid| pid > 0));
     assert!(!client.is_closed());
     client.close();
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        let peer = r#"
+            IFS= read -r line || exit 1
+            case "$line" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+            case "$line" in *'"id":1'[,}]*) ;; *) exit 3 ;; esac
+            printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"probe","version":"%s"}}}\n' "$$"
+
+            IFS= read -r line || exit 4
+            case "$line" in *'"id":'*) exit 5 ;; *'"method":"notifications/initialized"'*) ;; *) exit 6 ;; esac
+            IFS= read -r line || exit 7
+            case "$line" in *'"method":"tools/list"'*) ;; *) exit 8 ;; esac
+            case "$line" in *'"id":2'[,}]*) ;; *) exit 9 ;; esac
+            printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"probe-%s","inputSchema":{"type":"object"}}]}}\n' "$$"
+            IFS= read -r line
+        "#;
+        let mut client = McpStdioClient::spawn("/bin/sh", &["-c", peer], None).unwrap();
+        client.set_timeout(Duration::from_secs(3));
+        let pid = client.pid().expect("stdio peer PID");
+        // Keep the original procfs directory pinned even if the PID is reused.
+        let child = std::fs::File::open(format!("/proc/{pid}")).unwrap();
+        let stat = format!("/proc/self/fd/{}/stat", child.as_raw_fd());
+        let record = std::fs::read_to_string(&stat).unwrap();
+        let (_, fields) = record.rsplit_once(')').unwrap();
+        let mut fields = fields.split_whitespace();
+        let state = fields.next().unwrap();
+        let parent = fields.next().unwrap().parse::<u32>().unwrap();
+        assert_eq!(parent, std::process::id());
+        assert!(!matches!(state, "Z" | "X" | "x"), "peer {pid} exited");
+
+        let info = client.initialize().unwrap().server_info.unwrap();
+        assert_eq!(info.version, pid.to_string());
+        let tools = client.tools_list().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, format!("probe-{pid}"));
+        assert_eq!(client.pid(), Some(pid));
+        assert!(!client.is_closed());
+        client.close();
+
+        match std::fs::metadata(&stat) {
+            Err(err) if matches!(err.raw_os_error(), Some(2 | 3)) => {} // ENOENT or ESRCH
+            Err(err) => panic!("cannot verify reaping of peer {pid}: {err}"),
+            Ok(_) => panic!("close returned without reaping peer {pid}"),
+        }
+    }
 }
 
 #[test]

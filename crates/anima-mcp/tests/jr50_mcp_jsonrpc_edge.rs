@@ -131,7 +131,10 @@ fn mcp_tool_types_round_trip_json_losslessly() {
     assert_eq!(desc.name, "read_file");
     assert_eq!(desc.description.as_deref(), Some("Read a file"));
     assert_eq!(desc.input_schema["type"], json!("object"));
-    assert_eq!(desc.input_schema["properties"]["path"]["type"], json!("string"));
+    assert_eq!(
+        desc.input_schema["properties"]["path"]["type"],
+        json!("string")
+    );
 
     // McpToolContent: Text and Other (raw preserved verbatim).
     let text = McpToolContent::Text("hello".to_string());
@@ -179,6 +182,108 @@ fn mcp_tool_types_round_trip_json_losslessly() {
     assert_eq!(init.server_info.as_ref().unwrap().version, "1.2.3");
     assert_eq!(init.raw, json!({"protocolVersion": "2024-11-05"}));
     assert_eq!(format!("{}@{}", info.name, info.version), "srv@1.2.3");
+
+    let mut server = mockito::Server::new();
+    let url = format!("{}/mcp", server.url());
+    let mut client = anima_mcp::McpHttpClient::connect(&url).unwrap();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .with_status(202)
+        .create();
+    let mut rpc = |id: u64, method: &str, params: Value, reply: Value| {
+        server
+            .mock("POST", "/mcp")
+            .match_body(mockito::Matcher::Json(json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params
+            })))
+            .with_header("content-type", "application/json")
+            .with_body(json!({"jsonrpc": "2.0", "id": id, "result": reply}).to_string())
+            .expect(1)
+            .create()
+    };
+    let handshake = json!({
+        "protocolVersion": "2024-11-05",
+        "serverInfo": {"name": "srv", "version": "1.2.3"},
+        "capabilities": {"tools": {"listChanged": false}},
+        "vendorMetadata": {"fixture": "embedded-resource"}
+    });
+    let initialize = rpc(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "airi-mcp", "version": env!("CARGO_PKG_VERSION")}
+        }),
+        handshake.clone(),
+    );
+    let parsed = client.initialize().unwrap();
+    initialize.assert();
+    initialized.assert();
+    assert_eq!(parsed.protocol_version, "2024-11-05");
+    assert_eq!(parsed.server_info.as_ref(), Some(&info));
+    assert_eq!(
+        parsed.capabilities,
+        json!({"tools": {"listChanged": false}})
+    );
+    assert_eq!(parsed.raw, handshake);
+
+    let list = rpc(
+        2,
+        "tools/list",
+        json!({}),
+        json!({"tools": [{
+            "name": "read_file", "description": "Read a file",
+            "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}
+        }]}),
+    );
+    let tools = client.tools_list().unwrap();
+    list.assert();
+    assert_eq!(tools, [desc]);
+
+    let resource = json!({
+        "type": "resource",
+        "resource": {
+            "uri": "example://fixture/read", "mimeType": "text/plain",
+            "text": "private-in-block"
+        },
+        "annotations": {"audience": ["user"], "priority": 0.5},
+        "vendorMetadata": {"source": "fixture-block", "revision": 7}
+    });
+    let call = rpc(
+        3,
+        "tools/call",
+        json!({"name": "read_file", "arguments": {"path": "fixture.txt"}}),
+        json!({
+            "isError": true, "structuredContent": {"answer": 42},
+            "content": [
+                {"type": "text", "text": "hello"},
+                {"type": "image", "data": "base64=="},
+                resource,
+                {"type": "text", "text": "end"}
+            ]
+        }),
+    );
+    let reply = client
+        .tools_call(&tools[0].name, json!({"path": "fixture.txt"}))
+        .unwrap();
+    call.assert();
+    let delete = server.mock("DELETE", "/mcp").with_status(204).create();
+    client.close();
+    delete.assert();
+
+    assert!(reply.is_error);
+    assert_eq!(reply.structured_content, Some(json!({"answer": 42})));
+    let mut expected = result.content;
+    expected.push(McpToolContent::Other {
+        content_type: "resource".into(),
+        raw: resource,
+    });
+    expected.push(McpToolContent::Text("end".into()));
+    assert_eq!(reply.content, expected);
+    assert_eq!(reply.text(), "hello\nend");
 }
 
 #[test]

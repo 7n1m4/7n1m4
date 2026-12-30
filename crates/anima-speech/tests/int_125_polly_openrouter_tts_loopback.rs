@@ -404,22 +404,86 @@ async fn openrouter_empty_text_returns_invalid_config_no_request() {
 
 #[tokio::test]
 async fn openrouter_http_401_maps_to_provider_error() {
-    let server = LoopbackServer::start(vec![Script::Reply {
+    let rejected = Script::Reply {
         status: 401,
         content_type: "application/json".into(),
         body: br#"{"error":{"message":"Invalid API key"}}"#.to_vec(),
-    }])
+    };
+    let server = LoopbackServer::start(vec![
+        rejected.clone(),
+        Script::Reply {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            body: b"data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AQIDBA==\"}}}]}\n\ndata: [DONE]\n\n"
+                .to_vec(),
+        },
+        rejected,
+    ])
     .await;
 
-    let client = build_openrouter_client(&server, Some("sk-invalid"));
-    let opts = SynthesizeOptions::default();
-    let result = client.synthesize("hello", "alloy", &opts).await;
-    let err = match result {
-        Ok(_) => panic!("401 must fail"),
-        Err(e) => e,
+    let original_key = "sk-invalid";
+    let replacement_key = "sk-replacement";
+    let original_bearer = format!("Bearer {original_key}");
+    let replacement_bearer = format!("Bearer {replacement_key}");
+    let check_error = |err: SpeechError| {
+        let SpeechError::Provider(message) = &err else {
+            panic!("expected a provider error for HTTP 401");
+        };
+        let expected = r#"openrouter-audio-speech answered 401 for chat/completions: {"error":{"message":"Invalid API key"}}"#;
+        assert!(message == expected, "unexpected authentication diagnostic");
+        for text in [message.as_str(), &err.to_string(), &format!("{err:?}")] {
+            assert!(!text.contains(original_key) && !text.contains(&original_bearer));
+            assert!(!text.contains(replacement_key) && !text.contains(&replacement_bearer));
+        }
     };
-    assert!(matches!(err, SpeechError::Provider(_)));
+
+    let client = build_openrouter_client(&server, Some(original_key));
+    let opts = SynthesizeOptions::default();
+    let limit = std::time::Duration::from_secs(5);
+    let result = tokio::time::timeout(limit, client.synthesize("hello", "alloy", &opts))
+        .await
+        .expect("first call timed out");
+    check_error(result.err().expect("401 must fail"));
     assert_eq!(server.requests().len(), 1);
+
+    let replacement = build_openrouter_client(&server, Some(replacement_key));
+    let audio = tokio::time::timeout(limit, async {
+        let Ok(stream) = replacement.synthesize("welcome", "nova", &opts).await else {
+            panic!("replacement client must receive audio");
+        };
+        collect(stream).await
+    })
+    .await
+    .expect("replacement synthesis timed out");
+    assert_eq!(audio.len(), 48);
+    assert_eq!(&audio[..4], b"RIFF");
+    assert_eq!(&audio[8..12], b"WAVE");
+    assert_eq!(&audio[44..], &[1, 2, 3, 4]);
+
+    let result = tokio::time::timeout(limit, client.synthesize("goodbye", "echo", &opts))
+        .await
+        .expect("original client reuse timed out");
+    check_error(result.err().expect("second 401 must fail"));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let expected = [
+        ("hello", "alloy", &original_bearer),
+        ("welcome", "nova", &replacement_bearer),
+        ("goodbye", "echo", &original_bearer),
+    ];
+    for (req, (input, voice, bearer)) in requests.iter().zip(expected) {
+        assert!(req.method == "POST" && req.path == "/chat/completions");
+        assert!(req.header("authorization") == Some(bearer.as_str()));
+        let raw = std::str::from_utf8(&req.body).expect("UTF-8 request body");
+        assert!(!raw.contains(original_key) && !raw.contains(replacement_key));
+        let body = json_body(req);
+        let content = body["messages"][0]["content"].as_str().unwrap();
+        assert!(content
+            .split_once("\n\n")
+            .is_some_and(|(_, text)| text == input));
+        assert!(body["audio"]["voice"] == voice);
+    }
 }
 
 #[tokio::test]
