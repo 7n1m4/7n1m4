@@ -2495,6 +2495,395 @@ fn acp_new_agent_blank_command_is_local_and_correctable_without_launching() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn acp_new_agent_whitespace_command_is_rejected_before_saving_or_launching() {
+    use std::io::Read;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::path::Path;
+
+    const PEER: &str = "whitespace-command-agent";
+    const FEEDBACK: &str = "Enter the external program to run first.";
+    const PRIVATE_ARGUMENT: &str = "tc80-private-argument-49217";
+    const PRIVATE_ENVIRONMENT: &str = "tc80-private-environment-83641";
+
+    fn registry_snapshot(path: &Path) -> Option<Vec<u8>> {
+        match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("could not read disposable ACP registry: {error}"),
+        }
+    }
+
+    fn complete_log(path: &Path) -> Option<String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("could not read owned whitespace-command log: {error}"),
+        };
+        let mut text = String::new();
+        file.take(16 * 1024 + 1).read_to_string(&mut text).unwrap();
+        assert!(
+            text.len() <= 16 * 1024,
+            "owned launch log exceeded its bound"
+        );
+        text.ends_with('\n').then_some(text)
+    }
+
+    fn events(path: &Path) -> Option<Vec<Json>> {
+        complete_log(path).map(|text| {
+            text.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        })
+    }
+
+    fn private(rt: &Runtime<State>, root: &Path, program: &Path) {
+        let accessible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for forbidden in [
+            PRIVATE_ARGUMENT,
+            PRIVATE_ENVIRONMENT,
+            root.to_str().unwrap(),
+            program.to_str().unwrap(),
+            REPLY_FIXTURE,
+            "ANIMA_RUNE_ACP_COMPLETION_LOG",
+            "ANIMA_RUNE_TC80_PRIVATE_ENV",
+            "external-id",
+        ] {
+            assert!(
+                !accessible.contains(forbidden),
+                "private launch draft reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter(|element| !element.exiting && !element.flying)
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(forbidden)),
+                "private launch draft reached rendered text"
+            );
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let registry = paths.data.join("acp.json");
+    let wire = root.path().join("tc80-private-completion.jsonl");
+    let alive_path = wire.with_extension("alive");
+    let profile = Profile::open(paths.clone()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    let initial_registry = registry_snapshot(&registry);
+    assert!(
+        initial_registry.is_none(),
+        "disposable registry must begin absent"
+    );
+    let program = std::env::current_exe().unwrap();
+    let command = program.to_str().unwrap();
+    let arguments = format!(
+        "--exact\nsession_selection_agent\n--nocapture\n--quiet\n--skip\n{PRIVATE_ARGUMENT}"
+    );
+    let environment = format!(
+        "{REPLY_FIXTURE}=active\nANIMA_RUNE_ACP_COMPLETION_LOG={}\nANIMA_RUNE_TC80_PRIVATE_ENV={PRIVATE_ENVIRONMENT}",
+        wire.to_str().unwrap()
+    );
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    let mut child = None;
+    let mut saved_registry = None;
+    let mut startup_frames = None;
+    let exercised = catch_unwind(AssertUnwindSafe(|| {
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        until(&mut rt, |rt| {
+            rt.find("acp-empty").is_some() && rt.find("integrations-loading").is_none()
+        });
+        assert!(run(handle.acp_peers()).unwrap().is_empty());
+        assert_eq!(registry_snapshot(&registry), initial_registry);
+        manual_action(&mut rt, "acp-add");
+        for (key, text) in [
+            ("integration-name", PEER),
+            ("integration-command", command),
+            ("integration-args", arguments.as_str()),
+            ("integration-env", environment.as_str()),
+        ] {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(DT);
+            type_into(&mut rt, key, text);
+            let tree = rt.accessibility_json();
+            let focused = if key == "integration-name" {
+                discord_flag(node(&tree, key).unwrap(), "input", "focused")
+            } else {
+                discord_flag(&tree, key, "focused")
+            };
+            assert!(focused, "launch editor input is not focused");
+        }
+        manual_action(&mut rt, "integration-enabled");
+        rt.update(|_, tx| {
+            tx.scroll_into_view("integration-command");
+            tx.focus("integration-command", true);
+        });
+        rt.frame(DT);
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "integration-command",
+            "focused"
+        ));
+        // Replace the valid command with exactly three ASCII spaces, matching
+        // the Flutter source (the ledger's normalized input shows one space).
+        // This is a secure field: never infer its contents from a11y readback.
+        rt.key(KeyEvent::from(Key::Command('a')));
+        rt.frame(DT);
+        rt.key(KeyEvent::from(Key::Text("   ".to_owned())));
+        rt.frame(DT);
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "integration-command",
+            "focused"
+        ));
+        manual_action(&mut rt, "integration-save");
+        until(&mut rt, |rt| rt.find("integration-error").is_some());
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "integration-editor").is_some());
+        assert!(
+            node(&tree, "integration-error")
+                .unwrap()
+                .to_string()
+                .contains(&json!(FEEDBACK).to_string())
+        );
+        assert_eq!(value(&rt, "integration-name"), PEER);
+        assert!(discord_flag(&tree, "integration-enabled", "checked"));
+        for key in [
+            "integration-name",
+            "integration-command",
+            "integration-args",
+            "integration-env",
+        ] {
+            assert!(rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some(key)
+            }));
+        }
+        let start = format!("acp-start-{PEER}");
+        assert!(node(&tree, &start).is_none());
+        assert!(node(&tree, &format!("acp-peer-{PEER}")).is_none());
+        assert!(node(&tree, "integration-confirmation").is_none());
+        assert!(run(handle.acp_peers()).unwrap().is_empty());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert_eq!(registry_snapshot(&registry), initial_registry);
+        assert!(
+            !wire.exists() && !alive_path.exists(),
+            "whitespace Save launched the fixture"
+        );
+        manual_feedback_geometry(&mut rt, FEEDBACK, SIZE);
+        let feedback = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("integration-error")
+            })
+            .unwrap();
+        assert_eq!(feedback.text.as_deref(), Some(FEEDBACK));
+        manual_action_geometry(&mut rt, "integration-save", "Save integration", SIZE);
+        private(&rt, root.path(), &program);
+        assert_eq!(registry_snapshot(&registry), initial_registry);
+        assert!(!wire.exists() && !alive_path.exists());
+
+        // Repair only the command. The saved args/env below prove the other
+        // secure drafts survived rejection without plaintext input readback.
+        rt.update(|_, tx| tx.scroll_into_view("integration-command"));
+        rt.frame(DT);
+        type_into(&mut rt, "integration-command", command);
+        assert!(discord_flag(
+            &rt.accessibility_json(),
+            "integration-command",
+            "focused"
+        ));
+        manual_action(&mut rt, "integration-save");
+        let peer = format!("acp-peer-{PEER}");
+        until(&mut rt, |rt| {
+            rt.find("integration-editor").is_none()
+                && rt.find(&peer).is_some()
+                && rt.find("integrations-loading").is_none()
+        });
+        let stored = registry_snapshot(&registry).expect("repaired command was not saved");
+        let document: Json = serde_json::from_slice(&stored).unwrap();
+        let configuration = &document["agents"][PEER];
+        assert_eq!(configuration["command"], command);
+        assert_eq!(configuration["enabled"], true);
+        assert_eq!(
+            configuration["args"],
+            json!([
+                "--exact",
+                "session_selection_agent",
+                "--nocapture",
+                "--quiet",
+                "--skip",
+                PRIVATE_ARGUMENT
+            ])
+        );
+        assert_eq!(
+            configuration["env"],
+            json!({
+                (REPLY_FIXTURE):"active",
+                "ANIMA_RUNE_ACP_COMPLETION_LOG":wire.to_str().unwrap(),
+                "ANIMA_RUNE_TC80_PRIVATE_ENV":PRIVATE_ENVIRONMENT
+            })
+        );
+        let peers = run(handle.acp_peers()).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, PEER);
+        assert!(peers[0].enabled && peers[0].has_secrets);
+        assert_eq!(peers[0].state, PeerState::Stopped);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "integration-error").is_none());
+        assert!(node(&tree, "integration-confirmation").is_none());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(
+            !wire.exists() && !alive_path.exists(),
+            "repaired Save launched the fixture"
+        );
+        private(&rt, root.path(), &program);
+        saved_registry = Some(stored);
+        manual_action_geometry(&mut rt, &start, "Start agent session…", SIZE);
+        manual_action(&mut rt, &start);
+        assert!(
+            node(&rt.accessibility_json(), "integration-confirmation")
+                .unwrap()
+                .to_string()
+                .contains(PEER)
+        );
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert_eq!(registry_snapshot(&registry), saved_registry);
+        assert!(
+            !wire.exists() && !alive_path.exists(),
+            "Start review alone launched the fixture"
+        );
+        private(&rt, root.path(), &program);
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            !value(rt, "acp-session-id").is_empty()
+                && rt.find("integrations-loading").is_none()
+                && complete_log(&alive_path).is_some()
+                && events(&wire).is_some_and(|frames| frames.len() == 3)
+        });
+        let session = value(&rt, "acp-session-id");
+        assert_ne!(session, "external-id");
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, PEER);
+        assert!(!sessions[0].busy);
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        let lifetime = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&alive_path)
+            .unwrap();
+        assert!(matches!(
+            lifetime.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        let pid = complete_log(&alive_path)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert_ne!(pid, std::process::id());
+        child = Some((lifetime, pid));
+        let frames = events(&wire).unwrap();
+        assert_eq!(frames[0], json!({"event":"startup", "pid":pid}));
+        assert_eq!(frames[1]["method"], "initialize");
+        assert_eq!(frames[2]["method"], "session/new");
+        assert_eq!(registry_snapshot(&registry), saved_registry);
+        private(&rt, root.path(), &program);
+        startup_frames = Some(frames);
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+    }));
+    let cleaned = catch_unwind(AssertUnwindSafe(|| {
+        if exercised.is_err() {
+            for session in run(handle.acp_sessions()).unwrap() {
+                run(handle.acp_stop(&session.id)).unwrap();
+            }
+        }
+    }));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "whitespace-command profile shutdown failed"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("whitespace-command profile release failed: {error:?}"),
+        }
+    });
+    let reaped = catch_unwind(AssertUnwindSafe(|| {
+        if let Some((lifetime, pid)) = &child {
+            lifetime
+                .try_lock()
+                .expect("Quit retained the whitespace-command child");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "Quit did not reap the whitespace-command child"
+            );
+        }
+    }));
+    drop(ownership);
+    let reopened =
+        Profile::open(paths).expect("whitespace-command test retained profile ownership");
+    let reopened_registry = registry_snapshot(&registry);
+    drop(rt);
+    let reopened_handle = reopened.handle();
+    let peers = run(reopened_handle.acp_peers());
+    let sessions = run(reopened_handle.acp_sessions());
+    let permissions = run(reopened_handle.acp_permissions());
+    drop(reopened_handle);
+    let shutdown = run(reopened.shutdown());
+    // Preserve a failure before launch instead of requiring absent child logs.
+    for result in [exercised, cleaned, reaped] {
+        if let Err(error) = result {
+            resume_unwind(error);
+        }
+    }
+    shutdown.unwrap();
+    let peers = peers.unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, PEER);
+    assert!(peers[0].enabled && peers[0].has_secrets);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    assert!(sessions.unwrap().is_empty());
+    assert!(permissions.unwrap().is_empty());
+    assert_eq!(reopened_registry, saved_registry);
+    let (_, pid) = child.expect("completed whitespace-command exercise has no child identity");
+    assert_eq!(complete_log(&alive_path).unwrap(), format!("{pid}\n"));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    assert_eq!(events(&wire).as_ref(), startup_frames.as_ref());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
     use std::io::{BufRead, Write};
     use std::path::Path;
