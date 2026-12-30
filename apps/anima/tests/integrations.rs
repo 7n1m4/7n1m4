@@ -2435,6 +2435,7 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
 
     if let Some(root) = std::env::var_os(FIXTURE) {
         let root = std::path::PathBuf::from(root);
+        let missing_session_id = root.join("missing-session-id").exists();
         let pid = std::process::id();
         let mut alive = std::fs::OpenOptions::new()
             .write(true)
@@ -2472,7 +2473,7 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
             .unwrap();
             wire.flush().unwrap();
             let result = match request["method"].as_str() {
-                Some("initialize") if !root.join("repaired").exists() => {
+                Some("initialize") if !root.join("repaired").exists() && !missing_session_id => {
                     writeln!(
                         out,
                         "{}",
@@ -2486,6 +2487,9 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
                     continue;
                 }
                 Some("initialize") => json!({"protocolVersion":1}),
+                Some("session/new") if missing_session_id && !root.join("repaired").exists() => {
+                    json!({"ok":true})
+                }
                 Some("session/new") => {
                     assert!(root.join("repaired").exists());
                     json!({"sessionId":REMOTE})
@@ -2558,8 +2562,17 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
 
     let mut failure_font = None;
     let mut session_font = None;
-    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+    for (missing_session_id, label, size) in [
+        (false, "desktop", (900.0, 700.0)),
+        (false, "phone", (390.0, 844.0)),
+        (true, "desktop", (900.0, 700.0)),
+        (true, "phone", (390.0, 844.0)),
+    ] {
+        let capture_prefix = if missing_session_id { "tc56" } else { "tc45" };
         let root = tempfile::tempdir().unwrap();
+        if missing_session_id {
+            std::fs::write(root.path().join("missing-session-id"), b"").unwrap();
+        }
         let paths = ProfilePaths::preview(root.path()).unwrap();
         let profile = Profile::open(paths.clone()).unwrap();
         let handle = profile.handle();
@@ -2645,11 +2658,15 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
                 .contains("Integration started for this app session.")
         );
         let failed_events = events(&wire);
-        assert_eq!(failed_events.len(), 2);
+        assert_eq!(failed_events.len(), if missing_session_id { 3 } else { 2 });
         assert_eq!(failed_events[0]["event"], "launch");
         assert_eq!(failed_events[0]["repaired"], false);
         assert_eq!(failed_events[1]["event"], "request");
         assert_eq!(failed_events[1]["method"], "initialize");
+        if missing_session_id {
+            assert_eq!(failed_events[2]["event"], "request");
+            assert_eq!(failed_events[2]["method"], "session/new");
+        }
         reaped(
             &mut rt,
             root.path(),
@@ -2670,12 +2687,53 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
             .unwrap();
         let [width, height] = feedback.text_size.unwrap();
         assert!(width <= feedback.visible[2] + 0.5 && height <= feedback.visible[3] + 0.5);
-        capture(&mut rt, root.path(), &format!("tc45-{label}-start-failure"));
+        if missing_session_id {
+            let mut errors = elements.iter().filter(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("integration-error")
+            });
+            assert_eq!(
+                errors
+                    .next()
+                    .expect("active integration-error is rendered")
+                    .text
+                    .as_deref(),
+                Some(FEEDBACK)
+            );
+            assert!(
+                errors.next().is_none(),
+                "missing session id rendered duplicate failure alerts"
+            );
+            let accessible = rt.accessibility_json().to_string();
+            for (raw, escaped) in [
+                ("{ok: true}", "{ok: true}"),
+                ("{\"ok\":true}", "{\\\"ok\\\":true}"),
+            ] {
+                assert!(
+                    !accessible.contains(escaped),
+                    "raw session creation result reached accessibility"
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .filter(|element| !element.exiting && !element.flying)
+                        .filter_map(|element| element.text.as_deref())
+                        .any(|text| text.contains(raw)),
+                    "raw session creation result reached rendered text"
+                );
+            }
+        }
+        capture(
+            &mut rt,
+            root.path(),
+            &format!("{capture_prefix}-{label}-start-failure"),
+        );
         manual_action_geometry(&mut rt, &start, "Start agent session…", size);
         capture(
             &mut rt,
             root.path(),
-            &format!("tc45-{label}-start-restored"),
+            &format!("{capture_prefix}-{label}-start-restored"),
         );
         rt.frame(DT);
         rt.settle_all();
@@ -2754,15 +2812,16 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
         );
         assert_eq!(std::fs::read(&registry).unwrap(), saved);
         let successful_events = events(&wire);
-        assert_eq!(successful_events.len(), 5);
-        assert_eq!(&successful_events[..2], failed_events.as_slice());
-        assert_eq!(successful_events[2]["event"], "launch");
-        assert_eq!(successful_events[2]["repaired"], true);
-        assert_eq!(successful_events[3]["event"], "request");
-        assert_eq!(successful_events[3]["method"], "initialize");
-        assert_eq!(successful_events[4]["event"], "request");
-        assert_eq!(successful_events[4]["method"], "session/new");
-        assert_ne!(successful_events[0]["pid"], successful_events[2]["pid"]);
+        let retry = failed_events.len();
+        assert_eq!(successful_events.len(), retry + 3);
+        assert_eq!(&successful_events[..retry], failed_events.as_slice());
+        assert_eq!(successful_events[retry]["event"], "launch");
+        assert_eq!(successful_events[retry]["repaired"], true);
+        assert_eq!(successful_events[retry + 1]["event"], "request");
+        assert_eq!(successful_events[retry + 1]["method"], "initialize");
+        assert_eq!(successful_events[retry + 2]["event"], "request");
+        assert_eq!(successful_events[retry + 2]["method"], "session/new");
+        assert_ne!(successful_events[0]["pid"], successful_events[retry]["pid"]);
         let select = format!("acp-select-{id}");
         let stop = format!("acp-stop-{id}");
         let card = rt
@@ -2806,7 +2865,11 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
         } else {
             assert_eq!(Some(font), session_font, "phone session text was shrunk");
         }
-        capture(&mut rt, root.path(), &format!("tc45-{label}-retry-success"));
+        capture(
+            &mut rt,
+            root.path(),
+            &format!("{capture_prefix}-{label}-retry-success"),
+        );
 
         manual_action(&mut rt, &stop);
         until(&mut rt, |rt| {
@@ -2826,8 +2889,9 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
             // Wire records are potentially private fixture artifacts, never UI data.
             std::fs::copy(
                 &wire,
-                std::path::PathBuf::from(directory)
-                    .join(format!("tc45-{label}-private-agent-events.jsonl")),
+                std::path::PathBuf::from(directory).join(format!(
+                    "{capture_prefix}-{label}-private-agent-events.jsonl"
+                )),
             )
             .unwrap();
         }
