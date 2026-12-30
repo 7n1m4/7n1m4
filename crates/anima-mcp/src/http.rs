@@ -1180,6 +1180,9 @@ mod tdd_w112_step2_tests {
 
     #[test]
     fn empty_whitespace_token_connects_with_no_session_and_scrub_noop() {
+        use mockito::Matcher;
+        use serde_json::json;
+
         for token in ["", " ", "\t\r\n"] {
             let client =
                 McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some(token)).unwrap();
@@ -1190,6 +1193,69 @@ mod tdd_w112_step2_tests {
             let mut value = serde_json::json!({"k": "v v"});
             client.scrub_value(&mut value);
             assert_eq!(value, serde_json::json!({"k": "v v"}));
+        }
+
+        for (token, custom) in [
+            ("", None),
+            (" ", None),
+            ("\t\r\n", None),
+            ("\t\r\n", Some("Token test-peer")),
+        ] {
+            let mut server = mockito::Server::new();
+            let authorization = || match custom {
+                Some(value) => Matcher::Exact(value.to_owned()),
+                None => Matcher::Missing,
+            };
+            let initialize = server
+                .mock("POST", "/mcp")
+                .match_header("authorization", authorization())
+                .match_body(Matcher::PartialJson(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize"
+                })))
+                .with_header("content-type", "application/json")
+                .with_body(
+                    r#"{"jsonrpc":"2.0","id":1,"result":{
+                        "protocolVersion":"2024-11-05","capabilities":{},
+                        "serverInfo":{"name":"test-peer","version":"1"}
+                    }}"#,
+                )
+                .create();
+            let initialized = server
+                .mock("POST", "/mcp")
+                .match_header("authorization", authorization())
+                .match_body(Matcher::Json(json!({
+                    "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+                })))
+                .with_status(202)
+                .create();
+            let delete = server
+                .mock("DELETE", "/mcp")
+                .match_header("authorization", authorization())
+                .with_status(204)
+                .create();
+
+            let url = format!("{}/mcp", server.url());
+            let mut client = if let Some(value) = custom {
+                let client = McpHttpClient::connect_with_auth_and_headers(
+                    &url,
+                    Some(token),
+                    Some(&[("Authorization".into(), value.into())]),
+                )
+                .unwrap();
+                assert_eq!(
+                    client.scrub("rejected Token test-peer here"),
+                    "rejected *** here"
+                );
+                client
+            } else {
+                McpHttpClient::connect_with_auth(&url, Some(token)).unwrap()
+            };
+            let result = client.initialize().unwrap();
+            assert_eq!(result.server_info.unwrap().name, "test-peer");
+            initialize.assert();
+            initialized.assert();
+            client.close();
+            delete.assert();
         }
     }
 

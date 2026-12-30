@@ -451,6 +451,8 @@ mod tdd_w003_tests {
 
     #[tokio::test]
     async fn transport_debug_and_display_differ_but_share_underlying_text() {
+        use futures_util::StreamExt as _;
+
         let server = MockHttpServer::start([MockResponse::empty(503)]).await;
         let response = reqwest::Client::new()
             .get(server.url("/tts"))
@@ -472,5 +474,48 @@ mod tdd_w003_tests {
             "debug should retain reqwest detail, got: {debug}"
         );
         assert_ne!(display, debug);
+
+        let audio = [0xff, 0xfb, 0x00, 0x42];
+        let provider = MockHttpServer::start([
+            MockResponse::text(503, "  service busy\n"),
+            MockResponse::bytes(200, "audio/mpeg", audio),
+        ])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(provider.base_url()),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let options = crate::SynthesizeOptions::default();
+        match client.synthesize("first request", "alloy", &options).await {
+            Err(SpeechError::Provider(message)) => assert_eq!(
+                message,
+                "openai-audio-speech answered 503 for audio/speech: service busy"
+            ),
+            Err(other) => panic!("expected provider failure, got {other:?}"),
+            Ok(_) => panic!("503 must not yield an audio stream"),
+        }
+        let first = provider.requests();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].method, "POST");
+        assert_eq!(first[0].path, "/audio/speech");
+        assert_eq!(first[0].body_json()["input"], "first request");
+
+        let mut stream = client
+            .synthesize("second request", "alloy", &options)
+            .await
+            .expect("same client must accept a new request after the 503");
+        let mut received = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            received.extend_from_slice(&chunk.expect("audio chunk"));
+        }
+        assert_eq!(received, audio);
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method, "POST");
+        assert_eq!(requests[1].path, "/audio/speech");
+        assert_eq!(requests[1].body_json()["input"], "second request");
     }
 }

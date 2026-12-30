@@ -372,8 +372,10 @@ async fn explicit_compatible_endpoint_preserves_prefixed_model_and_audio() {
 
 #[tokio::test]
 async fn player2_empty_text_rejected_before_network() {
+    let server = MockServer::start(vec![MockResponse::json(200, r#"{"data":"AQID"}"#)]).await;
     let mut cfg = cfg_for("player2-speech");
-    cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
+    cfg.base_url = Some(format!("{}/v1/", server.base_url()));
+    cfg.voice = Some("saved-voice".to_owned());
     let client = build_tts_client(cfg).expect("build player2 client");
 
     for text in ["", "   ", "\t\n"] {
@@ -385,8 +387,29 @@ async fn player2_empty_text_rejected_before_network() {
             Ok(_) => panic!("expected an error, got Ok"),
         };
         let msg = err.to_string();
+        assert!(matches!(err, anima_speech::SpeechError::InvalidConfig(_)));
         assert!(msg.contains("empty text"), "unexpected error: {msg}");
+        assert!(server.requests().is_empty(), "sent blank input {text:?}");
     }
+
+    let mut stream = client
+        .synthesize("ready", "", &SynthesizeOptions::default())
+        .await
+        .expect("synthesize corrected text");
+    let mut audio = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        audio.extend_from_slice(&chunk.expect("audio chunk"));
+    }
+    assert_eq!(audio, [1, 2, 3]);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].path, "/v1/tts/speak");
+    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(body["text"], "ready");
+    assert_eq!(body["voice_ids"], json!(["saved-voice"]));
+    assert_eq!(body["play_in_app"], false);
 }
 
 #[tokio::test]

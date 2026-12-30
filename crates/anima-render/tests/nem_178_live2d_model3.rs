@@ -371,4 +371,55 @@ fn decoded_texture_and_expression_are_constructible_and_eq() {
     assert!(model.expression_for_tag("Neutral").is_none());
     assert!(model.expression_for_tag("happy").is_some());
     assert_eq!(model.lip_sync_params, ["ParamMouthOpenY"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_file(root, "model.moc3", b"MOC3FAKEBYTES");
+    write_file(root, "z.png", &png_bytes(1, 1, [255, 0, 0, 255]));
+    write_file(root, "a.png", &png_bytes(1, 1, [0, 0, 255, 255]));
+    write_file(
+        root,
+        "neutral.exp3.json",
+        br#"{"Parameters":[{"Id":"ParamAngleX","Value":1.0,"Blend":"Add"}]}"#,
+    );
+    write_file(
+        root,
+        "happy.exp3.json",
+        br#"{"Parameters":[{"Id":"ParamMouthForm","Value":0.75,"Blend":"Overwrite"}]}"#,
+    );
+    let doc = serde_json::json!({
+        "Version": 3,
+        "FileReferences": {
+            "Moc": "model.moc3",
+            "Textures": ["z.png", "a.png"],
+            "Expressions": [
+                { "Name": "Happy", "File": "happy.exp3.json" },
+                { "Name": "Neutral", "File": "neutral.exp3.json" }
+            ]
+        }
+    });
+    write_file(root, "model.model3.json", doc.to_string().as_bytes());
+
+    let loaded = load_model(root).unwrap();
+    assert_eq!(loaded.textures.len(), 2);
+    let red = &loaded.textures[0];
+    assert_eq!(red.name, "z.png");
+    assert_eq!((red.width, red.height), (1, 1));
+    assert_eq!(red.rgba, [255, 0, 0, 255]);
+    let blue = &loaded.textures[1];
+    assert_eq!(blue.name, "a.png");
+    assert_eq!((blue.width, blue.height), (1, 1));
+    assert_eq!(blue.rgba, [0, 0, 255, 255]);
+
+    let neutral = &loaded.expressions["neutral"];
+    assert_eq!(neutral.parameters.len(), 1);
+    assert_eq!(neutral.parameters[0].id, "ParamAngleX");
+    assert_eq!(neutral.parameters[0].value, 1.0);
+    assert_eq!(neutral.parameters[0].blend, ExpressionBlend::Add);
+    assert!(loaded.expression_for_tag(" NEUTRAL ").is_none());
+    let happy = loaded.expression_for_tag(" HaPpY ").unwrap();
+    assert_eq!(happy.parameters.len(), 1);
+    assert_eq!(happy.parameters[0].id, "ParamMouthForm");
+    assert_eq!(happy.parameters[0].value, 0.75);
+    assert_eq!(happy.parameters[0].blend, ExpressionBlend::Overwrite);
 }

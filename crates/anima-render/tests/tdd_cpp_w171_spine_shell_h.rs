@@ -134,7 +134,62 @@ fn destroy_null_is_safe() {
 
 #[test]
 fn fresh_session_defaults_match_struct_initializers() {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Vertex {
+        x: f32,
+        y: f32,
+        u: f32,
+        v: f32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Draw {
+        page_index: i32,
+        blend_mode: i32,
+        alpha: f32,
+        vertex_offset: u32,
+        vertex_count: u32,
+        index_offset: u32,
+        index_count: u32,
+    }
+
+    extern "C" {
+        fn airi_spine_load(
+            session: Session,
+            skel: *const u8,
+            skel_len: usize,
+            skel_is_binary: i32,
+            atlas_text: *const c_char,
+            atlas_len: usize,
+        ) -> i32;
+        fn airi_spine_draw_counts(
+            session: Session,
+            vertices: *mut usize,
+            indices: *mut usize,
+            draws: *mut usize,
+        );
+        fn airi_spine_collect_draws(
+            session: Session,
+            vertices: *mut Vertex,
+            vertex_cap: usize,
+            indices: *mut u16,
+            index_cap: usize,
+            draws: *mut Draw,
+            draw_cap: usize,
+        ) -> i32;
+    }
+
+    struct Guard(Session);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { airi_spine_destroy(self.0) };
+        }
+    }
+
     let s = fresh_session();
+    let _guard = Guard(s);
     // Struct init: animationSpeed=1, renderScale=1, lipSync=0, bounds=0.
     assert_eq!(unsafe { airi_spine_get_animation_speed(s) }, 1.0);
     assert_eq!(unsafe { airi_spine_get_render_scale(s) }, 1.0);
@@ -145,7 +200,69 @@ fn fresh_session_defaults_match_struct_initializers() {
     let (mut x, mut y, mut w, mut h) = (-1.0f32, -2.0f32, -3.0f32, -4.0f32);
     unsafe { airi_spine_bounds(s, &mut x, &mut y, &mut w, &mut h) };
     assert_eq!((x, y, w, h), (0.0, 0.0, 0.0, 0.0));
-    unsafe { airi_spine_destroy(s) };
+
+    let skeleton = br#"{
+        "skeleton":{"spine":"4.2.18","x":-16,"y":-16,"width":32,"height":32},
+        "bones":[{"name":"root"}],
+        "slots":[{"name":"body","bone":"root","attachment":"body"}],
+        "skins":[{"name":"default","attachments":{"body":{"body":{"width":32,"height":32}}}}],
+        "animations":{"slide":{"bones":{"root":{"translate":[
+            {"time":0,"x":0,"y":0}, {"time":1,"x":8,"y":-4}
+        ]}}}}
+    }"#;
+    let atlas =
+        b"page.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
+    let loaded = unsafe {
+        airi_spine_load(
+            s,
+            skeleton.as_ptr(),
+            skeleton.len(),
+            0,
+            atlas.as_ptr().cast(),
+            atlas.len(),
+        )
+    };
+    assert_eq!(loaded, 1);
+    unsafe { airi_spine_bounds(s, &mut x, &mut y, &mut w, &mut h) };
+    assert_eq!((x, y, w, h), (-16.0, -16.0, 32.0, 32.0));
+    assert_eq!(
+        unsafe { airi_spine_set_animation(s, 0, c"slide".as_ptr(), 0) },
+        1
+    );
+
+    let pose = |dt| {
+        let (mut nv, mut ni, mut nd) = (0, 0, 0);
+        unsafe {
+            airi_spine_update(s, dt);
+            airi_spine_draw_counts(s, &mut nv, &mut ni, &mut nd);
+        }
+        assert_eq!((nv, ni, nd), (4, 6, 1));
+        let mut vertices = [Vertex::default(); 4];
+        let mut indices = [0u16; 6];
+        let mut draws = [Draw::default()];
+        let collected = unsafe {
+            airi_spine_collect_draws(
+                s,
+                vertices.as_mut_ptr(),
+                vertices.len(),
+                indices.as_mut_ptr(),
+                indices.len(),
+                draws.as_mut_ptr(),
+                draws.len(),
+            )
+        };
+        assert_eq!(collected, 1);
+        vertices
+    };
+    let start = pose(0.0);
+    let quarter = pose(0.25);
+    for (i, (a, b)) in start.iter().zip(quarter).enumerate() {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        assert!(
+            (dx - 2.0).abs() <= 1e-4 && (dy + 1.0).abs() <= 1e-4,
+            "vertex {i} moved by ({dx}, {dy}), expected (2, -1)"
+        );
+    }
 }
 
 #[test]

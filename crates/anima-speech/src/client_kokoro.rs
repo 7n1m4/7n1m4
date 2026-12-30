@@ -742,6 +742,7 @@ mod tests {
         assert_eq!(ids.first(), Some(&0));
         assert_eq!(ids.last(), Some(&0));
         assert!(!ids.contains(&(phoneme_id('\u{200D}').unwrap_or(-1))));
+        assert_eq!(ids, [0, 83, 53, 16, 42, 39, 26, 66, 0]);
     }
 
     #[test]

@@ -11,12 +11,87 @@ fn default_viseme_weights_are_zero_across_all_five_vowels() {
 
 #[test]
 fn setting_valid_five_vowel_visemes_updates_all_five_slots() {
+    use anima_render::vrm::engine::Engine;
+    use serde_json::json;
+
     let weights = VisemeWeights::new([0.25, 0.5, 0.75, 1.0, 0.125]);
-    assert_eq!(
-        weights,
-        VisemeWeights::new([0.25, 0.5, 0.75, 1.0, 0.125])
-    );
+    assert_eq!(weights, VisemeWeights::new([0.25, 0.5, 0.75, 1.0, 0.125]));
     assert_ne!(weights, VisemeWeights::default());
+
+    let rest = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut targets = Vec::new();
+    let mut presets = serde_json::Map::new();
+    let mut add_positions = |positions: [[f32; 3]; 3], max: [f32; 3]| {
+        let offset = bin.len();
+        bin.extend(positions.into_iter().flatten().flat_map(f32::to_le_bytes));
+        accessors.push(json!({
+            "bufferView": views.len(), "componentType": 5126, "type": "VEC3",
+            "count": 3, "min": [0, 0, 0], "max": max
+        }));
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+    };
+    add_positions(rest, [1.0, 1.0, 0.0]);
+    let bindings = [
+        ("aa", 0, 0),
+        ("ih", 0, 1),
+        ("ou", 0, 2),
+        ("ee", 1, 2),
+        ("oh", 2, 2),
+    ];
+    for (index, (vowel, vertex, axis)) in bindings.into_iter().enumerate() {
+        let mut delta = [[0.0; 3]; 3];
+        delta[vertex][axis] = 0.25;
+        add_positions(delta, delta[vertex]);
+        targets.push(json!({"POSITION": index + 1}));
+        presets.insert(
+            vowel.to_owned(),
+            json!({"morphTargetBinds": [{"node": 0, "index": index, "weight": 1}]}),
+        );
+    }
+    let doc = json!({
+        "asset": {"version": "2.0"}, "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views, "accessors": accessors, "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "targets": targets}]}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {"VRMC_vrm": {"expressions": {"preset": presets}}}
+    });
+    let glb = gltf::binary::Glb {
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
+        json: serde_json::to_vec(&doc).unwrap().into(),
+        bin: Some(bin.into()),
+    };
+    let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+    std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+    let mut engine = Engine::load(file.path()).unwrap();
+    let assert_positions = |engine: &Engine, expected: [[f32; 3]; 3]| {
+        let vertices = engine.vertex_floats(0).unwrap();
+        for (i, xyz) in expected.into_iter().enumerate() {
+            let actual = &vertices[i * 16..i * 16 + 3];
+            assert!(
+                actual.iter().zip(xyz).all(|(&a, b)| (a - b).abs() < 1e-6),
+                "vertex {i}: got {actual:?}, expected {xyz:?}"
+            );
+        }
+    };
+    engine.tick(16.0);
+    assert_positions(&engine, rest);
+    engine.set_visemes(weights);
+    engine.tick(16.0);
+    assert_positions(
+        &engine,
+        [
+            [0.0625, 0.125, 0.1875],
+            [1.0, 0.0, 0.25],
+            [0.0, 1.0, 0.03125],
+        ],
+    );
 }
 
 #[test]

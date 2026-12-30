@@ -242,6 +242,9 @@ mod tdd_w139_tests {
 
     #[test]
     fn empty_doc_extracts_empty_vec() {
+        use crate::vrm::engine::Engine;
+        use crate::vrm_native::raster::{rasterize, Camera, RasterTarget};
+
         let d = VrmDocument {
             gltf: gltf::Document::from_json_without_validation(gltf::json::Root::default()),
             blob: vec![],
@@ -252,6 +255,58 @@ mod tdd_w139_tests {
         let p = extract_one(&d, 7);
         assert_eq!(p.base_color, [1.0, 1.0, 1.0, 1.0]);
         assert_defaults(&p);
+
+        // Give the empty material table drawable geometry without assigning a material.
+        let positions = [[0.0_f32, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let bin: Vec<u8> = positions
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let root = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0]
+            }],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "extensionsUsed": ["VRMC_vrm"],
+            "extensions": {"VRMC_vrm": {}}
+        });
+        let glb = gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: serde_json::to_vec(&root).unwrap().into(),
+            bin: Some(bin.into()),
+        };
+        let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+        std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+        let engine = Engine::load(file.path()).unwrap();
+        assert_eq!(engine.primitive_count(), 1);
+        assert_eq!(engine.material_count(), 0);
+        assert_eq!(engine.primitive_material(0), None);
+
+        let mut target = RasterTarget::new(16, 16);
+        let camera = Camera {
+            scale: 8.0,
+            ..Camera::default()
+        };
+        let no_maps = HashMap::new();
+        rasterize(&mut target, &engine, &[], &no_maps, &no_maps, &camera);
+
+        // The triangle projects to (8,8), (8,0), (16,8); (10,5) is strictly inside.
+        let inside = 5 * 16 + 10;
+        let offset = inside * 4;
+        assert_eq!(&target.pixels[offset..offset + 4], &[255, 255, 255, 255]);
+        assert_eq!(target.depth[inside], 0.0);
+        assert_eq!(&target.pixels[..4], &[0, 0, 0, 0]);
+        assert_eq!(target.depth[0], f32::INFINITY);
     }
 
     #[test]
