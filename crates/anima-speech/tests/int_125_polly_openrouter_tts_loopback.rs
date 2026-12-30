@@ -424,22 +424,72 @@ async fn openrouter_http_401_maps_to_provider_error() {
 
 #[tokio::test]
 async fn openrouter_http_429_maps_to_provider_error() {
-    let server = LoopbackServer::start(vec![Script::Reply {
-        status: 429,
-        content_type: "application/json".into(),
-        body: br#"{"error":{"message":"Rate limit exceeded"}}"#.to_vec(),
-    }])
+    let server = LoopbackServer::start(vec![
+        Script::Reply {
+            status: 429,
+            content_type: "application/json".into(),
+            body: br#"{"error":{"message":"Rate limit exceeded"}}"#.to_vec(),
+        },
+        Script::Reply {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            body: b"data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"AwAFAA==\"}}}]}\n\ndata: [DONE]\n\n"
+                .to_vec(),
+        },
+    ])
     .await;
 
-    let client = build_openrouter_client(&server, Some("sk-ratelimit"));
+    let key = "sk-ratelimit";
+    let bearer = format!("Bearer {key}");
+    let client = build_openrouter_client(&server, Some(key));
     let opts = SynthesizeOptions::default();
-    let result = client.synthesize("hello", "alloy", &opts).await;
+    let limit = std::time::Duration::from_secs(5);
+    let result = tokio::time::timeout(limit, client.synthesize("hello", "alloy", &opts))
+        .await
+        .expect("rate-limited call timed out");
     let err = match result {
         Ok(_) => panic!("429 must fail"),
         Err(e) => e,
     };
-    assert!(matches!(err, SpeechError::Provider(_)));
-    assert_eq!(server.requests().len(), 1);
+    let SpeechError::Provider(message) = &err else {
+        panic!("expected a provider error for HTTP 429");
+    };
+    let expected = r#"openrouter-audio-speech answered 429 for chat/completions: {"error":{"message":"Rate limit exceeded"}}"#;
+    assert!(message == expected, "unexpected rate-limit diagnostic");
+    for text in [message.as_str(), &err.to_string(), &format!("{err:?}")] {
+        assert!(!text.contains(key) && !text.contains(&bearer));
+    }
+
+    let check_request = |req: &CapturedRequest, input: &str, voice: &str| {
+        assert!(req.method == "POST" && req.path == "/chat/completions");
+        assert!(req.header("authorization") == Some(bearer.as_str()));
+        let body = json_body(req);
+        let content = body["messages"][0]["content"].as_str().unwrap();
+        assert!(content
+            .split_once("\n\n")
+            .is_some_and(|(_, text)| text == input));
+        assert!(body["audio"]["voice"] == voice);
+    };
+    let first = server.requests();
+    assert_eq!(first.len(), 1);
+    check_request(&first[0], "hello", "alloy");
+
+    let audio = tokio::time::timeout(limit, async {
+        let Ok(stream) = client.synthesize("goodbye", "nova", &opts).await else {
+            panic!("explicit second synthesis must succeed");
+        };
+        collect(stream).await
+    })
+    .await
+    .expect("second synthesis timed out");
+    assert_eq!(audio.len(), 48);
+    assert_eq!(&audio[..4], b"RIFF");
+    assert_eq!(&audio[8..12], b"WAVE");
+    assert_eq!(&audio[44..], &[3, 0, 5, 0]);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    check_request(&requests[1], "goodbye", "nova");
 }
 
 #[tokio::test]

@@ -311,19 +311,51 @@ fn spine_zip_renders_on_cache_miss_and_hit() {
     let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
     let mut renderer = SpineNativeRenderer::create(registry);
     let root = model_cache_root().unwrap();
-    for _ in 0..2 {
+    assert!(!root.try_exists().unwrap(), "expected a cold private cache");
+    let mut snapshot = || {
         let (handle, first) = renderer.load(path.to_str().unwrap()).unwrap();
         assert!(!first.geometry.draws.is_empty());
         let frame = renderer.render(handle, 1.0 / 60.0).unwrap();
         assert!(!frame.geometry.vertices.is_empty());
         assert!(!frame.geometry.indices.is_empty());
-        assert!(
-            ModelBundle::open_bytes_with_root(&archive, "model", &root)
-                .unwrap()
-                .cache_hit
-        );
+        for geometry in [&first.geometry, &frame.geometry] {
+            assert_eq!(geometry.vertices.len(), 4);
+            assert_eq!(geometry.indices.len(), 6);
+            assert_eq!(geometry.draws.len(), 1);
+        }
+        let pages = renderer.pages(handle).unwrap();
+        assert_eq!(pages.len(), 1);
+        let page = &pages[0];
+        assert_eq!(page.name, "synthetic.png");
+        assert_eq!(page.format, TextureFormat::Rgba8);
+        assert_eq!((page.width, page.height), (512, 512));
+        assert_eq!(page.pixels.len(), 512 * 512 * 4);
+        let interior = (240 * 512 + 256) * 4;
+        assert_eq!(&page.pixels[interior..interior + 4], &[255; 4]);
+        assert_eq!(&page.pixels[..4], &[0; 4]);
+
+        let bundle = ModelBundle::open_bytes_with_root(&archive, "model", &root).unwrap();
+        assert!(bundle.cache_hit);
+        assert!(bundle.find_first("png").is_none());
+        assert!(!bundle.root.join("synthetic.png").try_exists().unwrap());
         renderer.dispose(handle).unwrap();
-    }
+        (bundle.root, first.geometry, frame.geometry, pages)
+    };
+    let (original, initial, stepped, pages) = snapshot();
+
+    let colored = write_spine_zip(&dir.path().join("neighbor.zip"), true);
+    let neighbor = ModelBundle::open_bytes_with_root(&colored, "model", &root).unwrap();
+    assert_ne!(neighbor.root, original);
+    let png = neighbor.find_first("png").expect("colored atlas member");
+    assert_eq!(png.extracted_path, neighbor.root.join("synthetic.png"));
+    assert_eq!(neighbor.read_entry(png).unwrap(), solid_png());
+    assert!(original.is_dir());
+
+    let (reopened, warm_initial, warm_stepped, warm_pages) = snapshot();
+    assert_eq!(reopened, original);
+    assert_eq!(warm_initial, initial);
+    assert_eq!(warm_stepped, stepped);
+    assert!(warm_pages == pages, "cached fallback page changed");
     assert_eq!(state.released.load(Ordering::SeqCst), 2);
 }
 

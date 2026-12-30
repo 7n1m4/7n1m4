@@ -185,45 +185,130 @@ mod tdd_w109_tests {
 
     #[test]
     fn descriptor_and_result_fields_match_wire_shapes_and_constants() {
-        // Descriptor: bare name, optional description, object-shaped schema.
-        let mut schema = Map::new();
-        schema.insert(
-            "type".to_string(),
-            serde_json::json!("object"),
+        use serde_json::json;
+
+        let mut server = mockito::Server::new();
+        let mut client = crate::McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+        let initialized = server
+            .mock("POST", "/mcp")
+            .match_body(mockito::Matcher::Json(json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+            })))
+            .with_status(202)
+            .create();
+        let mut rpc = |id: u64, method: &str, params: Value, result: Value| {
+            server
+                .mock("POST", "/mcp")
+                .match_body(mockito::Matcher::Json(json!({
+                    "jsonrpc": "2.0", "id": id, "method": method, "params": params
+                })))
+                .with_header("content-type", "application/json")
+                .with_body(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+                .expect(1)
+                .create()
+        };
+        let initialize = rpc(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05", "capabilities": {},
+                "clientInfo": {"name": "airi-mcp", "version": env!("CARGO_PKG_VERSION")}
+            }),
+            json!({
+                "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                "serverInfo": {"name": "srv", "version": "1.2.3"}
+            }),
         );
-        schema.insert(
-            "properties".to_string(),
-            serde_json::json!({"path": {"type": "string"}}),
+        let init = client.initialize().unwrap();
+        initialize.assert();
+        initialized.assert();
+        assert_eq!(init.protocol_version, MCP_PROTOCOL_VERSION);
+        assert_eq!(init.capabilities, json!({"tools": {}}));
+        let info = init.server_info.unwrap();
+        assert_eq!(format!("{}@{}", info.name, info.version), "srv@1.2.3");
+
+        let list = rpc(
+            2,
+            "tools/list",
+            json!({}),
+            json!({"tools": [
+                {
+                    "name": "read_file", "description": "Read a file",
+                    "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}},
+                    "input_schema": {"type": "object", "properties": {"path": {"type": "integer"}}}
+                },
+                {"name": "ping"}
+            ]}),
         );
-        let desc = McpToolDescriptor {
-            name: "read_file".to_string(),
-            description: Some("Read a file".to_string()),
-            input_schema: schema.clone(),
+        let tools = client.tools_list().unwrap();
+        list.assert();
+        let [desc, bare] = tools.as_slice() else {
+            panic!("expected read_file followed by ping, got {tools:?}");
         };
         assert_eq!(desc.name, "read_file");
         assert_eq!(desc.description.as_deref(), Some("Read a file"));
         assert_eq!(desc.input_schema["type"], serde_json::json!("object"));
-        assert_eq!(desc.input_schema["properties"]["path"]["type"], serde_json::json!("string"));
-        let bare = McpToolDescriptor { name: "ping".to_string(), description: None, input_schema: Map::new() };
+        assert_eq!(
+            desc.input_schema["properties"]["path"]["type"],
+            serde_json::json!("string")
+        );
+        assert_eq!(bare.name, "ping");
         assert_eq!(bare.description, None);
         assert!(bare.input_schema.is_empty());
 
-        // Result flags / structured content surfaced verbatim (isError is not an error here).
-        let err = McpToolResult {
-            content: vec![McpToolContent::Text("boom".into())],
-            structured_content: Some(serde_json::json!({"code": 42})),
-            is_error: true,
-        };
+        let read = rpc(
+            3,
+            "tools/call",
+            json!({"name": "read_file", "arguments": {"path": "notes.txt"}}),
+            json!({
+                "content": [{"type": "text", "text": "boom"}],
+                "structuredContent": {"code": 42}, "isError": true,
+                "structured_content": {"code": 0}, "is_error": false
+            }),
+        );
+        let err = client
+            .tools_call(&desc.name, json!({"path": "notes.txt"}))
+            .unwrap();
+        read.assert();
         assert!(err.is_error);
+        assert_eq!(err.content, [McpToolContent::Text("boom".into())]);
         assert_eq!(err.text(), "boom");
-        assert_eq!(err.structured_content, Some(serde_json::json!({"code": 42})));
+        assert_eq!(
+            err.structured_content,
+            Some(serde_json::json!({"code": 42}))
+        );
+
+        let ping = rpc(
+            4,
+            "tools/call",
+            json!({"name": "ping", "arguments": {}}),
+            json!({
+                "content": [{"type": "text", "text": "pong"}, {"type": "text", "text": "ready"}],
+                "structuredContent": {"online": true}, "isError": false,
+                "structured_content": {"online": false}, "is_error": true
+            }),
+        );
+        let ok = client.tools_call(&bare.name, json!({})).unwrap();
+        ping.assert();
+        assert!(!ok.is_error);
+        assert_eq!(ok.structured_content, Some(json!({"online": true})));
+        assert_eq!(
+            ok.content,
+            [
+                McpToolContent::Text("pong".into()),
+                McpToolContent::Text("ready".into())
+            ]
+        );
+        assert_eq!(ok.text(), "pong\nready");
+
+        let delete = server.mock("DELETE", "/mcp").with_status(204).create();
+        client.close();
+        delete.assert();
 
         // Protocol constants consumers rely on.
         assert_eq!(MCP_PROTOCOL_VERSION, "2024-11-05");
         assert_eq!(TOOL_NAME_SEPARATOR, "::");
         assert_eq!(CLIENT_NAME, "airi-mcp");
         assert_eq!(DEFAULT_REQUEST_TIMEOUT, std::time::Duration::from_secs(5));
-        let info = McpServerInfo { name: "srv".into(), version: "1.2.3".into() };
-        assert_eq!(format!("{}@{}", info.name, info.version), "srv@1.2.3");
     }
 }

@@ -600,6 +600,53 @@ mod tdd_w039_tests {
         assert_eq!(client.api_key.as_deref(), Some("sk-real"));
         let none = OpenAiTranscribeClient::new("https://example.test", None);
         assert!(none.api_key.is_none());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (key, expected_auth, transcript) in [
+            ("\t\n ", None, "anonymous newline"),
+            ("sk-real", Some("Bearer sk-real"), "authenticated recording"),
+            ("\r", None, "anonymous carriage return"),
+        ] {
+            let (peer, captured) = serve_once(200, "OK", format!(r#"{{"text":"{transcript}"}}"#));
+            let client = OpenAiTranscribeClient {
+                http: http.clone(),
+                ..OpenAiTranscribeClient::new(peer, Some(key.to_string()))
+            };
+            let result = runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    client.transcribe_pcm(sample_request()),
+                )
+                .await
+                .expect("loopback transcription timed out")
+            });
+            assert_eq!(result.unwrap(), transcript);
+
+            let upload = recv(&captured);
+            let mut request_line = upload.request_line.split_ascii_whitespace();
+            assert_eq!(request_line.next(), Some("POST"));
+            assert_eq!(request_line.next(), Some("/audio/transcriptions"));
+            assert!(!upload.request_line.contains("sk-real"));
+            assert!(!upload.body_contains(b"sk-real"));
+            assert!(upload
+                .header("content-type")
+                .unwrap()
+                .starts_with("multipart/form-data; boundary="));
+            assert!(upload.body_contains(br#"name="file"; filename="audio.wav""#));
+            assert!(upload.body_contains(b"\r\n\r\nRIFF"));
+
+            let mut authorization = upload
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str());
+            assert_eq!(authorization.next(), expected_auth);
+            assert_eq!(authorization.next(), None);
+        }
     }
 
     #[tokio::test]

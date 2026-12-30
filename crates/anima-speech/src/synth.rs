@@ -480,6 +480,11 @@ mod tdd_w005_tests {
 
     #[tokio::test]
     async fn stream_error_after_first_chunk_surfaces_as_item_error() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::sync::oneshot;
+        use tokio::time::{timeout, Duration};
+
         let fake = StreamFailFake;
         let mut stream = fake
             .synthesize("hi", "", &default_options())
@@ -492,6 +497,81 @@ mod tdd_w005_tests {
             matches!(&second, Err(SpeechError::Provider(m)) if m == "mid-stream boom"),
             "unexpected second item: {second:?}"
         );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-compatible-audio-speech".into(),
+            base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let (received, ack) = oneshot::channel();
+        let peer = async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = BufReader::new(&mut socket).take(8192);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                let n = request.read_line(&mut headers).await.unwrap();
+                assert_ne!(n, 0, "incomplete or oversized request headers");
+            }
+            assert!(headers.starts_with("POST /audio/speech HTTP/1.1\r\n"));
+            let length: usize = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then_some(value.trim())
+                })
+                .expect("Content-Length")
+                .parse()
+                .unwrap();
+            assert!(length <= 8192 - headers.len());
+            let mut body = vec![0; length];
+            request.read_exact(&mut body).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["input"], "hello");
+            assert_eq!(body["voice"], "alloy");
+
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 10\r\nConnection: close\r\n\r\nfirst",
+                )
+                .await
+                .unwrap();
+            // Truncate only after the consumer has observed the successful prefix.
+            ack.await.expect("prefix acknowledged");
+            socket.shutdown().await
+        };
+        let consumer = async move {
+            let mut stream = client
+                .synthesize("hello", "alloy", &default_options())
+                .await
+                .expect("HTTP 200 must return an audio stream");
+            let mut remaining = b"first".as_slice();
+            while !remaining.is_empty() {
+                let chunk = stream
+                    .next()
+                    .await
+                    .expect("prefix item")
+                    .expect("audio bytes");
+                assert!(!chunk.is_empty());
+                remaining = remaining
+                    .strip_prefix(chunk.as_ref())
+                    .expect("ordered prefix");
+            }
+            received.send(()).expect("peer waiting for prefix");
+            assert!(matches!(
+                stream.next().await,
+                Some(Err(SpeechError::Transport(_)))
+            ));
+            assert!(stream.next().await.is_none());
+        };
+        let (closed, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(peer, consumer)
+        })
+        .await
+        .expect("timed out waiting for truncated speech response");
+        closed.expect("peer closed the incomplete response");
     }
 
     #[tokio::test]

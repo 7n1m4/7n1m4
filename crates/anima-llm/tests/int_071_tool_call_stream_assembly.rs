@@ -152,8 +152,18 @@ fn incremental_text_chunked_at_various_sizes() {
 
 #[test]
 fn single_tool_call_arguments_assembled_across_splits() {
-    let fragment =
-        tool_call_delta_fragment(0, Some("call_1"), Some("get_weather"), r#"{"city":"Paris"}"#);
+    use anima_llm::{
+        build_client, ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, ToolSpec,
+    };
+    use futures_util::StreamExt as _;
+    use mockito::{Matcher, Server};
+
+    let fragment = tool_call_delta_fragment(
+        0,
+        Some("call_1"),
+        Some("get_weather"),
+        r#"{"city":"Paris"}"#,
+    );
     let stream = format!("data: {fragment}\n\n");
     let stream_bytes = stream.as_bytes();
     for split in 0..=stream_bytes.len() {
@@ -161,13 +171,107 @@ fn single_tool_call_arguments_assembled_across_splits() {
         let items = feed_all(&mut p, stream_bytes, split.max(1));
         let calls = accumulate_tool_calls(&items);
         assert_eq!(calls.len(), 1, "split at byte {split}");
-        assert_eq!(calls[0].id.as_deref(), Some("call_1"), "split at byte {split}");
-        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
         assert_eq!(
-            calls[0].arguments,
-            r#"{"city":"Paris"}"#,
+            calls[0].id.as_deref(),
+            Some("call_1"),
             "split at byte {split}"
         );
+        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
+        assert_eq!(
+            calls[0].arguments, r#"{"city":"Paris"}"#,
+            "split at byte {split}"
+        );
+    }
+
+    let mut server = Server::new();
+    let client = build_client(
+        ProviderRegistry::new().get("openai-compatible").unwrap(),
+        ProviderConfig {
+            base_url: Some(format!("{}/v1", server.url())),
+            api_key: Some("sk-test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let schema = json!({"type":"object", "properties":{"city":{"type":"string"}}});
+
+    // Index zero carries an ID within the first completion, never across completions.
+    for (message, id, prefix, suffix, expected) in [
+        (
+            "Weather in Paris?",
+            Some("call_1"),
+            r#"{"city":"Pa"#,
+            "ris\"}",
+            r#"{"city":"Paris"}"#,
+        ),
+        (
+            "Weather in Lyon?",
+            None,
+            r#"{"city":"Ly"#,
+            "on\"}",
+            r#"{"city":"Lyon"}"#,
+        ),
+    ] {
+        let first = tool_call_delta_fragment(0, id, Some("get_weather"), prefix);
+        let continuation = tool_call_delta_fragment(0, None, None, suffix);
+        let mut last: Value = serde_json::from_str(&continuation).unwrap();
+        last["finish_reason"] = "tool_calls".into();
+        let body = format!(
+            "data: {{\"choices\":[{first}]}}\n\ndata: {{\"choices\":[{last}]}}\n\ndata: [DONE]\n\n"
+        );
+        let post = server
+            .mock("POST", "/v1/chat/completions")
+            .match_header("accept", "text/event-stream")
+            .match_body(Matcher::PartialJson(json!({
+                "model": "weather-model",
+                "messages": [{"role":"user", "content":message}],
+                "stream": true,
+                "tools": [{"type":"function", "function":{
+                    "name":"get_weather", "parameters":schema
+                }}]
+            })))
+            .with_header("content-type", "text/event-stream")
+            .with_body(body)
+            .expect(1)
+            .create();
+        let mut request = ChatRequest::new(
+            "weather-model",
+            vec![ChatMessage::text(Role::User, message)],
+        );
+        request.tools.push(ToolSpec::new(
+            "get_weather",
+            "Get city weather",
+            schema.to_string(),
+        ));
+        let consume = async {
+            let mut stream = client.stream(request).await.unwrap();
+            let mut arguments = String::new();
+            for (name, fragment, finish) in [
+                ("get_weather", prefix, None),
+                ("", suffix, Some("tool_calls")),
+            ] {
+                let chunk = stream.next().await.expect("missing tool fragment").unwrap();
+                assert_eq!(chunk.tool_calls.len(), 1);
+                let call = &chunk.tool_calls[0];
+                assert_eq!(call.id.as_deref(), id);
+                assert_eq!(call.name, name);
+                assert_eq!(call.arguments, fragment);
+                assert_eq!(chunk.finish_reason.as_deref(), finish);
+                arguments.push_str(&call.arguments);
+            }
+            assert_eq!(arguments, expected);
+            assert!(stream.next().await.is_none());
+        };
+        runtime
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), consume).await
+            })
+            .expect("single tool stream timed out");
+        post.assert();
     }
 }
 

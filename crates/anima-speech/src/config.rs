@@ -1107,16 +1107,102 @@ mod tdd_w002_tests {
 
     #[test]
     fn catalog_remote_providers_build_with_key() {
-        for id in [
-            "openai-audio-speech",
-            "openrouter-audio-speech",
-            "comet-api-speech",
-            "xai-audio-speech",
-        ] {
+        use crate::test_http::{CapturedRequest, MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use futures_util::StreamExt as _;
+        use serde_json::json;
+
+        async fn synthesize(
+            id: &str,
+            input: &str,
+            response: MockResponse,
+        ) -> (CapturedRequest, Vec<u8>) {
+            let server = MockHttpServer::start([response]).await;
             let mut cfg = cfg_with(id, None);
-            cfg.api_key = Some("test-key".to_owned());
-            assert_eq!(built_id(build_tts_client(cfg)), id, "id {id}");
+            cfg.base_url = Some(server.base_url());
+            cfg.api_key = Some(format!("test-key-{id}"));
+            let client = build_tts_client(cfg).expect("build catalog speech client");
+            assert_eq!(client.id(), id, "id {id}");
+            let mut stream = client
+                .synthesize(input, "", &SynthesizeOptions::default())
+                .await
+                .expect("loopback synthesis");
+            let mut audio = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                audio.extend_from_slice(&chunk.expect("audio chunk"));
+            }
+
+            let mut requests = server.requests();
+            assert_eq!(requests.len(), 1, "{id}");
+            let request = requests.pop().unwrap();
+            assert_eq!(request.method, "POST");
+            let bearer = format!("Bearer test-key-{id}");
+            assert!(request.header("Authorization") == Some(bearer.as_str()));
+            (request, audio)
         }
+
+        let check = async {
+            for (id, input, model, voice, bytes) in [
+                (
+                    "openai-audio-speech",
+                    "OpenAI sample",
+                    "tts-1",
+                    "alloy",
+                    [1, 2],
+                ),
+                ("comet-api-speech", "Comet sample", "tts-1", "alloy", [3, 4]),
+                (
+                    "xai-audio-speech",
+                    "xAI sample",
+                    "grok-2-tts",
+                    "Ara",
+                    [5, 6],
+                ),
+            ] {
+                let response = MockResponse::bytes(200, "audio/mpeg", bytes);
+                let (request, audio) = synthesize(id, input, response).await;
+                assert_eq!(request.path, "/audio/speech");
+                let body = request.body_json();
+                assert_eq!(body["input"], input);
+                assert_eq!(body["model"], model);
+                assert_eq!(body["voice"], voice);
+                assert!(body.get("messages").is_none());
+                assert!(body.get("modalities").is_none());
+                assert_eq!(audio, bytes, "{id}");
+            }
+
+            let response = MockResponse::sse(concat!(
+                r#"data: {"choices":[{"delta":{"audio":{"data":"AQIDBA=="}}}]}"#,
+                "\n\ndata: [DONE]\n\n"
+            ));
+            let (request, wav) =
+                synthesize("openrouter-audio-speech", "OpenRouter sample", response).await;
+            assert_eq!(request.path, "/chat/completions");
+            let body = request.body_json();
+            assert_eq!(body["model"], "openai/gpt-audio-mini");
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["modalities"], json!(["text", "audio"]));
+            assert_eq!(body["audio"], json!({"voice": "alloy", "format": "pcm16"}));
+            assert!(body.get("input").is_none());
+            let message = &body["messages"][0];
+            assert_eq!(message["role"], "user");
+            assert!(message["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("\n\nOpenRouter sample"));
+            assert_eq!(&wav[..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), check)
+                .await
+                .expect("timed out waiting for catalog speech requests");
+        });
     }
 
     #[test]
