@@ -3502,6 +3502,22 @@ mod tdd_tracka_a3b_tests {
             Ok::<(), anyhow::Error>(())
         })
         .expect("drop tables");
+        let retained_metadata = r#"{ "opaque": 18446744073709551617, "fraction": 0.1000 }"#;
+        db.with_connection(|conn| {
+            conn.execute(
+                "insert into sessions (id, title, created_at, updated_at, metadata)
+                 values (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    "retained",
+                    "Keep this session",
+                    17i64,
+                    29i64,
+                    retained_metadata
+                ],
+            )?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .expect("seed available table");
 
         let manifest = serde_json::to_vec(&serde_json::json!({
             "format": "airi-vault",
@@ -3535,5 +3551,51 @@ mod tdd_tracka_a3b_tests {
         let report = commit_archive(&db, &archive).expect("minimal db must not error");
         assert!(report.applied.contains(&"memory".to_string()));
         assert!(report.applied.contains(&"settings".to_string()));
+        assert_eq!(
+            (
+                report.sessions_inserted,
+                report.sessions_skipped,
+                report.messages_inserted,
+                report.messages_skipped,
+                report.summaries_inserted,
+                report.journal_entries_inserted,
+            ),
+            (0, 0, 0, 0, 0, 0)
+        );
+        db.with_connection(|conn| {
+            let mut statement = conn.prepare(
+                "select id, title, created_at, updated_at, metadata from sessions order by id",
+            )?;
+            let sessions = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(
+                sessions,
+                vec![(
+                    "retained".to_string(),
+                    "Keep this session".to_string(),
+                    17,
+                    29,
+                    retained_metadata.to_string(),
+                )]
+            );
+            let recreated: i64 = conn.query_row(
+                "select count(*) from sqlite_master where type = 'table'
+                 and name in ('memory_embeddings', 'echo_chips', 'settings')",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(recreated, 0, "missing optional tables must stay absent");
+            Ok::<(), anyhow::Error>(())
+        })
+        .expect("inspect retained data and skipped imports");
     }
 }

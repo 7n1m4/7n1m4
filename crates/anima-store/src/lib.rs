@@ -4424,7 +4424,22 @@ mod tests {
             .expect("inspect");
         assert_eq!(exists, 1);
         assert!(cards_recent(&db, 10).unwrap().is_empty());
-        assert!(CardMetadataRepo::new(db).get("c1").unwrap().liked);
+        assert!(CardMetadataRepo::new(db.clone()).get("c1").unwrap().liked);
+        let read_metadata = |db: &Database| -> (String, bool, bool, i64) {
+            db.with_connection(|conn| {
+                Ok(conn.query_row(
+                    "select card_id, liked, bookmarked, updated_at from card_metadata where card_id = ?1",
+                    params!["c1"],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?)
+            })
+            .expect("read complete migrated metadata")
+        };
+        let expected = ("c1".to_string(), true, false, 5_i64);
+        assert_eq!(read_metadata(&db), expected);
+        drop(db);
+        let db = Database::open(&path).expect("reopen migrated database");
+        assert_eq!(read_metadata(&db), expected);
     }
 
     #[test]

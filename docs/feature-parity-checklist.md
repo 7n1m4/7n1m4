@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5684 mapped / 10334 retained / 4650 pending**, including **255 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5694 mapped / 10334 retained / 4640 pending**, including **255 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -122,6 +122,16 @@ Native case-ledger snapshot: **5684 mapped / 10334 retained / 4650 pending**, in
 | TC87 row 12068 · providers | Four removed LLM registry IDs absent and three removed kind tags rejected during decoding. Catalog/kind admission only, not synthetic ProviderDef or network fallback proof. | `anima-llm` |
 | TC87 row 12074 · voice | Three allowed custom identities construct despite removed-looking substrings, instance suffix and model, preserving exact identity. Construction only, not synthesis or endpoint transmission. | `anima-speech` |
 | TC87 row 12076 · voice | Hosted and file-like model IDs appear verbatim in real multipart; request override succeeds and configured local path omitted. Local HTTP only, not recognition, filesystem inference or counting-network proof. | `anima-stt` |
+| TC88 row 8540 · runtime | Unix exact-parent re-execution controls child-only nonempty/empty/unset XDG and present/absent HOME; checks literal XDG precedence, HOME fallback and unavailable result without mutating parent environment. Unix-only data-directory resolution, not non-Unix behavior. | `anima-core` |
+| TC88 row 8588 · transfer | Minimal disposable database retains exact unrelated available-table data while original archive commit preserves labels and verifies actual insertion/skipping results; missing optional tables remain absent. Not whole-profile recovery or complete historical-schema parity. | `anima-core` |
+| TC88 row 8996 · providers | Finite real SSE preserves typed Provider error and exact bad payload: garbage message, terminates and invokes no subsequent-frame mapper. No timing, fragmentation or general stream-error claim. | `anima-llm` |
+| TC88 row 11174 · voice | Array/string/number/null audio_query responses pass unchanged into actual synthesis POST despite speed override, with exact returned bytes. Helper cases retained. Pass-through only, not schema validity, installed engine, inference, playable WAV or audio. | `anima-speech` |
+| TC88 row 11609 · cards | Genuine v6 migration adds cards while exact metadata card_id/liked=true/bookmarked=false/updated_at=5 survives migration and reopen. Specific fixture only, not every historical schema. | `anima-store` |
+| TC88 row 11635 · memory | Upgraded legacy echo table supports public matching/foreign-universe filtering with exact scoped fields and preserved NULL-universe legacy payload/defaults, repeated after reopen. Migration-to-query consequence, not additional generic scope credit. | `anima-store` |
+| TC88 row 10962 · voice | Unix test-owned script exits 7; nonzero eSpeak status yields SpeechError::Espeak with status context rather than usable stdout. Default kokoro feature; no installed eSpeak, downloads, inference or audio. | `anima-speech` |
+| TC88 row 11965 · voice | No-default-features build preserves named/custom-kind Kokoro selection metadata and returns specific required-feature unavailability rather than substituting another engine. Feature-disabled construction only. | `anima-speech` |
+| TC88 row 12029 · chat | Injected chat reply succeeds with exact recorded user input but injection/native/non-chat names do not grant embedding authority: no semantic preview hit, rejected embedding routes and zero external embedding requests. Concrete boundary, not universal authorization. | `anima-core` |
+| TC88 row 12039 · providers | Pure origin/admission checks normalize host/default port, distinguish scheme/nondefault port/host, reject credential-bearing/query/fragment/malformed origins and deceptive loopback hosts/paths. No DNS, TLS or network proof. | `anima-core` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |

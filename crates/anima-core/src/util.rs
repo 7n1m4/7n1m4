@@ -92,6 +92,56 @@ mod tdd_w086_tests {
     #[cfg(unix)]
     #[test]
     fn platform_data_dir_respects_nonempty_xdg() {
+        const CASE: &str = "ANIMA_TEST_PLATFORM_DATA_DIR_CASE";
+        if let Ok(case) = std::env::var(CASE) {
+            let expected = match case.as_str() {
+                "xdg-home" | "xdg-no-home" => Some(PathBuf::from("/anima-test-xdg")),
+                "empty-home" | "unset-home" => Some(PathBuf::from("/anima-test-home/.local/share")),
+                "empty-no-home" | "unset-no-home" => None,
+                _ => panic!("unknown directory test case: {case}"),
+            };
+            assert_eq!(platform_data_dir(), expected, "case {case}");
+            return;
+        }
+
+        for (case, xdg, home) in [
+            (
+                "xdg-home",
+                Some("/anima-test-xdg"),
+                Some("/anima-test-home"),
+            ),
+            ("xdg-no-home", Some("/anima-test-xdg"), None),
+            ("empty-home", Some(""), Some("/anima-test-home")),
+            ("empty-no-home", Some(""), None),
+            ("unset-home", None, Some("/anima-test-home")),
+            ("unset-no-home", None, None),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "util::tdd_w086_tests::platform_data_dir_respects_nonempty_xdg",
+                    "--format=terse",
+                ])
+                .env(CASE, case)
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("HOME");
+            if let Some(xdg) = xdg {
+                child.env("XDG_DATA_HOME", xdg);
+            }
+            if let Some(home) = home {
+                child.env("HOME", home);
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "case {case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
             if !xdg.is_empty() {
                 assert_eq!(platform_data_dir(), Some(PathBuf::from(xdg)));

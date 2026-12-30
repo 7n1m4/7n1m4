@@ -497,18 +497,39 @@ fn echo_chips_survive_reopen_and_accept_universe_scoping_after_upgrade() {
     assert_eq!(chips[0].id, "chip-1");
     assert_eq!(chips[0].chip_json, r#"{"x":1}"#);
     assert_eq!(chips[0].universe_id, None);
+    assert_eq!(chips[0].character_id, "char-a");
+    assert_eq!(chips[0].created_at, 100);
+    let legacy = chips[0].clone();
 
     // New inserts with universe scoping work after upgrade.
-    repo.insert_chip(&StoredEchoChip {
+    let scoped = StoredEchoChip {
         id: "chip-2".to_string(),
         character_id: "char-a".to_string(),
         universe_id: Some("universe-1".to_string()),
         chip_json: r#"{"y":2}"#.to_string(),
         created_at: 200,
-    })
-    .expect("insert chip after upgrade");
-    let chips = repo.list("char-a").expect("list echo chips");
-    assert_eq!(chips.len(), 2);
+    };
+    repo.insert_chip(&scoped)
+        .expect("insert chip after upgrade");
+    let assert_visibility = |repo: &EchoChipRepo| {
+        let chips = repo.list("char-a").expect("list echo chips");
+        assert_eq!(chips.len(), 2);
+        assert_eq!(chips, [scoped.clone(), legacy.clone()]);
+        let matching = repo
+            .list_by_character_scoped("char-a", Some("universe-1"))
+            .expect("list matching universe after upgrade");
+        assert_eq!(matching, [scoped.clone(), legacy.clone()]);
+        let foreign = repo
+            .list_by_character_scoped("char-a", Some("universe-2"))
+            .expect("list foreign universe after upgrade");
+        assert_eq!(foreign.as_slice(), std::slice::from_ref(&legacy));
+    };
+    assert_visibility(&repo);
+    drop(repo);
+    drop(db);
+
+    let db = Database::open(&path).expect("reopen upgraded echo chips");
+    assert_visibility(&EchoChipRepo::new(db));
 }
 
 #[test]

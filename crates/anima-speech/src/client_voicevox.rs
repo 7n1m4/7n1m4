@@ -400,19 +400,38 @@ mod tdd_w020_tests {
         assert_eq!(query["pitchScale"], json!(0.0));
     }
 
-    #[test]
-    fn apply_parameters_non_object_query_is_noop() {
-        let c = client("http://x".to_string());
+    #[tokio::test]
+    async fn apply_parameters_non_object_query_is_noop() {
+        let opts = SynthesizeOptions {
+            speed: Some(3.0),
+            ..Default::default()
+        };
         for mut query in [json!([1, 2]), json!("txt"), json!(42), Value::Null] {
             let before = query.clone();
-            c.apply_parameters(
-                &mut query,
-                &SynthesizeOptions {
-                    speed: Some(3.0),
-                    ..Default::default()
-                },
-            );
+            let wav = vec![0, 255, 42];
+            let server = MockHttpServer::start([
+                MockResponse::json(200, &before.to_string()),
+                MockResponse::bytes(200, "audio/wav", wav.clone()),
+            ])
+            .await;
+            let c = client(server.base_url());
+            c.apply_parameters(&mut query, &opts);
             assert_eq!(query, before);
+
+            let audio = collect(
+                c.synthesize("hello", "3", &opts)
+                    .await
+                    .expect("synthesize with non-object audio query"),
+            )
+            .await;
+            assert_eq!(audio, wav);
+            let reqs = server.requests();
+            assert_eq!(reqs.len(), 2);
+            assert_eq!(reqs[0].method, "POST");
+            assert_eq!(reqs[0].path, "/audio_query?speaker=3&text=hello");
+            assert_eq!(reqs[1].method, "POST");
+            assert_eq!(reqs[1].path, "/synthesis?speaker=3");
+            assert_eq!(reqs[1].body_json(), before);
         }
     }
 

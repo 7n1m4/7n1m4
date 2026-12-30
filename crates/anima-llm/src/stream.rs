@@ -200,16 +200,82 @@ mod tdd_w026_tests {
         .expect("finite SSE fixture and pump terminate within deadline");
     }
 
-    #[test]
-    fn payload_mapper_error_variant_preserves_variant_and_message() {
-        let mut map: Box<PayloadMapper> = Box::new(|data: &str| {
+    #[tokio::test]
+    async fn payload_mapper_error_variant_preserves_variant_and_message() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind finite SSE fixture");
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        let serve = async move {
+            let (mut socket, _) = listener.accept().await.expect("accept SSE request");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let count = socket.read(&mut buffer).await.expect("read SSE request");
+                assert_ne!(count, 0, "request ended before headers");
+                request.extend_from_slice(&buffer[..count]);
+                assert!(
+                    request.len() <= 8192,
+                    "fixture request exceeds header bound"
+                );
+            }
+            let body = "data: garbage\n\ndata: subsequent\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write finite SSE response");
+            socket.shutdown().await.expect("close SSE fixture");
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mapper_calls = Arc::clone(&calls);
+        let map: Box<PayloadMapper> = Box::new(move |data: &str| {
+            mapper_calls.fetch_add(1, Ordering::Relaxed);
             Err(LlmError::Provider(format!("bad payload: {data}")))
         });
-        let err = map("garbage").expect_err("mapper must surface the payload as an error");
-        match err {
-            LlmError::Provider(msg) => assert_eq!(msg, "bad payload: garbage"),
-            other => panic!("expected Provider error, got {other:?}"),
-        }
+        let consume = async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("local HTTP client")
+                .get(url)
+                .send()
+                .await
+                .expect("receive real SSE response")
+                .error_for_status()
+                .expect("successful SSE response");
+            let mut stream = sse_chat_stream(response, map);
+            let err = stream
+                .next()
+                .await
+                .expect("mapper error must be emitted")
+                .expect_err("mapper must surface the payload as an error");
+            match err {
+                LlmError::Provider(msg) => assert_eq!(msg, "bad payload: garbage"),
+                other => panic!("expected Provider error, got {other:?}"),
+            }
+            assert!(
+                stream.next().await.is_none(),
+                "pump terminates after mapper error"
+            );
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                1,
+                "subsequent frame must not reach mapper"
+            );
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(serve, consume)
+        })
+        .await
+        .expect("finite SSE fixture and pump terminate within deadline");
     }
 
     #[test]
