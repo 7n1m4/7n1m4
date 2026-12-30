@@ -2007,6 +2007,221 @@ fn mcp_test_zero_failures_and_retry_keep_private_details_and_authority_out_of_vi
         let pid: u32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
+
+    // A temporary HTTP test must use the saved endpoint and bearer token,
+    // accept an empty inventory, and close without admitting a running peer.
+    {
+        const TOKEN: &str = "tc83-http-probe-token-never-display-685";
+        const RESULT: &str = "OK · 0 tool(s)";
+        const RESULT_KEY: &str = "mcp-test-result-http-empty-probe";
+        let server = RegistryHttp::mcp();
+        let requests = std::sync::Arc::clone(&server.requests);
+        let rpc = std::sync::Arc::clone(&server.rpc);
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let setup = profile.handle();
+        run(setup.skip_onboarding()).unwrap();
+        run(setup.save_mcp(McpEdit {
+            name: "http-empty-probe".into(),
+            enabled: false,
+            transport: McpTransport::Http,
+            url: SecretUpdate::Set(format!("http://{}/mcp", server.address)),
+            token: SecretUpdate::Set(TOKEN.into()),
+            ..McpEdit::default()
+        }))
+        .unwrap();
+        assert_eq!(server.count(), 0);
+        assert!(rpc.lock().unwrap().is_empty());
+        drop(setup);
+        let mut http_rt = test_app_with_runtime("integrations", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+        http_rt.frame(0.0);
+        until(&mut http_rt, |rt| {
+            rt.state.runtime_handle().is_some()
+                && node(&rt.accessibility_json(), "integrations-loading").is_none()
+        });
+        http_rt.frame(DT);
+        http_rt.settle_all();
+        http_rt.frame(0.0);
+        let assert_private = |rt: &Runtime<State>| {
+            assert!(!rt.accessibility_json().to_string().contains(TOKEN));
+            assert!(!rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.contains(TOKEN))
+            }));
+        };
+        assert_private(&http_rt);
+        assert_eq!(server.count(), 0);
+        assert!(rpc.lock().unwrap().is_empty());
+        manual_action(&mut http_rt, "mcp-test-http-empty-probe");
+        http_rt.settle_all();
+        http_rt.frame(0.0);
+        assert!(
+            node(&http_rt.accessibility_json(), "integration-confirmation")
+                .unwrap()
+                .to_string()
+                .contains("http-empty-probe")
+        );
+        assert_private(&http_rt);
+        assert_eq!(server.count(), 0);
+        assert!(rpc.lock().unwrap().is_empty());
+
+        manual_action(&mut http_rt, "integration-confirm-accept");
+        until(&mut http_rt, |rt| {
+            node(&rt.accessibility_json(), RESULT_KEY).is_some()
+        });
+        manual_feedback_geometry(&mut http_rt, RESULT, SIZE);
+        let tree = http_rt.accessibility_json();
+        assert!(
+            node(&tree, RESULT_KEY)
+                .unwrap()
+                .to_string()
+                .contains(&json!(RESULT).to_string())
+        );
+        let elements = http_rt.elements();
+        let mut result_lines = elements.iter().filter(|element| {
+            !element.exiting && !element.flying && element.text.as_deref() == Some(RESULT)
+        });
+        assert_eq!(
+            result_lines.next().unwrap().key.as_deref(),
+            Some(RESULT_KEY)
+        );
+        assert!(result_lines.next().is_none());
+        for absent in [
+            "integration-confirmation",
+            "integration-error",
+            "integration-tools",
+            "mcp-tool-run",
+            "mcp-tools-http-empty-probe",
+            "mcp-stop-http-empty-probe",
+            "mcp-testing-http-empty-probe",
+            "mcp-test-cancel-http-empty-probe",
+        ] {
+            assert!(node(&tree, absent).is_none());
+            assert!(!elements.iter().any(|element| {
+                !element.exiting && !element.flying && element.key.as_deref() == Some(absent)
+            }));
+        }
+        assert_private(&http_rt);
+        let peers = run(http_rt.state.runtime_handle().unwrap().mcp_peers()).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, "http-empty-probe");
+        assert!(!peers[0].enabled);
+        assert_eq!(peers[0].state, PeerState::Stopped);
+        assert_eq!(peers[0].discovered_tools, None);
+        http_rt.frame(DT);
+        http_rt.settle_all();
+        http_rt.frame(0.0);
+        let request_records = requests.lock().unwrap().clone();
+        let rpc_records = rpc.lock().unwrap().clone();
+        assert_eq!(request_records.len(), 4);
+        assert_eq!(rpc_records.len(), 3);
+        let expected_host = server.address.to_string();
+        let expected_bearer = format!("Bearer {TOKEN}");
+        for (index, request) in request_records.iter().enumerate() {
+            assert!(request.ends_with("\r\n\r\n"));
+            assert_eq!(
+                request.lines().next(),
+                Some(if index == 3 {
+                    "DELETE /mcp HTTP/1.1"
+                } else {
+                    "POST /mcp HTTP/1.1"
+                })
+            );
+            let mut authorization = None;
+            let mut host = None;
+            for line in request.lines().skip(1) {
+                let Some((name, value)) = line.split_once(':') else {
+                    continue;
+                };
+                if name.eq_ignore_ascii_case("authorization") {
+                    assert!(
+                        authorization.replace(value.trim()).is_none(),
+                        "HTTP test sent duplicate Authorization headers"
+                    );
+                } else if name.eq_ignore_ascii_case("host") {
+                    assert!(
+                        host.replace(value.trim()).is_none(),
+                        "HTTP test sent duplicate Host headers"
+                    );
+                }
+            }
+            assert_eq!(authorization, Some(expected_bearer.as_str()));
+            assert_eq!(host, Some(expected_host.as_str()));
+        }
+        for (call, method) in
+            rpc_records
+                .iter()
+                .zip(["initialize", "notifications/initialized", "tools/list"])
+        {
+            assert_eq!(call.get("method").and_then(Json::as_str), Some(method));
+            let params = call.get("params").and_then(Json::as_object).unwrap();
+            for forbidden in [
+                "command",
+                "args",
+                "env",
+                "cwd",
+                "url",
+                "token",
+                "headers",
+                "transport",
+            ] {
+                assert!(call.get(forbidden).is_none());
+                assert!(!params.contains_key(forbidden));
+            }
+        }
+        assert_eq!(rpc_records[2]["params"], json!({}));
+        assert!(!serde_json::to_string(&rpc_records).unwrap().contains(TOKEN));
+
+        let ownership = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(paths.data.join("anima.lock"))
+            .unwrap();
+        assert!(matches!(
+            ownership.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        http_rt.request_quit(rune::QuitReason::User);
+        until(&mut http_rt, |rt| {
+            assert!(
+                rt.find("retry-close").is_none(),
+                "HTTP test profile shutdown failed"
+            );
+            if rt.state.runtime_handle().is_some() {
+                return false;
+            }
+            match ownership.try_lock() {
+                Ok(()) => true,
+                Err(std::fs::TryLockError::WouldBlock) => false,
+                Err(error) => panic!("HTTP test profile release failed: {error:?}"),
+            }
+        });
+        assert_eq!(&*requests.lock().unwrap(), &request_records);
+        assert_eq!(&*rpc.lock().unwrap(), &rpc_records);
+        drop(ownership);
+        let reopened = Profile::open(paths).expect("HTTP test retained profile ownership");
+        drop(http_rt);
+        let reopened_handle = reopened.handle();
+        let peers = run(reopened_handle.mcp_peers());
+        drop(reopened_handle);
+        let shutdown = run(reopened.shutdown());
+        let peers = peers.unwrap();
+        shutdown.unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, "http-empty-probe");
+        assert!(!peers[0].enabled);
+        assert_eq!(peers[0].state, PeerState::Stopped);
+        assert_eq!(peers[0].discovered_tools, None);
+        drop(server);
+        assert_eq!(&*requests.lock().unwrap(), &request_records);
+        assert_eq!(&*rpc.lock().unwrap(), &rpc_records);
+    }
 }
 
 #[test]
