@@ -73,10 +73,13 @@ impl PermissionQueue {
                 });
             }
         }
-        // A request may leave the service queue before its answer finishes. Keep that
-        // card until the result arrives so failures and expiry still have a visible home.
-        self.rows
-            .extend(previous.into_iter().filter(|card| card.busy.is_some()));
+        // Keep in-flight cards and local delivery-error feedback across snapshots.
+        // A later explicit answer still submits the same ID to the authoritative runtime.
+        self.rows.extend(
+            previous
+                .into_iter()
+                .filter(|card| card.busy.is_some() || card.error.is_some()),
+        );
     }
 
     fn begin(&mut self, id: &str, decision: PermissionDecision) -> Option<Answer> {
@@ -3621,6 +3624,9 @@ mod tests {
     #[test]
     fn repeated_permission_snapshots_preserve_one_independently_busy_card_per_request() {
         let mut queue = PermissionQueue::default();
+        queue.replace(vec![permission("ordinary-request", true)]);
+        queue.replace(Vec::new());
+        assert!(queue.rows.is_empty());
         queue.replace(vec![
             permission("request-a", true),
             permission("request-a", true),
@@ -3936,6 +3942,1072 @@ mod tests {
                 .to_string()
                 .contains("already answered or timed out")
         );
+    }
+
+    #[test]
+    fn stale_permission_allow_once_removes_card_and_renders_exact_notice_on_desktop_and_phone() {
+        use anima_runtime::{ProfilePaths, Runtime as Profile};
+        use rune::Env;
+        use rune::rune_json::Value;
+
+        const DT: f64 = 1.0 / 60.0;
+        const CARD: &str = "permission-tc48-stale";
+        const ALLOW: &str = "permission-allow-tc48-stale";
+        const REJECT: &str = "permission-reject-tc48-stale";
+        const NOTICE: &str = "That request was already answered or timed out.";
+
+        fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+            if tree.get("key").and_then(Value::as_str) == Some(key) {
+                return Some(tree);
+            }
+            tree.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|child| node(child, key))
+        }
+
+        fn until(rt: &mut rune::Runtime<State>, ready: impl Fn(&rune::Runtime<State>) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !ready(rt) {
+                assert!(
+                    Instant::now() < deadline,
+                    "stale permission action did not settle"
+                );
+                std::thread::yield_now();
+                rt.frame(DT);
+            }
+        }
+
+        fn reveal(rt: &mut rune::Runtime<State>, key: &str) {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(DT);
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+
+        fn visible_subject(
+            rt: &rune::Runtime<State>,
+            key: &str,
+            expected: &str,
+            size: (f32, f32),
+            action: bool,
+        ) {
+            let elements = rt.elements();
+            let (index, subject) = elements
+                .iter()
+                .enumerate()
+                .find(|(_, element)| {
+                    !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+                })
+                .unwrap();
+            assert!((subject.scale - 1.0).abs() < 0.001);
+            if action {
+                assert!(!subject.disabled);
+                assert!(subject.visible[2] >= 48.0 && subject.visible[3] >= 48.0);
+            }
+            for (visible, raw) in subject.visible.into_iter().zip(subject.rect) {
+                assert!((visible - raw).abs() < 0.5, "{key} is ancestor-clipped");
+            }
+            let [x, y, width, height] = subject.visible;
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+            let text = elements
+                .iter()
+                .find(|element| {
+                    !element.exiting
+                        && !element.flying
+                        && element.text.as_deref() == Some(expected)
+                        && (element.key.as_deref() == Some(key)
+                            || std::iter::successors(element.parent, |parent| {
+                                elements[*parent].parent
+                            })
+                            .any(|parent| parent == index))
+                })
+                .unwrap();
+            assert_eq!(text.text.as_deref(), Some(expected));
+            assert!((text.scale - 1.0).abs() < 0.001 && !text.text_cut && !text.truncate);
+            let [width, height] = text.text_size.unwrap();
+            assert!(width > 0.0 && height > 0.0);
+            let font_size = text.text_style.as_ref().unwrap().size;
+            assert!(font_size.is_finite() && font_size > 0.0);
+            let [x, y, visible_width, visible_height] = text.visible;
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + visible_width <= size.0 + 0.5 && y + visible_height <= size.1 + 0.5);
+            let left = text.rect[0] + text.inset[0];
+            let top = text.rect[1] + text.inset[1];
+            assert!(left >= x - 0.5 && top >= y - 0.5);
+            assert!(left + width <= x + visible_width + 0.5);
+            assert!(top + height <= y + visible_height + 0.5);
+        }
+
+        fn capture(rt: &mut rune::Runtime<State>, name: &str) {
+            let Some(directory) = std::env::var_os("ANIMA_TC48_CAPTURE_DIR") else {
+                return;
+            };
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let frame_time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let mut tree: serde_json::Value = serde_json::from_str(
+                &rune::tooling::tree_json_core(rt.core(), frame_time).to_string(),
+            )
+            .unwrap();
+            let pixels = rt.capture_subtree_pixels("integrations-page").unwrap();
+            let (width, height) = pixels
+                .with_rgba(|width, height, bytes| {
+                    image::save_buffer(
+                        directory.join(format!("{name}.png")),
+                        bytes,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                    (width, height)
+                })
+                .expect("stale permission capture must be CPU readable");
+            // Keep Rune's actual viewport, scale, animating and warnings metadata.
+            tree["capture_pixels"] = serde_json::json!([width, height]);
+            std::fs::write(directory.join(format!("{name}.json")), tree.to_string()).unwrap();
+        }
+
+        for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = ProfilePaths::preview(root.path()).unwrap();
+            let profile = Profile::open(paths.clone()).unwrap();
+            let handle = profile.handle();
+            let executor = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            executor.block_on(handle.skip_onboarding()).unwrap();
+            executor
+                .block_on(
+                    handle.update::<anima_core::settings::GeneralSettings>(|general| {
+                        general.disable_transitions = true;
+                    }),
+                )
+                .unwrap();
+            let mut rt = crate::test_app_with_runtime("integrations", size, profile)
+                .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+            rt.frame(0.0);
+            until(&mut rt, |rt| {
+                rt.state.runtime_handle().is_some()
+                    && rt.state.integrations.mcp_loaded
+                    && !rt.state.integrations.loading
+            });
+            reveal(&mut rt, "integrations-acp");
+            rt.click("integrations-acp");
+            until(&mut rt, |rt| {
+                rt.state.integrations.page == Page::Acp
+                    && rt.state.integrations.acp_loaded
+                    && !rt.state.integrations.loading
+                    && !rt.state.integrations.permission_polling
+            });
+            assert!(rt.reduced_motion());
+            assert!(
+                executor
+                    .block_on(handle.acp_permissions())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(executor.block_on(handle.acp_sessions()).unwrap().is_empty());
+            rt.update(|s, _| {
+                assert!(s.integrations.permissions.rows.is_empty());
+                // Only the view retains this stale snapshot; the runtime has no request.
+                s.integrations
+                    .permissions
+                    .replace(vec![permission("tc48-stale", true)]);
+                s.integrations.poll_due = Instant::now() + Duration::from_secs(60);
+            });
+            rt.frame(DT);
+            reveal(&mut rt, CARD);
+            let tree = rt.accessibility_json();
+            let card = node(&tree, CARD).unwrap();
+            assert!(node(card, ALLOW).is_some() && node(card, REJECT).is_some());
+            assert!(node(&tree, "permission-notice").is_none());
+            visible_subject(&rt, CARD, "Session session-a · edit_file", size, false);
+            visible_subject(&rt, ALLOW, "Allow once", size, true);
+            visible_subject(&rt, REJECT, "Reject", size, true);
+            capture(&mut rt, &format!("tc48-{label}-stale-permission-pending"));
+
+            rt.click(ALLOW);
+            until(&mut rt, |rt| {
+                let tree = rt.accessibility_json();
+                node(&tree, CARD).is_none() && node(&tree, "permission-notice").is_some()
+            });
+            reveal(&mut rt, "permission-notice");
+            let tree = rt.accessibility_json();
+            let rendered = rt.elements();
+            for key in [CARD, ALLOW, REJECT] {
+                assert!(node(&tree, key).is_none());
+                assert!(!rendered.iter().any(|element| {
+                    !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+                }));
+            }
+            visible_subject(&rt, "permission-notice", NOTICE, size, false);
+            let visible = tree.to_string();
+            for wrong in [
+                "Request allowed once.",
+                "Your answer couldn’t be delivered. The request is still here; try again.",
+            ] {
+                assert!(!visible.contains(wrong));
+                assert!(!rendered.iter().any(|element| {
+                    !element.exiting && !element.flying && element.text.as_deref() == Some(wrong)
+                }));
+            }
+            assert!(
+                executor
+                    .block_on(handle.acp_permissions())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(executor.block_on(handle.acp_sessions()).unwrap().is_empty());
+            capture(&mut rt, &format!("tc48-{label}-stale-permission-expired"));
+
+            let ownership = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(paths.data.join("anima.lock"))
+                .unwrap();
+            assert!(matches!(
+                ownership.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            drop(handle);
+            rt.request_quit(rune::QuitReason::User);
+            until(&mut rt, |rt| {
+                assert!(
+                    rt.find("retry-close").is_none(),
+                    "permission test could not shut down"
+                );
+                if rt.state.runtime_handle().is_some() {
+                    return false;
+                }
+                match ownership.try_lock() {
+                    Ok(()) => true,
+                    Err(std::fs::TryLockError::WouldBlock) => false,
+                    Err(error) => {
+                        panic!("permission test could not observe profile release: {error:?}")
+                    }
+                }
+            });
+            drop(ownership);
+            let reopened =
+                Profile::open(paths).expect("permission test retained profile ownership");
+            drop(rt);
+            assert!(
+                executor
+                    .block_on(reopened.handle().acp_permissions())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                executor
+                    .block_on(reopened.handle().acp_sessions())
+                    .unwrap()
+                    .is_empty()
+            );
+            executor.block_on(reopened.shutdown()).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_permission_delivery_survives_fresh_poll_and_same_id_retry_expires_on_desktop_and_phone()
+     {
+        failed_permission_delivery_exercise(PermissionDeliveryFailure::ClosedStdinAllowOnce);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejected_permission_write_timeout_retains_local_card_after_retirement_on_desktop_and_phone()
+    {
+        failed_permission_delivery_exercise(PermissionDeliveryFailure::UnreadStdinReject);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy)]
+    enum PermissionDeliveryFailure {
+        ClosedStdinAllowOnce,
+        UnreadStdinReject,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn failed_permission_delivery_exercise(case: PermissionDeliveryFailure) {
+        use anima_runtime::{ProfilePaths, Runtime as Profile};
+        use rune::Env;
+        use rune::rune_json::Value;
+        use std::future::Future;
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        use std::path::Path;
+
+        let (peer, private_detail, private_env, capture_env, capture_prefix) = match case {
+            PermissionDeliveryFailure::ClosedStdinAllowOnce => (
+                "tc49-delivery-fixture",
+                "TC49_PRIVATE_AGENT_DETAIL",
+                "ANIMA_TC49_PRIVATE",
+                "ANIMA_TC49_CAPTURE_DIR",
+                "tc49",
+            ),
+            PermissionDeliveryFailure::UnreadStdinReject => (
+                "tc52-timeout-fixture",
+                "TC52_PRIVATE_AGENT_DETAIL",
+                "ANIMA_TC52_PRIVATE",
+                "ANIMA_TC52_CAPTURE_DIR",
+                "tc52",
+            ),
+        };
+        let timeout_case = matches!(case, PermissionDeliveryFailure::UnreadStdinReject);
+        let fixture_mode = if timeout_case {
+            "unread-stdin"
+        } else {
+            "closed-stdin"
+        };
+        const DT: f64 = 1.0 / 60.0;
+        // Exercise the real ACP DEFAULT_REQUEST_TIMEOUT, without shortening it for the UI.
+        const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+        const TOOL: &str = "Read fixture document";
+        const DELIVERY: &str =
+            "Your answer couldn’t be delivered. The request is still here; try again.";
+        const EXPIRED: &str = "That request was already answered or timed out.";
+        const AGENT: &str = r#"import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+root = Path(sys.argv[1])
+mode = sys.argv[3]
+assert mode in ("closed-stdin", "unread-stdin")
+private = os.environ["ANIMA_TC49_PRIVATE" if mode == "closed-stdin" else "ANIMA_TC52_PRIVATE"]
+assert sys.argv[2] == private
+log = (root / "requests.jsonl").open("a", buffering=1)
+log.write(json.dumps({"event": "startup"}) + "\n")
+alive = (root / "alive").open("a+")
+fcntl.flock(alive.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+alive.seek(0)
+alive.truncate()
+alive.write(str(os.getpid()))
+alive.flush()
+sys.stderr.write(private + "-stderr\n")
+sys.stderr.flush()
+remote = private + "-session"
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    method = request.get("method")
+    log.write(json.dumps({"event": "request", "method": method}) + "\n")
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": remote}
+    elif method == "session/prompt":
+        reject = private + "-reject"
+        if mode == "unread-stdin":
+            fcntl.fcntl(0, fcntl.F_SETPIPE_SZ, 4096)
+            capacity = fcntl.fcntl(0, fcntl.F_GETPIPE_SZ)
+            assert 0 < capacity <= 65536
+            reject += "-" + "r" * (capacity * 2)
+        send({"jsonrpc": "2.0", "id": private + "-permission",
+              "method": "session/request_permission", "params": {
+                  "sessionId": remote,
+                  "toolCall": {"title": "Read fixture document",
+                               "rawInput": {"private": private}},
+                  "options": [
+                      {"optionId": private + "-once", "kind": "allow_once",
+                       "name": "Allow once"},
+                      {"optionId": reject, "kind": "reject_once",
+                       "name": "Reject"}]}})
+        if mode == "closed-stdin":
+            # sys.stdin uses the original fd 0; no duplicate pipe reader exists.
+            os.close(0)
+            (root / "stdin-closed").touch(exist_ok=False)
+        else:
+            os.fstat(0)
+            (root / "pipe.json").write_text(json.dumps({
+                "capacity": capacity,
+                "reject_option_bytes": len(json.dumps(reject).encode()),
+                "allow_option_bytes": len(json.dumps(private + "-once").encode())}))
+            (root / "stdin-unread").touch(exist_ok=False)
+        # Keep stdout and the lifetime lock open until the owned client retires us.
+        # In unread-stdin mode fd 0 also stays open, without another read.
+        while True:
+            signal.pause()
+    elif "id" not in request:
+        continue
+    else:
+        result = {}
+    send({"jsonrpc": "2.0", "id": request["id"], "result": result})
+"#;
+
+        fn bounded<T>(executor: &tokio::runtime::Runtime, future: impl Future<Output = T>) -> T {
+            executor.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), future)
+                    .await
+                    .expect("permission fixture service operation did not settle")
+            })
+        }
+
+        fn until(rt: &mut rune::Runtime<State>, ready: impl Fn(&rune::Runtime<State>) -> bool) {
+            until_for(rt, Duration::from_secs(3), ready);
+        }
+
+        fn until_for(
+            rt: &mut rune::Runtime<State>,
+            wait: Duration,
+            ready: impl Fn(&rune::Runtime<State>) -> bool,
+        ) {
+            let deadline = Instant::now() + wait;
+            while !ready(rt) {
+                assert!(
+                    Instant::now() < deadline,
+                    "permission fixture view did not settle"
+                );
+                std::thread::yield_now();
+                rt.frame(DT);
+            }
+        }
+
+        fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+            if tree.get("key").and_then(Value::as_str) == Some(key) {
+                return Some(tree);
+            }
+            tree.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|child| node(child, key))
+        }
+
+        fn reveal(rt: &mut rune::Runtime<State>, key: &str) {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(DT);
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+
+        fn visible_subject(
+            rt: &rune::Runtime<State>,
+            key: &str,
+            expected: &str,
+            size: (f32, f32),
+            action: bool,
+        ) {
+            let elements = rt.elements();
+            let (index, subject) = elements
+                .iter()
+                .enumerate()
+                .find(|(_, element)| {
+                    !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+                })
+                .expect("permission subject was not rendered");
+            assert!((subject.scale - 1.0).abs() < 0.001);
+            if action {
+                assert!(!subject.disabled, "permission action remained disabled");
+                assert!(subject.visible[2] >= 48.0 && subject.visible[3] >= 48.0);
+            }
+            for (visible, raw) in subject.visible.into_iter().zip(subject.rect) {
+                assert!(
+                    (visible - raw).abs() < 0.5,
+                    "permission subject is ancestor-clipped"
+                );
+            }
+            let [x, y, width, height] = subject.visible;
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+            let text = elements
+                .iter()
+                .find(|element| {
+                    !element.exiting
+                        && !element.flying
+                        && element.text.as_deref() == Some(expected)
+                        && (element.key.as_deref() == Some(key)
+                            || std::iter::successors(element.parent, |parent| {
+                                elements[*parent].parent
+                            })
+                            .any(|parent| parent == index))
+                })
+                .expect("permission subject did not contain its expected visible text");
+            assert!((text.scale - 1.0).abs() < 0.001 && !text.text_cut && !text.truncate);
+            let [width, height] = text.text_size.unwrap();
+            assert!(width > 0.0 && height > 0.0);
+            let font_size = text.text_style.as_ref().unwrap().size;
+            assert!(font_size.is_finite() && font_size > 0.0);
+            let [x, y, visible_width, visible_height] = text.visible;
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + visible_width <= size.0 + 0.5 && y + visible_height <= size.1 + 0.5);
+            let left = text.rect[0] + text.inset[0];
+            let top = text.rect[1] + text.inset[1];
+            assert!(left >= x - 0.5 && top >= y - 0.5);
+            assert!(left + width <= x + visible_width + 0.5);
+            assert!(top + height <= y + visible_height + 0.5);
+        }
+
+        fn public_only(rt: &rune::Runtime<State>, private: &[&str]) {
+            let tree = rt.accessibility_json().to_string();
+            let elements = rt.elements();
+            for &secret in private {
+                assert!(
+                    !tree.contains(secret),
+                    "private fixture detail reached the view"
+                );
+                assert!(
+                    !elements.iter().any(|element| {
+                        !element.exiting
+                            && !element.flying
+                            && element
+                                .text
+                                .as_deref()
+                                .is_some_and(|text| text.contains(secret))
+                    }),
+                    "private fixture detail reached rendered text"
+                );
+            }
+        }
+
+        fn capture(rt: &mut rune::Runtime<State>, name: &str, private: &[&str], capture_env: &str) {
+            public_only(rt, private);
+            let Some(directory) = std::env::var_os(capture_env) else {
+                return;
+            };
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let frame_time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let mut tree: serde_json::Value = serde_json::from_str(
+                &rune::tooling::tree_json_core(rt.core(), frame_time).to_string(),
+            )
+            .unwrap();
+            let serialized = tree.to_string();
+            for &secret in private {
+                assert!(
+                    !serialized.contains(secret),
+                    "private fixture detail reached capture metadata"
+                );
+            }
+            let pixels = rt.capture_subtree_pixels("integrations-page").unwrap();
+            let (width, height) = pixels
+                .with_rgba(|width, height, bytes| {
+                    image::save_buffer(
+                        directory.join(format!("{name}.png")),
+                        bytes,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                    (width, height)
+                })
+                .expect("permission fixture capture must be CPU readable");
+            tree["capture_pixels"] = serde_json::json!([width, height]);
+            std::fs::write(directory.join(format!("{name}.json")), tree.to_string()).unwrap();
+        }
+
+        fn events(path: &Path) -> Vec<serde_json::Value> {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+            let root = tempfile::tempdir().unwrap();
+            let fixture = root.path().join("peer");
+            std::fs::create_dir(&fixture).unwrap();
+            let script = fixture.join("agent.py");
+            std::fs::write(&script, AGENT).unwrap();
+            let script_text = script.to_str().unwrap();
+            let fixture_text = fixture.to_str().unwrap();
+            let remote = format!("{private_detail}-session");
+            let private = [private_detail, script_text, fixture_text, remote.as_str()];
+            let ready = fixture.join(if timeout_case {
+                "stdin-unread"
+            } else {
+                "stdin-closed"
+            });
+            let log = fixture.join("requests.jsonl");
+            let paths = ProfilePaths::preview(root.path()).unwrap();
+            let profile = Profile::open(paths.clone()).unwrap();
+            let handle = profile.handle();
+            let executor = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            bounded(&executor, handle.skip_onboarding()).unwrap();
+            bounded(
+                &executor,
+                handle.update::<anima_core::settings::GeneralSettings>(|general| {
+                    general.disable_transitions = true;
+                }),
+            )
+            .unwrap();
+            bounded(
+                &executor,
+                handle.save_acp(AcpEdit {
+                    name: peer.into(),
+                    create_only: true,
+                    enabled: true,
+                    command: SecretUpdate::Set("/usr/bin/python3".into()),
+                    cwd: SecretUpdate::Set(fixture_text.into()),
+                    args: Some(vec![
+                        "-I".into(),
+                        "-S".into(),
+                        "-u".into(),
+                        script_text.into(),
+                        fixture_text.into(),
+                        private_detail.into(),
+                        fixture_mode.into(),
+                    ]),
+                    env: Some([(private_env.into(), private_detail.into())].into()),
+                }),
+            )
+            .unwrap();
+            let mut rt = crate::test_app_with_runtime("integrations", size, profile)
+                .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+            rt.frame(0.0);
+            let mut session: Option<String> = None;
+            let mut prompt: Option<tokio::task::JoinHandle<Result<String, IntegrationError>>> =
+                None;
+            let mut lifetime: Option<std::fs::File> = None;
+            let mut fixture_process = None;
+
+            // Keep the actual UI owner alive while an assertion panic is caught, stopped,
+            // drained and taken through Quit. RED must not strand the paused fixture.
+            let exercise = catch_unwind(AssertUnwindSafe(|| {
+                until(&mut rt, |rt| {
+                    rt.state.runtime_handle().is_some()
+                        && rt.state.integrations.mcp_loaded
+                        && !rt.state.integrations.loading
+                });
+                let consent = handle
+                    .confirm_integration_start(IntegrationKind::Acp, peer)
+                    .unwrap();
+                let started = bounded(&executor, handle.acp_start(peer, consent)).unwrap();
+                let session_id = started.id;
+                session = Some(session_id.clone());
+                let prompt_handle = handle.clone();
+                let prompt_session = session_id.clone();
+                // This real setup prompt has no UI completion callback to refresh the page.
+                let prompt_started = Instant::now();
+                prompt = Some(executor.spawn(async move {
+                    prompt_handle
+                        .acp_prompt(&prompt_session, "Read the fixture document".into())
+                        .await
+                }));
+                let pending = bounded(&executor, async {
+                    loop {
+                        let permissions = handle.acp_permissions().await.unwrap();
+                        let sessions = handle.acp_sessions().await.unwrap();
+                        if ready.try_exists().unwrap()
+                            && permissions.len() == 1
+                            && permissions[0].can_allow_once
+                            && sessions
+                                .iter()
+                                .any(|live| live.id == session_id && live.busy)
+                        {
+                            break permissions.into_iter().next().unwrap();
+                        }
+                        assert!(
+                            !prompt.as_ref().unwrap().is_finished(),
+                            "fixture prompt ended before its real permission was pending"
+                        );
+                        tokio::task::yield_now().await;
+                    }
+                });
+                assert_eq!(pending.session_id, session_id);
+                assert_eq!(pending.tool, TOOL);
+                lifetime = Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(fixture.join("alive"))
+                        .unwrap(),
+                );
+                assert!(matches!(
+                    lifetime.as_ref().unwrap().try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                if timeout_case {
+                    let pipe: serde_json::Value = serde_json::from_str(
+                        &std::fs::read_to_string(fixture.join("pipe.json")).unwrap(),
+                    )
+                    .unwrap();
+                    let capacity = pipe["capacity"].as_u64().unwrap();
+                    let reject_bytes = pipe["reject_option_bytes"].as_u64().unwrap();
+                    assert!((4096..=65536).contains(&capacity));
+                    assert!(reject_bytes > capacity);
+                    assert!(reject_bytes <= capacity * 2 + 256);
+                    assert!(pipe["allow_option_bytes"].as_u64().unwrap() < capacity / 2);
+                    let pid = std::fs::read_to_string(fixture.join("alive"))
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap();
+                    let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+                    assert!(
+                        process.exists(),
+                        "unread-stdin fixture exited before Reject"
+                    );
+                    fixture_process = Some(process);
+                }
+                let before_answer = events(&log);
+                assert_eq!(
+                    before_answer
+                        .iter()
+                        .filter(|event| event["event"] == "startup")
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    before_answer
+                        .iter()
+                        .filter(|event| event["method"] == "session/prompt")
+                        .count(),
+                    1
+                );
+                reveal(&mut rt, "integrations-acp");
+                rt.click("integrations-acp");
+                until(&mut rt, |rt| {
+                    rt.state.integrations.page == Page::Acp
+                        && rt.state.integrations.acp_loaded
+                        && !rt.state.integrations.loading
+                        && !rt.state.integrations.permission_polling
+                        && rt.state.integrations.permissions.rows.iter().any(|card| {
+                            card.permission.id == pending.id
+                                && card.permission.can_allow_once
+                                && card.busy.is_none()
+                                && card.error.is_none()
+                        })
+                });
+                assert!(rt.reduced_motion());
+                let card_key = format!("permission-{}", pending.id);
+                let allow_key = format!("permission-allow-{}", pending.id);
+                let reject_key = format!("permission-reject-{}", pending.id);
+                reveal(&mut rt, &card_key);
+                visible_subject(
+                    &rt,
+                    &card_key,
+                    &format!("Session {session_id} · {TOOL}"),
+                    size,
+                    false,
+                );
+                visible_subject(&rt, &allow_key, "Allow once", size, true);
+                visible_subject(&rt, &reject_key, "Reject", size, true);
+                assert!(ready.try_exists().unwrap());
+                let permissions = bounded(&executor, handle.acp_permissions()).unwrap();
+                assert!(
+                    permissions
+                        .iter()
+                        .any(|request| { request.id == pending.id && request.can_allow_once })
+                );
+                assert!(
+                    bounded(&executor, handle.acp_sessions())
+                        .unwrap()
+                        .iter()
+                        .any(|live| { live.id == session_id && live.busy })
+                );
+                assert!(!prompt.as_ref().unwrap().is_finished());
+                capture(
+                    &mut rt,
+                    &format!("{capture_prefix}-{label}-permission-pending"),
+                    &private,
+                    capture_env,
+                );
+
+                // The two revisions synchronize this keyed action and its real receipt;
+                // no setup-prompt UI task can contribute another revision here.
+                let revision = rt.state.integrations.permission_revision;
+                let action_key = if timeout_case {
+                    &reject_key
+                } else {
+                    &allow_key
+                };
+                let answered = Instant::now();
+                rt.click(action_key);
+                if timeout_case {
+                    until(&mut rt, |rt| {
+                        rt.state.integrations.permission_revision == revision.wrapping_add(1)
+                            && rt.state.integrations.permissions.rows.iter().any(|card| {
+                                card.permission.id == pending.id
+                                    && card.busy.is_some()
+                                    && card.error.is_none()
+                            })
+                    });
+                    let elements = rt.elements();
+                    for key in [&allow_key, &reject_key] {
+                        let action = elements
+                            .iter()
+                            .find(|element| {
+                                !element.exiting
+                                    && !element.flying
+                                    && element.key.as_deref() == Some(key.as_str())
+                            })
+                            .unwrap();
+                        assert!(
+                            action.disabled,
+                            "permission action stayed enabled during its write"
+                        );
+                    }
+                    assert!(!prompt.as_ref().unwrap().is_finished());
+                    assert!(fixture_process.as_ref().unwrap().exists());
+                    assert!(matches!(
+                        lifetime.as_ref().unwrap().try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                }
+                let receipt_wait = if timeout_case {
+                    WRITE_TIMEOUT + Duration::from_secs(3)
+                } else {
+                    Duration::from_secs(3)
+                };
+                until_for(&mut rt, receipt_wait, |rt| {
+                    rt.state.integrations.permission_revision == revision.wrapping_add(2)
+                });
+                if timeout_case {
+                    assert!(
+                        answered.elapsed() >= WRITE_TIMEOUT,
+                        "Reject failed before the real write timeout"
+                    );
+                    assert!(
+                        prompt_started.elapsed() < Duration::from_secs(60),
+                        "permission TTL expired instead of its response write"
+                    );
+                }
+                assert!(
+                    bounded(&executor, handle.acp_permissions())
+                        .unwrap()
+                        .is_empty()
+                );
+                let terminal = bounded(&executor, prompt.as_mut().unwrap());
+                prompt = None;
+                assert!(matches!(
+                    terminal.expect("fixture prompt task panicked"),
+                    Err(IntegrationError::Failed)
+                ));
+                bounded(&executor, async {
+                    while !handle.acp_sessions().await.unwrap().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                });
+                until(&mut rt, |rt| {
+                    !rt.state.integrations.loading && !rt.state.integrations.permission_polling
+                });
+                rt.update(|s, _| {
+                    // Advance to an ordinary due poll, never hold or postpone snapshots.
+                    s.integrations.poll_due = Instant::now();
+                    if poll(s) {
+                        assert!(s.integrations.loading || s.integrations.permission_polling);
+                    } else {
+                        // On RED, an earlier ordinary refresh may already have removed
+                        // both the failed card and its retired session, ending polling.
+                        assert!(s.integrations.permissions.rows.is_empty());
+                        assert!(s.integrations.sessions.is_empty());
+                    }
+                });
+                until(&mut rt, |rt| {
+                    !rt.state.integrations.loading && !rt.state.integrations.permission_polling
+                });
+                let card = rt
+                    .state
+                    .integrations
+                    .permissions
+                    .rows
+                    .iter()
+                    .find(|card| card.permission.id == pending.id);
+                assert!(
+                    card.is_some(),
+                    "a failed permission card must survive a fresh ordinary empty runtime snapshot"
+                );
+                let card = card.unwrap();
+                assert!(card.busy.is_none());
+                assert_eq!(card.error, Some(DELIVERY));
+                assert!(card.permission.can_allow_once);
+                assert_eq!(rt.state.integrations.permissions.rows.len(), 1);
+                reveal(&mut rt, &card_key);
+                let tree = rt.accessibility_json();
+                let card = node(&tree, &card_key).unwrap();
+                assert!(node(card, &allow_key).is_some() && node(card, &reject_key).is_some());
+                visible_subject(&rt, &card_key, DELIVERY, size, false);
+                visible_subject(&rt, &allow_key, "Allow once", size, true);
+                visible_subject(&rt, &reject_key, "Reject", size, true);
+                let rendered = rt.elements();
+                let visible = tree.to_string();
+                for wrong in ["Request allowed once.", "Request rejected.", EXPIRED] {
+                    assert!(!visible.contains(wrong));
+                    assert!(!rendered.iter().any(|element| {
+                        !element.exiting
+                            && !element.flying
+                            && element.text.as_deref() == Some(wrong)
+                    }));
+                }
+                assert!(
+                    bounded(&executor, handle.acp_permissions())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(
+                    events(&log) == before_answer,
+                    "delivery failure started another request"
+                );
+                capture(
+                    &mut rt,
+                    &format!("{capture_prefix}-{label}-permission-failed-after-fresh-poll"),
+                    &private,
+                    capture_env,
+                );
+
+                // This is a new user action on the same local ID, not a backend retry
+                // or a promise that the consumed authoritative request still exists.
+                let revision = rt.state.integrations.permission_revision;
+                rt.click(action_key);
+                until(&mut rt, |rt| {
+                    rt.state.integrations.permission_revision == revision.wrapping_add(2)
+                });
+                reveal(&mut rt, "permission-notice");
+                let tree = rt.accessibility_json();
+                let rendered = rt.elements();
+                for key in [&card_key, &allow_key, &reject_key] {
+                    assert!(node(&tree, key).is_none());
+                    assert!(!rendered.iter().any(|element| {
+                        !element.exiting
+                            && !element.flying
+                            && element.key.as_deref() == Some(key.as_str())
+                    }));
+                }
+                assert!(rt.state.integrations.permissions.rows.is_empty());
+                visible_subject(&rt, "permission-notice", EXPIRED, size, false);
+                let visible = tree.to_string();
+                for wrong in ["Request allowed once.", "Request rejected.", DELIVERY] {
+                    assert!(!visible.contains(wrong));
+                    assert!(!rendered.iter().any(|element| {
+                        !element.exiting
+                            && !element.flying
+                            && element.text.as_deref() == Some(wrong)
+                    }));
+                }
+                assert!(
+                    bounded(&executor, handle.acp_permissions())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(
+                    bounded(&executor, handle.acp_sessions())
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(
+                    events(&log) == before_answer,
+                    "fresh action relaunched or prompted the peer"
+                );
+                capture(
+                    &mut rt,
+                    &format!("{capture_prefix}-{label}-permission-retry-expired"),
+                    &private,
+                    capture_env,
+                );
+            }));
+
+            // This finally path also runs after the intended RED assertion, before
+            // resuming its panic. No strong profile owner is retained outside Rune.
+            if let Some(id) = session.as_deref() {
+                match bounded(&executor, handle.acp_stop(id)) {
+                    Ok(()) | Err(IntegrationError::NotFound) => {}
+                    Err(_) => panic!("permission fixture could not stop its owned agent"),
+                }
+                if let Some(task) = prompt.as_mut() {
+                    let terminal = bounded(&executor, task);
+                    let _ =
+                        terminal.expect("permission fixture prompt task panicked during cleanup");
+                }
+                bounded(&executor, async {
+                    while !handle.acp_sessions().await.unwrap().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                });
+                assert!(
+                    bounded(&executor, handle.acp_permissions())
+                        .unwrap()
+                        .is_empty()
+                );
+                let alive = lifetime.get_or_insert_with(|| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(fixture.join("alive"))
+                        .unwrap()
+                });
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    match alive.try_lock() {
+                        Ok(()) => break,
+                        Err(std::fs::TryLockError::WouldBlock) => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "permission fixture retained its process lifetime lock"
+                            );
+                            std::thread::yield_now();
+                        }
+                        Err(_) => panic!("permission fixture lifetime lock could not be inspected"),
+                    }
+                }
+                drop(lifetime.take());
+            }
+            if let Some(process) = fixture_process {
+                assert!(!process.exists(), "permission fixture was not reaped");
+            }
+            let ownership = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(paths.data.join("anima.lock"))
+                .unwrap();
+            assert!(matches!(
+                ownership.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            drop(handle);
+            rt.request_quit(rune::QuitReason::User);
+            until(&mut rt, |rt| {
+                assert!(
+                    rt.find("retry-close").is_none(),
+                    "permission fixture could not shut down"
+                );
+                if rt.state.runtime_handle().is_some() {
+                    return false;
+                }
+                match ownership.try_lock() {
+                    Ok(()) => true,
+                    Err(std::fs::TryLockError::WouldBlock) => false,
+                    Err(_) => panic!("permission fixture could not observe profile release"),
+                }
+            });
+            drop(ownership);
+            let reopened =
+                Profile::open(paths).expect("permission fixture retained profile ownership");
+            drop(rt);
+            assert!(
+                bounded(&executor, reopened.handle().acp_permissions())
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                bounded(&executor, reopened.handle().acp_sessions())
+                    .unwrap()
+                    .is_empty()
+            );
+            bounded(&executor, reopened.shutdown()).unwrap();
+            if let Err(panic) = exercise {
+                resume_unwind(panic);
+            }
+        }
     }
 
     #[test]

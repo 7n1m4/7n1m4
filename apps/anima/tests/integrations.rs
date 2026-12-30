@@ -2179,11 +2179,19 @@ fn empty_acp_registry_is_not_an_agent_and_blank_prompts_do_not_start_a_session()
     });
     rt.frame(DT);
     type_into(&mut rt, "acp-prompt-text", "hello session");
-    rt.click("acp-prompt");
-    assert!(
-        rt.accessibility_json()
-            .to_string()
-            .contains("Enter a session id first.")
+    manual_action(&mut rt, "acp-prompt");
+    assert_eq!(
+        rt.elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("integration-error")
+            })
+            .expect("active integration-error is rendered")
+            .text
+            .as_deref(),
+        Some("Enter a session id first.")
     );
     assert!(run(handle.acp_sessions()).unwrap().is_empty());
 }
@@ -2897,11 +2905,42 @@ fn session_selection_agent() {
         alive.flush().unwrap();
         alive
     });
+    let completion_log = if mode == "completion" {
+        std::env::var_os("ANIMA_RUNE_ACP_COMPLETION_LOG").map(std::path::PathBuf::from)
+    } else {
+        None
+    };
+    let _completion_alive = completion_log.as_ref().map(|path| {
+        let mut alive = std::fs::File::create(path.with_extension("alive")).unwrap();
+        alive.try_lock().unwrap();
+        writeln!(alive, "{}", std::process::id()).unwrap();
+        alive.flush().unwrap();
+        alive
+    });
+    let mut completion_requests = completion_log.as_ref().map(|path| {
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"event":"startup", "pid":std::process::id()})
+        )
+        .unwrap();
+        log.flush().unwrap();
+        log
+    });
     let mut out = std::io::stdout().lock();
     writeln!(out).unwrap();
     let mut lines = std::io::stdin().lock().lines();
     while let Some(Ok(line)) = lines.next() {
         let request: Json = serde_json::from_str(&line).unwrap();
+        if let Some(log) = completion_requests.as_mut() {
+            writeln!(log, "{request}").unwrap();
+            log.flush().unwrap();
+        }
         let result = match request["method"].as_str() {
             Some("initialize") => json!({"protocolVersion": 1}),
             Some("session/new") if mode == "mode-apply" => {
@@ -3005,6 +3044,20 @@ fn session_selection_agent() {
             }
             Some("session/prompt") if mode == "completion" => {
                 let variant = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                if variant == "tc55-prompt-error" {
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+                            "code":-32000,
+                            "message":"tc55-private-prompt-error-message-58137",
+                            "data":{"detail":"tc55-private-prompt-error-data-69428"}
+                        }})
+                    )
+                    .unwrap();
+                    out.flush().unwrap();
+                    continue;
+                }
                 let streamed = match variant {
                     "text" => "Actual answer wins.".to_owned(),
                     "long-text" => prompt_long_output(),
@@ -3138,6 +3191,465 @@ fn prompt_result_stop(rt: &mut Runtime<State>, ids: &[String]) {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_selected_live_session_blank_prompt_is_local_and_correctable_on_desktop_and_phone() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::path::Path;
+
+    const PEER: &str = "blank-prompt-agent";
+    const ERROR: &str = "Enter a prompt first.";
+    const ANSWER: &str = "Actual answer wins.";
+
+    fn events(path: &Path) -> Vec<Json> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn write_prompt(rt: &mut Runtime<State>, raw: &str) {
+        rt.update(|_, tx| {
+            tx.scroll_into_view("acp-prompt-text");
+            tx.focus("acp-prompt-text", true);
+        });
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        assert!(discord_flag(
+            node(&tree, "acp-prompt-text").expect("prompt editor is absent"),
+            "input",
+            "focused"
+        ));
+        rt.key(KeyEvent::from(Key::Command('a')));
+        rt.frame(DT);
+        rt.key(KeyEvent::from(Key::Backspace));
+        rt.frame(DT);
+        assert!(node(&rt.accessibility_json(), "acp-prompt-text").is_some());
+        assert_eq!(value(rt, "acp-prompt-text"), "");
+        if !raw.is_empty() {
+            rt.key(KeyEvent::from(Key::Text(raw.to_owned())));
+            rt.frame(DT);
+        }
+        assert!(node(&rt.accessibility_json(), "acp-prompt-text").is_some());
+        assert_eq!(value(rt, "acp-prompt-text"), raw);
+    }
+
+    fn idle(rt: &Runtime<State>, handle: &anima_runtime::RuntimeHandle, id: &str, draft: &str) {
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "acp-session-id").is_some());
+        assert!(node(&tree, "acp-prompt-text").is_some());
+        assert_eq!(value(rt, "acp-session-id"), id);
+        assert_eq!(value(rt, "acp-prompt-text"), draft);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, id);
+        assert!(!sessions[0].busy);
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(rt.find("acp-cancel").is_none());
+        assert!(rt.find("integrations-loading").is_none());
+        assert!(!discord_flag(&tree, "acp-prompt", "disabled"));
+        assert!(rt.find(&format!("acp-select-{id}")).is_some());
+    }
+
+    fn controls(rt: &mut Runtime<State>, size: (f32, f32)) {
+        manual_action_geometry(rt, "acp-prompt", "Prompt session", size);
+        let field = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some("acp-prompt-text")
+            })
+            .unwrap();
+        assert!(!field.disabled && (field.scale - 1.0).abs() < 0.001);
+        assert!(field.visible[2] >= 48.0 && field.visible[3] >= 48.0);
+        for (visible, raw) in field.visible.into_iter().zip(field.rect) {
+            assert!((visible - raw).abs() < 0.5, "prompt editor is clipped");
+        }
+        let [x, y, width, height] = field.visible;
+        assert!(x >= 0.0 && y >= 0.0 && x + width <= size.0 + 0.5 && y + height <= size.1 + 0.5);
+    }
+
+    fn readable(rt: &mut Runtime<State>, key: &str, expected: &str, size: (f32, f32)) -> f32 {
+        let font = manual_feedback_geometry(rt, expected, size);
+        rt.update(|_, tx| tx.scroll_into_view(key));
+        rt.frame(DT);
+        rt.settle_all();
+        rt.frame(0.0);
+        let line = rt
+            .elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+            })
+            .unwrap();
+        assert_eq!(line.text.as_deref(), Some(expected));
+        assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+        let [width, height] = line.text_size.unwrap();
+        let x = line.rect[0] + line.inset[0];
+        let y = line.rect[1] + line.inset[1];
+        assert!(width > 0.0 && height > 0.0);
+        assert!(x >= line.visible[0].max(0.0) - 0.5);
+        assert!(y >= line.visible[1].max(0.0) - 0.5);
+        assert!(x + width <= (line.visible[0] + line.visible[2]).min(size.0) + 0.5);
+        assert!(y + height <= (line.visible[1] + line.visible[3]).min(size.1) + 0.5);
+        font
+    }
+
+    fn capture(rt: &mut Runtime<State>, root: &Path, command: &str, name: &str) {
+        let private = [
+            "tc51-private-",
+            root.to_str().unwrap(),
+            command,
+            "external-id",
+            "ANIMA_RUNE_ACP_COMPLETION_LOG",
+            "ANIMA_RUNE_TC51_PRIVATE",
+            "tc40-unselected-stop-reason-62419",
+            "tc40-untrusted-terminal-field-83726",
+        ];
+        let accessible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for value in private {
+            assert!(
+                !accessible.contains(value),
+                "private agent data reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(value)),
+                "private agent data reached rendered text"
+            );
+        }
+        manual_capture(rt, name);
+        if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR") {
+            let captured = std::fs::read_to_string(
+                std::path::PathBuf::from(directory).join(format!("{name}.json")),
+            )
+            .unwrap();
+            for value in private {
+                assert!(
+                    !captured.contains(value),
+                    "private agent data reached capture"
+                );
+            }
+        }
+    }
+
+    fn one_valid_prompt(frames: &[Json]) {
+        let mut prompts = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/prompt");
+        let prompt = prompts
+            .next()
+            .expect("corrected prompt did not reach the agent");
+        assert!(
+            prompts.next().is_none(),
+            "a blank or duplicate prompt reached the agent"
+        );
+        assert_eq!(prompt["params"]["sessionId"], "external-id");
+        assert_eq!(
+            prompt["params"]["prompt"],
+            serde_json::json!([{"type": "text", "text": "text"}])
+        );
+    }
+
+    fn reaped(wire: &Path) {
+        let alive_path = wire.with_extension("alive");
+        let alive = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&alive_path)
+            .unwrap();
+        alive
+            .try_lock()
+            .expect("blank-prompt test retained its owned child");
+        let pid = std::fs::read_to_string(alive_path)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "blank-prompt child was not reaped"
+        );
+    }
+
+    let mut desktop_fonts = std::collections::BTreeMap::new();
+    for (label, size) in [("desktop", (900.0, 700.0)), ("phone", (390.0, 844.0))] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let handle = profile.handle();
+        run(handle.skip_onboarding()).unwrap();
+        let wire = root.path().join("tc51-private-completion.jsonl");
+        let command = std::env::current_exe()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        run(handle.save_acp(AcpEdit {
+            name: PEER.into(),
+            enabled: true,
+            command: SecretUpdate::Set(command.clone()),
+            args: Some(vec![
+                "--exact".into(),
+                "session_selection_agent".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ]),
+            env: Some(
+                [
+                    (REPLY_FIXTURE.into(), "completion".into()),
+                    (
+                        "ANIMA_RUNE_ACP_COMPLETION_LOG".into(),
+                        wire.to_str().unwrap().into(),
+                    ),
+                    (
+                        "ANIMA_RUNE_TC51_PRIVATE".into(),
+                        "tc51-private-environment-83641".into(),
+                    ),
+                ]
+                .into(),
+            ),
+            ..AcpEdit::default()
+        }))
+        .unwrap();
+        let ownership = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(paths.data.join("anima.lock"))
+            .unwrap();
+        let mut rt = test_app_with_runtime("integrations", size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+        let exercised = catch_unwind(AssertUnwindSafe(|| {
+            assert!(matches!(
+                ownership.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            rt.frame(0.0);
+            manual_action(&mut rt, "integrations-acp");
+            let start = format!("acp-start-{PEER}");
+            until(&mut rt, |rt| {
+                rt.find(&start).is_some() && rt.find("integrations-loading").is_none()
+            });
+            manual_action_geometry(&mut rt, &start, "Start agent session…", size);
+            manual_action(&mut rt, &start);
+            assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+            manual_action_geometry(
+                &mut rt,
+                "integration-confirm-accept",
+                "Start integration",
+                size,
+            );
+            manual_action(&mut rt, "integration-confirm-accept");
+            until(&mut rt, |rt| {
+                rt.find("integrations-loading").is_none()
+                    && !value(rt, "acp-session-id").is_empty()
+                    && rt
+                        .find(&format!("acp-select-{}", value(rt, "acp-session-id")))
+                        .is_some()
+            });
+            let sessions = run(handle.acp_sessions()).unwrap();
+            assert_eq!(sessions.len(), 1);
+            let id = sessions[0].id.clone();
+            assert_ne!(id, "external-id");
+            let select = format!("acp-select-{id}");
+            manual_action_geometry(&mut rt, &select, "Use this session", size);
+            manual_action(&mut rt, &select);
+            idle(&rt, &handle, &id, "");
+            let connected = events(&wire);
+            for (field, expected) in [
+                ("event", "startup"),
+                ("method", "initialize"),
+                ("method", "session/new"),
+            ] {
+                assert_eq!(
+                    connected
+                        .iter()
+                        .filter(|frame| frame[field] == expected)
+                        .count(),
+                    1
+                );
+            }
+            assert!(
+                !connected
+                    .iter()
+                    .any(|frame| frame["method"] == "session/prompt")
+            );
+            let alive_path = wire.with_extension("alive");
+            let alive = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&alive_path)
+                .unwrap();
+            assert!(matches!(
+                alive.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            let pid = std::fs::read_to_string(alive_path)
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap();
+            assert_eq!(
+                connected
+                    .iter()
+                    .find(|frame| frame["event"] == "startup")
+                    .unwrap()["pid"],
+                pid
+            );
+            assert!(Path::new(&format!("/proc/{pid}")).exists());
+            drop(alive);
+
+            write_prompt(&mut rt, "A draft that must really be cleared.");
+            for (case, raw) in [
+                ("empty", ""),
+                ("ascii", "   "),
+                ("unicode", "\u{2003}\u{3000}"),
+            ] {
+                write_prompt(&mut rt, raw);
+                manual_action_geometry(&mut rt, "acp-prompt", "Prompt session", size);
+                manual_action(&mut rt, "acp-prompt");
+                let tree = rt.accessibility_json();
+                assert_eq!(
+                    node(&tree, "integration-error")
+                        .unwrap()
+                        .get("role")
+                        .and_then(Value::as_str),
+                    Some("alert")
+                );
+                idle(&rt, &handle, &id, raw);
+                assert!(rt.find("acp-answer").is_none());
+                assert!(
+                    !events(&wire)
+                        .iter()
+                        .any(|frame| frame["method"] == "session/prompt")
+                );
+                let font = readable(&mut rt, "integration-error", ERROR, size);
+                if label == "desktop" {
+                    desktop_fonts.insert("blank", font);
+                } else {
+                    assert_eq!(font, desktop_fonts["blank"], "phone validation was shrunk");
+                }
+                if case == "empty" {
+                    capture(
+                        &mut rt,
+                        root.path(),
+                        &command,
+                        &format!("tc51-{label}-blank-feedback"),
+                    );
+                }
+                controls(&mut rt, size);
+                assert!(node(&rt.accessibility_json(), "integration-error").is_some());
+                if case == "empty" {
+                    capture(
+                        &mut rt,
+                        root.path(),
+                        &command,
+                        &format!("tc51-{label}-blank-controls"),
+                    );
+                }
+            }
+
+            write_prompt(&mut rt, "text");
+            manual_action(&mut rt, "acp-prompt");
+            until(&mut rt, |rt| {
+                rt.find("acp-answer").is_some() && rt.find("acp-cancel").is_none()
+            });
+            prompt_result_finished(&mut rt);
+            idle(&rt, &handle, &id, "text");
+            assert!(node(&rt.accessibility_json(), "integration-error").is_none());
+            one_valid_prompt(&events(&wire));
+            let font = readable(&mut rt, "acp-answer", ANSWER, size);
+            if label == "desktop" {
+                desktop_fonts.insert("answer", font);
+            } else {
+                assert_eq!(font, desktop_fonts["answer"], "phone answer was shrunk");
+            }
+            capture(
+                &mut rt,
+                root.path(),
+                &command,
+                &format!("tc51-{label}-corrected-result"),
+            );
+        }));
+
+        // Keep the UI owner outside the caught exercise so assertion failures
+        // still stop the owned child and take the real Quit/reopen barrier.
+        let stopped = catch_unwind(AssertUnwindSafe(|| {
+            for session in run(handle.acp_sessions()).unwrap() {
+                run(handle.acp_stop(&session.id)).unwrap();
+            }
+            until(&mut rt, |rt| {
+                run(handle.acp_sessions()).unwrap().is_empty()
+                    && run(handle.acp_permissions()).unwrap().is_empty()
+                    && rt.find("acp-cancel").is_none()
+                    && rt.find("integrations-loading").is_none()
+            });
+            if wire.with_extension("alive").exists() {
+                reaped(&wire);
+            }
+        }));
+        drop(handle);
+        rt.request_quit(rune::QuitReason::User);
+        until(&mut rt, |rt| {
+            assert!(
+                rt.find("retry-close").is_none(),
+                "blank-prompt test could not finish shutdown"
+            );
+            if rt.state.runtime_handle().is_some() {
+                return false;
+            }
+            match ownership.try_lock() {
+                Ok(()) => true,
+                Err(std::fs::TryLockError::WouldBlock) => false,
+                Err(error) => {
+                    panic!("blank-prompt test could not observe profile release: {error:?}")
+                }
+            }
+        });
+        drop(ownership);
+        let reopened = Profile::open(paths).expect("blank-prompt test retained profile ownership");
+        drop(rt);
+        let reopened_handle = reopened.handle();
+        let sessions = run(reopened_handle.acp_sessions());
+        let permissions = run(reopened_handle.acp_permissions());
+        drop(reopened_handle);
+        let shutdown = run(reopened.shutdown());
+        let final_proof = catch_unwind(AssertUnwindSafe(|| {
+            shutdown.unwrap();
+            assert!(sessions.unwrap().is_empty());
+            assert!(permissions.unwrap().is_empty());
+            reaped(&wire);
+            // Read only after teardown: no unobserved late blank request may
+            // hide behind the earlier connected-recorder observations.
+            let final_frames = events(&wire);
+            one_valid_prompt(&final_frames);
+            for (field, expected) in [
+                ("event", "startup"),
+                ("method", "initialize"),
+                ("method", "session/new"),
+            ] {
+                assert_eq!(
+                    final_frames
+                        .iter()
+                        .filter(|frame| frame[field] == expected)
+                        .count(),
+                    1
+                );
+            }
+        }));
+        for result in [exercised, stopped, final_proof] {
+            if let Err(error) = result {
+                resume_unwind(error);
+            }
+        }
+    }
+}
+
 #[test]
 fn acp_prompt_session_shows_reason_or_honest_empty_completion() {
     let mut desktop_fonts = std::collections::BTreeMap::new();
@@ -3230,6 +3742,47 @@ fn acp_prompt_session_shows_reason_or_honest_empty_completion() {
             rt.find("acp-answer").is_none(),
             "a completion must not relabel another session"
         );
+        type_into(&mut rt, "acp-prompt-text", "tc55-prompt-error");
+        manual_action(&mut rt, "acp-prompt");
+        prompt_result_finished(&mut rt);
+        let elements = rt.elements();
+        let mut errors = elements.iter().filter(|element| {
+            !element.exiting
+                && !element.flying
+                && element.key.as_deref() == Some("integration-error")
+        });
+        assert_eq!(
+            errors
+                .next()
+                .expect("active integration-error is rendered")
+                .text
+                .as_deref(),
+            Some(
+                "The integration failed. Check that the program is installed or the service is accessible, then try again."
+            )
+        );
+        assert!(
+            errors.next().is_none(),
+            "prompt failure rendered duplicate alerts"
+        );
+        let accessible = rt.accessibility_json().to_string();
+        for value in [
+            "tc55-private-prompt-error-message-58137",
+            "tc55-private-prompt-error-data-69428",
+        ] {
+            assert!(
+                !accessible.contains(value),
+                "private prompt error data reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter(|element| !element.exiting && !element.flying)
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(value)),
+                "private prompt error data reached rendered text"
+            );
+        }
         prompt_result_stop(&mut rt, &ids);
     }
 }

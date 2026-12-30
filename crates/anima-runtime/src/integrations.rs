@@ -2237,9 +2237,13 @@ impl AgentHandle {
             .lock()
             .map_err(|_| IntegrationError::Runtime(RuntimeError::Worker))?
             .resolve(id, decision, Instant::now())?;
-        client
-            .answer_permission(&raw, decision)
-            .map_err(acp_failure)
+        client.answer_permission(&raw, decision).map_err(|error| {
+            // A response-write timeout is failed delivery, not permission expiry.
+            match error {
+                anima_acp::AcpError::Timeout { .. } => IntegrationError::Failed,
+                other => acp_failure(other),
+            }
+        })
     }
     fn drain_permissions(&self, client: &anima_acp::AcpAgentClient, accepting: Option<&str>) {
         let requests = client.permission_requests();
@@ -2812,6 +2816,183 @@ mod tests {
                 .unwrap()
                 .0,
             "raw-a"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reject_permission_write_timeout_is_delivery_failure_not_expiry() {
+        use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+        const AGENT: &str = r#"import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+root = Path(sys.argv[1])
+alive = (root / "alive").open("w")
+fcntl.flock(alive.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+alive.write(str(os.getpid()))
+alive.flush()
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": 1}
+    elif method == "session/new":
+        result = {"sessionId": "private-timeout-session"}
+    elif method == "session/prompt":
+        fcntl.fcntl(0, fcntl.F_SETPIPE_SZ, 4096)
+        capacity = fcntl.fcntl(0, fcntl.F_GETPIPE_SZ)
+        assert 0 < capacity <= 65536
+        (root / "capacity").write_text(str(capacity))
+        send({"jsonrpc": "2.0", "id": "private-permission", "method": "session/request_permission",
+              "params": {"sessionId": "private-timeout-session", "toolCall": {"title": "Read document"},
+                         "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow once"},
+                                     {"optionId": "r" * (capacity * 2), "kind": "reject_once", "name": "Reject"}]}})
+        # Keep both pipes open, but never read the oversized Reject response.
+        while True:
+            signal.pause()
+    else:
+        continue
+    send({"jsonrpc": "2.0", "id": request["id"], "result": result})
+"#;
+        let directory = tempfile::tempdir().unwrap();
+        let mut client = anima_acp::AcpAgentClient::spawn(
+            "/usr/bin/python3",
+            &[
+                "-I",
+                "-S",
+                "-u",
+                "-c",
+                AGENT,
+                directory.path().to_str().unwrap(),
+            ],
+            None,
+        )
+        .unwrap();
+        let process = std::path::PathBuf::from(format!("/proc/{}", client.pid().unwrap()));
+        let control = Arc::new(Control::new());
+        client.set_interrupts(Arc::clone(&control.stop), Arc::clone(&control.cancel));
+        let (commands, _source) = mpsc::sync_channel(8);
+        let agent = AgentHandle {
+            control,
+            id: "local-timeout-session".into(),
+            peer: "timeout fixture".into(),
+            busy: AtomicBool::new(true),
+            commands,
+            permissions: Mutex::new(PermissionInbox::default()),
+            private: Sensitive::default(),
+        };
+        let budget = Duration::from_millis(100);
+        let mut lifetime = None;
+        let exercise = catch_unwind(AssertUnwindSafe(|| {
+            client.initialize().unwrap();
+            let remote = client.new_session(None).unwrap();
+            client.set_timeout(budget);
+            let _turn = client.prompt_turn(&remote, "Read the document").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let id = loop {
+                agent.drain_permissions(&client, Some(&remote));
+                let inbox = agent.permissions.lock().unwrap();
+                if let Some(id) = inbox.pending.keys().next() {
+                    break id.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "fixture permission was not delivered"
+                );
+                drop(inbox);
+                std::thread::yield_now();
+            };
+            let capacity = std::fs::read_to_string(directory.path().join("capacity"))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let created = {
+                let inbox = agent.permissions.lock().unwrap();
+                let pending = &inbox.pending[&id];
+                assert_eq!(pending.request.session_id, remote);
+                assert!(pending.can_allow_once());
+                let reject = pending
+                    .request
+                    .options
+                    .iter()
+                    .find(|option| option.kind == "reject_once")
+                    .unwrap();
+                assert!((1..=65536).contains(&capacity));
+                assert_eq!(reject.option_id.len(), capacity * 2);
+                pending.created
+            };
+            lifetime = Some(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(directory.path().join("alive"))
+                    .unwrap(),
+            );
+            assert!(matches!(
+                lifetime.as_ref().unwrap().try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            assert!(process.exists());
+            assert!(created.elapsed() < PERMISSION_TTL);
+            let started = Instant::now();
+            let result = agent.answer(&client, &id, PermissionDecision::Reject);
+            assert!(
+                started.elapsed() >= budget,
+                "answer failed before its actual write deadline"
+            );
+            assert!(
+                created.elapsed() < PERMISSION_TTL,
+                "permission TTL expired during the write"
+            );
+            assert!(
+                client.is_closed(),
+                "a timed-out partial stream must not be reusable"
+            );
+            assert!(
+                process.exists(),
+                "fixture exited instead of leaving stdin open and unread"
+            );
+            assert!(matches!(
+                lifetime.as_ref().unwrap().try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            agent.drain_permissions(&client, Some(&remote));
+            assert!(agent.permissions.lock().unwrap().pending.is_empty());
+            assert!(matches!(
+                agent.answer(&client, &id, PermissionDecision::Reject),
+                Err(IntegrationError::Expired)
+            ));
+            result
+        }));
+        // Cleanup precedes even the intended RED assertion, and also runs if
+        // any fixture or one-shot assertion inside the exercise panics.
+        client.close();
+        assert!(
+            !process.exists(),
+            "permission timeout fixture was not reaped"
+        );
+        if let Some(alive) = lifetime {
+            alive
+                .try_lock()
+                .expect("permission timeout fixture retained its lifetime lock");
+        }
+        let actual = match exercise {
+            Ok(result) => result,
+            Err(error) => resume_unwind(error),
+        };
+        assert!(
+            matches!(&actual, Err(IntegrationError::Failed)),
+            "a real Reject permission write timeout must be a delivery failure, got {actual:?}"
         );
     }
 
