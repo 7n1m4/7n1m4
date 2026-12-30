@@ -2969,7 +2969,7 @@ fn session_selection_agent() {
         alive.flush().unwrap();
         alive
     });
-    let completion_log = if mode == "completion" {
+    let completion_log = if matches!(mode.as_str(), "completion" | "active") {
         std::env::var_os("ANIMA_RUNE_ACP_COMPLETION_LOG").map(std::path::PathBuf::from)
     } else {
         None
@@ -3149,17 +3149,45 @@ fn session_selection_agent() {
                 }});
                 writeln!(out, "{ask}").unwrap();
                 out.flush().unwrap();
-                let Some(Ok(answer)) = lines.next() else {
-                    return;
-                };
-                let choice: Json = serde_json::from_str(&answer).unwrap();
-                assert_eq!(choice["result"]["outcome"]["optionId"], "no");
-                let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
-                    "sessionId":"external-id", "update":{"sessionUpdate":"agent_message_chunk",
-                        "content":{"type":"text", "text":"Private reply for the first agent only."}}
-                }});
-                writeln!(out, "{update}").unwrap();
-                json!({"stopReason":"end_turn"})
+                let answer = lines.next().expect("permission response").unwrap();
+                let mut choice: Json = serde_json::from_str(&answer).unwrap();
+                if let Some(log) = completion_requests.as_mut() {
+                    writeln!(log, "{choice}").unwrap();
+                    log.flush().unwrap();
+                }
+                let cancelled = choice["method"] == "session/cancel";
+                if cancelled {
+                    assert_eq!(
+                        choice,
+                        json!({"jsonrpc":"2.0", "method":"session/cancel",
+                        "params":{"sessionId":"external-id"}})
+                    );
+                    let answer = lines
+                        .next()
+                        .expect("cancelled permission response")
+                        .unwrap();
+                    choice = serde_json::from_str(&answer).unwrap();
+                    if let Some(log) = completion_requests.as_mut() {
+                        writeln!(log, "{choice}").unwrap();
+                        log.flush().unwrap();
+                    }
+                }
+                assert_eq!(
+                    choice,
+                    json!({"jsonrpc":"2.0", "id":409, "result":{
+                        "outcome":{"outcome":"selected", "optionId":"no"}
+                    }})
+                );
+                if cancelled {
+                    json!({"stopReason":"cancelled"})
+                } else {
+                    let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                        "sessionId":"external-id", "update":{"sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text", "text":"Private reply for the first agent only."}}
+                    }});
+                    writeln!(out, "{update}").unwrap();
+                    json!({"stopReason":"end_turn"})
+                }
             }
             _ => continue,
         };
@@ -4751,9 +4779,23 @@ fn acp_close_replaced_waiter_drains_without_replacing_new_target_or_reopened_vis
 
 #[test]
 fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
-    let mut rt = app();
-    let handle = rt.state.runtime_handle().unwrap();
-    for name in ["first", "second"] {
+    const CANCEL_PROMPT: &str = "Cancel this owned prompt.";
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    until(&mut rt, |rt| {
+        rt.state.runtime_handle().is_some()
+            && node(&rt.accessibility_json(), "integrations-loading").is_none()
+    });
+    let first_wire = root.path().join("first-events.jsonl");
+    let second_wire = root.path().join("second-events.jsonl");
+    for (name, wire) in [("first", &first_wire), ("second", &second_wire)] {
         run(handle.save_acp(AcpEdit {
             name: name.into(),
             enabled: true,
@@ -4764,16 +4806,40 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
                 "--nocapture".into(),
                 "--quiet".into(),
             ]),
-            env: Some([(REPLY_FIXTURE.into(), "active".into())].into()),
+            env: Some(
+                [
+                    (REPLY_FIXTURE.into(), "active".into()),
+                    (
+                        "ANIMA_RUNE_ACP_COMPLETION_LOG".into(),
+                        wire.to_str().unwrap().into(),
+                    ),
+                ]
+                .into(),
+            ),
             ..AcpEdit::default()
         }))
         .unwrap();
     }
     rt.click("integrations-acp");
     until(&mut rt, |rt| {
-        node(&rt.accessibility_json(), "acp-start-first").is_some()
+        let tree = rt.accessibility_json();
+        node(&tree, "acp-start-first").is_some() && node(&tree, "integrations-loading").is_none()
     });
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "acp-session-id").is_some());
+    assert_eq!(value(&rt, "acp-session-id"), "");
+    assert!(node(&tree, "integration-error").is_none());
+    assert!(node(&tree, "acp-cancel").is_none());
+    assert!(!rt.elements().iter().any(|element| {
+        !element.exiting
+            && !element.flying
+            && matches!(
+                element.key.as_deref(),
+                Some("integration-error") | Some("acp-cancel")
+            )
+    }));
     rt.click("acp-start-first");
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
     rt.click("integration-confirm-accept");
     until(&mut rt, |rt| {
         !value(rt, "acp-session-id").is_empty()
@@ -4821,8 +4887,154 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
     });
     type_into(&mut rt, "acp-session-id", &first);
     assert!(node(&rt.accessibility_json(), "acp-answer").is_none());
+    prompt_result_finished(&mut rt);
+    assert_eq!(value(&rt, "acp-session-id"), first);
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    let first_before = std::fs::read_to_string(&first_wire).unwrap();
+    let second_before = std::fs::read_to_string(&second_wire).unwrap();
+    type_into(&mut rt, "acp-prompt-text", CANCEL_PROMPT);
+    manual_action(&mut rt, "acp-prompt");
+    until(&mut rt, |rt| {
+        run(handle.acp_permissions()).unwrap().len() == 1
+            && rt
+                .accessibility_json()
+                .to_string()
+                .contains("Permission requests")
+            && rt.elements().iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && !element.disabled
+                    && element.key.as_deref() == Some("acp-cancel")
+            })
+    });
+    assert!(
+        run(handle.acp_sessions())
+            .unwrap()
+            .iter()
+            .any(|session| { session.id == first && session.busy })
+    );
+    let tree = rt.accessibility_json();
+    assert_eq!(value(&rt, "acp-session-id"), first);
+    assert!(node(&tree, "integration-error").is_none());
+    assert!(node(&tree, "acp-cancel").is_some());
+    assert!(!rt.elements().iter().any(|element| {
+        !element.exiting && !element.flying && element.key.as_deref() == Some("integration-error")
+    }));
+    manual_action(&mut rt, "acp-cancel");
+    prompt_result_finished(&mut rt);
+    let sessions = run(handle.acp_sessions()).unwrap();
+    assert_eq!(sessions.len(), 2);
+    for id in [&first, &second] {
+        let session = sessions
+            .iter()
+            .find(|session| &session.id == id)
+            .expect("owned session survived cancellation");
+        assert!(!session.busy);
+    }
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    assert_eq!(value(&rt, "acp-session-id"), first);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-error").is_none());
+    assert!(node(&tree, "acp-cancel").is_none());
+    assert!(node(&tree, "acp-answer").is_none());
+    assert!(!rt.elements().iter().any(|element| {
+        !element.exiting
+            && !element.flying
+            && matches!(
+                element.key.as_deref(),
+                Some("integration-error") | Some("acp-cancel")
+            )
+    }));
     run(handle.acp_stop(&first)).unwrap();
     run(handle.acp_stop(&second)).unwrap();
+    for (wire, before, cancelled) in [
+        (&first_wire, first_before.as_str(), true),
+        (&second_wire, second_before.as_str(), false),
+    ] {
+        let text = std::fs::read_to_string(wire).unwrap();
+        let suffix = text
+            .strip_prefix(before)
+            .expect("earlier owned-agent requests changed");
+        let frames: Vec<Json> = suffix
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        if cancelled {
+            assert_eq!(frames.len(), 3);
+            assert_eq!(frames[0]["method"], "session/prompt");
+            assert_eq!(
+                frames[0]["params"],
+                json!({
+                    "sessionId":"external-id",
+                    "prompt":[{"type":"text", "text":CANCEL_PROMPT}]
+                })
+            );
+            assert_eq!(
+                frames[1],
+                json!({"jsonrpc":"2.0", "method":"session/cancel",
+                "params":{"sessionId":"external-id"}})
+            );
+            assert_eq!(
+                frames[2],
+                json!({"jsonrpc":"2.0", "id":409, "result":{
+                    "outcome":{"outcome":"selected", "optionId":"no"}
+                }})
+            );
+        } else {
+            assert!(
+                frames.is_empty(),
+                "the other owned agent received cancellation input"
+            );
+        }
+        let startup: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(startup["event"], "startup");
+        let alive = std::fs::OpenOptions::new()
+            .write(true)
+            .open(wire.with_extension("alive"))
+            .unwrap();
+        alive
+            .try_lock()
+            .expect("cancellation test retained an owned agent child");
+        #[cfg(target_os = "linux")]
+        {
+            let pid = startup["pid"].as_u64().unwrap();
+            assert!(
+                !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+                "cancellation test child was not reaped"
+            );
+        }
+    }
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "cancellation test could not finish profile shutdown"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("cancellation test could not observe profile release: {error:?}"),
+        }
+    });
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("cancellation test retained profile ownership");
+    drop(rt);
+    assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
+    assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
+    run(reopened.shutdown()).unwrap();
 }
 
 #[test]
