@@ -435,17 +435,54 @@ mod tdd_w162_tests {
     #[test]
     fn rasterize_interpolates_attributes_into_sample() {
         let seen = RefCell::new(Vec::<(f32, f32)>::new());
+        let samples = RefCell::new(Vec::<Sample>::new());
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &Camera::default(), tri_vertices([0.0, 1.0, 0.0]), &|s| {
-            seen.borrow_mut().push((s.u, s.depth));
-            [9, 9, 9, 255]
-        });
+        let vertex = |i| {
+            let (position, mut sample) = tri_vertices([0.0, 1.0, 0.0])(i);
+            sample.v = if i == 2 { 1.0 } else { 0.0 };
+            (position, sample)
+        };
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &Camera::default(),
+            vertex,
+            &|s| {
+                seen.borrow_mut().push((s.u, s.depth));
+                let mut samples = samples.borrow_mut();
+                samples.push(*s);
+                [u8::try_from(samples.len()).unwrap(), 9, 9, 255]
+            },
+        );
         let seen = seen.into_inner();
         assert!(!seen.is_empty());
         // u interpolates 0..1 across triangle; depth likewise; some fragment mid-range exists
         assert!(seen.iter().any(|(u, _)| *u > 0.2 && *u < 0.8));
         assert!(seen.iter().any(|(_, d)| *d > 0.2 && *d < 0.8));
-        assert!(seen.iter().all(|(u, d)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(d)));
+        assert!(
+            seen.iter()
+                .all(|(u, d)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(d))
+        );
+        // Screen vertices (0,0), (4,0), (0,4) give u=x/4, v=y/4,
+        // depth=x/4 at pixel centers, independently of traversal order.
+        let samples = samples.into_inner();
+        for (x, y, expected_u, expected_v, expected_depth) in [
+            (0, 0, 0.125, 0.125, 0.125),
+            (2, 0, 0.625, 0.125, 0.625),
+            (0, 2, 0.125, 0.625, 0.125),
+        ] {
+            let pixel = px(&t, x, y);
+            assert_eq!(pixel[3], 255, "pixel ({x}, {y}) must be covered");
+            let sample = samples[usize::from(pixel[0]) - 1];
+            assert!((sample.u - expected_u).abs() < 1e-6, "u at ({x}, {y})");
+            assert!((sample.v - expected_v).abs() < 1e-6, "v at ({x}, {y})");
+            assert!(
+                (sample.depth - expected_depth).abs() < 1e-6,
+                "depth at ({x}, {y})"
+            );
+            assert!((t.depth[y * 4 + x] - expected_depth).abs() < 1e-6);
+        }
     }
 
     #[test]

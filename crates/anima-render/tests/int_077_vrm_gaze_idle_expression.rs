@@ -299,22 +299,39 @@ fn springbone_settles_under_gravity_over_frames() {
     let mut spring = spring_chain();
     spring.stiffness = 2.0;
     spring.gravity_power = 2.0;
+    // Sideways gravity starts the vertical chain away from equilibrium.
+    spring.gravity_dir = [1.0, 0.0, 0.0];
+    let root = spring.points[0].pos;
+    let initial_tip = spring.points[2].pos;
+    let mut early_displacement = 0.0_f32;
     let mut prev: Vec<[f32; 3]> = spring.points.iter().map(|p| p.pos).collect();
     let mut last_delta = 0.0_f32;
     for i in 0..600 {
         spring.tick(DT, None);
         let curr: Vec<[f32; 3]> = spring.points.iter().map(|p| p.pos).collect();
+        assert_eq!(curr[0], root, "root moved at frame {i}");
+        assert!(curr.iter().flatten().all(|value| value.is_finite()));
+        if i < 60 {
+            early_displacement = early_displacement.max(dist(initial_tip, curr[2]));
+        }
         let mut delta = 0.0_f32;
         for (a, b) in prev.iter().zip(curr.iter()) {
             delta = delta.max(dist(*a, *b));
         }
         if i >= 590 {
-            last_delta = delta;
+            last_delta = last_delta.max(delta);
         }
         prev = curr;
     }
+    assert!(
+        early_displacement > 0.01,
+        "gravity did not displace the tip: {early_displacement}"
+    );
     assert!(last_delta.is_finite());
-    assert!(last_delta < 1e-2, "chain did not settle: last per-frame delta {last_delta}");
+    assert!(
+        last_delta < 1e-2,
+        "chain did not settle: last per-frame delta {last_delta}"
+    );
 }
 
 /// Gaze smoothly approaches its default forward target without diverging.

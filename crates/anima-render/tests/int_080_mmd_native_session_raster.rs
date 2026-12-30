@@ -234,7 +234,7 @@ fn mmd_zip_resolves_nested_model_within_each_profile_cache() {
             (256, 256)
         );
         assert!(pixels
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .any(|pixel| pixel[3] != 0 && pixel[0] > pixel[1]));
         assert_eq!(backend.pages(handle).unwrap()[0].pixels, [180, 32, 0, 255]);
         let extraction = root.read_dir().unwrap().next().unwrap().unwrap().path();
@@ -387,11 +387,11 @@ fn session_render_frame_invariants_across_ticks() {
     let (mut r, handle) = load_model(dir.path(), &[("あ", "a"), ("笑い", "smile")]);
 
     let first = r.render(handle, 1.0 / 60.0).expect("first render");
+    let first_pages = r.pages(handle).expect("first pages");
     let second = r.render(handle, 1.0 / 60.0).expect("second render");
+    let second_pages = r.pages(handle).expect("second pages");
 
     // Same delta yields a deterministic, byte-identical output surface.
-    let first_pages = r.pages(handle).expect("first pages");
-    let second_pages = r.pages(handle).expect("second pages");
     assert_eq!(
         first_pages.last().unwrap().pixels,
         second_pages.last().unwrap().pixels

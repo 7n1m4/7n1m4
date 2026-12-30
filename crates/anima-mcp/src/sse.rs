@@ -314,12 +314,24 @@ mod tests {
 
     #[test]
     fn bytewise_and_contiguous_feeds_agree_for_long_and_many_lines() {
-        for input in [
-            format!("data: {}\r\n\r\n", "é".repeat(32768)),
-            "data:a\n\n".repeat(8192),
+        for (input, frame_count, scalar, scalar_count) in [
+            (
+                format!("data: {}\r\n\r\n", "é".repeat(32768)),
+                1,
+                'é',
+                32768,
+            ),
+            ("data:a\n\n".repeat(8192), 8192, 'a', 1),
         ] {
             let bytes = input.as_bytes();
             let expected = parse_all(&[bytes]);
+            assert_eq!(expected.len(), frame_count);
+            for frame in &expected {
+                assert_eq!(frame.data.chars().count(), scalar_count);
+                assert!(frame.data.chars().all(|ch| ch == scalar));
+                assert_eq!(frame.event, None);
+                assert_eq!(frame.id, None);
+            }
             let mut parser = SseParser::new();
             let mut actual = Vec::new();
             for byte in bytes.chunks(1) {

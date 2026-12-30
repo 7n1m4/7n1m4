@@ -808,12 +808,15 @@ mod tests {
 
     #[test]
     fn token_charset_is_exactly_tchar() {
+        const TCHAR: &str =
+            "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
         for byte in 0u8..=0xFF {
             let token = format!("a{}a", byte as char);
+            let expected = TCHAR.as_bytes().contains(&byte);
             assert_eq!(
                 normalize_bearer_token(&token).is_ok(),
-                is_tchar(byte),
-                "charset and normalization disagree on byte {byte:#04x}"
+                expected,
+                "normalization disagrees with literal tchar specification on byte {byte:#04x}"
             );
         }
         assert!(is_rfc7230_token(b"s3cr3t.tok-1"));

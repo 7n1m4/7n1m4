@@ -87,20 +87,6 @@ fn mount_json_tools_list(server: &mut mockito::ServerGuard, session_id: &str) {
         .create();
 }
 
-fn mount_json_tools_call(server: &mut mockito::ServerGuard, session_id: &str) {
-    server
-        .mock("POST", "/mcp")
-        .match_header("mcp-session-id", mockito::Matcher::Exact(session_id.into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
-        .match_header(CLIENT_HEADER_NAME, mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()))
-        .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(json_response(3, TOOLS_CALL_RESULT))
-        .expect(1)
-        .create();
-}
-
 fn connect_with_headers(url: &str) -> McpHttpClient {
     McpHttpClient::connect_with_auth_and_headers(
         url,
@@ -119,18 +105,64 @@ fn http_custom_headers_sent_on_every_request() {
     // notification, tools/list and tools/call; tool discovery and call_tool
     // both succeed over JSON transport.
     let mut server = mockito::Server::new();
-    mount_json_initialize(&mut server, "custom-session-1", 200, &json_response(1, INITIALIZE_RESULT));
-    mount_notification_mock(&mut server, Some(mockito::Matcher::Exact("custom-session-1".into())));
-    mount_json_tools_list(&mut server, "custom-session-1");
-    mount_json_tools_call(&mut server, "custom-session-1");
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
+        .match_header("content-type", "application/json")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_header("mcp-session-id", "custom-session-1")
+        .with_body(json_response(1, INITIALIZE_RESULT))
+        .expect(1)
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .match_header("mcp-session-id", "custom-session-1")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(202)
+        .with_body("")
+        .expect(1)
+        .create();
+    let discovery = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
+        .match_header("mcp-session-id", "custom-session-1")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_response(2, TOOLS_LIST_RESULT))
+        .expect(1)
+        .create();
+    let invocation = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
+        .match_header("mcp-session-id", "custom-session-1")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_response(3, TOOLS_CALL_RESULT))
+        .expect(1)
+        .create();
     let url = format!("{}/mcp", server.url());
 
     let mut client = connect_with_headers(&url);
-    let init = client.initialize().expect("initialize succeeds with custom headers");
+    let init = client
+        .initialize()
+        .expect("initialize succeeds with custom headers");
     assert_eq!(init.protocol_version, "2024-11-05");
     assert_eq!(client.session_id().as_deref(), Some("custom-session-1"));
 
-    let tools = client.tools_list().expect("tools/list succeeds with custom headers");
+    let tools = client
+        .tools_list()
+        .expect("tools/list succeeds with custom headers");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "echo");
 
@@ -141,6 +173,10 @@ fn http_custom_headers_sent_on_every_request() {
     assert_eq!(result.text(), "echo:hi");
 
     client.close();
+    initialize.assert();
+    initialized.assert();
+    discovery.assert();
+    invocation.assert();
 }
 
 #[test]
