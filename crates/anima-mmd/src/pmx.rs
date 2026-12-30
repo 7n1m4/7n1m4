@@ -979,6 +979,33 @@ mod tdd_w128_tests {
             count(u32::MAX, MAX_MORPH_OFFSETS),
             "section count exceeds limit",
         );
+
+        use crate::model::morph_types;
+
+        let mut doc = w128_header(0);
+        for _ in 0..5 {
+            w128_put_count(&mut doc, 0); // vertices through bones
+        }
+        w128_put_count(&mut doc, 2);
+        let mut group = vec![1]; // one-byte index of the second morph
+        w128_put_f32(&mut group, 0.5);
+        doc.extend(w128_morph_bytes(morph_types::GROUP, 1, &group));
+        w128_put_str(&mut doc, "target");
+        w128_put_str(&mut doc, "");
+        doc.extend_from_slice(&[4, morph_types::VERTEX]);
+        let count_at = doc.len();
+        w128_put_count(&mut doc, 0);
+
+        let model = parse(&doc).expect("group followed by a zero-offset morph");
+        assert_eq!(model.morphs[1].name, "target");
+        assert!(model.morphs[1].offsets.is_empty());
+
+        doc[15] = 3; // invalid morph index width
+        w128_assert_invalid(parse(&doc), "index size must be 1, 2 or 4");
+        doc[15] = 1;
+        doc.truncate(count_at);
+        w128_put_count(&mut doc, MAX_MORPH_OFFSETS as u32 + 1);
+        w128_assert_invalid(parse(&doc), "section count exceeds limit");
     }
 
     #[test]

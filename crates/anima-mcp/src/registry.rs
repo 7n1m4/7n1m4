@@ -335,6 +335,52 @@ mod tdd_w114_step2_tests {
                 "wrapped name={bad}"
             );
         }
+
+        let mut registry = mockito::Server::new();
+        let listing = registry
+            .mock("GET", "/v0.1/servers?version=latest&limit=12")
+            .expect(1)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({"servers": [
+                    {"name": 42},
+                    {"name": "outer/number", "server": {"name": 42}},
+                    {"name": "zeta/bare", "description": "Bare entry",
+                     "websiteUrl": "https://zeta.example", "version": "1.0"},
+                    {"name": true},
+                    {"name": "outer/bool", "server": {"name": true}},
+                    {"name": {"n": 1}},
+                    {"name": "outer/object", "server": {"name": {"n": 1}}},
+                    {"name": ["a"]},
+                    {"name": "outer/array", "server": {"name": ["a"]}},
+                    {"server": {"name": "alpha/wrapped", "description": "Wrapped entry",
+                                "websiteUrl": "https://alpha.example", "version": "2.0"}},
+                    {"name": null},
+                    {"name": "outer/null", "server": {"name": null}}
+                ]})
+                .to_string(),
+            )
+            .create();
+        let url = format!("{}/v0.1/servers", registry.url());
+        let entries = list_registry_servers(&url, "", 12).unwrap();
+        listing.assert();
+        assert_eq!(
+            entries,
+            [
+                RegistryEntry {
+                    name: "zeta/bare".into(),
+                    description: "Bare entry".into(),
+                    url: "https://zeta.example".into(),
+                    version: Some("1.0".into()),
+                },
+                RegistryEntry {
+                    name: "alpha/wrapped".into(),
+                    description: "Wrapped entry".into(),
+                    url: "https://alpha.example".into(),
+                    version: Some("2.0".into()),
+                },
+            ]
+        );
     }
 
     #[test]

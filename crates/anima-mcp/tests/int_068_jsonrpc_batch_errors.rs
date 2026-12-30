@@ -109,6 +109,84 @@ fn interleaved_request_and_notification_ids_correlate_by_normalized_key() {
         ]
     );
     assert_ne!(replies[0].1, replies[1].1);
+
+    const CHILD: &str = "ANIMA_MCP_CORRELATION_PEER";
+    if std::env::var(CHILD).as_deref() == Ok("1") {
+        use std::io::{self, BufRead, Write};
+
+        let mut input = io::stdin().lock().lines();
+        let mut read = || serde_json::from_str::<Value>(&input.next().unwrap().unwrap()).unwrap();
+        let init = read();
+        assert_eq!(init["method"], "initialize");
+        let handshake = json!({"jsonrpc":"2.0", "id":init["id"], "result":{
+            "protocolVersion":"2024-11-05", "capabilities":{"tools":{}},
+            "serverInfo":{"name":"correlation", "version":"1"}
+        }});
+        let mut out = io::stdout().lock();
+        // Separate libtest's output from the first protocol frame.
+        writeln!(out, "\n{handshake}").unwrap();
+        out.flush().unwrap();
+        let initialized = read();
+        assert_eq!(initialized["method"], "notifications/initialized");
+        assert!(initialized.get("id").is_none());
+
+        // Both requests must be pending before either reply, regardless of scheduling.
+        let mut read_call = || {
+            let call = read();
+            assert_eq!(call["method"], "tools/call");
+            let id = call["id"].as_u64().unwrap();
+            let payload = match call["params"]["name"].as_str().unwrap() {
+                "forecast" => json!({"weather":"sunny"}),
+                "clock" => json!({"hour":14}),
+                other => panic!("unexpected tool {other}"),
+            };
+            (id, payload)
+        };
+        let (first_id, first) = read_call();
+        let (second_id, second) = read_call();
+        assert_ne!(first_id, second_id);
+        assert_ne!(first, second);
+        let reply = |id: Value, payload: Value| {
+            json!({
+                "jsonrpc":"2.0", "id":id, "result":{"content":[], "structuredContent":payload}
+            })
+        };
+        writeln!(out, "{}", reply(json!(second_id), second)).unwrap();
+        writeln!(out, "{}", lines[1]).unwrap();
+        writeln!(out, "{}", reply(json!(first_id.to_string()), first)).unwrap();
+        out.flush().unwrap();
+        return;
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let args = [
+        "--quiet",
+        "--exact",
+        "interleaved_request_and_notification_ids_correlate_by_normalized_key",
+        "--nocapture",
+    ];
+    let mut client = anima_mcp::McpStdioClient::spawn(
+        exe.to_str().unwrap(),
+        &args,
+        Some(&[(CHILD.into(), "1".into())]),
+    )
+    .expect("spawn correlation peer");
+    client.set_timeout(std::time::Duration::from_secs(5));
+    client.initialize().expect("initialize correlation peer");
+    let (forecast, clock) = std::thread::scope(|scope| {
+        let forecast = scope.spawn(|| client.tools_call("forecast", json!({})));
+        let clock = client.tools_call("clock", json!({}));
+        (forecast.join().unwrap(), clock)
+    });
+    client.close();
+    let forecast = forecast.expect("forecast reply");
+    let clock = clock.expect("clock reply");
+    assert!(!forecast.is_error && !clock.is_error);
+    assert_eq!(
+        forecast.structured_content,
+        Some(json!({"weather":"sunny"}))
+    );
+    assert_eq!(clock.structured_content, Some(json!({"hour":14})));
 }
 
 #[test]

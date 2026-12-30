@@ -226,4 +226,55 @@ fn mcp_constants_server_info_and_initialize_result() {
         raw: json!({}),
     };
     assert_eq!(no_info.server_info, None);
+
+    for (expected_info, raw) in [
+        (
+            Some(info),
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": true}},
+                "serverInfo": {"name": "srv", "version": "1.2.3"}
+            }),
+        ),
+        (
+            None,
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"resources": {"subscribe": false}}
+            }),
+        ),
+    ] {
+        let mut server = mockito::Server::new();
+        let initialize = server
+            .mock("POST", "/mcp")
+            .match_body(mockito::Matcher::Json(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")}
+                }
+            })))
+            .with_header("content-type", "application/json")
+            .with_header("mcp-session-id", "negotiated")
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": raw}).to_string())
+            .create();
+        let initialized = server
+            .mock("POST", "/mcp")
+            .match_header("mcp-session-id", "negotiated")
+            .match_body(mockito::Matcher::Json(json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+            })))
+            .with_status(202)
+            .create();
+        let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+        let parsed = client.initialize().expect("initialize MCP client");
+        initialize.assert();
+        initialized.assert();
+        client.close();
+        assert_eq!(parsed.protocol_version, MCP_PROTOCOL_VERSION);
+        assert_eq!(parsed.server_info, expected_info);
+        assert_eq!(parsed.capabilities, raw["capabilities"]);
+        assert_eq!(parsed.raw, raw);
+    }
 }

@@ -279,33 +279,49 @@ fn legacy_v1_upgrade_preserves_sessions_and_creates_memory_tables() {
     let path = file.path().to_path_buf();
 
     {
-        // Open fresh (current), seed a session, then simulate a legacy v1 file
-        // by dropping the v2+ tables and resetting user_version to 1.
-        let db = Database::open(&path).expect("open db");
-        SessionRepo::new(db.clone())
-            .create("keep-me", "Legacy session")
-            .expect("seed session");
-        db.with_connection(|conn| {
-            conn.execute_batch(
-                "drop table if exists summaries;
-                 drop table if exists journal_entries;
-                 drop index if exists idx_summaries_day;
-                 drop index if exists idx_journal_created;
-                 drop table if exists memory_embeddings;
-                 drop index if exists idx_mem_emb_kind;
-                 drop table if exists scrub_runs;
-                 drop index if exists idx_scrub_runs_started;
-                 drop table if exists card_metadata;
-                 drop table if exists cards;
-                 drop index if exists idx_cards_updated_at;
-                 drop table if exists dating_sim_state;
-                 drop table if exists echo_chips;
-                 drop table if exists stickers;",
-            )?;
-            conn.pragma_update(None, "user_version", 1_i32)?;
-            Ok(())
-        })
-        .expect("downgrade to v1");
+        let conn = Connection::open(&path).expect("create v1 database");
+        conn.execute_batch(
+            r#"
+            create table settings (
+                key text primary key,
+                value text not null,
+                updated_at integer not null
+            );
+            create table providers (
+                id text primary key,
+                kind text not null,
+                config text not null,
+                enabled integer not null default 1,
+                updated_at integer not null
+            );
+            create table sessions (
+                id text primary key,
+                title text not null default '',
+                created_at integer not null,
+                updated_at integer not null,
+                metadata text not null default '{}'
+            );
+            create table messages (
+                id text primary key,
+                session_id text not null references sessions(id) on delete cascade,
+                role text not null,
+                content text not null,
+                created_at integer not null,
+                metadata text not null default '{}'
+            );
+            create index idx_messages_session_id on messages(session_id);
+            create index idx_messages_created_at on messages(created_at);
+            insert into settings values ('theme', '"dark"', 99);
+            insert into providers values ('local', 'local-server', '{"model":"chat"}', 1, 100);
+            insert into sessions values ('keep-me', 'Legacy session', 101, 102, '{"character":"hero"}');
+            insert into messages values (
+                'greeting', 'keep-me', 'assistant', 'Meet me at the garden gate.', 102,
+                '{"provider":"local","usage":{"tokens":7}}'
+            );
+            pragma user_version = 1;
+            "#,
+        )
+        .expect("seed v1 schema and rows");
     }
 
     let db = Database::open(&path).expect("reopen and migrate");
@@ -320,6 +336,37 @@ fn legacy_v1_upgrade_preserves_sessions_and_creates_memory_tables() {
         .expect("read session")
         .expect("legacy session must survive upgrade");
     assert_eq!(session.title, "Legacy session");
+    assert_eq!(session.metadata, serde_json::json!({"character": "hero"}));
+    assert_eq!(
+        SettingsRepo::new(db.clone())
+            .get_with_updated_at::<String>("theme")
+            .expect("read migrated setting"),
+        Some(("dark".to_owned(), 99))
+    );
+    assert_eq!(
+        ProviderRepo::new(db.clone())
+            .get_instance("local", "")
+            .expect("read migrated default instance"),
+        Some(StoredProvider {
+            label: String::new(),
+            ..provider("", "chat")
+        })
+    );
+    let message = StoredMessage {
+        id: "greeting".into(),
+        session_id: "keep-me".into(),
+        role: "assistant".into(),
+        content: "Meet me at the garden gate.".into(),
+        created_at: 102,
+        metadata: serde_json::json!({"provider": "local", "usage": {"tokens": 7}}),
+    };
+    let check_message = |db: &Database| {
+        let messages = MessageRepo::new(db.clone())
+            .list("keep-me")
+            .expect("read migrated conversation");
+        assert_eq!(messages.as_slice(), std::slice::from_ref(&message));
+    };
+    check_message(&db);
 
     // Newly created v2+ tables are usable after upgrade.
     let journal_count = JournalRepo::new(db.clone()).count().expect("count journal");
@@ -329,6 +376,20 @@ fn legacy_v1_upgrade_preserves_sessions_and_creates_memory_tables() {
         Ok(())
     })
     .expect("check scrub_runs table");
+
+    let id = JournalRepo::new(db.clone())
+        .append("note", "Meet hero at the garden gate", None)
+        .expect("append after migration");
+    let check_journal = |db: Database| {
+        let entries = JournalRepo::new(db).list_recent(2).expect("read journal");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(entries[0].content, "Meet hero at the garden gate");
+    };
+    check_journal(db);
+    let reopened = Database::open(&path).expect("reopen migrated database");
+    check_message(&reopened);
+    check_journal(reopened);
 }
 
 #[test]

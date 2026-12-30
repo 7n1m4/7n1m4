@@ -937,7 +937,46 @@ mod tdd_w040_tests {
 
     #[test]
     fn model_path_ends_with_rel_path() {
+        #[cfg(target_os = "linux")]
+        let expected = {
+            const CHILD: &str = "ANIMA_WHISPER_MODEL_PATH_CHILD_EXPECTED";
+            const TEST: &str = "stt::whisper_local::tdd_w040_tests::model_path_ends_with_rel_path";
+            let Some(expected) = std::env::var_os(CHILD) else {
+                // Only resolve paths: neither synthetic root needs to exist.
+                let exe = std::env::current_exe().unwrap();
+                let home = Path::new("/whisper-test/home");
+                let xdg = Path::new("/whisper-test/xdg");
+                for data_dir in [xdg.to_path_buf(), home.join(".local/share")] {
+                    let mut child = std::process::Command::new(&exe);
+                    child
+                        .args(["--exact", TEST, "--color", "never"])
+                        .env(CHILD, data_dir.join("airi-slint/models/ggml-base.en.bin"))
+                        .env("HOME", home)
+                        .env_remove(WHISPER_MODEL_ENV)
+                        .env(WHISPER_SKIP_DOWNLOAD_ENV, "1");
+                    if data_dir == xdg {
+                        child.env("XDG_DATA_HOME", xdg);
+                    } else {
+                        child.env_remove("XDG_DATA_HOME");
+                    }
+                    let output = child.output().unwrap();
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                        "model path under {data_dir:?}: {stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                return;
+            };
+            PathBuf::from(expected)
+        };
         let path = model_path().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(path, expected);
+            assert_eq!(resolve_model_path(None).unwrap(), expected);
+        }
         assert!(path.ends_with(WHISPER_MODEL_REL_PATH), "got {path:?}");
         assert_eq!(
             path.file_name().unwrap().to_str().unwrap(),

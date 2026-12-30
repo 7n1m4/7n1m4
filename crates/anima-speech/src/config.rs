@@ -826,6 +826,26 @@ mod tdd_w002_tests {
 
     #[test]
     fn provider_without_key_requirement_builds_without_key() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use crate::wav::wav_from_pcm16;
+        use futures_util::StreamExt as _;
+
+        async fn synthesize(id: &str, base: String, text: &str, voice: &str) -> Vec<u8> {
+            let mut cfg = cfg_with(id, None);
+            cfg.base_url = Some(base);
+            let client = build_tts_client(cfg).unwrap();
+            let mut stream = client
+                .synthesize(text, voice, &SynthesizeOptions::default())
+                .await
+                .unwrap();
+            let mut audio = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                audio.extend_from_slice(&chunk.unwrap());
+            }
+            audio
+        }
+
         // voicevox (catalog) requires no key.
         assert_eq!(
             built_id(build_tts_client(cfg_with("voicevox", None))),
@@ -836,6 +856,58 @@ mod tdd_w002_tests {
             built_id(build_tts_client(cfg_with("airi-audio-server", None))),
             "airi-audio-server"
         );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let vox_audio = wav_from_pcm16(&[0, 128, 255, 127], 24_000, 1);
+            let vox = MockHttpServer::start([
+                MockResponse::json(200, r#"{"kana":"テスト","outputSamplingRate":24000}"#),
+                MockResponse::bytes(200, "audio/wav", vox_audio.as_slice()),
+            ])
+            .await;
+            let airi_audio = wav_from_pcm16(&[42, 0, 0, 255], 16_000, 1);
+            let airi = MockHttpServer::start([MockResponse::bytes(
+                200,
+                "audio/wav",
+                airi_audio.as_slice(),
+            )])
+            .await;
+
+            assert_eq!(
+                synthesize("voicevox", vox.base_url(), "test & go", "42").await,
+                vox_audio
+            );
+            assert_eq!(
+                synthesize("airi-audio-server", airi.url("v1/"), "AIRI speaks", "nova").await,
+                airi_audio
+            );
+
+            let vox_requests = vox.requests();
+            let airi_requests = airi.requests();
+            assert_eq!(vox_requests.len(), 2);
+            assert_eq!(airi_requests.len(), 1);
+            for request in vox_requests.iter().chain(&airi_requests) {
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.header("Authorization"), None);
+            }
+            assert_eq!(
+                vox_requests[0].path,
+                "/audio_query?speaker=42&text=test%20%26%20go"
+            );
+            assert_eq!(vox_requests[1].path, "/synthesis?speaker=42");
+            let query = vox_requests[1].body_json();
+            assert_eq!(query["kana"], "テスト");
+            assert_eq!(query["outputSamplingRate"], 24_000);
+
+            assert_eq!(airi_requests[0].path, "/v1/audio/speech");
+            let body = airi_requests[0].body_json();
+            assert_eq!(body["model"], "omnivoice-tts");
+            assert_eq!(body["input"], "AIRI speaks");
+            assert_eq!(body["voice"], "nova");
+        });
     }
 
     #[test]

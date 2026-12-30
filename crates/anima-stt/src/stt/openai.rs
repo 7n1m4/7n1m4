@@ -185,13 +185,109 @@ mod tests {
         assert_eq!(decoded_odd, samples);
     }
 
-    #[test]
-    fn wav_blob_is_uploaded_as_audio_wav() {
+    #[tokio::test]
+    async fn wav_blob_is_uploaded_as_audio_wav() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        fn split_at_marker<'a>(bytes: &'a [u8], marker: &[u8]) -> (&'a [u8], &'a [u8]) {
+            let at = bytes
+                .windows(marker.len())
+                .position(|window| window == marker)
+                .expect("multipart separator");
+            (&bytes[..at], &bytes[at + marker.len()..])
+        }
+
         let samples = vec![0i16; 1600];
         let wav = wav_bytes(&samples, crate::SAMPLE_RATE_HZ);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(wav.len(), 44 + samples.len() * 2);
         assert!(wav[44..].iter().all(|&byte| byte == 0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = OpenAiTranscribeClient {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            ..OpenAiTranscribeClient::new(url, None)
+        };
+        let upload = client.transcribe_pcm(SttRequest {
+            pcm_s16le: samples,
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        });
+        let capture =
+            async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new((&mut stream).take(16 * 1024));
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let header = |key: &str| {
+                    headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                        .expect("request header")
+                        .1
+                        .trim()
+                };
+                let boundary = header("content-type")
+                    .strip_prefix("multipart/form-data; boundary=")
+                    .expect("multipart boundary");
+                let length: usize = header("content-length").parse().unwrap();
+                assert!(length <= 16 * 1024);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+
+                let delimiter = format!("\r\n--{boundary}");
+                let mut rest = body.strip_prefix(&delimiter.as_bytes()[2..]).unwrap();
+                let mut file = None;
+                while rest != b"--\r\n" {
+                    let part = rest.strip_prefix(b"\r\n").expect("part start");
+                    let (part, next) = split_at_marker(part, delimiter.as_bytes());
+                    rest = next;
+                    let (metadata, payload) = split_at_marker(part, b"\r\n\r\n");
+                    let metadata = std::str::from_utf8(metadata).unwrap();
+                    if metadata.lines().any(|line| {
+                    line == r#"Content-Disposition: form-data; name="file"; filename="audio.wav""#
+                }) {
+                    assert!(metadata.lines().any(|line| line == "Content-Type: audio/wav"));
+                    assert!(file.replace(payload).is_none(), "duplicate file part");
+                }
+                }
+                let file = file.expect("audio.wav file part");
+                assert_eq!(file.len(), 44 + 3200);
+                assert_eq!(&file[..4], b"RIFF");
+                assert_eq!(&file[4..8], &3236u32.to_le_bytes());
+                assert_eq!(&file[8..16], b"WAVEfmt ");
+                assert_eq!(&file[16..20], &16u32.to_le_bytes());
+                assert_eq!(&file[20..22], &1u16.to_le_bytes()); // PCM
+                assert_eq!(&file[22..24], &1u16.to_le_bytes()); // mono
+                assert_eq!(&file[24..28], &16_000u32.to_le_bytes());
+                assert_eq!(&file[28..32], &32_000u32.to_le_bytes());
+                assert_eq!(&file[32..34], &2u16.to_le_bytes()); // block alignment
+                assert_eq!(&file[34..36], &16u16.to_le_bytes()); // bits per sample
+                assert_eq!(&file[36..40], b"data");
+                assert_eq!(&file[40..44], &3200u32.to_le_bytes());
+                assert!(file[44..].iter().all(|&byte| byte == 0));
+
+                let reply = r#"{"text":"recording received"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            };
+        let (transcript, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(upload, capture)
+        })
+        .await
+        .expect("loopback transcription timed out");
+        assert_eq!(transcript.unwrap(), "recording received");
     }
 
     #[test]
