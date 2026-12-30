@@ -200,6 +200,9 @@ mod tdd_w139_tests {
 
     #[test]
     fn default_exact_values() {
+        use crate::contract::raster::Sample;
+        use crate::vrm_native::raster::shading::shade_fragment;
+
         let p = MtoonParams::default();
         assert_eq!(p.base_color, [1.0, 1.0, 1.0, 1.0]);
         assert_defaults(&p);
@@ -207,6 +210,34 @@ mod tdd_w139_tests {
         assert_eq!(p.emissive, [0.0, 0.0, 0.0]);
         assert_eq!(p.rim_mix, 0.0);
         assert_eq!(p.alpha_cutoff, 0.0);
+
+        let light_facing = Sample {
+            u: 0.0,
+            v: 0.0,
+            normal: [-0.4, 0.6, 0.7],
+            depth: 0.0,
+        };
+        let opposite_facing = Sample {
+            normal: [0.4, -0.6, -0.7],
+            ..light_facing
+        };
+        assert_eq!(
+            shade_fragment(Some(&p), &light_facing, p.base_color),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            shade_fragment(Some(&p), &opposite_facing, p.base_color),
+            [179, 179, 179, 255]
+        );
+        for (sample, expected) in [
+            (&light_facing, [255, 255, 255, 64]),
+            (&opposite_facing, [179, 179, 179, 64]),
+        ] {
+            assert_eq!(
+                shade_fragment(Some(&p), sample, [1.0, 1.0, 1.0, 0.25]),
+                expected
+            );
+        }
     }
 
     #[test]

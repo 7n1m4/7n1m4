@@ -797,5 +797,19 @@ mod a15_tools_prompt_tests {
         assert!(msgs[0].content.starts_with("Calling tool\n"));
         assert!(msgs[0].content.contains("\"tool_calls\""));
         assert!(msgs[0].content.contains("time::now"));
+        let (prefix, appended) = msgs[0].content.split_once('\n').expect("appended JSON");
+        assert_eq!(prefix, "Calling tool");
+        let payload: serde_json::Value =
+            serde_json::from_str(appended).expect("valid tool-call JSON");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "tool_calls": [{
+                    "id": "call_local_1",
+                    "name": "time::now",
+                    "arguments": "{}"
+                }]
+            })
+        );
     }
 }

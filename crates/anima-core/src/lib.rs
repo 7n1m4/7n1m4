@@ -720,8 +720,13 @@ mod tdd_w064_tests {
         let mut prev = 0i64;
         for _ in 0..100 {
             let t = now_ms();
+            let after = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
             assert!(t >= prev, "now_ms went backwards: {t} < {prev}");
             assert!(t >= before);
+            assert!(t <= after, "now_ms is in the future: {t} > {after}");
             prev = t;
         }
     }

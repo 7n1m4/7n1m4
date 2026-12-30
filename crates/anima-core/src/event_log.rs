@@ -591,9 +591,48 @@ mod tdd_w079_tests {
         original.event_type = "journal.write".to_owned();
         original.source = "daemon".to_owned();
         original.autonomous = Some(false);
-        original.payload = Some(serde_json::json!({"nested": {"list": [1, true, null]}, "n": -2.5}));
+        original.payload =
+            Some(serde_json::json!({"nested": {"list": [1, true, null]}, "n": -2.5}));
         original.inspectable = Some(true);
         let json = serde_json::to_string(&original).expect("serialize event");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!({
+                "id": "id-1",
+                "timestamp": 1_700_000_000_000i64,
+                "isoTime": "2023-11-14",
+                "category": "memory",
+                "type": "journal.write",
+                "source": "daemon",
+                "textSummary": "summary",
+                "autonomous": false,
+                "payload": {"nested": {"list": [1, true, null]}, "n": -2.5},
+                "inspectable": true
+            })
+        );
+        let fixture: AiriSystemEvent = serde_json::from_str(
+            r#"{
+            "id": "fixture-id", "timestamp": 1700000000123,
+            "isoTime": "2023-11-14T22:13:20.123Z", "category": "memory",
+            "type": "journal.import", "source": "fixture", "textSummary": "decoded summary",
+            "autonomous": true, "payload": {"entries": ["one", 2], "ok": false},
+            "inspectable": false
+        }"#,
+        )
+        .expect("decode literal event");
+        assert_eq!(fixture.id, "fixture-id");
+        assert_eq!(fixture.timestamp, 1_700_000_000_123);
+        assert_eq!(fixture.iso_time, "2023-11-14T22:13:20.123Z");
+        assert_eq!(fixture.category, EventCategory::Memory);
+        assert_eq!(fixture.event_type, "journal.import");
+        assert_eq!(fixture.source, "fixture");
+        assert_eq!(fixture.text_summary, "decoded summary");
+        assert_eq!(fixture.autonomous, Some(true));
+        assert_eq!(
+            fixture.payload,
+            Some(serde_json::json!({"entries": ["one", 2], "ok": false}))
+        );
+        assert_eq!(fixture.inspectable, Some(false));
         let back: AiriSystemEvent = serde_json::from_str(&json).expect("deserialize event");
         assert_event_fields_eq(&original, &back);
         let json2 = serde_json::to_string(&back).expect("re-serialize event");

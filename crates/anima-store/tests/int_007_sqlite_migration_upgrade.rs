@@ -351,7 +351,7 @@ fn legacy_v6_card_metadata_upgrade_preserves_flags_and_adds_cards() {
                  );
                  insert into card_metadata (card_id, liked, updated_at)
                  values ('card-legacy', 1, 1000);
-                 pragma user_version = 6;",
+                 pragma user_version = 5;",
             )?;
             Ok(())
         })
@@ -363,6 +363,15 @@ fn legacy_v6_card_metadata_upgrade_preserves_flags_and_adds_cards() {
         .with_connection(current_user_version)
         .expect("read user_version");
     assert!(version >= 15);
+    assert_eq!(
+        CardMetadataRepo::new(db.clone())
+            .get("card-legacy")
+            .expect("read migrated legacy flags"),
+        CardMetadata {
+            liked: true,
+            bookmarked: false
+        }
+    );
 
     // v7 cards table now exists and is usable.
     let repo = CardRepo::new(db.clone());

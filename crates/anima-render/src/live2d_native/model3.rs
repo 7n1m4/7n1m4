@@ -794,13 +794,22 @@ mod tests {
 
     #[test]
     fn directory_traversal_texture_reference_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "m.moc3", b"x");
+        let outer = tempfile::tempdir().unwrap();
+        write_file(outer.path(), "tex.png", &png_bytes(1, 1, [255, 0, 0, 255]));
+        let model_dir = outer.path().join("model");
+        write_file(&model_dir, "m.moc3", b"x");
         let doc = serde_json::json!({
             "FileReferences": { "Moc": "m.moc3", "Textures": ["../tex.png"] }
         });
-        write_file(dir.path(), "t.model3.json", doc.to_string().as_bytes());
-        assert!(load_model(dir.path()).is_err());
+        write_file(&model_dir, "t.model3.json", doc.to_string().as_bytes());
+        let result = load_model(&model_dir);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.chain()
+                .any(|cause| cause.to_string() == "unsafe asset path: \"../tex.png\""),
+            "expected explicit traversal rejection, got {err:#}"
+        );
     }
 
     #[test]
