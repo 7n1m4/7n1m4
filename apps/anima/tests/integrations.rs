@@ -268,6 +268,55 @@ fn registry_app_at(server: &RegistryHttp, size: (f32, f32)) -> (tempfile::TempDi
 
 #[test]
 fn mcp_registry_search_is_explicit_and_does_not_grant_peer_authority() {
+    const SAFE_ERROR: &str = "The registry could not be read. Retry when you are ready.";
+    const PRIVATE_BODY: &str = "tc82-private-response-canary-73186";
+
+    fn readable(rt: &mut Runtime<State>, key: &str, expected: &str) {
+        manual_feedback_geometry(rt, expected, SIZE);
+        let tree = rt.accessibility_json();
+        assert!(
+            node(&tree, key)
+                .unwrap()
+                .to_string()
+                .contains(&json!(expected).to_string())
+        );
+        let elements = rt.elements();
+        let line = elements
+            .iter()
+            .find(|element| {
+                !element.exiting && !element.flying && element.key.as_deref() == Some(key)
+            })
+            .unwrap();
+        assert_eq!(line.text.as_deref(), Some(expected));
+        assert!((line.scale - 1.0).abs() < 0.001 && !line.text_cut && !line.truncate);
+        let [width, height] = line.text_size.unwrap();
+        let x = line.rect[0] + line.inset[0];
+        let y = line.rect[1] + line.inset[1];
+        assert!(width > 0.0 && height > 0.0);
+        assert!(x >= line.visible[0].max(0.0) - 0.5);
+        assert!(y >= line.visible[1].max(0.0) - 0.5);
+        assert!(x + width <= (line.visible[0] + line.visible[2]).min(SIZE.0) + 0.5);
+        assert!(y + height <= (line.visible[1] + line.visible[3]).min(SIZE.1) + 0.5);
+    }
+
+    fn card_key(key: &str) -> bool {
+        key.strip_prefix("mcp-registry-entry-")
+            .is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    }
+
+    fn card_count(tree: &Value) -> usize {
+        usize::from(
+            tree.get("key")
+                .and_then(Value::as_str)
+                .is_some_and(card_key),
+        ) + tree
+            .get("children")
+            .and_then(Value::as_array)
+            .map_or(0, |children| children.iter().map(card_count).sum::<usize>())
+    }
+
     let server = RegistryHttp::new();
     let root = tempfile::tempdir().unwrap();
     let mut profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
@@ -353,6 +402,203 @@ fn mcp_registry_search_is_explicit_and_does_not_grant_peer_authority() {
     assert_eq!(peers[0].state, PeerState::Stopped);
     assert_eq!(peers[0].discovered_tools, None);
     assert!(node(&rt.accessibility_json(), "integration-confirmation").is_none());
+
+    // Preserve the populated first result above, then prove a failed new read
+    // can recover to a different, nonempty result only after explicit Retry.
+    manual_action(&mut rt, "mcp-registry-search");
+    until(&mut rt, |_| server.count() == 2);
+    server.reply(503, &format!("registry offline; {PRIVATE_BODY}"));
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "mcp-registry-error").is_some()
+    });
+    readable(&mut rt, "mcp-registry-error", SAFE_ERROR);
+    let tree = rt.accessibility_json();
+    let accessible = tree.to_string();
+    let elements = rt.elements();
+    assert_eq!(card_count(&tree), 0);
+    assert!(!elements.iter().any(|element| {
+        !element.exiting && !element.flying && element.key.as_deref().is_some_and(card_key)
+    }));
+    for absent in [
+        "mcp-registry-results",
+        "mcp-registry-pending",
+        "mcp-registry-empty",
+        "mcp-registry-not-requested",
+        "integration-confirmation",
+    ] {
+        assert!(node(&tree, absent).is_none());
+        assert!(!elements.iter().any(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(absent)
+        }));
+    }
+    for forbidden in [
+        PRIVATE_BODY,
+        "registry-private-command-canary",
+        "io.example/real-listing",
+        "Canonical registry description",
+        "https://example.invalid/plain-text-only",
+        "io.example/optional-fields-absent",
+    ] {
+        assert!(!accessible.contains(forbidden));
+        assert!(
+            !elements
+                .iter()
+                .filter(|element| !element.exiting && !element.flying)
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(forbidden))
+        );
+    }
+    manual_action_geometry(&mut rt, "mcp-registry-retry", "Retry", SIZE);
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        server.count(),
+        2,
+        "failed registry read retried automatically"
+    );
+    let peers = run(handle.mcp_peers()).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "registry-saved-peer");
+    assert!(!peers[0].enabled);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    assert_eq!(peers[0].discovered_tools, None);
+
+    manual_action(&mut rt, "mcp-registry-retry");
+    until(&mut rt, |_| server.count() == 3);
+    {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for recovery_request in &requests[1..] {
+            assert_eq!(
+                recovery_request.lines().next(),
+                Some("GET /v0.1/servers?version=latest&limit=50 HTTP/1.1")
+            );
+            assert!(!recovery_request.to_lowercase().contains("authorization:"));
+        }
+    }
+    server.reply(200, r#"{"servers":[{"id":"fs","name":"filesystem"}]}"#);
+    until(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "mcp-registry-entry-0-name").is_some()
+    });
+    readable(&mut rt, "mcp-registry-entry-0-name", "filesystem");
+    let tree = rt.accessibility_json();
+    let accessible = tree.to_string();
+    let elements = rt.elements();
+    assert!(node(&tree, "mcp-registry-results").is_some());
+    assert!(node(&tree, "mcp-registry-entry-0").is_some());
+    assert_eq!(card_count(&tree), 1);
+    assert_eq!(
+        elements
+            .iter()
+            .filter(|element| {
+                !element.exiting && !element.flying && element.key.as_deref().is_some_and(card_key)
+            })
+            .count(),
+        1
+    );
+    for absent in [
+        "mcp-registry-entry-1",
+        "mcp-registry-entry-0-description",
+        "mcp-registry-entry-0-url",
+        "mcp-registry-entry-0-version",
+        "mcp-registry-error",
+        "mcp-registry-pending",
+        "mcp-registry-empty",
+        "mcp-registry-not-requested",
+        "integration-confirmation",
+    ] {
+        assert!(node(&tree, absent).is_none());
+        assert!(!elements.iter().any(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(absent)
+        }));
+    }
+    for forbidden in [
+        SAFE_ERROR,
+        PRIVATE_BODY,
+        "registry-private-command-canary",
+        "io.example/real-listing",
+        "Canonical registry description",
+        "https://example.invalid/plain-text-only",
+        "io.example/optional-fields-absent",
+    ] {
+        assert!(!accessible.contains(forbidden));
+        assert!(
+            !elements
+                .iter()
+                .filter(|element| !element.exiting && !element.flying)
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(forbidden))
+        );
+    }
+    manual_action_geometry(&mut rt, "mcp-registry-search", "Search", SIZE);
+    let peers = run(handle.mcp_peers()).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "registry-saved-peer");
+    assert!(!peers[0].enabled);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    assert_eq!(peers[0].discovered_tools, None);
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        server.count(),
+        3,
+        "registry recovery issued an unsolicited request"
+    );
+    let records = server.requests.lock().unwrap().clone();
+    assert_eq!(records.len(), 3);
+
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "registry-recovery profile shutdown failed"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("registry-recovery profile release failed: {error:?}"),
+        }
+    });
+    assert_eq!(server.count(), 3);
+    assert_eq!(&*server.requests.lock().unwrap(), &records);
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("registry-recovery test retained profile ownership");
+    drop(rt);
+    let reopened_handle = reopened.handle();
+    let peers = run(reopened_handle.mcp_peers());
+    let sessions = run(reopened_handle.acp_sessions());
+    let permissions = run(reopened_handle.acp_permissions());
+    drop(reopened_handle);
+    let shutdown = run(reopened.shutdown());
+    shutdown.unwrap();
+    let peers = peers.unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "registry-saved-peer");
+    assert!(!peers[0].enabled);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    assert_eq!(peers[0].discovered_tools, None);
+    assert!(sessions.unwrap().is_empty());
+    assert!(permissions.unwrap().is_empty());
+    assert_eq!(server.count(), 3);
+    assert_eq!(&*server.requests.lock().unwrap(), &records);
 }
 
 #[test]
