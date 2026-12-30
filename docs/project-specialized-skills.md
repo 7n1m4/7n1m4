@@ -139,6 +139,7 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 - [airi-infra-library-references](../.agents/skills/airi-infra-library-references/SKILL.md) — Check pinned workspace dependencies, features and source references.
 - [airi-release-packaging-deploy](../.agents/skills/airi-release-packaging-deploy/SKILL.md) — Distinguish host builds from verified platform packages.
 - [airi-roadmap-upstream-research](../.agents/skills/airi-roadmap-upstream-research/SKILL.md) — Compare approved plans with reachable actions before reporting progress.
+- [anima-single-case-parity-reconciliation](../.agents/skills/anima-single-case-parity-reconciliation/SKILL.md) — Carry one pending ledger case through its witness, PORTED/CHANGED decision, coordinator gates, metadata, independent combined review and authorized selective local commit.
 - [airi-code-testing-hygiene](../.agents/skills/airi-code-testing-hygiene/SKILL.md) — Design meaningful isolated Rust tests from retained behavior.
 - [airi-codebase-verification](../.agents/skills/airi-codebase-verification/SKILL.md) — Choose targeted coordinator checks and reconcile the exact evidence.
 
@@ -171,7 +172,7 @@ These identifiers remain searchable for readers of older documents. The guides n
 
 ## 4. Inventory and routing review
 
-The catalog lists **56 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
+The catalog lists **57 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
 
 ### Routing examples
 
@@ -179,6 +180,7 @@ These are expected routing decisions for review. They do not measure harness acc
 
 | Report | Start with | Follow the evidence |
 | --- | --- | --- |
+| “Continue one pending Flutter-to-Rune parity case.” | `anima-single-case-parity-reconciliation` | Follow the selected ledger case end to end with its domain guide; retain coordinator-only gates and separate commit authorization. |
 | “Chat accepted the turn, but the transcript stopped updating.” | `airi-daemon-events` | Check subscription and snapshot reconciliation, then follow the active turn in `airi-interaction-pipelines`. |
 | “Stop ends the text stream but speech keeps playing.” | `airi-interaction-pipelines` | Trace cancellation to the queue. If it arrived, check intent and PCM cleanup in `airi-speech-runtime`. |
 | “A thinking phrase talks over the first reply.” | `airi-conversational-pacing` | Check the handoff decision before investigating playback order in `airi-speech-runtime`. |

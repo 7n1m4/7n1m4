@@ -4,7 +4,7 @@ Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust arc
 
 ## Rune and runtime skill map
 
-Start at the [56 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
+Start at the [57 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
 
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ Start at the [56 project guides](./project-specialized-skills.md). All views are
 | Memory and local transfer | `memory.rs`, `data.rs` | `memory.rs`, `transfer.rs` |
 
 Use the [coordinator runbook](./agents/hillclimb-runbook.md) for Rune PNGs and scoped checks, and the [feature checklist](./feature-parity-checklist.md) for cutover status. Names and files do not prove feature parity.
+
+For a single-case slice from the [case ledger](./rune-test-parity.jsonl), follow the [single-case parity reconciliation workflow](../.agents/skills/anima-single-case-parity-reconciliation/SKILL.md) end to end.
 
 ## 0. Reading Order & Index (legacy reference)
 
