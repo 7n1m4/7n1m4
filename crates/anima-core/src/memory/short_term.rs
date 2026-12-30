@@ -1881,19 +1881,83 @@ mod tdd_w076_tests {
         assert!(validate_day("2026-111-10").is_err());
     }
 
-    #[test]
-    fn build_summarizer_messages_shape() {
+    #[tokio::test]
+    async fn build_summarizer_messages_shape() {
         let msgs = build_summarizer_messages("2026-11-10", "User: hi", 777);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].role, Role::System);
         assert_eq!(msgs[1].role, Role::User);
-        assert!(msgs[0].content.contains("roughly 777 tokens"), "{}", msgs[0].content);
+        assert!(
+            msgs[0].content.contains("roughly 777 tokens"),
+            "{}",
+            msgs[0].content
+        );
         assert!(msgs[0].content.contains("Do not invent facts"));
-        assert!(msgs[1].content.contains("Date: 2026-11-10"), "{}", msgs[1].content);
-        assert!(msgs[1].content.contains("Transcript:\nUser: hi"), "{}", msgs[1].content);
-        assert!(msgs[1].content.contains("single dense markdown summary block"));
+        assert!(
+            msgs[1].content.contains("Date: 2026-11-10"),
+            "{}",
+            msgs[1].content
+        );
+        assert!(
+            msgs[1].content.contains("Transcript:\nUser: hi"),
+            "{}",
+            msgs[1].content
+        );
+        assert!(msgs[1]
+            .content
+            .contains("single dense markdown summary block"));
         assert!(msgs[0].tool_call_id.is_none() && msgs[0].tool_calls.is_empty());
         assert!(msgs[1].images.is_empty());
+
+        let (_dir, db) = test_db();
+        let session = seed(&db, "s1", &[("user", "hi", 1)]);
+        let svc = ShortTermMemoryService::with_shared_providers(
+            db,
+            Arc::new(Mutex::new(HashMap::new())),
+            ShortTermMemoryConfig {
+                token_budget_per_day: 777,
+                ..ShortTermMemoryConfig::default()
+            },
+        );
+        let (client, captured) = CaptureClient::scripted(&["The user said hello."]);
+        svc.register_client("mock", Arc::new(client));
+        let summary = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                &[session],
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.day, "2026-11-10");
+        assert_eq!(summary.content, "The user said hello.");
+
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.model, "mock-model");
+        assert!(request.system.is_none());
+        assert!(request.tools.is_empty());
+        assert_eq!(request.messages.len(), 2);
+        let system = &request.messages[0];
+        let user = &request.messages[1];
+        assert_eq!(system.role, Role::System);
+        assert!(system.content.contains("roughly 777 tokens"));
+        assert!(system.content.contains("Do not invent facts"));
+        assert!(!system.content.contains("Transcript:"));
+        assert!(!system.content.contains("User: hi"));
+        assert_eq!(user.role, Role::User);
+        assert!(user.content.contains("Date: 2026-11-10"));
+        assert!(user.content.contains("Transcript:\nUser: hi"));
+        assert!(user.content.contains("single dense markdown summary block"));
+        for message in [system, user] {
+            assert!(message.images.is_empty());
+            assert!(message.tool_calls.is_empty());
+            assert!(message.tool_call_id.is_none());
+        }
     }
 
     // --- scope helpers ---------------------------------------------------

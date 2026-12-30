@@ -16,20 +16,81 @@ use serde_json::{json, Map};
 
 #[test]
 fn tool_descriptor_round_trip_matches_wire_shape() {
-    // Wire shape: { "name": ..., "description": ..., "inputSchema": {...} }
-    // (or the non-standard "input_schema" alias). Both normalise to the
-    // exposed `input_schema` field; the name is always bare (no `::`).
-    let mut schema = Map::new();
-    schema.insert("type".to_string(), json!("object"));
-    schema.insert(
-        "properties".to_string(),
-        json!({"path": {"type": "string"}}),
-    );
+    let mut server = mockito::Server::new();
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")}
+            }
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "files", "version": "1.0"}
+                }
+            })
+            .to_string(),
+        )
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .with_status(202)
+        .create();
+    let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+    client.initialize().unwrap();
+    initialize.assert();
+    initialized.assert();
 
-    let desc = McpToolDescriptor {
-        name: "read_file".to_string(),
-        description: Some("Read a file".to_string()),
-        input_schema: schema.clone(),
+    let list = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 2,
+                "result": {"tools": [
+                    {
+                        "name": "read_file", "description": "Read a file",
+                        "inputSchema": {
+                            "type": "object", "required": ["path"],
+                            "properties": {"path": {"type": "string", "minLength": 1}},
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "inspect_file", "description": "Inspect file metadata",
+                        "input_schema": {
+                            "type": "object", "required": ["path"],
+                            "properties": {"path": {"type": "string", "minLength": 3}}
+                        }
+                    }
+                ]}
+            })
+            .to_string(),
+        )
+        .expect(1)
+        .create();
+    let tools = client.tools_list().unwrap();
+    list.assert();
+    let delete = server.mock("DELETE", "/mcp").with_status(204).create();
+    client.close();
+    delete.assert();
+
+    let [desc, inspect] = tools.as_slice() else {
+        panic!("expected two tool descriptors, got {tools:?}");
     };
 
     assert_eq!(desc.name, "read_file");
@@ -40,6 +101,20 @@ fn tool_descriptor_round_trip_matches_wire_shape() {
         desc.input_schema["properties"]["path"]["type"],
         json!("string")
     );
+    assert_eq!(desc.input_schema["required"], json!(["path"]));
+    assert_eq!(desc.input_schema["properties"]["path"]["minLength"], 1);
+    assert_eq!(desc.input_schema["additionalProperties"], false);
+
+    assert_eq!(inspect.name, "inspect_file");
+    assert_eq!(
+        inspect.description.as_deref(),
+        Some("Inspect file metadata")
+    );
+    assert_eq!(inspect.input_schema["type"], json!("object"));
+    assert_eq!(inspect.input_schema["required"], json!(["path"]));
+    assert_eq!(inspect.input_schema["properties"]["path"]["type"], "string");
+    assert_eq!(inspect.input_schema["properties"]["path"]["minLength"], 3);
+    assert!(!inspect.input_schema.contains_key("additionalProperties"));
 }
 
 #[test]

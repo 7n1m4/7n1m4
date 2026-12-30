@@ -547,11 +547,35 @@ mod tdd_w073_tests {
         mock.assert_async().await;
     }
 
-    #[test]
-    fn new_whitespace_only_model_uses_default() {
-        let client = EmbeddingClient::new("http://127.0.0.1:1".into(), None, "   \t  ");
+    #[tokio::test]
+    async fn new_whitespace_only_model_uses_default() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/embeddings")
+            .match_header("authorization", mockito::Matcher::Missing)
+            .match_body(mockito::Matcher::Json(serde_json::json!({
+                "model": "text-embedding-3-small",
+                "input": ["fallback query"],
+            })))
+            .expect(1)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"index":0,"embedding":[0.375,-0.5]}]}"#)
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(format!("{}/v1", server.url()), None, "   \t  ");
         assert_eq!(client.model(), DEFAULT_EMBEDDING_MODEL);
         assert_eq!(client.api_key, None);
+
+        let vectors = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.embed(&["fallback query".to_owned()]),
+        )
+        .await
+        .expect("local embedding request must finish")
+        .unwrap();
+        assert_eq!(vectors, vec![vec![0.375, -0.5]]);
+        mock.assert_async().await;
     }
 
     #[tokio::test]

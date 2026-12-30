@@ -3713,6 +3713,33 @@ mod tests {
         };
         let rows = repo.list_recent_scoped(10, &hero_only).unwrap();
         assert_eq!(rows.len(), 3);
+
+        // A partial summary is global only along its NULL dimension.
+        let hero_partial = mk("hero-partial", Some("hero"), None);
+        let u1_partial = mk("u1-partial", None, Some("u1"));
+        let villain_partial = mk("villain-partial", Some("villain"), None);
+        let u2_partial = mk("u2-partial", None, Some("u2"));
+        for row in [&hero_partial, &u1_partial, &villain_partial, &u2_partial] {
+            repo.insert(row).unwrap();
+        }
+
+        assert_eq!(
+            repo.list_recent_scoped(10, &hero_u1).unwrap(),
+            [
+                u1_partial,
+                hero_partial,
+                mk("hero-u1", Some("hero"), Some("u1")),
+                mk("global", None, None),
+            ]
+        );
+        let villain_u2 = SummaryScope {
+            character_id: Some("villain".to_string()),
+            universe_id: Some("u2".to_string()),
+        };
+        assert_eq!(
+            repo.list_recent_scoped(10, &villain_u2).unwrap(),
+            [u2_partial, villain_partial, mk("global", None, None)]
+        );
     }
 
     // Contract: `list_recent_scoped` applies the scope before LIMIT, so

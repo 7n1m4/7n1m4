@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5834 mapped / 10334 retained / 4500 pending**, including **228 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5844 mapped / 10334 retained / 4490 pending**, including **227 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 

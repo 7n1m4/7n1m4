@@ -165,13 +165,40 @@ mod tdd_w017_tests {
         out
     }
 
-    #[test]
-    fn id_returns_configured_id() {
-        let c = client("http://localhost:4315/v1/".to_string());
+    #[tokio::test]
+    async fn id_returns_configured_id() {
+        let server =
+            MockHttpServer::start([MockResponse::json(200, "{}"), MockResponse::json(200, "{}")])
+                .await;
+        let c = client(server.base_url());
         assert_eq!(c.id(), "player2-test");
-        let mut c2 = client("http://x".to_string());
+        let mut c2 = client(server.base_url());
         c2.id = "other-id".to_string();
         assert_eq!(c2.id(), "other-id");
+
+        let cases = [(&c, "first", "player2-test"), (&c2, "second", "other-id")];
+        for (client, text, expected_id) in cases {
+            let err = client
+                .synthesize(text, "", &SynthesizeOptions::default())
+                .await
+                .err()
+                .expect("a response without audio data must fail");
+            let SpeechError::Provider(message) = err else {
+                panic!("expected a provider error");
+            };
+            assert_eq!(
+                message,
+                format!("{expected_id} response missing string field `data`")
+            );
+        }
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        for (request, text) in requests.iter().zip(["first", "second"]) {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/tts/speak");
+            assert_eq!(request.body_json()["text"], text);
+        }
     }
 
     #[test]

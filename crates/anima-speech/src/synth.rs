@@ -301,11 +301,65 @@ mod tdd_w005_tests {
 
     #[tokio::test]
     async fn synthesize_is_repeatable_on_same_instance() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+
         let fake = HealthyFake::new("again", vec![Bytes::from_static(b"ab")]);
         for _ in 0..2 {
             let stream = fake.synthesize("hi", "", &default_options()).await.unwrap();
             assert_eq!(collect_ok(stream).await, vec![Bytes::from_static(b"ab")]);
         }
+
+        let server = MockHttpServer::start([
+            MockResponse::bytes(200, "audio/mpeg", [1, 2]),
+            MockResponse::bytes(200, "audio/mpeg", [3, 4]),
+            MockResponse::bytes(200, "audio/mpeg", [5, 6]),
+        ])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            model: Some("tts-1".into()),
+            voice: Some("alloy".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let overrides = SynthesizeOptions {
+            model: Some("tts-1-hd".into()),
+            speed: Some(1.25),
+            ..default_options()
+        };
+        for (voice, options, expected) in [
+            ("", default_options(), [1, 2]),
+            ("nova", overrides, [3, 4]),
+            ("", default_options(), [5, 6]),
+        ] {
+            let mut stream = client.synthesize("hi", voice, &options).await.unwrap();
+            let mut audio = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                audio.extend_from_slice(&chunk.unwrap());
+            }
+            assert_eq!(audio, expected);
+        }
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        for request in &requests {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/audio/speech");
+        }
+        for request in [&requests[0], &requests[2]] {
+            let body = request.body_json();
+            assert_eq!(body["input"], "hi");
+            assert_eq!(body["model"], "tts-1");
+            assert_eq!(body["voice"], "alloy");
+            assert!(body.get("speed").is_none());
+        }
+        let middle = requests[1].body_json();
+        assert_eq!(middle["input"], "hi");
+        assert_eq!(middle["model"], "tts-1-hd");
+        assert_eq!(middle["voice"], "nova");
+        assert_eq!(middle["speed"], 1.25);
     }
 
     #[tokio::test]

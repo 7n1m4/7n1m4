@@ -184,6 +184,25 @@ fn default_material_no_pages_shades_white_base() {
         target.pixels.iter().any(|&p| p != 0),
         "triangle must shade something"
     );
+
+    let camera = Camera {
+        scale: 8.0,
+        ..Camera::default()
+    };
+    let mut target = RasterTarget::new(16, 16);
+    rasterize(
+        &mut target,
+        &engine,
+        &[],
+        &HashMap::new(),
+        &HashMap::new(),
+        &camera,
+    );
+    // The +Z normal gives round(255 * (0.7 + 0.3 * 0.7 / sqrt(1.01))) on the default ramp.
+    assert_eq!(px(&target, 10, 5), [232, 232, 232, 255]);
+    assert_eq!(target.depth[5 * target.width as usize + 10], 0.0);
+    assert_eq!(px(&target, 0, 0), [0, 0, 0, 0]);
+    assert_eq!(target.depth[0], f32::INFINITY);
 }
 
 /// page_by_material mapping a material to a page uses the page texel.
