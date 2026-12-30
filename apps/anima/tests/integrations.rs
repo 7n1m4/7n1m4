@@ -3020,7 +3020,11 @@ fn session_selection_agent() {
     };
     let permission_log = if matches!(
         mode.as_str(),
-        "null-options" | "name-fallback" | "scalar-fallback" | "two-permissions"
+        "null-options"
+            | "name-fallback"
+            | "scalar-fallback"
+            | "long-string-input"
+            | "two-permissions"
     ) {
         Some(std::path::PathBuf::from(
             std::env::var_os("ANIMA_RUNE_ACP_PERMISSION_LOG").unwrap(),
@@ -3190,27 +3194,45 @@ fn session_selection_agent() {
             }
             Some("session/new") => json!({"sessionId": "external-id"}),
             Some("session/prompt")
-                if matches!(mode.as_str(), "name-fallback" | "scalar-fallback") =>
+                if matches!(
+                    mode.as_str(),
+                    "name-fallback" | "scalar-fallback" | "long-string-input"
+                ) =>
             {
                 let scalar = mode == "scalar-fallback";
-                let request_id = if scalar { 969 } else { 968 };
+                let long = mode == "long-string-input";
+                let request_id = if scalar {
+                    969
+                } else if long {
+                    976
+                } else {
+                    968
+                };
                 let reject = if scalar {
                     "tc69-reject-once"
+                } else if long {
+                    "tc76-reject-once"
                 } else {
                     "tc68-reject-once"
                 };
                 let allow = if scalar {
                     "tc69-allow-once"
+                } else if long {
+                    "tc76-allow-once"
                 } else {
                     "tc68-allow-once"
                 };
                 let completion = if scalar {
                     "Owned scalar permission request rejected."
+                } else if long {
+                    "Owned long-string permission request rejected."
                 } else {
                     "Owned permission request rejected."
                 };
                 let tool_call = if scalar {
                     json!("weird")
+                } else if long {
+                    json!({"title":"t", "rawInput":"a".repeat(600)})
                 } else {
                     json!({"title":"", "name":"run_cmd", "kind":"", "rawInput":{
                         "body":"tc68-private-raw-input-canary",
@@ -3222,6 +3244,17 @@ fn session_selection_agent() {
                     .append(true)
                     .open(permission_log.as_ref().unwrap())
                     .unwrap();
+                if long {
+                    writeln!(
+                        responses,
+                        "{}",
+                        json!({
+                            "event":"configuration",
+                            "value":std::env::var("ANIMA_RUNE_ACP_PRIVATE_CANARY").unwrap()
+                        })
+                    )
+                    .unwrap();
+                }
                 let ask = json!({"jsonrpc":"2.0", "id":request_id, "method":"session/request_permission", "params":{
                     "sessionId":request["params"]["sessionId"],
                     "toolCall":tool_call,
@@ -6742,6 +6775,12 @@ fn acp_scalar_tool_call_uses_fallback_and_keeps_the_owned_request_rejectable() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn acp_long_string_raw_input_is_omitted_not_truncated_while_request_remains_rejectable() {
+    permission_fallback(PermissionFallbackCase::LongString);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn acp_two_pending_permissions_keep_independent_cards_and_route_each_decision() {
     let root = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();
@@ -7023,20 +7062,63 @@ fn acp_two_pending_permissions_keep_independent_cards_and_route_each_decision() 
 enum PermissionFallbackCase {
     EmptyTitle,
     Scalar,
+    LongString,
 }
 
 #[cfg(target_os = "linux")]
 fn permission_fallback(case: PermissionFallbackCase) {
+    use std::io::Read;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::path::Path;
+
     const PEER: &str = "name-fallback-agent";
     const REMOTE: &str = "tc68-private-remote-session-38162";
     const PRIVATE_INPUT: &str = "tc68-private-raw-input-canary";
     const PRIVATE_CONFIG: &str = "tc68-private-configuration-59273";
-    let (mode, remote, tool, request_id, reject, completion) = match case {
+
+    fn complete_log(path: &Path) -> Option<String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("could not read owned permission log: {error}"),
+        };
+        let mut text = String::new();
+        file.take(16 * 1024 + 1).read_to_string(&mut text).unwrap();
+        assert!(
+            text.len() <= 16 * 1024,
+            "owned permission log exceeded its bound"
+        );
+        text.ends_with('\n').then_some(text)
+    }
+
+    fn events(path: &Path) -> Option<Vec<Json>> {
+        complete_log(path).map(|text| {
+            text.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        })
+    }
+
+    let long = matches!(case, PermissionFallbackCase::LongString);
+    let peer = if long {
+        "long-string-input-agent"
+    } else {
+        PEER
+    };
+    let raw = long.then(|| {
+        [
+            "a".repeat(600),
+            format!("{}…", "a".repeat(500)),
+            "a".repeat(64),
+        ]
+    });
+    let (mode, remote, tool, request_id, allow, reject, completion) = match case {
         PermissionFallbackCase::EmptyTitle => (
             "name-fallback",
             REMOTE,
             "run_cmd",
             968,
+            "tc68-allow-once",
             "tc68-reject-once",
             "Owned permission request rejected.",
         ),
@@ -7045,21 +7127,33 @@ fn permission_fallback(case: PermissionFallbackCase) {
             "tc69-private-remote-session-48173",
             "Tool call",
             969,
+            "tc69-allow-once",
             "tc69-reject-once",
             "Owned scalar permission request rejected.",
+        ),
+        PermissionFallbackCase::LongString => (
+            "long-string-input",
+            "external-id",
+            "t",
+            976,
+            "tc76-allow-once",
+            "tc76-reject-once",
+            "Owned long-string permission request rejected.",
         ),
     };
 
     let root = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();
     let responses = root.path().join("tc68-private-permission-responses.jsonl");
+    let alive_path = responses.with_extension("alive");
+    let program = std::env::current_exe().unwrap();
     let profile = Profile::open(paths.clone()).unwrap();
     let handle = profile.handle();
     run(handle.skip_onboarding()).unwrap();
     run(handle.save_acp(AcpEdit {
-        name: PEER.into(),
+        name: peer.into(),
         enabled: true,
-        command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+        command: SecretUpdate::Set(program.to_str().unwrap().into()),
         args: Some(vec![
             "--exact".into(),
             "session_selection_agent".into(),
@@ -7083,157 +7177,6 @@ fn permission_fallback(case: PermissionFallbackCase) {
         ..AcpEdit::default()
     }))
     .unwrap();
-    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
-        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
-    rt.frame(0.0);
-    manual_action(&mut rt, "integrations-acp");
-    until(&mut rt, |rt| {
-        rt.find("acp-start-name-fallback-agent").is_some()
-            && rt.find("integrations-loading").is_none()
-    });
-    assert!(run(handle.acp_sessions()).unwrap().is_empty());
-    assert!(run(handle.acp_permissions()).unwrap().is_empty());
-    assert!(!responses.with_extension("alive").exists());
-    manual_action(&mut rt, "acp-start-name-fallback-agent");
-    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
-    assert!(run(handle.acp_sessions()).unwrap().is_empty());
-    assert!(run(handle.acp_permissions()).unwrap().is_empty());
-    assert!(!responses.with_extension("alive").exists());
-    manual_action(&mut rt, "integration-confirm-accept");
-    until(&mut rt, |rt| {
-        !value(rt, "acp-session-id").is_empty() && rt.find("integrations-loading").is_none()
-    });
-    let session = value(&rt, "acp-session-id");
-    assert_ne!(session, remote);
-    let sessions = run(handle.acp_sessions()).unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id, session);
-    assert_eq!(sessions[0].peer, PEER);
-    assert!(run(handle.acp_permissions()).unwrap().is_empty());
-    let alive = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(responses.with_extension("alive"))
-        .unwrap();
-    assert!(matches!(
-        alive.try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
-    let pid: u32 = std::fs::read_to_string(responses.with_extension("alive"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    type_into(
-        &mut rt,
-        "acp-prompt-text",
-        "Review the named request without granting access.",
-    );
-    manual_action(&mut rt, "acp-prompt");
-    until(&mut rt, |rt| {
-        run(handle.acp_permissions()).unwrap().len() == 1
-            && rt.accessibility_json().to_string().contains(tool)
-    });
-    let permissions = run(handle.acp_permissions()).unwrap();
-    assert_eq!(permissions.len(), 1);
-    let permission = &permissions[0];
-    assert_eq!(permission.session_id, session);
-    assert_eq!(permission.tool, tool);
-    let card_key = format!("permission-{}", permission.id);
-    let reject_key = format!("permission-reject-{}", permission.id);
-    let label = format!("Session {session} · {tool}");
-    let owner = format!("Agent: {PEER}");
-    manual_feedback_geometry(&mut rt, &label, SIZE);
-    let tree = rt.accessibility_json();
-    let card = node(&tree, &card_key).unwrap().to_string();
-    assert!(card.contains(&serde_json::to_string(&label).unwrap()));
-    assert!(card.contains(&serde_json::to_string(&owner).unwrap()));
-    assert!(!discord_flag(&tree, &reject_key, "disabled"));
-    let elements = rt.elements();
-    let card_index = elements
-        .iter()
-        .position(|element| {
-            !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
-        })
-        .unwrap();
-    for expected in [&label, &owner] {
-        assert!(elements.iter().any(|element| {
-            !element.exiting
-                && !element.flying
-                && element.text.as_deref() == Some(expected.as_str())
-                && std::iter::successors(element.parent, |parent| elements[*parent].parent)
-                    .any(|parent| parent == card_index)
-        }));
-    }
-    for private in [
-        "kind:",
-        PRIVATE_INPUT,
-        PRIVATE_CONFIG,
-        remote,
-        "weird",
-        responses.to_str().unwrap(),
-    ] {
-        assert!(!tree.to_string().contains(private));
-        assert!(
-            !elements
-                .iter()
-                .filter(|element| !element.exiting && !element.flying)
-                .filter_map(|element| element.text.as_deref())
-                .any(|text| text.contains(private))
-        );
-    }
-    let sent: Vec<Json> = std::fs::read_to_string(&responses)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["method"], "session/request_permission");
-    assert_eq!(sent[0]["params"]["sessionId"], remote);
-    let expected_tool = match case {
-        PermissionFallbackCase::EmptyTitle => json!({
-            "title":"", "name":"run_cmd", "kind":"", "rawInput":{
-                "body":PRIVATE_INPUT, "configuration":PRIVATE_CONFIG
-            }
-        }),
-        PermissionFallbackCase::Scalar => json!("weird"),
-    };
-    assert_eq!(sent[0]["params"]["toolCall"], expected_tool);
-    manual_action_geometry(&mut rt, &reject_key, "Reject", SIZE);
-    manual_action(&mut rt, &reject_key);
-    prompt_result_finished(&mut rt);
-    let received: Vec<Json> = std::fs::read_to_string(&responses)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(received.len(), 2);
-    assert_eq!(received[0], sent[0]);
-    assert_eq!(
-        received[1],
-        json!({"jsonrpc":"2.0", "id":request_id, "result":{
-            "outcome":{"outcome":"selected", "optionId":reject}
-        }})
-    );
-    let tree = rt.accessibility_json();
-    assert!(node(&tree, &card_key).is_none());
-    assert!(node(&tree, "integration-error").is_none());
-    assert!(
-        node(&tree, "acp-answer")
-            .unwrap()
-            .to_string()
-            .contains(&serde_json::to_string(completion).unwrap())
-    );
-    assert!(!rt.elements().iter().any(|element| {
-        !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
-    }));
-    assert!(run(handle.acp_permissions()).unwrap().is_empty());
-    assert_eq!(value(&rt, "acp-session-id"), session);
-    let sessions = run(handle.acp_sessions()).unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id, session);
-    assert_eq!(sessions[0].peer, PEER);
-    assert!(!sessions[0].busy);
     let ownership = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -7243,12 +7186,286 @@ fn permission_fallback(case: PermissionFallbackCase) {
         ownership.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
+    let check_private = |rt: &Runtime<State>| {
+        let accessible = rt.accessibility_json().to_string();
+        let elements = rt.elements();
+        for private in [
+            "kind:",
+            PRIVATE_INPUT,
+            PRIVATE_CONFIG,
+            remote,
+            "weird",
+            root.path().to_str().unwrap(),
+            program.to_str().unwrap(),
+            "ANIMA_RUNE_ACP_PERMISSION_LOG",
+            "ANIMA_RUNE_ACP_PRIVATE_CANARY",
+        ] {
+            assert!(
+                !accessible.contains(private),
+                "private permission data reached accessibility"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .filter(|element| !element.exiting && !element.flying)
+                    .filter_map(|element| element.text.as_deref())
+                    .any(|text| text.contains(private)),
+                "private permission data reached rendered text"
+            );
+        }
+        if let Some(raw) = &raw {
+            for private in raw {
+                assert!(
+                    !accessible.contains(private.as_str()),
+                    "raw input or a truncated prefix reached accessibility"
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .filter(|element| !element.exiting && !element.flying)
+                        .filter_map(|element| element.text.as_deref())
+                        .any(|text| text.contains(private.as_str())),
+                    "raw input or a truncated prefix reached rendered text"
+                );
+            }
+        }
+    };
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    let mut child = None;
+    let mut terminal_frames = None;
+    let exercised = catch_unwind(AssertUnwindSafe(|| {
+        rt.frame(0.0);
+        until(&mut rt, |rt| {
+            rt.state.runtime_handle().is_some() && rt.find("integrations-loading").is_none()
+        });
+        manual_action(&mut rt, "integrations-acp");
+        let start = format!("acp-start-{peer}");
+        until(&mut rt, |rt| {
+            rt.find(&start).is_some() && rt.find("integrations-loading").is_none()
+        });
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(!responses.exists() && !alive_path.exists());
+        manual_action(&mut rt, &start);
+        assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+        assert!(run(handle.acp_sessions()).unwrap().is_empty());
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert!(!responses.exists() && !alive_path.exists());
+        manual_action(&mut rt, "integration-confirm-accept");
+        until(&mut rt, |rt| {
+            !value(rt, "acp-session-id").is_empty()
+                && rt.find("integrations-loading").is_none()
+                && complete_log(&alive_path).is_some()
+        });
+        let session = value(&rt, "acp-session-id");
+        assert_ne!(session, remote);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, peer);
+        assert!(!sessions[0].busy);
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        let alive = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&alive_path)
+            .unwrap();
+        assert!(matches!(
+            alive.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        let pid = complete_log(&alive_path)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        child = Some((alive, pid));
+        check_private(&rt);
+        type_into(
+            &mut rt,
+            "acp-prompt-text",
+            "Review the named request without granting access.",
+        );
+        manual_action(&mut rt, "acp-prompt");
+        let pending_records = usize::from(long) + 1;
+        until(&mut rt, |rt| {
+            let permissions = run(handle.acp_permissions()).unwrap();
+            permissions.len() == 1
+                && rt
+                    .find(&format!("permission-{}", permissions[0].id))
+                    .is_some()
+                && events(&responses).is_some_and(|frames| frames.len() >= pending_records)
+        });
+        let permissions = run(handle.acp_permissions()).unwrap();
+        assert_eq!(permissions.len(), 1);
+        let permission = &permissions[0];
+        assert_eq!(permission.session_id, session);
+        assert_eq!(permission.tool, tool);
+        assert!(permission.can_allow_once);
+        let card_key = format!("permission-{}", permission.id);
+        let reject_key = format!("permission-reject-{}", permission.id);
+        let label = format!("Session {session} · {tool}");
+        let owner = format!("Agent: {peer}");
+        for expected in [&label, &owner] {
+            manual_feedback_geometry(&mut rt, expected, SIZE);
+        }
+        let tree = rt.accessibility_json();
+        let card = node(&tree, &card_key).unwrap().to_string();
+        assert!(card.contains(&serde_json::to_string(&label).unwrap()));
+        assert!(card.contains(&serde_json::to_string(&owner).unwrap()));
+        assert!(!discord_flag(&tree, &reject_key, "disabled"));
+        assert!(node(&tree, "acp-answer").is_none());
+        let elements = rt.elements();
+        let card_index = elements
+            .iter()
+            .position(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.key.as_deref() == Some(card_key.as_str())
+            })
+            .unwrap();
+        for expected in [&label, &owner] {
+            assert!(elements.iter().any(|element| {
+                !element.exiting
+                    && !element.flying
+                    && element.text.as_deref() == Some(expected.as_str())
+                    && std::iter::successors(element.parent, |parent| elements[*parent].parent)
+                        .any(|parent| parent == card_index)
+            }));
+        }
+        check_private(&rt);
+        let sent = events(&responses).unwrap();
+        assert_eq!(
+            sent.len(),
+            pending_records,
+            "permission was answered before public Reject"
+        );
+        if long {
+            assert_eq!(
+                sent[0],
+                json!({"event":"configuration", "value":PRIVATE_CONFIG})
+            );
+        }
+        let expected_tool = match case {
+            PermissionFallbackCase::EmptyTitle => json!({
+                "title":"", "name":"run_cmd", "kind":"", "rawInput":{
+                    "body":PRIVATE_INPUT, "configuration":PRIVATE_CONFIG
+                }
+            }),
+            PermissionFallbackCase::Scalar => json!("weird"),
+            PermissionFallbackCase::LongString => json!({
+                "title":"t", "rawInput":raw.as_ref().unwrap()[0]
+            }),
+        };
+        assert_eq!(
+            sent[pending_records - 1],
+            json!({"jsonrpc":"2.0", "id":request_id, "method":"session/request_permission", "params":{
+                "sessionId":remote,
+                "toolCall":expected_tool,
+                "options":[
+                    {"optionId":allow, "kind":"allow_once", "name":"Allow once"},
+                    {"optionId":reject, "kind":"reject_once", "name":"Reject"}
+                ]
+            }})
+        );
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert!(sessions[0].busy);
+        manual_action_geometry(&mut rt, &reject_key, "Reject", SIZE);
+        assert_eq!(events(&responses).unwrap(), sent);
+        manual_action(&mut rt, &reject_key);
+        until(&mut rt, |rt| {
+            rt.find("acp-answer").is_some()
+                && rt.find(&card_key).is_none()
+                && run(handle.acp_permissions()).unwrap().is_empty()
+                && events(&responses).is_some_and(|frames| frames.len() > pending_records)
+        });
+        prompt_result_finished(&mut rt);
+        let received = events(&responses).unwrap();
+        assert_eq!(received.len(), pending_records + 1);
+        assert_eq!(&received[..pending_records], sent.as_slice());
+        assert_eq!(
+            received[pending_records],
+            json!({"jsonrpc":"2.0", "id":request_id, "result":{
+                "outcome":{"outcome":"selected", "optionId":reject}
+            }})
+        );
+        // The fixture validates that exact denial before emitting completion.
+        manual_feedback_geometry(&mut rt, completion, SIZE);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, &card_key).is_none());
+        assert!(node(&tree, "integration-error").is_none());
+        assert!(
+            node(&tree, "acp-answer")
+                .unwrap()
+                .to_string()
+                .contains(&serde_json::to_string(completion).unwrap())
+        );
+        assert!(!rt.elements().iter().any(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
+        }));
+        assert!(run(handle.acp_permissions()).unwrap().is_empty());
+        assert_eq!(value(&rt, "acp-session-id"), session);
+        assert_eq!(
+            value(&rt, "acp-prompt-text"),
+            "Review the named request without granting access."
+        );
+        let sessions = run(handle.acp_sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session);
+        assert_eq!(sessions[0].peer, peer);
+        assert!(!sessions[0].busy);
+        check_private(&rt);
+        terminal_frames = Some(received);
+        if long {
+            prompt_result_stop(&mut rt, std::slice::from_ref(&session));
+        }
+    }));
+    let cleaned = catch_unwind(AssertUnwindSafe(|| {
+        if long || exercised.is_err() {
+            for session in run(handle.acp_sessions()).unwrap() {
+                run(handle.acp_stop(&session.id)).unwrap();
+            }
+            until(&mut rt, |rt| {
+                run(handle.acp_sessions()).unwrap().is_empty()
+                    && run(handle.acp_permissions()).unwrap().is_empty()
+                    && rt.find("acp-cancel").is_none()
+                    && rt.find("integrations-loading").is_none()
+            });
+            if let Some((alive, pid)) = &child {
+                alive
+                    .try_lock()
+                    .expect("Stop retained the owned permission child");
+                assert!(
+                    !Path::new(&format!("/proc/{pid}")).exists(),
+                    "Stop did not reap the owned permission child"
+                );
+            }
+        } else {
+            // The existing name/scalar witnesses must leave their child live
+            // for Quit itself, not an earlier Stop or app drop, to retire it.
+            let (alive, pid) = child
+                .as_ref()
+                .expect("completed permission exercise has no child identity");
+            assert!(matches!(
+                alive.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            assert!(
+                Path::new(&format!("/proc/{pid}")).exists(),
+                "owned permission child exited before Quit"
+            );
+        }
+    }));
     drop(handle);
     rt.request_quit(rune::QuitReason::User);
     until(&mut rt, |rt| {
         assert!(
             rt.find("retry-close").is_none(),
-            "name-fallback profile shutdown failed"
+            "permission profile shutdown failed"
         );
         if rt.state.runtime_handle().is_some() {
             return false;
@@ -7256,22 +7473,44 @@ fn permission_fallback(case: PermissionFallbackCase) {
         match ownership.try_lock() {
             Ok(()) => true,
             Err(std::fs::TryLockError::WouldBlock) => false,
-            Err(error) => panic!("name-fallback profile release failed: {error:?}"),
+            Err(error) => panic!("permission profile release failed: {error:?}"),
         }
     });
-    alive
-        .try_lock()
-        .expect("Quit retained the owned name-fallback child");
-    assert!(
-        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
-        "Quit did not reap the owned child"
-    );
+    let quit_child = catch_unwind(AssertUnwindSafe(|| {
+        if !long && exercised.is_ok() && cleaned.is_ok() {
+            let (alive, pid) = child
+                .as_ref()
+                .expect("completed permission exercise has no child identity");
+            alive
+                .try_lock()
+                .expect("Quit retained the owned permission child");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "Quit did not reap the owned permission child"
+            );
+        }
+    }));
     drop(ownership);
-    let reopened = Profile::open(paths).expect("name-fallback test retained profile ownership");
+    let reopened = Profile::open(paths).expect("permission test retained profile ownership");
     drop(rt);
-    assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
-    assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
-    run(reopened.shutdown()).unwrap();
+    let reopened_handle = reopened.handle();
+    let sessions = run(reopened_handle.acp_sessions());
+    let permissions = run(reopened_handle.acp_permissions());
+    drop(reopened_handle);
+    let shutdown = run(reopened.shutdown());
+    // A pre-launch failure must survive cleanup without missing-marker panics.
+    for result in [exercised, cleaned, quit_child] {
+        if let Err(error) = result {
+            resume_unwind(error);
+        }
+    }
+    shutdown.unwrap();
+    assert!(sessions.unwrap().is_empty());
+    assert!(permissions.unwrap().is_empty());
+    let (_, pid) = child.expect("completed permission exercise has no child identity");
+    assert_eq!(complete_log(&alive_path).unwrap(), format!("{pid}\n"));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    assert_eq!(events(&responses).as_ref(), terminal_frames.as_ref());
 }
 
 #[cfg(target_os = "linux")]

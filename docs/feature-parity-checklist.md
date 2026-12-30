@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5636 mapped / 10334 retained / 4698 pending**, including **265 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5637 mapped / 10334 retained / 4697 pending**, including **264 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -63,6 +63,7 @@ Native case-ledger snapshot: **5636 mapped / 10334 retained / 4698 pending**, in
 | Use a newly started ACP session | After a confirmed Start succeeds, the session selector shows the returned local session handle and a readable card names its owning peer. A separate status message says “Integration started for this app session.” instead of displaying the external agent’s session identifier. | `integrations` |
 | Read an ACP permission request | If the request title is empty, show its supplied name, such as run_cmd, with the owning agent and local session. An empty kind adds no kind label. Reject sends the offered rejection; after delivery, that request’s card disappears. | `integrations` |
 | Read a scalar ACP tool call | A scalar tool call displays “Tool call” with the owning agent and app-local session, without kind or raw-input details. Its request-keyed card keeps Reject available; delivery removes that card. Native local identity replaces the legacy remote session/request text. | `integrations` |
+| Review an ACP request with long raw input | In the scoped 600-character-string case, raw input is omitted instead of showing the legacy 500-character preview plus ellipsis; the owning request remains rejectable. This specific witness is not a universal privacy guarantee. | `integrations` |
 | Review two pending ACP permissions | Independent request-keyed cards identify the owning agent, local session and tool, with Allow once and Reject for each eligible request. In the scoped two-request flow, rejecting the second leaves the first actionable. These cards replace the legacy pending-count, paused/queued markers and option-name summary. | `integrations` |
 | Read an ACP stop reason | After a confirmed Start and Prompt, a successful turn with no reply text displays its returned stop reason, including max_turns. This is display feedback, not enforcement of a turn limit or literal execution of the legacy Run command form. | `integrations` |
 | Answer a stale ACP permission request | Choosing Allow once for a permission request that was already answered or has expired removes the stale permission card and shows “That request was already answered or timed out.” No permission is granted. | `integrations` |
