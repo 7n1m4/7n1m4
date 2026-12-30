@@ -1620,6 +1620,13 @@ fn add_image(s: &mut State, tx: &mut Tx) {
 pub(crate) fn scene_controls(s: &State) -> El {
     let t = &s.theme;
     let busy = s.stage.saving;
+    let has_selection = s.stage.scenes.as_ref().is_some_and(|scenes| {
+        if s.card_id.is_empty() {
+            scenes.active_id().is_some()
+        } else {
+            scenes.active_for_card(&s.card_id).is_some()
+        }
+    });
     let mut body = col()
         .key("stage-scene-controls")
         .w_full()
@@ -1724,7 +1731,7 @@ pub(crate) fn scene_controls(s: &State) -> El {
                 },
                 |s| select_scene(s, None),
             )
-            .disabled(busy),
+            .disabled(busy || !has_selection),
         );
     if let Some(error) = s.stage.message {
         body = body.child(text(error).role("alert").color(t.danger).wrap());
@@ -3400,6 +3407,267 @@ mod tests {
         assert!(tree.contains("stage-background-image"));
         assert!(tree.contains("My scene"));
         assert!(!tree.contains("stage-background-colour"));
+    }
+
+    #[test]
+    fn background_clear_is_disabled_when_the_global_scope_has_no_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+        let profile = anima_runtime::Runtime::open(paths).unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let h = profile.handle();
+        executor.block_on(h.skip_onboarding()).unwrap();
+        let size = (450.0, 600.0);
+        let mut runtime = crate::test_app_with_runtime("stage", size, profile)
+            .headless_runtime(size, rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        assert!(runtime.state.card_id.is_empty());
+        assert!(runtime.state.stage.scenes.is_some());
+        assert!(runtime.state.stage.background.id.is_none());
+        runtime.click("stage-more");
+        runtime.click("stage-backgrounds");
+        runtime.update(|_, tx| tx.scroll_into_view("stage-clear-background"));
+        runtime.settle_all();
+        runtime.frame(0.0);
+        let tree = runtime.accessibility_json().to_string();
+        assert_eq!(
+            runtime.state.stage.scenes.as_ref().unwrap().entries().len(),
+            2
+        );
+        assert!(!tree.contains("No scenes yet"));
+        assert!(tree.contains("Cozy tea corner in pastel hues"));
+        assert!(tree.contains("Cute streaming room with pastel decor"));
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .any(
+                    |element| element.key.as_deref() == Some("stage-clear-background")
+                        && element.disabled
+                ),
+            "Clear background must be disabled when the global scope has no selection"
+        );
+        runtime.click("stage-clear-background");
+        assert!(!runtime.state.stage.saving);
+        settled(&mut runtime);
+        assert!(runtime.state.stage.background.id.is_none());
+        assert!(executor.block_on(h.scenes()).unwrap().active_id().is_none());
+
+        let global = executor.block_on(async {
+            let scene = h.add_scene(Some("#171717".into()), None).await.unwrap();
+            h.select_scene(None, Some(scene.id.clone())).await.unwrap();
+            scene.id
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(1.0 / 60.0);
+            let stage = &runtime.state.stage;
+            if !stage.saving
+                && !stage.resolving
+                && stage.scenes.as_ref().and_then(|scenes| scenes.active_id())
+                    == Some(global.as_str())
+                && stage.background.id.as_deref() == Some(global.as_str())
+                && stage.background.tint == Some(0xff17_1717)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the global tint was not refreshed"
+            );
+            std::thread::yield_now();
+        }
+        runtime.update(|_, tx| tx.scroll_into_view("stage-clear-background"));
+        runtime.settle_all();
+        runtime.frame(0.0);
+        assert!(runtime.elements().iter().any(|element| {
+            element.key.as_deref() == Some("stage-clear-background") && !element.disabled
+        }));
+        runtime.click("stage-clear-background");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(1.0 / 60.0);
+            let stage = &runtime.state.stage;
+            if !stage.saving
+                && !stage.resolving
+                && stage
+                    .scenes
+                    .as_ref()
+                    .is_some_and(|scenes| scenes.active_id().is_none())
+                && stage.background.id.is_none()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the global clear was not refreshed"
+            );
+            std::thread::yield_now();
+        }
+        assert!(executor.block_on(h.scenes()).unwrap().active_id().is_none());
+        assert!(runtime.state.stage.background.tint.is_none());
+        assert!(runtime.find("stage-background-colour").is_none());
+        assert!(runtime.elements().iter().any(|element| {
+            element.key.as_deref() == Some("stage-clear-background") && element.disabled
+        }));
+    }
+
+    #[test]
+    fn background_clear_is_disabled_for_an_inherited_global_without_removing_its_tint() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+        let profile = anima_runtime::Runtime::open(paths).unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let h = profile.handle();
+        let (card, global) = executor.block_on(async {
+            h.skip_onboarding().await.unwrap();
+            let global = h.add_scene(Some("#375942".into()), None).await.unwrap();
+            h.select_scene(None, Some(global.id.clone())).await.unwrap();
+            let card = h
+                .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                .await
+                .unwrap();
+            let selected = card.id.clone();
+            h.update::<anima_core::settings::CardsSettings>(move |cards| {
+                cards.active_card_id = selected;
+            })
+            .await
+            .unwrap();
+            (card.id, global.id)
+        });
+        let before = executor.block_on(h.export_card(&card)).unwrap();
+        let size = (450.0, 600.0);
+        let mut runtime = crate::test_app_with_runtime("stage", size, profile)
+            .headless_runtime(size, rune::Env::new(true, 1.0));
+        settled(&mut runtime);
+        assert_eq!(runtime.state.card_id, card);
+        assert_eq!(
+            runtime.state.stage.background.id.as_deref(),
+            Some(global.as_str())
+        );
+        assert_eq!(runtime.state.stage.background.tint, Some(0xff37_5942));
+        assert!(
+            executor
+                .block_on(h.scenes())
+                .unwrap()
+                .active_for_card(&card)
+                .is_none()
+        );
+        runtime.click("stage-more");
+        runtime.click("stage-backgrounds");
+        runtime.update(|_, tx| tx.scroll_into_view("stage-clear-background"));
+        runtime.settle_all();
+        runtime.frame(0.0);
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .any(
+                    |element| element.key.as_deref() == Some("stage-clear-background")
+                        && element.disabled
+                ),
+            "Use library default must be disabled when this character already inherits it"
+        );
+        runtime.click("stage-clear-background");
+        assert!(!runtime.state.stage.saving);
+        settled(&mut runtime);
+        let scenes = executor.block_on(h.scenes()).unwrap();
+        assert_eq!(scenes.active_id(), Some(global.as_str()));
+        assert!(scenes.active_for_card(&card).is_none());
+        assert_eq!(executor.block_on(h.export_card(&card)).unwrap(), before);
+        assert_eq!(
+            runtime.state.stage.background.id.as_deref(),
+            Some(global.as_str())
+        );
+        assert_eq!(runtime.state.stage.background.tint, Some(0xff37_5942));
+        assert!(runtime.find("stage-background-colour").is_some());
+
+        // Choosing the inherited scene still creates an explicit card override.
+        let scene_key = format!("stage-scene-{global}");
+        runtime.update(move |_, tx| tx.scroll_into_view(&scene_key));
+        runtime.settle_all();
+        runtime.frame(0.0);
+        runtime.click(&format!("stage-scene-{global}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(1.0 / 60.0);
+            let stage = &runtime.state.stage;
+            if !stage.saving
+                && !stage.resolving
+                && stage
+                    .scenes
+                    .as_ref()
+                    .and_then(|scenes| scenes.active_for_card(&card))
+                    .is_some_and(|scene| scene.id == global)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the explicit card selection was not refreshed"
+            );
+            std::thread::yield_now();
+        }
+        let saved: Value =
+            serde_json::from_str(&executor.block_on(h.export_card(&card)).unwrap()).unwrap();
+        for mirror in ["active_state", "modules"] {
+            assert_eq!(
+                saved["extensions"]["airi"][mirror]["activeBackgroundId"].as_str(),
+                Some(global.as_str())
+            );
+        }
+        runtime.update(|_, tx| tx.scroll_into_view("stage-clear-background"));
+        runtime.settle_all();
+        runtime.frame(0.0);
+        assert!(runtime.elements().iter().any(|element| {
+            element.key.as_deref() == Some("stage-clear-background") && !element.disabled
+        }));
+        assert_eq!(runtime.state.stage.background.tint, Some(0xff37_5942));
+        runtime.click("stage-clear-background");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            runtime.frame(1.0 / 60.0);
+            let stage = &runtime.state.stage;
+            if !stage.saving
+                && !stage.resolving
+                && stage
+                    .scenes
+                    .as_ref()
+                    .is_some_and(|scenes| scenes.active_for_card(&card).is_none())
+                && stage.background.id.as_deref() == Some(global.as_str())
+                && stage.background.tint == Some(0xff37_5942)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the card clear was not refreshed"
+            );
+            std::thread::yield_now();
+        }
+        let scenes = executor.block_on(h.scenes()).unwrap();
+        assert_eq!(scenes.active_id(), Some(global.as_str()));
+        assert!(scenes.active_for_card(&card).is_none());
+        let saved: Value =
+            serde_json::from_str(&executor.block_on(h.export_card(&card)).unwrap()).unwrap();
+        for mirror in ["active_state", "modules"] {
+            assert_eq!(
+                saved["extensions"]["airi"][mirror]["activeBackgroundId"],
+                "none"
+            );
+        }
+        assert!(runtime.elements().iter().any(|element| {
+            element.key.as_deref() == Some("stage-clear-background") && element.disabled
+        }));
+        assert!(runtime.back_gesture(rune::BackGestureEvent::Committed));
+        runtime.frame(0.0);
+        assert!(runtime.find("stage-background-panel").is_none());
+        assert!(runtime.find("stage-background-colour").is_some());
+        assert_eq!(runtime.state.stage.background.tint, Some(0xff37_5942));
     }
 
     #[test]

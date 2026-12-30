@@ -2103,27 +2103,92 @@ fn remote_plaintext_mcp_save_explains_https_without_echoing_the_target() {
 
 #[test]
 fn mcp_save_updates_only_the_selected_peer_and_reopens_with_write_only_fields_empty() {
-    let mut rt = app();
-    let handle = rt.state.runtime_handle().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
     for name in ["alpha", "beta"] {
         run(handle.save_mcp(McpEdit {
             name: name.into(),
             enabled: true,
             command: SecretUpdate::Set(format!("private-{name}-target")),
+            args: Some(vec![format!("private-{name}-argument")]),
+            env: Some([("API_KEY".into(), format!("private-{name}-environment"))].into()),
+            headers: Some([("Authorization".into(), format!("private-{name}-header"))].into()),
+            token: SecretUpdate::Set(format!("private-{name}-token")),
             ..McpEdit::default()
         }))
         .unwrap();
     }
+    let connection = Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let before: String = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/mcp'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut expected: Json = serde_json::from_str(&before).unwrap();
+    for name in ["alpha", "beta"] {
+        assert!(expected[name]["command"] == format!("private-{name}-target"));
+        assert!(expected[name]["args"][0] == format!("private-{name}-argument"));
+        assert!(expected[name]["env"]["API_KEY"] == format!("private-{name}-environment"));
+        assert!(expected[name]["headers"]["Authorization"] == format!("private-{name}-header"));
+        assert!(expected[name]["token"] == format!("private-{name}-token"));
+    }
+    expected["alpha"]["command"] = json!("private-replacement-target");
+    expected["alpha"]["enabled"] = json!(false);
+    let private_values = [
+        "private-alpha-target",
+        "private-alpha-argument",
+        "private-alpha-environment",
+        "private-alpha-header",
+        "private-alpha-token",
+        "private-beta-target",
+        "private-beta-argument",
+        "private-beta-environment",
+        "private-beta-header",
+        "private-beta-token",
+        "private-replacement-target",
+    ];
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    until(&mut rt, |rt| {
+        rt.state.runtime_handle().is_some()
+            && node(&rt.accessibility_json(), "integrations-loading").is_none()
+    });
     reload(&mut rt);
     rt.click("mcp-edit-alpha");
-    assert_eq!(value(&rt, "integration-command"), "");
+    assert_eq!(value(&rt, "integration-name"), "alpha");
+    assert!(node(&rt.accessibility_json(), "integration-command").is_some());
     type_into(&mut rt, "integration-command", "private-replacement-target");
+    let tree = rt.accessibility_json().to_string();
+    for secret in private_values {
+        assert!(
+            !tree.contains(secret),
+            "the MCP editor exposed a private value"
+        );
+    }
     rt.click("integration-enabled");
     rt.click("integration-save");
     until(&mut rt, |rt| {
         node(&rt.accessibility_json(), "integration-editor").is_none()
             && node(&rt.accessibility_json(), "integrations-loading").is_none()
     });
+    let after: String = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/mcp'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored: Json = serde_json::from_str(&after).unwrap();
+    assert!(
+        stored == expected,
+        "the MCP command edit changed credentials or its sibling"
+    );
     let peers = run(handle.mcp_peers()).unwrap();
     assert_eq!(peers.len(), 2);
     assert!(
@@ -2145,14 +2210,26 @@ fn mcp_save_updates_only_the_selected_peer_and_reopens_with_write_only_fields_em
             .iter()
             .all(|peer| matches!(peer.state, PeerState::Stopped))
     );
-    assert!(
-        !rt.accessibility_json()
-            .to_string()
-            .contains("private-replacement-target")
-    );
+    let tree = rt.accessibility_json().to_string();
+    for secret in private_values {
+        assert!(
+            !tree.contains(secret),
+            "the MCP peer list exposed a private value"
+        );
+    }
     rt.click("mcp-edit-alpha");
-    assert_eq!(value(&rt, "integration-command"), "");
-    assert_eq!(value(&rt, "integration-token"), "");
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "integration-editor").is_some());
+    assert_eq!(value(&rt, "integration-name"), "alpha");
+    assert!(node(&tree, "integration-command").is_some());
+    assert!(node(&tree, "integration-token").is_some());
+    let text = tree.to_string();
+    for secret in private_values {
+        assert!(
+            !text.contains(secret),
+            "the reopened MCP editor exposed a private value"
+        );
+    }
 }
 
 #[test]

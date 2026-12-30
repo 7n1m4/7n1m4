@@ -1846,6 +1846,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scope_switch_rejects_stale_success_and_error_before_the_replacement_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let mut sources = Vec::new();
+        for character in ["A", "B"] {
+            sources.push(source(&handle, character, "observatory").await);
+            let scope = MemoryScope::new(Some(character), Some("observatory")).unwrap();
+            handle
+                .append_journal(
+                    scope.clone(),
+                    JournalKind::Note,
+                    format!("entry {character}"),
+                    None,
+                )
+                .await
+                .unwrap();
+            handle
+                .upsert_summaries(
+                    scope.clone(),
+                    vec![StoredSummary {
+                        id: format!("summary-{character}"),
+                        day: "2026-12-16".into(),
+                        content: format!("summary {character}"),
+                        source_session_ids: vec![],
+                        token_estimate: 12,
+                        created_at: 1,
+                        character_id: Some(character.into()),
+                        universe_id: Some("observatory".into()),
+                    }],
+                )
+                .await
+                .unwrap();
+            handle
+                .upsert_echo_chip(
+                    scope,
+                    StoredEchoChip {
+                        id: format!("chip-{character}"),
+                        character_id: character.into(),
+                        universe_id: Some("observatory".into()),
+                        chip_json: json!({"content": format!("chip {character}"), "type": "mood"})
+                            .to_string(),
+                        created_at: 1,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let mut memory = Memory::default();
+        let initial = memory.begin(sources[0].clone());
+        assert!(memory.complete(&initial, load(&handle, &initial).await));
+        let old = memory.begin(sources[0].clone());
+        let old_success = load(&handle, &old).await;
+        let replacement = memory.begin(sources[1].clone());
+        assert!(matches!(
+            old.cancellation.check(),
+            Err(MemoryError::Cancelled)
+        ));
+        assert!(memory.snapshot.is_none());
+        assert!(memory.loading);
+        assert!(!memory.complete(
+            &old,
+            Err(MemoryError::Runtime(anima_runtime::RuntimeError::Store))
+        ));
+        assert!(memory.snapshot.is_none());
+        assert!(memory.error.is_none());
+        assert!(memory.loading);
+        assert!(
+            memory
+                .visible_journal(memory.snapshot.as_ref())
+                .next()
+                .is_none()
+        );
+        assert!(!memory.complete(&old, old_success));
+        assert!(memory.snapshot.is_none());
+        assert!(memory.error.is_none());
+        assert!(memory.loading);
+
+        assert!(memory.complete(&replacement, load(&handle, &replacement).await));
+        let snapshot = memory.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.scope.character_id(), Some("B"));
+        assert_eq!(snapshot.scope.universe_id(), Some("observatory"));
+        assert_eq!(
+            snapshot
+                .journal
+                .entries
+                .iter()
+                .map(|row| row.content.as_str())
+                .collect::<Vec<_>>(),
+            ["entry B"]
+        );
+        assert_eq!(
+            snapshot
+                .summaries
+                .iter()
+                .map(|row| (row.content.as_str(), row.character_id.as_deref()))
+                .collect::<Vec<_>>(),
+            [("summary B", Some("B"))]
+        );
+        assert_eq!(
+            snapshot
+                .chips
+                .iter()
+                .map(|row| row.character_id.as_str())
+                .collect::<Vec<_>>(),
+            ["B"]
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&snapshot.chips[0].chip_json).unwrap()["content"],
+            "chip B"
+        );
+        assert!(matches!(snapshot.recall, RetrievalResult::Unavailable));
+        assert!(memory.error.is_none());
+        assert!(!memory.loading);
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn late_real_snapshots_and_errors_cannot_replace_the_latest_character() {
         let directory = tempfile::tempdir().unwrap();
         let runtime = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();

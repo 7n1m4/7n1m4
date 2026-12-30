@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use anima_core::memory::JournalKind;
 use anima_core::memory::embedding::{Embedder, EmbeddingError};
+use anima_core::memory::JournalKind;
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::memory::{
     MemoryCancellation, MemoryError, MemoryScope, MemorySource, RetrievalResult,
@@ -149,19 +149,17 @@ async fn journal_scope_search_and_explicit_delete_survive_reopen() {
         row.embedding.is_none(),
         "query results do not expose vectors"
     );
-    assert!(
-        h.search_journal(b.clone(), "メモ", None, MemoryCancellation::default())
-            .await
-            .unwrap()
-            .entries
-            .is_empty()
-    );
+    assert!(h
+        .search_journal(b.clone(), "メモ", None, MemoryCancellation::default())
+        .await
+        .unwrap()
+        .entries
+        .is_empty());
     assert!(!h.delete_journal(a.clone(), &foreign).await.unwrap());
-    assert!(
-        !h.delete_journal(other_universe.clone(), &first)
-            .await
-            .unwrap()
-    );
+    assert!(!h
+        .delete_journal(other_universe.clone(), &first)
+        .await
+        .unwrap());
     assert!(h.delete_journal(a.clone(), &first).await.unwrap());
     assert!(!h.delete_journal(a.clone(), &first).await.unwrap());
     runtime.shutdown().await.unwrap();
@@ -201,7 +199,7 @@ async fn journal_queries_are_independent_and_blank_query_restores_scoped_rows() 
     let h = runtime.handle();
     let a1 = scope("A", Some("u1"));
     let a2 = scope("A", Some("u2"));
-    let b = scope("B", Some("u1"));
+    let b = scope("c2", Some("u1"));
     let lantern = h
         .append_journal(
             a1.clone(),
@@ -223,16 +221,84 @@ async fn journal_queries_are_independent_and_blank_query_restores_scoped_rows() 
         .append_journal(b.clone(), JournalKind::Note, "foreign lantern".into(), None)
         .await
         .unwrap();
+    let universe_only = MemoryScope::new(None, Some("u1")).unwrap();
+    let legacy = h
+        .append_journal(
+            universe_only.clone(),
+            JournalKind::Note,
+            "legacy universe entry".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let other_b_universe = h
+        .append_journal(
+            scope("c2", Some("u2")),
+            JournalKind::Note,
+            "foreign lantern in u2".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let mut expected = vec![other_b_universe.clone()];
+    for index in 0..49 {
+        expected.push(
+            h.append_journal(
+                scope("c2", Some("u2")),
+                JournalKind::Note,
+                format!("independent entry {index}"),
+                None,
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    expected.reverse();
+    let first = h
+        .search_journal(universe_only, "", None, MemoryCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(ids(&first.entries), [legacy.as_str()]);
+    assert!(first.entries[0].character_id.is_none());
+    assert_eq!(first.entries[0].universe_id.as_deref(), Some("u1"));
+    let second = h
+        .search_journal(scope("c2", None), "", None, MemoryCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(second.entries.len(), 50);
+    assert_eq!(
+        ids(&second.entries),
+        expected.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert!(second
+        .entries
+        .iter()
+        .all(|row| row.character_id.as_deref() == Some("c2")
+            && row.universe_id.as_deref() == Some("u2")));
     let found = h
         .search_journal(a1.clone(), " LANTERN ", None, MemoryCancellation::default())
         .await
         .unwrap();
     assert_eq!(ids(&found.entries), vec![lantern.as_str()]);
     let found = h
-        .search_journal(b, "lantern", None, MemoryCancellation::default())
+        .search_journal(
+            scope("c2", None),
+            "lantern",
+            None,
+            MemoryCancellation::default(),
+        )
         .await
         .unwrap();
-    assert_eq!(ids(&found.entries), vec![foreign.as_str()]);
+    assert_eq!(
+        ids(&found.entries),
+        vec![other_b_universe.as_str(), foreign.as_str()]
+    );
+    assert!(found
+        .entries
+        .iter()
+        .all(|row| row.character_id.as_deref() == Some("c2")));
+    assert_eq!(found.entries[0].universe_id.as_deref(), Some("u2"));
+    assert_eq!(found.entries[1].universe_id.as_deref(), Some("u1"));
     let found = h
         .search_journal(a1, " \t ", None, MemoryCancellation::default())
         .await
@@ -344,11 +410,10 @@ async fn summary_batch_is_atomic_authoritative_and_durable() {
         h.summaries(a.clone(), None).await.unwrap(),
         vec![replacement.clone(), survivor]
     );
-    assert!(
-        !h.delete_summary(scope("bea", Some("u1")), "m1")
-            .await
-            .unwrap()
-    );
+    assert!(!h
+        .delete_summary(scope("bea", Some("u1")), "m1")
+        .await
+        .unwrap());
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
@@ -568,13 +633,12 @@ async fn summary_globals_are_visible_but_foreign_or_global_ids_cannot_be_overwri
         h.upsert_summaries(a1.clone(), vec![mismatched]).await,
         Err(MemoryError::ForeignScope)
     ));
-    assert!(
-        !h.summaries(a1, None)
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == "new")
-    );
+    assert!(!h
+        .summaries(a1, None)
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.id == "new"));
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let reopened = Runtime::open(paths).unwrap();
@@ -607,6 +671,9 @@ async fn summary_validation_applies_before_writes_and_accepts_exact_boundaries()
     invalid.push(row);
     let mut row = base.clone();
     row.day = "2026/11/26".into();
+    invalid.push(row);
+    let mut row = base.clone();
+    row.day = "25-11-2026".into();
     invalid.push(row);
     let mut row = base.clone();
     row.content = " \n\t".into();
@@ -666,11 +733,9 @@ async fn summary_listing_has_finite_defaults_and_scope_precedes_limit() {
     let maximum = h.summaries(a.clone(), Some(usize::MAX)).await.unwrap();
     assert_eq!(maximum.len(), 500);
     assert_eq!(maximum.last().unwrap().id, "s-101");
-    assert!(
-        maximum
-            .iter()
-            .all(|r| r.character_id.as_deref() == Some("A"))
-    );
+    assert!(maximum
+        .iter()
+        .all(|r| r.character_id.as_deref() == Some("A")));
     assert_eq!(h.summaries(a, Some(0)).await.unwrap()[0].id, "s-600");
     runtime.shutdown().await.unwrap();
 }
@@ -1449,21 +1514,19 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
     h.upsert_summaries(a.clone(), vec![replacement.clone()])
         .await
         .unwrap();
-    assert!(
-        available(
-            h.retrieve_memories(
-                a.clone(),
-                "old",
-                None,
-                10,
-                Some(backend.clone()),
-                MemoryCancellation::default()
-            )
-            .await
-            .unwrap()
+    assert!(available(
+        h.retrieve_memories(
+            a.clone(),
+            "old",
+            None,
+            10,
+            Some(backend.clone()),
+            MemoryCancellation::default()
         )
-        .is_empty()
-    );
+        .await
+        .unwrap()
+    )
+    .is_empty());
     runtime.shutdown().await.unwrap();
     drop(runtime);
     let reopened = Runtime::open(paths).unwrap();
@@ -1472,21 +1535,19 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
         h.summaries(a.clone(), None).await.unwrap(),
         vec![replacement]
     );
-    assert!(
-        available(
-            h.retrieve_memories(
-                a.clone(),
-                "old",
-                None,
-                10,
-                Some(backend),
-                MemoryCancellation::default()
-            )
-            .await
-            .unwrap()
+    assert!(available(
+        h.retrieve_memories(
+            a.clone(),
+            "old",
+            None,
+            10,
+            Some(backend),
+            MemoryCancellation::default()
         )
-        .is_empty()
-    );
+        .await
+        .unwrap()
+    )
+    .is_empty());
     assert!(h.delete_summary(a.clone(), "m1").await.unwrap());
     assert!(h.summaries(a, None).await.unwrap().is_empty());
     reopened.shutdown().await.unwrap();
@@ -1495,7 +1556,8 @@ async fn editing_or_deleting_summary_invalidates_existing_retrieval_index_durabl
 #[tokio::test]
 async fn normalized_unicode_scope_round_trips_without_prefix_or_case_matches() {
     let tmp = tempfile::tempdir().unwrap();
-    let runtime = Runtime::open(ProfilePaths::preview(tmp.path()).unwrap()).unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
     let h = runtime.handle();
     let character = "界".repeat(128);
     let padded = format!(" \t{character} \n");
@@ -1538,14 +1600,54 @@ async fn normalized_unicode_scope_round_trips_without_prefix_or_case_matches() {
         );
     }
     for character in ["char", "CHAR1"] {
-        assert!(
-            h.echo_chips(scope(character, None))
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(h
+            .echo_chips(scope(character, None))
+            .await
+            .unwrap()
+            .is_empty());
     }
+    let exact_scope = scope("キャラ-é", Some("宇宙-ü"));
+    let exact_id = h
+        .append_journal(exact_scope.clone(), JournalKind::Note, "メモ".into(), None)
+        .await
+        .unwrap();
+    let exact = h
+        .search_journal(
+            exact_scope.clone(),
+            "メモ",
+            None,
+            MemoryCancellation::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids(&exact.entries), [exact_id.as_str()]);
+    assert_eq!(exact.entries[0].content, "メモ");
+    assert_eq!(exact.entries[0].character_id.as_deref(), Some("キャラ-é"));
+    assert_eq!(exact.entries[0].universe_id.as_deref(), Some("宇宙-ü"));
     runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    let exact = reopened
+        .handle()
+        .search_journal(exact_scope, "メモ", None, MemoryCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(ids(&exact.entries), [exact_id.as_str()]);
+    assert_eq!(exact.entries[0].content, "メモ");
+    assert_eq!(exact.entries[0].character_id.as_deref(), Some("キャラ-é"));
+    assert_eq!(exact.entries[0].universe_id.as_deref(), Some("宇宙-ü"));
+    let boundary = reopened
+        .handle()
+        .search_journal(
+            scope(&character, Some("宇宙-🌌")),
+            "メモ",
+            None,
+            MemoryCancellation::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ids(&boundary.entries), [id.as_str()]);
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1671,13 +1773,12 @@ async fn invalid_append_and_closed_runtime_are_errors_not_empty_libraries() {
             Err(MemoryError::InvalidJournal)
         ));
     }
-    assert!(
-        h.search_journal(a.clone(), "", None, MemoryCancellation::default())
-            .await
-            .unwrap()
-            .entries
-            .is_empty()
-    );
+    assert!(h
+        .search_journal(a.clone(), "", None, MemoryCancellation::default())
+        .await
+        .unwrap()
+        .entries
+        .is_empty());
     assert!(matches!(
         events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)

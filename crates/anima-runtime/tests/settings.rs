@@ -1177,6 +1177,85 @@ async fn general_edits_preserve_legacy_choices_and_refuse_to_round_opaque_identi
     runtime.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn oversized_theme_extension_is_readable_but_rejects_edits_without_writes_or_notifications() {
+    let original = r#"{"hue":12.5,"hueDynamic":false,"chromaMultiplier":1.25,"dark":true,"future":{"nested":[{"id":18446744073709551617,"label":"keep"}],"enabled":true},"futureSibling":"untouched"}"#;
+    let (_directory, paths) = seeded_profile(&[(ThemeSettings::KEY, original, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    let before = handle.settings::<ThemeSettings>().await.unwrap();
+    assert_eq!(before.hue, 12.5);
+    assert_eq!(before.chroma_multiplier, 1.25);
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some(original));
+    let mut events = handle.subscribe();
+
+    let result = handle
+        .update::<ThemeSettings>(|theme| theme.dark = false)
+        .await;
+    assert!(matches!(result, Err(SettingsError::Invalid)));
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some(original));
+    assert_eq!(handle.settings::<ThemeSettings>().await.unwrap(), before);
+
+    handle
+        .update::<GeneralSettings>(|general| general.language = "ja".into())
+        .await
+        .unwrap();
+    // This later committed write is an ordered notification barrier: a theme
+    // invalidation from the rejected edit would arrive before General's.
+    assert_eq!(next_setting(&mut events).await, GeneralSettings::KEY);
+    assert_eq!(
+        handle.settings::<GeneralSettings>().await.unwrap().language,
+        "ja"
+    );
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some(original));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn theme_edits_preserve_exact_opaque_integers_and_fractional_fields_after_reopen() {
+    let original = r#"{"hue":12.5,"hueDynamic":false,"chromaMultiplier":1.25,"dark":true,"future":{"nested":[{"id":18446744073709551615,"label":"keep"}],"enabled":true},"futureSibling":"untouched"}"#;
+    let (_directory, paths) = seeded_profile(&[(ThemeSettings::KEY, original, 1)]);
+    let runtime = open(&paths).await;
+    let handle = runtime.handle();
+    assert_eq!(handle.settings::<ThemeSettings>().await.unwrap().hue, 12.5);
+    assert_eq!(raw(&paths, ThemeSettings::KEY).as_deref(), Some(original));
+    let mut events = handle.subscribe();
+    let saved = handle
+        .update::<ThemeSettings>(|theme| {
+            theme.hue = 17.58;
+            theme.chroma_multiplier = 0.75;
+            theme.dark = false;
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.hue, 17.58);
+    assert_eq!(saved.chroma_multiplier, 0.75);
+    assert!(!saved.dark);
+    assert!(!saved.hue_dynamic);
+    assert_eq!(next_setting(&mut events).await, ThemeSettings::KEY);
+    drop(handle);
+    runtime.shutdown().await.unwrap();
+
+    let reopened = open(&paths).await;
+    assert_eq!(
+        reopened.handle().settings::<ThemeSettings>().await.unwrap(),
+        saved
+    );
+    let persisted = stored(&paths, ThemeSettings::KEY);
+    assert_eq!(persisted["hue"], 17.58);
+    assert_eq!(persisted["chromaMultiplier"], 0.75);
+    assert_eq!(persisted["dark"], false);
+    assert_eq!(persisted["hueDynamic"], false);
+    assert_eq!(
+        persisted["future"]["nested"][0]["id"].as_u64(),
+        Some(u64::MAX)
+    );
+    assert_eq!(persisted["future"]["nested"][0]["label"], "keep");
+    assert_eq!(persisted["future"]["enabled"], true);
+    assert_eq!(persisted["futureSibling"], "untouched");
+    reopened.shutdown().await.unwrap();
+}
+
 #[cfg(target_os = "linux")]
 async fn open_registered(paths: &ProfilePaths, config: &std::path::Path) -> Runtime {
     let paths = paths.clone();

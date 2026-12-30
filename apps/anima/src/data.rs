@@ -354,6 +354,7 @@ pub(crate) async fn save_session_export(
 pub struct Data {
     selection: ArchiveSelection,
     operation: Option<ImportOperation>,
+    import_generation: u64,
     choosing_export: Option<ExportSource>,
     pending: Option<PendingImport>,
     busy: bool,
@@ -410,6 +411,7 @@ impl Data {
         self.error = None;
         self.feedback = None;
         self.busy = true;
+        self.import_generation = self.import_generation.wrapping_add(1);
         let operation = ImportOperation::default();
         self.operation = Some(operation.clone());
         Some(operation)
@@ -702,8 +704,8 @@ fn export(s: &mut State, tx: &mut Tx, source: ExportSource) {
     });
 }
 
-fn confirm(s: &mut State) {
-    if !s.ready() {
+fn confirm(s: &mut State, expected: &ImportOperation) {
+    if !s.ready() || !s.data.accepts(expected) {
         return;
     }
     let Some((operation, pending)) = s.data.confirm_import() else {
@@ -822,13 +824,28 @@ pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 s.data.cancel()
             }));
         }
-    } else if let Some(review) = s.data.review() {
+    } else if let (Some(review), Some(operation)) = (s.data.review(), s.data.operation.as_ref()) {
+        let operation = operation.clone();
+        // A held press belongs to this review lifetime, even if another document
+        // later presents identical text and controls at the same position.
+        let actions = col()
+            .key(format!("data-import-actions-{}", s.data.import_generation))
+            .w_full()
+            .gap(16.0)
+            .child(theme::primary(
+                t,
+                "data-confirm-import",
+                "Import this document",
+                move |s| confirm(s, &operation),
+            ))
+            .child(theme::button(t, "data-cancel-import", "Cancel", |s| {
+                s.data.cancel()
+            }));
         body = body.child(col().key("data-import-review").role("region").label("Review import").w_full().gap(16.0)
             .child(theme::title(t, "Review before importing"))
             .child(theme::hint(t, &review))
             .child(theme::hint(t, "Nothing has been imported yet. This applies only the document you just reviewed."))
-            .child(theme::primary(t, "data-confirm-import", "Import this document", confirm))
-            .child(theme::button(t, "data-cancel-import", "Cancel", |s| s.data.cancel())));
+            .child(actions));
     } else if s.data.scrub_review {
         body = body.child(col().key("data-scrub-review").w_full().gap(16.0)
             .child(theme::title(t, "Extract images from chat history?"))
@@ -1000,6 +1017,7 @@ pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if let Some(receipt) = receipt {
         page = page.child(
             col()
+                .key("data-receipt")
                 .w_full()
                 .max_h(cx.window_size().1 / 3.0)
                 .scroll(ScrollSpec::default())
@@ -1008,6 +1026,7 @@ pub(crate) fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     page.child(
         col()
+            .key("data-content")
             .w_full()
             .grow(1.0)
             .min_h(0.0)

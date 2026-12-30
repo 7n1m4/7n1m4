@@ -2167,6 +2167,94 @@ fn library_refresh_recovers_changed_and_deleted_rows_when_the_shell_snapshot_is_
     assert!(!has(&rt, "library-error"));
 }
 
+#[test]
+fn card_initial_list_failure_shows_error_not_empty_and_refresh_recovers() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor
+        .block_on(profile.handle().skip_onboarding())
+        .unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let mut rt = anima_app::test_app_with_runtime("settings", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    wait_for(&mut rt, |rt| has(rt, "settings-route-area-card"));
+    // Fail the first Cards page, after the profile itself has become usable.
+    db.execute_batch(
+        "insert into cards(id,name,document,created_at,updated_at)
+        values('broken','Repair me',cast('PRIVATE-CARD-DOCUMENT' as blob),1,1);",
+    )
+    .unwrap();
+    rt.activate("settings-route-area-card");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-loading")
+    });
+    let tree = rt.accessibility_json();
+    let error = node(&tree, "library-error").unwrap();
+    assert!(
+        error
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap()
+            .starts_with("Could not refresh characters.")
+    );
+    for absent in [
+        "library-empty",
+        "library-status",
+        "library-load-more",
+        "card-broken",
+    ] {
+        assert!(node(&tree, absent).is_none(), "unexpected state: {absent}");
+    }
+    let visible = tree.to_string();
+    for absent in [
+        "PRIVATE-CARD-DOCUMENT",
+        "Invalid column type",
+        "not available on the local daemon",
+        "unsupported",
+    ] {
+        assert!(
+            !visible.contains(absent),
+            "unexpected read-failure message: {absent}"
+        );
+    }
+    // Error is not a successful empty list. Only a successful retry may show it.
+    db.execute("delete from cards where id='broken'", [])
+        .unwrap();
+    rt.activate("library-refresh");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-empty") && !has(rt, "library-loading")
+    });
+    assert!(!has(&rt, "library-error"));
+    db.execute_batch(
+        r#"insert into cards(id,name,document,created_at,updated_at) values
+        ('neko','Neko Alpha','{"name":"Neko Alpha"}',1,2),
+        ('luna','Luna Import','{"name":"Luna Import"}',1,1);"#,
+    )
+    .unwrap();
+    rt.activate("library-refresh");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-neko") && has(rt, "card-luna") && !has(rt, "library-loading")
+    });
+    let tree = rt.accessibility_json();
+    assert!(has_name(node(&tree, "card-neko").unwrap(), "Neko Alpha"));
+    assert!(has_name(node(&tree, "card-luna").unwrap(), "Luna Import"));
+    assert!(!has(&rt, "library-empty") && !has(&rt, "library-error"));
+    assert_eq!(
+        executor
+            .block_on(handle(&rt).cards())
+            .unwrap()
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        ["neko", "luna"]
+    );
+}
+
 fn session_library(seed: &str) -> (tempfile::TempDir, rusqlite::Connection, Runtime<State>) {
     session_library_with_recipient(seed, None)
 }

@@ -826,13 +826,17 @@ fn an_intentional_no_body_does_not_inherit_a_default_but_an_explicit_card_pick_t
 #[test]
 fn expression_and_motion_filters_commit_by_raw_key_without_replacing_the_catalog() {
     let mut expected = catalog();
+    expected["catalog"][0]["expressionCapabilities"] = json!([
+        {"rawKey":"Joy","label":"Joy","usable":true,"capExtra":"keep-cap"},
+        {"rawKey":"Fcl_ALL_Angry","usable":false}
+    ]);
     let mut p = Panel::new(expected.clone());
-    assert!(p.visible("Emotions (1/2)") && p.visible("Happy") && !p.visible("Angry"));
+    assert!(p.visible("Emotions (1/2)") && p.visible("Joy") && !p.visible("Fcl_ALL_Angry"));
     assert!(!p.visible("private.vrm"));
     p.press("model-all");
-    assert!(p.visible("Angry") && !p.state("model-use-1", "checked"));
+    assert!(p.visible("Fcl_ALL_Angry") && !p.state("model-use-1", "checked"));
     p.press("model-usable");
-    assert!(!p.visible("Angry"));
+    assert!(!p.visible("Fcl_ALL_Angry"));
     assert_eq!(p.raw(), (expected.clone(), 0));
     p.press("model-all");
     p.save("model-use-1");
@@ -843,20 +847,23 @@ fn expression_and_motion_filters_commit_by_raw_key_without_replacing_the_catalog
     p.press("model-rename-0");
     p.input("model-label", "Changed");
     p.press("model-cancel-label");
-    assert!(!p.has("model-label") && p.visible("Happy"));
+    assert!(!p.has("model-label") && p.visible("Joy"));
     assert_eq!(p.raw().0, expected);
     p.press("model-rename-0");
-    p.input("model-label", "  Joy  ");
+    p.input("model-label", "Happy");
     p.enter();
     p.wait("model-customizer-saved");
-    expected["catalog"][0]["expressionCapabilities"][0]["label"] = json!("Joy");
+    expected["catalog"][0]["expressionCapabilities"][0]["label"] = json!("Happy");
     p.reload();
-    assert!(p.visible("Joy") && !p.visible("Happy") && p.visible("Raw key: happy"));
+    assert!(p.visible("Happy") && p.visible("Raw key: Joy"));
     assert_eq!(p.raw().0, expected);
     p.press("model-rename-0");
     p.input("model-label", "   ");
     p.save("model-save-label");
-    expected["catalog"][0]["expressionCapabilities"][0]["label"] = json!("happy");
+    expected["catalog"][0]["expressionCapabilities"][0]["label"] = json!("Joy");
+    p.reload();
+    assert!(p.visible("Joy") && !p.visible("Happy") && p.visible("Raw key: Joy"));
+    assert_eq!(p.raw().0, expected);
     p.press("model-motions");
     assert!(p.visible("Motions (1/2)") && p.visible("Wave") && !p.visible("clap"));
     p.press("model-all");
@@ -924,19 +931,26 @@ fn renamed_filter_spans_tabs_and_blank_and_missing_labels_fall_back_to_raw_keys(
 fn missing_id_requires_explicit_selection_and_switching_models_never_changes_playback_selection() {
     let mut section = catalog();
     section["modelId"] = json!("missing-model");
+    section["catalog"][0]["expressionCapabilities"] = json!([
+        {"rawKey":"Joy","label":"Joy","usable":true,"capExtra":"keep-cap"},
+        {"rawKey":"Fcl_ALL_Angry","usable":false}
+    ]);
     let mut p = Panel::new(section.clone());
-    assert!(p.has("model-customizer-empty") && !p.has("model-emotions") && !p.visible("Happy"));
+    assert!(p.has("model-customizer-empty") && !p.has("model-emotions") && !p.visible("Joy"));
     assert_eq!(p.raw(), (section.clone(), 0));
     p.press("model-select-0");
     p.wait("model-emotions");
+    assert!(p.visible("Joy") && p.visible("Emotions (1/2)"));
     p.save("model-use-0");
     section["catalog"][0]["expressionCapabilities"][0]["usable"] = json!(false);
+    assert_eq!(p.raw().0, section);
+    assert!(p.visible("Emotions (0/2)") && !p.visible("Joy"));
     p.press("model-choose");
     p.press("model-select-1");
     p.wait("model-emotions");
-    assert!(p.visible("Bravo") && p.visible("Emotions (1/1)") && !p.visible("Happy"));
+    assert!(p.visible("Bravo") && p.visible("Emotions (1/1)") && !p.visible("Joy"));
     p.reload();
-    assert!(p.visible("Bravo") && !p.visible("Happy"));
+    assert!(p.visible("Bravo") && p.visible("Emotions (1/1)") && !p.visible("Joy"));
     assert_eq!(p.raw().0, section);
     assert!(p.ui.file_dialog().is_none());
 }
@@ -1059,6 +1073,17 @@ fn empty_malformed_and_ambiguous_catalogs_never_write_and_reload_recovers_withou
         assert_eq!(p.raw(), (empty, 0));
     }
     for (field, value) in [
+        (
+            "expressionCapabilities",
+            json!([{"rawKey":42,"label":"Joy","usable":true}]),
+        ),
+        (
+            "expressionCapabilities",
+            json!([
+                {"rawKey":"Joy","label":"Joy","usable":true},
+                {"rawKey":42,"label":"Bad","usable":true}
+            ]),
+        ),
         (
             "expressionCapabilities",
             json!([{"rawKey":"Joy"},{"rawKey":123}]),
@@ -1347,6 +1372,7 @@ fn effect_keyword_add_remove_and_reset_survive_separate_reloads_without_touching
 #[test]
 fn absent_and_sparse_effect_maps_are_distinct_and_only_successful_binds_clear_their_input() {
     let mut section = catalog();
+    assert!(section["catalog"][0].get("vfxMappings").is_none());
     let mut p = Panel::new(section.clone());
     p.press("model-vfx");
     assert!(p.visible("Remove angry"));
@@ -1354,8 +1380,11 @@ fn absent_and_sparse_effect_maps_are_distinct_and_only_successful_binds_clear_th
     p.press("model-emotions");
     p.save("model-use-0");
     section["catalog"][0]["expressionCapabilities"][0]["usable"] = json!(false);
-    assert_eq!(p.raw().0, section);
+    let committed = p.raw();
+    assert_eq!(committed.0, section);
+    assert!(committed.0["catalog"][0].get("vfxMappings").is_none());
     p.reload();
+    assert_eq!(p.raw(), committed);
     p.press("model-vfx");
     assert!(p.visible("Remove angry") && p.visible("Remove calm"));
     p.input("model-input-fire", "Blaze");

@@ -843,6 +843,68 @@ fn reselecting_a_failed_palette_clears_the_alert_and_discard_restores_the_saved_
 }
 
 #[test]
+fn appearance_rejects_oversized_theme_extension_keeps_draft_and_leaves_general_editable() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let original = r#"{"hue":12.5,"hueDynamic":true,"chromaMultiplier":1.25,"dark":false,"future":{"nested":[{"id":18446744073709551617,"label":"opaque-theme-private-marker"}],"enabled":true},"futureSibling":"untouched"}"#;
+    seed(&paths, ThemeSettings::KEY, original);
+    seed(
+        &paths,
+        GeneralSettings::KEY,
+        r#"{"language":"fr","disableTransitions":true,"futureGeneral":{"id":18446744073709551615}}"#,
+    );
+    let mut ui = preferences(&paths);
+    press(&mut ui, "settings-route-area-appearance");
+    let swatch = "theme-swatch-bloom-indigo";
+    wait_for(&mut ui, swatch);
+    press(&mut ui, swatch);
+    let draft = ui.accessibility_json();
+    assert!(state(&draft, swatch, "selected"));
+    assert!(!state(&draft, "appearance-save", "disabled"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+    press(&mut ui, "appearance-save");
+    let tree = wait_for_tree(&mut ui, "theme save outcome", |tree| {
+        node(tree, "appearance-error").is_some() || node(tree, "appearance-saved").is_some()
+    });
+    let error = node(&tree, "appearance-error")
+        .expect("an unpreservable opaque integer must reject the real Appearance Save");
+    assert_eq!(error.get("role").and_then(Node::as_str), Some("alert"));
+    assert_eq!(
+        error.get("name").and_then(Node::as_str),
+        Some("Appearance could not be saved. Your changes are still here; please retry.")
+    );
+    assert!(!tree.to_string().contains("opaque-theme-private-marker"));
+    assert!(node(&tree, "appearance-saved").is_none());
+    assert!(state(&tree, swatch, "selected"));
+    assert!(!state(&tree, "appearance-save", "disabled"));
+    assert!(!state(&tree, "appearance-discard", "disabled"));
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+
+    press(&mut ui, "settings-back");
+    assert_eq!(ui.state.screen, Screen::Settings);
+    let general = wait_for(&mut ui, "general-reduce-motion");
+    assert!(state(&general, "general-reduce-motion", "checked"));
+    press(&mut ui, "general-reduce-motion");
+    press(&mut ui, "general-save");
+    wait_for(&mut ui, "general-saved");
+    let saved_general = stored(&paths, GeneralSettings::KEY);
+    assert_eq!(saved_general["disableTransitions"], false);
+    assert_eq!(saved_general["language"], "fr");
+    assert_eq!(
+        saved_general["futureGeneral"]["id"].as_u64(),
+        Some(u64::MAX)
+    );
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+
+    press(&mut ui, "settings-route-area-appearance");
+    let retained = wait_for(&mut ui, "appearance-error");
+    assert!(state(&retained, swatch, "selected"));
+    assert!(!state(&retained, "appearance-save", "disabled"));
+    assert!(node(&retained, "appearance-saved").is_none());
+    assert_eq!(raw_stored(&paths, ThemeSettings::KEY), original);
+}
+
+#[test]
 fn narrow_palette_fits_the_selected_signature_cyan_label_and_touch_target() {
     let size = (320., 560.);
     let mut ui =

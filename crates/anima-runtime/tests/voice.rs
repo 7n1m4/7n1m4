@@ -773,56 +773,81 @@ async fn interrupt_threshold_and_replace_preserve_pending_survivors() {
 
 #[tokio::test]
 async fn stop_during_preparation_discards_late_media_and_queued_tail() {
-    let voice = Voice::default();
-    let (backend, mut calls, mut events) = make_backend(VoiceSettings::default());
-    let old = voice
-        .enqueue(
-            Arc::clone(&backend),
-            SpeechInput::Text("A pending synthesis.".into()),
-            IntentOptions::default(),
-        )
-        .unwrap();
-    let Call::Synthesize(_, delayed) = next(&mut calls).await else {
-        panic!()
-    };
-    let tail = audio(
-        &voice,
-        &backend,
-        "tail",
-        0.2,
-        SpeechPriority::Normal,
-        IntentBehavior::Queue,
-    );
-    let tail_two = audio(
-        &voice,
-        &backend,
-        "tail-two",
-        0.25,
-        SpeechPriority::Normal,
-        IntentBehavior::Queue,
-    );
-    voice.stop();
-    let fresh = audio(
-        &voice,
-        &backend,
-        "fresh",
-        0.3,
-        SpeechPriority::Normal,
-        IntentBehavior::Queue,
-    );
-    finish(&mut calls, 0.3).await;
-    assert!(matches!(old.wait().await, Err(VoiceError::Cancelled)));
-    assert!(matches!(tail.wait().await, Err(VoiceError::Cancelled)));
-    assert!(matches!(tail_two.wait().await, Err(VoiceError::Cancelled)));
-    assert!(delayed.send(Err(VoiceError::Unavailable)).is_err());
-    assert!(!fresh.wait().await.unwrap().aborted);
-    while let Ok(event) = events.try_recv() {
-        assert!(!matches!(
-            event,
-            VoiceEvent::Error(_) | VoiceEvent::Level(_)
-        ));
+    for pending in [
+        [SpeechInput::Pcm(pcm(0.2)), SpeechInput::Pcm(pcm(0.25))],
+        [
+            SpeechInput::Text("First queued synthesis must not start.".into()),
+            SpeechInput::Text("Second queued synthesis must not start.".into()),
+        ],
+    ] {
+        let voice = Voice::default();
+        let (backend, mut calls, mut events) = make_backend(VoiceSettings::default());
+        let old = voice
+            .enqueue(
+                Arc::clone(&backend),
+                SpeechInput::Text("A pending synthesis.".into()),
+                IntentOptions::default(),
+            )
+            .unwrap();
+        let Call::Synthesize(text, delayed) = next(&mut calls).await else {
+            panic!()
+        };
+        assert_eq!(text, "A pending synthesis.");
+        let [tail_input, tail_two_input] = pending;
+        let tail = voice
+            .enqueue(
+                Arc::clone(&backend),
+                tail_input,
+                IntentOptions {
+                    id: Some("tail".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tail_two = voice
+            .enqueue(
+                Arc::clone(&backend),
+                tail_two_input,
+                IntentOptions {
+                    id: Some("tail-two".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        voice.stop();
+        assert!(matches!(old.wait().await, Err(VoiceError::Cancelled)));
+        assert!(matches!(tail.wait().await, Err(VoiceError::Cancelled)));
+        assert!(matches!(tail_two.wait().await, Err(VoiceError::Cancelled)));
+
+        let fresh = voice
+            .enqueue(
+                Arc::clone(&backend),
+                SpeechInput::Text("Fresh synthesis after Stop.".into()),
+                IntentOptions {
+                    id: Some("fresh".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // The sole queue must reach this exact fresh synthesis next. Either
+        // cancelled text tail reaching the backend fails at this barrier.
+        let Call::Synthesize(text, prepared) = next(&mut calls).await else {
+            panic!("cancelled PCM reached playback before fresh synthesis")
+        };
+        assert_eq!(text, "Fresh synthesis after Stop.");
+        assert!(delayed.send(Err(VoiceError::Unavailable)).is_err());
+        prepared.send(Ok(pcm(0.3))).unwrap();
+        finish(&mut calls, 0.3).await;
+        assert!(!fresh.wait().await.unwrap().aborted);
+        assert!(calls.try_recv().is_err());
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event,
+                VoiceEvent::Error(_) | VoiceEvent::Level(_)
+            ));
+        }
+        assert_eq!(voice.pending(), 0);
     }
-    assert_eq!(voice.pending(), 0);
 }
 
 #[tokio::test]

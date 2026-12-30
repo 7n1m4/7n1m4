@@ -127,6 +127,322 @@ fn document(
     )
 }
 
+// Inspect the generated stored ZIP in place; never extract member paths.
+fn stored_archive_members(bytes: &[u8]) -> std::collections::BTreeMap<&str, &[u8]> {
+    vault::inspect_archive(bytes).unwrap();
+    let mut members = std::collections::BTreeMap::new();
+    let mut offset = 0;
+    while bytes.get(offset..offset + 4) == Some(b"PK\x03\x04".as_slice()) {
+        let word = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+        assert_eq!(word(offset + 8), 0, "exported members must be stored");
+        let length =
+            u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap()) as usize;
+        let name_length = usize::from(word(offset + 26));
+        let extra_length = usize::from(word(offset + 28));
+        let name_start = offset + 30;
+        let name = std::str::from_utf8(&bytes[name_start..name_start + name_length]).unwrap();
+        let start = name_start + name_length + extra_length;
+        let end = start + length;
+        assert!(members.insert(name, &bytes[start..end]).is_none());
+        offset = end;
+    }
+    assert_eq!(
+        bytes.get(offset..offset + 4),
+        Some(b"PK\x01\x02".as_slice())
+    );
+    members
+}
+
+fn exported_chat_archive() -> (tempfile::TempDir, rune::Runtime<State>, Vec<u8>, Vec<u8>) {
+    let (root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let mut expected = session_snapshot(
+        "archive-chat",
+        "Archive conversation",
+        "archive-user",
+        17,
+        "雪\nA question",
+    );
+    let answer = anima_store::StoredMessage {
+        id: "archive-assistant".into(),
+        session_id: "archive-chat".into(),
+        role: "assistant".into(),
+        content: "An exact answer ☕".into(),
+        created_at: 3,
+        metadata: json!({"reply":true}),
+    };
+    expected.extend_from_slice(
+        format!(
+            "{{\"type\":\"message\",\"message\":{}}}\n",
+            serde_json::to_string(&answer).unwrap()
+        )
+        .as_bytes(),
+    );
+    executor
+        .block_on(h.import_session(expected.clone()))
+        .unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let db = anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch(
+            "insert into providers (id,kind,config,enabled,updated_at,instance_id,label,is_primary)
+             values ('archive-private-account','open-ai-compatible','{\"api_key\":\"archive-private-key\"}',1,1,'','Archive private account',0);",
+        )?;
+        Ok(())
+    }).unwrap();
+    drop(db);
+    let mut ui = export_page(runtime);
+    ui.click("data-domain-characters");
+    ui.click("data-domain-memory");
+    press_export(&mut ui, "data-export-vault");
+    wait_for(&mut ui, "data-cancel-read");
+    assert_eq!(
+        ui.file_dialog().unwrap().1.file_name.as_deref(),
+        Some("airi-vault-archive.zip")
+    );
+    let destination =
+        FileHandle::from_bytes("airi-vault-archive.zip", b"previous document".to_vec());
+    ui.resolve_file_dialog_handle(Some(destination.clone()))
+        .unwrap();
+    let receipt = wait_for(&mut ui, "The document was saved.");
+    assert!(!receipt.contains("data-error") && !receipt.contains("data-busy"));
+    let bytes = destination.read_bytes().unwrap();
+    (root, ui, bytes, expected)
+}
+
+#[test]
+fn vault_export_action_saves_selected_zip_contents_without_credentials() {
+    let (_root, _ui, bytes, _) = exported_chat_archive();
+    let members = stored_archive_members(&bytes);
+    assert!(members.contains_key("manifest.json"));
+    assert!(members.keys().all(|name| matches!(
+        *name,
+        "manifest.json" | "chats/sessions.json" | "chats/messages.json" | "settings/settings.json"
+    )));
+    let manifest: serde_json::Value = serde_json::from_slice(members["manifest.json"]).unwrap();
+    assert_eq!(manifest["format"], "airi-vault");
+    assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["includes_secrets"], false);
+    let sessions: Vec<anima_store::StoredSession> =
+        serde_json::from_slice(members["chats/sessions.json"]).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        (
+            &*sessions[0].id,
+            &*sessions[0].title,
+            sessions[0].updated_at
+        ),
+        ("archive-chat", "Archive conversation", 17)
+    );
+    let messages: Vec<anima_store::StoredMessage> =
+        serde_json::from_slice(members["chats/messages.json"]).unwrap();
+    let actual: Vec<_> = messages
+        .iter()
+        .map(|m| {
+            (
+                m.id.as_str(),
+                m.session_id.as_str(),
+                m.role.as_str(),
+                m.content.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("archive-user", "archive-chat", "user", "雪\nA question"),
+            (
+                "archive-assistant",
+                "archive-chat",
+                "assistant",
+                "An exact answer ☕"
+            ),
+        ]
+    );
+    for secret in [
+        "archive-private-account",
+        "archive-private-key",
+        "Archive private account",
+    ] {
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn vault_import_action_reviews_then_restores_exact_session_and_messages_once() {
+    let (_source_root, _source_ui, archive, expected) = exported_chat_archive();
+    let (destination_root, runtime) = profile();
+    let database = ProfilePaths::preview(destination_root.path())
+        .unwrap()
+        .data
+        .join("airi.sqlite");
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let mut ui = export_page(runtime);
+    let mut canonical = expected.clone();
+    for confirm in [false, true, true] {
+        ui.click("data-import-vault");
+        wait_for(&mut ui, "data-cancel-read");
+        ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("archive.zip", archive.clone())))
+            .unwrap();
+        let review = wait_for(&mut ui, "data-confirm-import");
+        assert!(review.contains("1 sessions · 2 messages"));
+        assert!(!review.contains("An exact answer") && !review.contains("Archive conversation"));
+        let before = executor.block_on(h.sessions()).unwrap();
+        if !confirm {
+            assert!(before.is_empty());
+            ui.click("data-cancel-import");
+            wait_for(&mut ui, "Cancelled; nothing was changed.");
+            assert!(executor.block_on(h.sessions()).unwrap().is_empty());
+            assert!(ui.state.data.review().is_none());
+            continue;
+        }
+        ui.click("data-confirm-import");
+        let receipt = wait_for(
+            &mut ui,
+            if before.is_empty() {
+                "1 sessions inserted, 0 kept; 2 messages inserted, 0 kept"
+            } else {
+                "0 sessions inserted, 1 kept; 0 messages inserted, 2 kept"
+            },
+        );
+        assert!(!receipt.contains("data-error") && !receipt.contains("data-confirm-import"));
+        let replay = !before.is_empty();
+        let sessions = executor.block_on(h.sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "archive-chat");
+        assert_eq!(
+            sessions[0].title,
+            if replay {
+                "Locally kept"
+            } else {
+                "Archive conversation"
+            }
+        );
+        let history = executor.block_on(h.history("archive-chat")).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|m| (m.id.as_str(), m.role.as_str(), m.content.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("archive-user", "user", "雪\nA question"),
+                (
+                    "archive-assistant",
+                    "assistant",
+                    if replay {
+                        "Locally edited answer"
+                    } else {
+                        "An exact answer ☕"
+                    }
+                ),
+            ]
+        );
+        assert_eq!(
+            executor.block_on(h.export_session("archive-chat")).unwrap(),
+            canonical
+        );
+        if !replay {
+            let db = anima_store::Database::open(&database).unwrap();
+            db.with_connection(|conn| {
+                conn.execute_batch(
+                    "update sessions set title = 'Locally kept' where id = 'archive-chat';
+                     update messages set content = 'Locally edited answer' where id = 'archive-assistant';",
+                )?;
+                Ok(())
+            }).unwrap();
+            canonical = executor.block_on(h.export_session("archive-chat")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn held_import_cannot_confirm_a_replacement_document() {
+    let (_root, runtime) = profile();
+    let h = runtime.handle();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let mut ui = export_page(runtime);
+    let first = session_snapshot("review-a", "Review A", "turn-a", 7, "first document");
+    let second = session_snapshot("review-b", "Review B", "turn-b", 7, "other document");
+    ui.click("data-import-session");
+    wait_for(&mut ui, "data-cancel-read");
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("backup.jsonl", first)))
+        .unwrap();
+    wait_for(&mut ui, "data-confirm-import");
+    let (x, y) = ui.find("data-confirm-import").unwrap();
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.frame(1. / 60.);
+    assert!(
+        ui.pressing(),
+        "the original import decision must really be held"
+    );
+    for key in ["data-cancel-import", "data-import-session"] {
+        ui.update(|_, tx| tx.focus(key.to_owned(), true));
+        ui.frame(1. / 60.);
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(1. / 60.);
+    }
+    wait_for(&mut ui, "data-cancel-read");
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("backup.jsonl", second.clone())))
+        .unwrap();
+    wait_for(&mut ui, "data-confirm-import");
+    assert_eq!(
+        ui.find("data-confirm-import"),
+        Some((x, y)),
+        "same-visible reviews must occupy the original action position"
+    );
+    // Retiring the old action path may safely disarm its press. In either case,
+    // releasing at the old position must not authorize the replacement review.
+    let held_after_replacement = ui.pressing();
+    assert!(ui.state.data.review().is_some());
+    assert!(executor.block_on(h.sessions()).unwrap().is_empty());
+    ui.pointer_up(x, y);
+    ui.frame(1. / 60.);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.state.data.review().is_none()
+        && ui.state.data.feedback().is_none()
+        && ui.state.data.error().is_none()
+        && Instant::now() < deadline
+    {
+        ui.frame(1. / 60.);
+        std::thread::yield_now();
+    }
+    let review = ui.state.data.review();
+    let feedback = ui.state.data.feedback().map(str::to_owned);
+    let error = ui.state.data.error().map(str::to_owned);
+    let session_ids: Vec<_> = executor
+        .block_on(h.sessions())
+        .unwrap()
+        .into_iter()
+        .map(|session| session.id)
+        .collect();
+    assert!(
+        review.is_some() && session_ids.is_empty(),
+        "old consent changed replacement: held={held_after_replacement}, review={review:?}, feedback={feedback:?}, error={error:?}, session_ids={session_ids:?}"
+    );
+    assert!(
+        !ui.accessibility_json()
+            .to_string()
+            .contains("Imported session")
+    );
+    ui.click("data-confirm-import");
+    wait_for(&mut ui, "Imported session (revision 7)");
+    let sessions = executor.block_on(h.sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "review-b");
+    assert_eq!(
+        executor.block_on(h.export_session("review-b")).unwrap(),
+        second
+    );
+    assert!(ui.state.data.review().is_none());
+}
+
 #[test]
 fn data_page_shows_local_session_and_memory_totals_without_provider_details() {
     let root = tempfile::tempdir().unwrap();

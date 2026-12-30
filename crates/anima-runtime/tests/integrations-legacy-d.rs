@@ -539,7 +539,7 @@ async fn mcp_config_edit_preserves_sibling_server_and_masks_nothing_in_projectio
         &directory,
         json!({
             "filesystem": {
-                "transport": "stdio", "command": "node",
+                "transport": "stdio", "command": "npx",
                 "args": ["-y", "srv"],
                 "env": {"API_KEY": "ENV-SECRET"},
                 "headers": {"Authorization": "HEADER-SECRET"},
@@ -551,10 +551,12 @@ async fn mcp_config_edit_preserves_sibling_server_and_masks_nothing_in_projectio
     let peers = handle.mcp_peers().await.unwrap();
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].name, "filesystem");
+    assert!(peers[0].enabled);
     assert!(peers[0].has_secrets);
+    assert_eq!(peers[0].state, PeerState::Stopped);
     assert_eq!(peers[0].transport, Some(McpTransport::Stdio));
     let text = format!("{peers:?}");
-    for secret in ["ENV-SECRET", "HEADER-SECRET", "TOKEN-SECRET"] {
+    for secret in ["npx", "srv", "ENV-SECRET", "HEADER-SECRET", "TOKEN-SECRET"] {
         assert!(!text.contains(secret), "leaked {secret}: {text}");
     }
     handle
@@ -567,6 +569,7 @@ async fn mcp_config_edit_preserves_sibling_server_and_masks_nothing_in_projectio
         .await
         .unwrap();
     let stored = settings_blob(&directory, "settings/mcp").unwrap();
+    assert_eq!(stored["filesystem"]["command"], "node");
     assert_eq!(stored["filesystem"]["token"], "TOKEN-SECRET");
     assert_eq!(stored["filesystem"]["env"]["API_KEY"], "ENV-SECRET");
     assert_eq!(
@@ -574,6 +577,15 @@ async fn mcp_config_edit_preserves_sibling_server_and_masks_nothing_in_projectio
         "HEADER-SECRET"
     );
     assert_eq!(stored["filesystem"]["args"][1], "srv");
+    let peers = handle.mcp_peers().await.unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "filesystem");
+    assert!(peers[0].enabled && peers[0].has_secrets);
+    assert_eq!(peers[0].state, PeerState::Stopped);
+    let text = format!("{peers:?}");
+    for secret in ["node", "srv", "ENV-SECRET", "HEADER-SECRET", "TOKEN-SECRET"] {
+        assert!(!text.contains(secret), "leaked {secret}: {text}");
+    }
     runtime.shutdown().await.unwrap();
 }
 
@@ -658,6 +670,52 @@ async fn mcp_save_rejects_malformed_stored_configuration() {
         handle.save_mcp(mcp_edit("x", true)).await,
         Err(IntegrationError::Storage)
     ));
+
+    write_mcp(
+        &directory,
+        json!({
+            "filesystem": {
+                "transport": "stdio", "command": "npx", "enabled": true,
+                "env": ["API_KEY"],
+                "headers": {"Authorization": "HEADER-SECRET"},
+                "token": SECRET,
+            },
+        }),
+    );
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let connection = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let before: String = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/mcp'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let read_error = handle.mcp_peers().await.unwrap_err();
+    assert!(matches!(read_error, IntegrationError::Storage));
+    assert!(!format!("{read_error:?} {read_error}").contains(SECRET));
+    let save_error = handle
+        .save_mcp(McpEdit {
+            name: "filesystem".into(),
+            enabled: true,
+            command: SecretUpdate::Set("node".into()),
+            ..McpEdit::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(save_error, IntegrationError::Invalid));
+    assert!(!format!("{save_error:?} {save_error}").contains(SECRET));
+    let after: String = connection
+        .query_row(
+            "SELECT value FROM settings WHERE key='settings/mcp'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        after == before,
+        "a rejected command edit changed the malformed MCP row"
+    );
     runtime.shutdown().await.unwrap();
 }
 

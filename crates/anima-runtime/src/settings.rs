@@ -1323,6 +1323,7 @@ pub(crate) fn merged_section<S: PublicSection>(
     if matches!(
         S::KEY,
         GeneralSettings::KEY
+            | ThemeSettings::KEY
             | ChatSettings::KEY
             | AudioDeviceSettings::KEY
             | HearingSettings::KEY

@@ -255,6 +255,149 @@ fn activate(ui: &mut Runtime<anima_app::State>, key: &str) {
 }
 
 #[test]
+fn summary_scope_switch_renders_the_selected_owner_and_clears_previous_summaries() {
+    let mut fixture = Fixture::new();
+    fixture.summary("alpha-summary", "2026-12-16", "Summary for alpha");
+    let beta = fixture
+        .executor
+        .block_on(fixture.handle.create_card(
+            "Beta",
+            json!({"spec": "chara_card_v2", "data": {"name": "Beta"}}).to_string(),
+        ))
+        .unwrap();
+    let beta_scope = MemoryScope::new(Some(&beta.id), Some("observatory")).unwrap();
+    fixture.put_summary(
+        &beta_scope,
+        "beta-summary",
+        "2026-12-17",
+        "Summary for beta",
+        12,
+    );
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-empty").is_some());
+    ui.click("memory-tab-summaries");
+    let tree = ui.accessibility_json();
+    assert!(named(&tree, "Summary for alpha"));
+    assert!(named(&tree, "2026-12-16"));
+    assert!(!named(&tree, "Summary for beta"));
+
+    ui.click("memory-scope-legacy");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-summary-empty").is_some());
+    assert!(!named(&tree, "Summary for alpha"));
+    assert!(!named(&tree, "Summary for beta"));
+    ui.click("memory-scope-character");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Summary for alpha"));
+    assert!(named(&tree, "2026-12-16"));
+    assert!(!named(&tree, "Summary for beta"));
+
+    fixture
+        .executor
+        .block_on(fixture.handle.update::<CardsSettings>(move |settings| {
+            settings.active_card_id = beta.id.clone();
+        }))
+        .unwrap();
+    let tree = wait_for(&mut ui, |tree| named(tree, "Summary for beta"));
+    assert!(named(&tree, "2026-12-17"));
+    assert!(!named(&tree, "Summary for alpha"));
+    assert!(!named(&tree, "2026-12-16"));
+}
+
+#[test]
+fn explicit_journal_search_filters_and_bounds_real_scoped_results() {
+    let mut fixture = Fixture::new();
+    let mut matches = Vec::new();
+    for index in 0..51 {
+        matches.push(fixture.note(
+            &fixture.scope,
+            &format!("milestone {index:02}"),
+            JournalKind::Milestone,
+        ));
+    }
+    fixture.note(&fixture.scope, "A quiet tea note", JournalKind::Note);
+    fixture.note(
+        &fixture.other_universe,
+        "milestone in another universe",
+        JournalKind::Note,
+    );
+    fixture.note(
+        &fixture.other_character,
+        "milestone for another character",
+        JournalKind::Note,
+    );
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "A quiet tea note"));
+    fill(&mut ui, "memory-search", "", "milestone");
+    ui.click("memory-search-submit");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "memory-loading").is_none() && named(tree, "milestone 50")
+    });
+    assert_eq!(input(&tree, "memory-search"), Some("milestone"));
+    for id in matches.iter().skip(1) {
+        assert!(node(&tree, &format!("memory-journal-row-{id}")).is_some());
+    }
+    assert!(node(&tree, &format!("memory-journal-row-{}", matches[0])).is_none());
+    assert!(!named(&tree, "A quiet tea note"));
+    assert!(!named(&tree, "milestone in another universe"));
+    assert!(!named(&tree, "milestone for another character"));
+}
+
+#[test]
+fn failed_journal_search_preserves_query_hides_details_and_refresh_recovers() {
+    let mut fixture = Fixture::new();
+    let id = fixture.note(&fixture.scope, "A searchable local note", JournalKind::Note);
+    fixture.note(
+        &fixture.other_character,
+        "A searchable foreign note",
+        JournalKind::Note,
+    );
+    let created_at = fixture
+        .entries(&fixture.scope)
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .created_at;
+    let database = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "A searchable local note"));
+    fill(&mut ui, "memory-search", "", "searchable");
+    database
+        .with_connection(|connection| {
+            connection.execute(
+            "update journal_entries set created_at = 'SECRET journal read detail' where id = ?1",
+            [&id],
+        )?;
+            Ok(())
+        })
+        .unwrap();
+    ui.click("memory-search-submit");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-error").is_some());
+    assert!(named(
+        &tree,
+        "Memory couldn’t be loaded. Refresh this scope to try again."
+    ));
+    assert!(node(&tree, "memory-loading").is_none());
+    assert!(node(&tree, "memory-journal-empty").is_none());
+    assert!(!format!("{tree:?}").contains("SECRET journal read detail"));
+    database
+        .with_connection(|connection| {
+            connection.execute(
+                "update journal_entries set created_at = ?1 where id = ?2",
+                anima_store::params![created_at, id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    ui.click("memory-refresh");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "memory-loading").is_none() && named(tree, "A searchable local note")
+    });
+    assert_eq!(input(&tree, "memory-search"), Some("searchable"));
+    assert!(node(&tree, "memory-error").is_none());
+    assert!(!named(&tree, "A searchable foreign note"));
+    assert_eq!(fixture.entries(&fixture.scope)[0].id, id);
+}
+
+#[test]
 fn journal_search_clear_append_and_confirmed_delete_use_the_conversation_scope() {
     let mut fixture = Fixture::new();
     fixture.note(

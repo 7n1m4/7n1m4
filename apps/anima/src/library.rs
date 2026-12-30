@@ -2758,4 +2758,398 @@ mod tests {
         );
         assert!(!replacement.contains("Gamma session"));
     }
+
+    const CARD_FIRST: &str = r#"
+        with recursive filler(n) as (values(1) union all select n+1 from filler where n<198)
+        insert into cards(rowid,id,name,document,created_at,updated_at)
+        select n+100,'middle-'||n,'Middle '||n,'{"name":"Middle"}',1,400 from filler;
+        insert into cards(rowid,id,name,document,created_at,updated_at) values
+        (12,'alpha','Alpha character','{"name":"Alpha character"}',1,500),
+        (11,'beta','Beta character','{"name":"Beta character"}',1,200),
+        (10,'gamma','Gamma character','{"name":"Gamma character"}',1,200);"#;
+    const CARD_DRAFT: &str =
+        r#"{"name":"Alpha character","privateDraft":{"keep":[true,null,"雪"]}}"#;
+    const CARD_REPLACEMENT: &str = r#"
+        delete from cards where id in ('beta','gamma');
+        insert into cards(rowid,id,name,document,created_at,updated_at) values
+        (22,'delta','Delta character','{"name":"Delta character"}',1,300),
+        (21,'zeta','Zeta character','{"name":"Zeta character"}',1,300);"#;
+
+    fn settled_cards(ui: &mut Runtime<State>) -> rune::rune_json::Value {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(0.);
+            let list = &ui.state.library;
+            if list.route == Some(Screen::Cards) && !list.loading && !list.more && !list.busy {
+                return ui.accessibility_json();
+            }
+            assert!(Instant::now() < end, "character list did not settle");
+            std::thread::yield_now();
+        }
+    }
+
+    fn card_page_fixture() -> (tempfile::TempDir, Connection, Runtime<State>) {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Profile::open(paths.clone()).unwrap();
+        let db = Connection::open(paths.data.join("airi.sqlite")).unwrap();
+        db.execute_batch(CARD_FIRST).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(profile.handle().skip_onboarding())
+            .unwrap();
+        let mut ui = crate::test_app_with_runtime("cards", SIZE, profile)
+            .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+        settled_cards(&mut ui);
+        assert_eq!(rendered_card_ids(&ui), card_prefix());
+        (root, db, ui)
+    }
+
+    fn card_node<'a>(
+        tree: &'a rune::rune_json::Value,
+        key: &str,
+    ) -> Option<&'a rune::rune_json::Value> {
+        if tree.get("key").and_then(rune::rune_json::Value::as_str) == Some(key) {
+            return Some(tree);
+        }
+        tree.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|child| card_node(child, key))
+    }
+
+    fn rendered_card_ids(ui: &Runtime<State>) -> Vec<String> {
+        fn collect(tree: &rune::rune_json::Value, ids: &mut Vec<String>) {
+            if let Some(id) = tree
+                .get("key")
+                .and_then(rune::rune_json::Value::as_str)
+                .and_then(|key| key.strip_prefix("library-card-row-"))
+            {
+                ids.push(id.to_owned());
+            }
+            if let Some(children) = tree
+                .get("children")
+                .and_then(rune::rune_json::Value::as_array)
+            {
+                for child in children {
+                    collect(child, ids);
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        collect(&ui.accessibility_json(), &mut ids);
+        assert_eq!(
+            ids,
+            ui.state
+                .library
+                .rows
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        );
+        ids
+    }
+
+    fn card_prefix() -> Vec<String> {
+        std::iter::once("alpha".to_owned())
+            .chain((1..=198).rev().map(|n| format!("middle-{n}")))
+            .chain(std::iter::once("beta".to_owned()))
+            .collect()
+    }
+
+    fn current_card_cursor(ui: &Runtime<State>) -> Option<CardCursor> {
+        match &ui.state.library.next {
+            Some(PageRequest::Cards(cursor)) => *cursor,
+            None => None,
+            _ => panic!("expected a character continuation"),
+        }
+    }
+
+    fn activate_card_action(ui: &mut Runtime<State>, key: &str) -> rune::rune_json::Value {
+        let key = key.to_owned();
+        ui.update(move |_, tx| {
+            tx.instant();
+            tx.scroll_into_view(key.clone());
+            tx.focus(key, true);
+        });
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::Enter));
+        settled_cards(ui)
+    }
+
+    fn open_card_draft(ui: &mut Runtime<State>) {
+        activate_card_action(ui, "card-alpha");
+        ui.update(|_, tx| {
+            tx.instant();
+            tx.scroll_into_view("card-document");
+            tx.focus("card-document", true);
+        });
+        ui.frame(0.);
+        ui.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: rune::Mods {
+                cmd: true,
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::Backspace));
+        ui.frame(0.);
+        ui.key(KeyEvent::from(Key::Text(CARD_DRAFT.into())));
+        ui.frame(0.);
+        assert_card_draft(ui);
+    }
+
+    fn assert_card_draft(ui: &Runtime<State>) {
+        let editor = ui.state.library.card.as_ref().unwrap();
+        assert_eq!(editor.saved.as_ref().unwrap().id, "alpha");
+        assert_eq!(editor.document.text, CARD_DRAFT);
+        let runtime = ui.state.runtime_handle().unwrap();
+        let saved = ui
+            .state
+            .executor
+            .block_on(runtime.card("alpha"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.document, r#"{"name":"Alpha character"}"#);
+    }
+
+    // Hold a real Cards result at the same private handoff as the Sessions cases.
+    fn hold_card_continuation(ui: &mut Runtime<State>) -> (u64, Result<LibraryPage, String>) {
+        let count = ui.state.library.rows.len() + PAGE;
+        let mut pending = None;
+        ui.update(|s, _| pending = Some(begin_page(s, count, true)));
+        let (revision, request) = pending.unwrap();
+        assert!(matches!(&request, PageRequest::Cards(Some(_))));
+        let handle = ui.state.runtime_handle().unwrap();
+        let page = ui.state.executor.block_on(request.read(handle, PAGE, None));
+        ui.frame(0.);
+        let tree = ui.accessibility_json();
+        let control = card_node(&tree, "library-load-more").unwrap();
+        assert_eq!(
+            control.get("name").and_then(rune::rune_json::Value::as_str),
+            Some("Loading more…")
+        );
+        assert!(
+            control["states"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|state| state.as_str() == Some("disabled"))
+        );
+        (revision, page)
+    }
+
+    fn assert_card_read_error(ui: &Runtime<State>, prefix: &str) {
+        let tree = ui.accessibility_json();
+        let error = card_node(&tree, "library-error").unwrap();
+        assert!(
+            error
+                .get("name")
+                .and_then(rune::rune_json::Value::as_str)
+                .unwrap()
+                .starts_with(prefix)
+        );
+        let visible = tree.to_string();
+        for private in [
+            "PRIVATE-CARD-DOCUMENT",
+            "Invalid column type",
+            "SELECT",
+            "zeroblob",
+        ] {
+            assert!(
+                !visible.contains(private),
+                "private read detail appeared: {private}"
+            );
+        }
+        assert!(card_node(&tree, "library-status").is_none());
+        assert!(card_node(&tree, "library-loading").is_none());
+    }
+
+    #[test]
+    fn card_pages_append_exact_tied_ids_and_exclude_an_interleaved_newer_insert() {
+        let (_root, db, mut ui) = card_page_fixture();
+        assert_eq!(
+            current_card_cursor(&ui),
+            Some(CardCursor {
+                updated_at: 200,
+                row_id: 11
+            })
+        );
+        db.execute_batch(
+            r#"insert into cards(rowid,id,name,document,created_at,updated_at)
+            values(13,'interleaved','Interleaved','{"name":"Interleaved"}',1,200);"#,
+        )
+        .unwrap();
+        activate_card_action(&mut ui, "library-load-more");
+        let mut expected = card_prefix();
+        expected.push("gamma".into());
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert!(current_card_cursor(&ui).is_none());
+        assert!(card_node(&ui.accessibility_json(), "library-load-more").is_none());
+        activate_card_action(&mut ui, "library-refresh");
+        let mut refreshed = card_prefix();
+        refreshed.pop();
+        refreshed.push("interleaved".into());
+        assert_eq!(rendered_card_ids(&ui), refreshed);
+        assert_eq!(
+            current_card_cursor(&ui),
+            Some(CardCursor {
+                updated_at: 200,
+                row_id: 13
+            })
+        );
+        activate_card_action(&mut ui, "library-load-more");
+        refreshed.extend(["beta".into(), "gamma".into()]);
+        assert_eq!(rendered_card_ids(&ui), refreshed);
+        assert!(current_card_cursor(&ui).is_none());
+        assert!(ui.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn card_page_failure_preserves_prefix_draft_and_cursor_until_retry_succeeds() {
+        let (_root, db, mut ui) = card_page_fixture();
+        open_card_draft(&mut ui);
+        let cursor = current_card_cursor(&ui);
+        db.execute_batch(
+            "update cards set document=cast('PRIVATE-CARD-DOCUMENT' as blob) where id='gamma';",
+        )
+        .unwrap();
+        let (revision, page) = hold_card_continuation(&mut ui);
+        assert!(page.is_err());
+        ui.update(move |s, _| finish_page(s, revision, page));
+        settled_cards(&mut ui);
+        assert_card_read_error(&ui, "Could not load more characters.");
+        assert_eq!(rendered_card_ids(&ui), card_prefix());
+        assert_eq!(current_card_cursor(&ui), cursor);
+        assert_card_draft(&ui);
+        let tree = ui.accessibility_json();
+        let retry = card_node(&tree, "library-load-more").unwrap();
+        assert!(
+            !retry
+                .get("states")
+                .and_then(rune::rune_json::Value::as_array)
+                .is_some_and(|states| states
+                    .iter()
+                    .any(|state| state.as_str() == Some("disabled")))
+        );
+
+        // A failed full refresh must keep that same accepted prefix and cursor too.
+        db.execute_batch(
+            "update cards set document=cast('PRIVATE-CARD-DOCUMENT' as blob) where id='alpha';",
+        )
+        .unwrap();
+        activate_card_action(&mut ui, "library-refresh");
+        assert_card_read_error(&ui, "Could not refresh characters.");
+        assert_eq!(rendered_card_ids(&ui), card_prefix());
+        assert_eq!(current_card_cursor(&ui), cursor);
+        assert_eq!(
+            ui.state.library.card.as_ref().unwrap().document.text,
+            CARD_DRAFT
+        );
+        db.execute_batch(
+            r#"update cards set document='{"name":"Alpha character"}' where id='alpha';
+            update cards set document='{"name":"Gamma character"}' where id='gamma';
+            insert into cards(rowid,id,name,document,created_at,updated_at)
+            values(13,'interleaved','Interleaved','{"name":"Interleaved"}',1,200);"#,
+        )
+        .unwrap();
+        activate_card_action(&mut ui, "library-load-more");
+        let mut expected = card_prefix();
+        expected.push("gamma".into());
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert!(current_card_cursor(&ui).is_none());
+        assert!(card_node(&ui.accessibility_json(), "library-error").is_none());
+        assert_card_draft(&ui);
+    }
+
+    #[test]
+    fn card_refresh_rejects_a_held_successful_continuation_without_losing_the_draft() {
+        let (_root, db, mut ui) = card_page_fixture();
+        open_card_draft(&mut ui);
+        let (revision, page) = hold_card_continuation(&mut ui);
+        assert_eq!(page.as_ref().unwrap().rows[0].id, "gamma");
+        db.execute_batch(CARD_REPLACEMENT).unwrap();
+        activate_card_action(&mut ui, "library-refresh");
+        let mut expected = card_prefix();
+        *expected.last_mut().unwrap() = "delta".into();
+        assert_eq!(rendered_card_ids(&ui), expected);
+        let cursor = Some(CardCursor {
+            updated_at: 300,
+            row_id: 22,
+        });
+        assert_eq!(current_card_cursor(&ui), cursor);
+        ui.update(move |s, _| finish_page(s, revision, page));
+        settled_cards(&mut ui);
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert_eq!(current_card_cursor(&ui), cursor);
+        assert!(card_node(&ui.accessibility_json(), "library-error").is_none());
+        assert_card_draft(&ui);
+        activate_card_action(&mut ui, "library-load-more");
+        expected.push("zeta".into());
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert!(current_card_cursor(&ui).is_none());
+        assert_card_draft(&ui);
+    }
+
+    #[test]
+    fn card_refresh_rejects_a_held_failed_continuation_and_keeps_the_new_cursor() {
+        let (_root, db, mut ui) = card_page_fixture();
+        open_card_draft(&mut ui);
+        db.execute_batch(
+            "update cards set document=cast('PRIVATE-CARD-DOCUMENT' as blob) where id='gamma';",
+        )
+        .unwrap();
+        let (revision, page) = hold_card_continuation(&mut ui);
+        assert!(page.is_err());
+        db.execute_batch(CARD_REPLACEMENT).unwrap();
+        activate_card_action(&mut ui, "library-refresh");
+        let mut expected = card_prefix();
+        *expected.last_mut().unwrap() = "delta".into();
+        assert_eq!(rendered_card_ids(&ui), expected);
+        let cursor = Some(CardCursor {
+            updated_at: 300,
+            row_id: 22,
+        });
+        assert_eq!(current_card_cursor(&ui), cursor);
+        ui.update(move |s, _| finish_page(s, revision, page));
+        settled_cards(&mut ui);
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert_eq!(current_card_cursor(&ui), cursor);
+        assert!(card_node(&ui.accessibility_json(), "library-error").is_none());
+        assert_card_draft(&ui);
+        activate_card_action(&mut ui, "library-load-more");
+        expected.push("zeta".into());
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert!(current_card_cursor(&ui).is_none());
+        assert_card_draft(&ui);
+    }
+
+    #[test]
+    fn card_pending_continuation_disables_reentry_and_installs_each_id_once() {
+        let (_root, _db, mut ui) = card_page_fixture();
+        let cursor = current_card_cursor(&ui);
+        let (revision, page) = hold_card_continuation(&mut ui);
+        ui.update(|_, tx| tx.focus("library-load-more", true));
+        ui.frame(0.);
+        for _ in 0..2 {
+            ui.key(KeyEvent::from(Key::Enter));
+            ui.frame(0.);
+        }
+        assert_eq!(ui.state.library.list_revision, revision);
+        assert!(ui.state.library.more);
+        assert_eq!(current_card_cursor(&ui), cursor);
+        assert_eq!(rendered_card_ids(&ui), card_prefix());
+        ui.update(move |s, _| finish_page(s, revision, page));
+        settled_cards(&mut ui);
+        let mut expected = card_prefix();
+        expected.push("gamma".into());
+        assert_eq!(rendered_card_ids(&ui), expected);
+        assert!(current_card_cursor(&ui).is_none());
+        assert!(card_node(&ui.accessibility_json(), "library-load-more").is_none());
+        assert!(ui.duplicate_keys().is_empty());
+    }
 }
