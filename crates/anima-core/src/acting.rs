@@ -439,6 +439,11 @@ mod tests {
         assert_eq!(parser.feed("<|ACT:emotion=happy|>", false).len(), 1);
 
         assert!(parser.feed("<|ACT:emotion=\"calm\"", true).is_empty());
-        assert_eq!(parser.feed("<|ACT:emotion=calm|>", false).len(), 1);
+        // A discarded incomplete marker must not be resurrected by a later
+        // terminator or contribute a stale cue to the next marker.
+        assert!(parser.feed("|>", false).is_empty());
+        let cues = parser.feed("<|ACT:emotion=happy|>", false);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].tag, "happy");
     }
 }

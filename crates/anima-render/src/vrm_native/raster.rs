@@ -348,10 +348,32 @@ mod tdd_w145_tests {
 
     #[test]
     fn empty_vertex_slice_leaves_target_cleared() {
-        // Two vertices cannot form a triangle: the indexed draw is a no-op
-        // and the target stays cleared (real path, no empty-accessor fixture).
-        let target = rasterize_positions(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 8, 8);
-        assert_cleared(&target);
+        let file = tempfile::Builder::new().suffix(".gltf").tempfile().unwrap();
+        std::fs::write(file.path(), br#"{"asset":{"version":"2.0"}}"#).unwrap();
+        let empty = Engine::load(file.path()).expect("load mesh-free glTF");
+        assert_eq!(empty.primitive_count(), 0);
+        let pair = engine_with_positions(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+        assert_eq!(pair.primitive_count(), 1);
+        let visible =
+            engine_with_positions(&[[0.25, 0.25, 0.0], [1.25, 0.25, 0.0], [0.25, 1.25, 0.0]]);
+        let mut target = RasterTarget::new(8, 8);
+        let camera = Camera::default();
+        let unmapped = HashMap::new();
+        let covered = 3 * 8 + 4;
+        for (case, engine) in [("no meshes", &empty), ("two vertices", &pair)] {
+            rasterize(&mut target, &visible, &[], &unmapped, &unmapped, &camera);
+            assert_eq!(target.pixels[covered * 4 + 3], 255, "before {case}");
+            assert_eq!(target.depth[covered], 0.0, "before {case}");
+
+            rasterize(&mut target, engine, &[], &unmapped, &unmapped, &camera);
+            assert_eq!(target.pixels, [0; 256], "stale color after {case}");
+            assert_eq!(
+                target.depth,
+                [f32::INFINITY; 64],
+                "stale depth after {case}"
+            );
+            assert_cleared(&target);
+        }
     }
 
     #[test]

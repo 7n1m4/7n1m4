@@ -369,6 +369,30 @@ mod tdd_w122_tests {
         let h_back: ProviderValidationHash =
             serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
         assert_eq!(h_back, h);
+
+        let expected_state = serde_json::json!({
+            "instanceId": "prov-1",
+            "validated": true,
+            "validationBypassed": false,
+            "hash": {"algorithm": "sha256", "value": "deadbeef"}
+        });
+        let expected_hash = serde_json::json!({"algorithm": "sha256", "value": "deadbeef"});
+        assert_eq!(serde_json::to_value(&s).unwrap(), expected_state);
+        assert_eq!(serde_json::to_value(&h).unwrap(), expected_hash);
+
+        let decoded: ProviderValidationHash = serde_json::from_value(expected_hash).unwrap();
+        assert_eq!(decoded.algorithm, "sha256");
+        assert_eq!(decoded.value, "deadbeef");
+
+        let stored = serde_json::json!({
+            "instanceId": "prov-1",
+            "validated": true,
+            "validationBypassed": false,
+            "hash": {"algorithm": "sha256", "value": "deadbeef"},
+            "lastValidated": 1_700_000_000_000_i64
+        });
+        let restored: ProviderValidationState = serde_json::from_value(stored).unwrap();
+        assert_eq!(restored, s);
     }
 
     #[test]

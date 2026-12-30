@@ -119,12 +119,87 @@ fn tool_descriptor_round_trip_matches_wire_shape() {
 
 #[test]
 fn tool_descriptor_absent_fields_are_empty_and_none() {
-    let desc = McpToolDescriptor {
-        name: "ping".to_string(),
-        description: None,
-        input_schema: Map::new(),
-    };
+    let mut server = mockito::Server::new();
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")}
+            }
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "network", "version": "1.0"}
+                }
+            })
+            .to_string(),
+        )
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .with_status(202)
+        .create();
+    let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+    client.initialize().unwrap();
+    initialize.assert();
+    initialized.assert();
 
+    let mut list = |id: u64, tool: serde_json::Value| {
+        server
+            .mock("POST", "/mcp")
+            .match_body(mockito::Matcher::Json(json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}
+            })))
+            .with_header("content-type", "application/json")
+            .with_body(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [tool]}}).to_string())
+            .expect(1)
+            .create()
+    };
+    let populated = list(
+        2,
+        json!({
+            "name": "ping", "description": "Ping a host",
+            "inputSchema": {
+                "type": "object", "required": ["host"],
+                "properties": {"host": {"type": "string"}}
+            }
+        }),
+    );
+    let first = client.tools_list().unwrap();
+    let [ping] = first.as_slice() else {
+        panic!("expected only the populated ping descriptor, got {first:?}");
+    };
+    assert_eq!(ping.name, "ping");
+    assert_eq!(ping.description.as_deref(), Some("Ping a host"));
+    let expected = Map::from_iter([
+        ("type".to_owned(), json!("object")),
+        ("required".to_owned(), json!(["host"])),
+        ("properties".to_owned(), json!({"host": {"type": "string"}})),
+    ]);
+    assert_eq!(ping.input_schema, expected);
+
+    let name_only = list(3, json!({"name": "ping"}));
+    let second = client.tools_list().unwrap();
+    populated.assert();
+    name_only.assert();
+    let delete = server.mock("DELETE", "/mcp").with_status(204).create();
+    client.close();
+    delete.assert();
+
+    let [desc] = second.as_slice() else {
+        panic!("expected only the name-only ping descriptor, got {second:?}");
+    };
     assert_eq!(desc.name, "ping");
     assert_eq!(desc.description, None);
     assert!(desc.input_schema.is_empty());

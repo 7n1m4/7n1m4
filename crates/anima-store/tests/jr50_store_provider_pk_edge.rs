@@ -37,25 +37,48 @@ fn opening_fresh_in_memory_store_applies_all_migrations() {
 
 #[test]
 fn saving_two_instances_same_id_different_instance_id_stores_both() {
-    let db = mem_db();
-    let repo = ProviderRepo::new(db.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("providers.sqlite");
+    {
+        let repo = ProviderRepo::new(Database::open(&path).unwrap());
+        repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000))
+            .unwrap();
+        repo.upsert(&provider("prov-a", "inst-2", "beta", 1001))
+            .unwrap();
 
-    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000)).unwrap();
-    repo.upsert(&provider("prov-a", "inst-2", "beta", 1001)).unwrap();
+        let all = repo.list().unwrap();
+        assert_eq!(all.len(), 2, "expected both composite-PK rows to coexist");
+        let inst1 = repo.get_instance("prov-a", "inst-1").unwrap().unwrap();
+        let inst2 = repo.get_instance("prov-a", "inst-2").unwrap().unwrap();
+        assert_eq!(inst1.label, "alpha");
+        assert_eq!(inst2.label, "beta");
 
+        repo.upsert(&provider("prov-b", "inst-1", "gamma", 1002))
+            .unwrap();
+    }
+
+    let repo = ProviderRepo::new(Database::open(&path).expect("reopen provider store"));
+    let expected = [
+        ("prov-a", "inst-1", "alpha", 1000),
+        ("prov-a", "inst-2", "beta", 1001),
+        ("prov-b", "inst-1", "gamma", 1002),
+    ];
     let all = repo.list().unwrap();
-    assert_eq!(all.len(), 2, "expected both composite-PK rows to coexist");
-
-    let inst1 = repo
-        .get_instance("prov-a", "inst-1")
-        .unwrap()
-        .unwrap();
-    let inst2 = repo
-        .get_instance("prov-a", "inst-2")
-        .unwrap()
-        .unwrap();
-    assert_eq!(inst1.label, "alpha");
-    assert_eq!(inst2.label, "beta");
+    assert_eq!(all.len(), expected.len());
+    for (id, instance_id, label, updated_at) in expected {
+        let row = repo.get_instance(id, instance_id).unwrap().unwrap();
+        assert_eq!(row.id, id);
+        assert_eq!(row.instance_id, instance_id);
+        assert_eq!(row.label, label);
+        assert_eq!(row.updated_at, updated_at);
+        assert!(
+            all.iter().any(|listed| listed.id == id
+                && listed.instance_id == instance_id
+                && listed.label == label),
+            "missing {id}/{instance_id} with label {label}"
+        );
+    }
+    assert!(repo.get_instance("prov-b", "inst-2").unwrap().is_none());
 }
 
 #[test]

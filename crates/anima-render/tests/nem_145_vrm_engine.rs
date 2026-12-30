@@ -43,20 +43,48 @@ fn write_temp(tag: &str, bytes: &[u8]) -> PathBuf {
 /// 1 — Load errors on bad / non-glb bytes, truncated glb, and missing path.
 #[test]
 fn load_bad_bytes_errors() {
-    // Garbage bytes are not glTF/glB at all.
-    let path = write_temp("garbage", b"this is definitely not a gltf or glb file");
-    let _ = std::fs::remove_file(&path);
-    assert!(Engine::load(&path).is_err(), "garbage bytes must fail to load");
+    use std::io::ErrorKind;
 
-    // Valid glTF magic but truncated / incomplete structure.
+    let garbage = b"this is definitely not a gltf or glb file";
+    let path = write_temp("garbage", garbage);
+    assert_eq!(std::fs::read(&path).unwrap(), garbage);
+    let error = Engine::load(&path).expect_err("garbage bytes must fail to load");
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        error.downcast_ref::<gltf::Error>(),
+        Some(gltf::Error::Deserialize(_))
+    ));
+
     let path = write_temp("truncated", b"glTF");
-    let _ = std::fs::remove_file(&path);
-    assert!(Engine::load(&path).is_err(), "truncated glb must fail to load");
+    assert_eq!(std::fs::read(&path).unwrap(), b"glTF");
+    let error = Engine::load(&path).expect_err("truncated glb must fail to load");
+    assert!(matches!(
+        error.downcast_ref::<gltf::Error>(),
+        Some(gltf::Error::Binary(gltf::binary::Error::Io(io)))
+            if io.kind() == ErrorKind::UnexpectedEof
+    ));
 
-    // Nonexistent path surfaces an IO error rather than loading.
+    let corrected = br#"{
+        "asset": {"version": "2.0"},
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.25, 0.5, 0.75, 1.0]}}]
+    }"#;
+    std::fs::write(&path, corrected).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), corrected);
+    let engine = Engine::load(&path).expect("corrected glTF loads at the same path");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(engine.material_count(), 1);
+    assert_eq!(
+        engine.mtoon(0).expect("decoded material").base_color,
+        [0.25, 0.5, 0.75, 1.0]
+    );
+
     let missing = temp_path("missing");
     assert!(!missing.exists());
-    assert!(Engine::load(&missing).is_err());
+    let error = Engine::load(&missing).expect_err("missing file must fail to load");
+    assert!(matches!(
+        error.downcast_ref::<gltf::Error>(),
+        Some(gltf::Error::Io(io)) if io.kind() == ErrorKind::NotFound
+    ));
 }
 
 /// 2 — Bounds-checked accessors return None for out-of-range indices.

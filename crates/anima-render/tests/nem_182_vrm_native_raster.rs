@@ -532,4 +532,33 @@ fn default_camera_centres_model() {
     let camera = Camera::default();
     assert_eq!(camera.center, [0.0, 0.0]);
     assert_eq!(camera.scale, 1.0);
+
+    let engine = engine_with_positions(&[[-2.0, 1.0, 0.0], [2.0, 1.0, 0.0], [-2.0, -2.0, 0.0]]);
+    for (width, height, covered) in [
+        (12, 8, [(4, 3), (5, 3), (6, 3), (4, 4), (5, 4), (4, 5)]),
+        (8, 12, [(2, 5), (3, 5), (4, 5), (2, 6), (3, 6), (2, 7)]),
+    ] {
+        let mut target = RasterTarget::new(width, height);
+        rasterize(
+            &mut target,
+            &engine,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &camera,
+        );
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let pixel = px(&target, x, y);
+                let depth = target.depth[y * width as usize + x];
+                if covered.contains(&(x, y)) {
+                    assert_eq!(pixel[3], 255, "{width}x{height} at ({x}, {y})");
+                    assert_eq!(depth, 0.0, "{width}x{height} at ({x}, {y})");
+                } else {
+                    assert_eq!(pixel, [0; 4], "{width}x{height} at ({x}, {y})");
+                    assert_eq!(depth, f32::INFINITY, "{width}x{height} at ({x}, {y})");
+                }
+            }
+        }
+    }
 }

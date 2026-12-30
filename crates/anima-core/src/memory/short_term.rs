@@ -2687,6 +2687,8 @@ mod tdd_w076_tests {
         let now = crate::now_ms();
         let _session = seed(&db, "today-s", &[("user", "today conversation", now)]);
         let svc = ShortTermMemoryService::new(db.clone());
+        let today = format_local_day_key(now);
+        let repo = SummaryRepo::new(db);
 
         // Empty provider: today's bucket is counted skipped, nothing written.
         let r = svc
@@ -2703,6 +2705,14 @@ mod tdd_w076_tests {
             }
         );
 
+        assert!(repo.list_by_day(&today).unwrap().is_empty());
+
+        let check_source = |row: &StoredSummary| {
+            assert_eq!(row.day, today);
+            assert_eq!(row.source_session_ids, ["today-s"]);
+            assert_eq!(row.character_id, None);
+            assert_eq!(row.universe_id, None);
+        };
         let (client, _) = CaptureClient::scripted(&["today-summary"]);
         svc.register_client("mock", Arc::new(client));
         let r = svc.rebuild_today("mock", ProviderConfig::default(), "mock-model").await.unwrap();
@@ -2710,14 +2720,39 @@ mod tdd_w076_tests {
         assert_eq!(r.updated, 0);
         assert_eq!(r.skipped, 0);
 
-        // Second rebuild replaces knowledge of an existing block: updated.
-        let r = svc.rebuild_today("mock", ProviderConfig::default(), "mock-model").await.unwrap();
+        let first = repo.list_by_day(&today).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].content, "today-summary");
+        check_source(&first[0]);
+        let first_id = &first[0].id;
+        assert!(!first_id.is_empty());
+
+        // An existing day counts as updated, but the new summary is appended.
+        let (client, _) = CaptureClient::scripted(&["revised-summary"]);
+        svc.register_client("mock", Arc::new(client));
+        let r = svc
+            .rebuild_today("mock", ProviderConfig::default(), "mock-model")
+            .await
+            .unwrap();
         assert_eq!(r.created, 0);
         assert_eq!(r.updated, 1);
         assert_eq!(r.skipped, 0);
 
-        let today = format_local_day_key(crate::now_ms());
-        assert_eq!(SummaryRepo::new(db).list_by_day(&today).unwrap().len(), 2);
+        let rows = repo.list_by_day(&today).unwrap();
+        assert_eq!(rows.len(), 2);
+        let original = rows
+            .iter()
+            .find(|row| row.content == "today-summary")
+            .unwrap();
+        let revised = rows
+            .iter()
+            .find(|row| row.content == "revised-summary")
+            .unwrap();
+        assert_eq!(&original.id, first_id);
+        assert!(!revised.id.is_empty());
+        assert_ne!(&revised.id, first_id);
+        check_source(original);
+        check_source(revised);
     }
 
     #[tokio::test]

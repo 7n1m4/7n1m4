@@ -35,13 +35,21 @@ fn spawn_with_cwd_nonexistent_directory_is_spawn_error() {
 
 #[test]
 fn set_timeout_round_trips_and_default_matches_constant() {
-    let mut client = McpStdioClient::spawn("/bin/true", &[], None).unwrap();
+    let peer = "while IFS= read -r line; do :; done";
+    let mut client = McpStdioClient::spawn("/bin/sh", &["-c", peer], None).unwrap();
     assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
     client.set_timeout(Duration::from_millis(7));
     assert_eq!(client.timeout(), Duration::from_millis(7));
+    let result = client.initialize();
     client.set_timeout(DEFAULT_REQUEST_TIMEOUT);
     assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
     client.close();
+
+    let Err(McpError::Timeout { method, timeout }) = result else {
+        panic!("expected a timeout initializing the silent peer");
+    };
+    assert_eq!(method, "initialize");
+    assert_eq!(timeout, Duration::from_millis(7));
 }
 
 #[test]
