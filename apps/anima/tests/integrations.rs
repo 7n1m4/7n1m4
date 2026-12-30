@@ -4945,6 +4945,15 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
                 Some("integration-error") | Some("acp-cancel")
             )
     }));
+    assert!(
+        tree.to_string()
+            .contains("\"The prompt was cancelled, stopped or timed out.\"")
+    );
+    manual_feedback_geometry(
+        &mut rt,
+        "The prompt was cancelled, stopped or timed out.",
+        SIZE,
+    );
     run(handle.acp_stop(&first)).unwrap();
     run(handle.acp_stop(&second)).unwrap();
     for (wire, before, cancelled) in [
