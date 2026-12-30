@@ -177,38 +177,143 @@ fn single_tool_call_arguments_assembled_across_splits() {
 
 #[test]
 fn multi_tool_call_arguments_interleaved_across_splits() {
+    use anima_llm::{
+        build_client, ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, ToolSpec,
+    };
+    use futures_util::StreamExt as _;
+    use mockito::{Matcher, Server};
+    use std::fmt::Write as _;
+
     // First frame: call_a partial args "city":"Pa", call_b partial args "q":"he"
     let frame1 = tool_call_delta_fragment(0, Some("call_a"), Some("get_weather"), r#"{"city":"Pa"#);
-    let frame2 = tool_call_delta_fragment(
-        1,
-        Some("call_b"),
-        Some("lookup"),
-        r#"{"q":"he"#,
-    );
+    let frame2 = tool_call_delta_fragment(1, Some("call_b"), Some("lookup"), r#"{"q":"he"#);
     // Second frame: call_a completes with "ris"}", call_b completes with "llo"}"
     let frame3 = tool_call_delta_fragment(0, None, None, "ris\"}");
     let frame4 = tool_call_delta_fragment(1, None, None, "llo\"}");
 
-    let stream = format!(
-        "data: {frame1}\n\ndata: {frame2}\n\ndata: {frame3}\n\ndata: {frame4}\n\n"
-    );
+    let stream =
+        format!("data: {frame1}\n\ndata: {frame2}\n\ndata: {frame3}\n\ndata: {frame4}\n\n");
     let stream_bytes = stream.as_bytes();
     for split in 0..=stream_bytes.len() {
         let mut p = SseParser::new();
         let items = feed_all(&mut p, stream_bytes, split.max(1));
         let calls = accumulate_tool_calls(&items);
         assert_eq!(calls.len(), 2, "split at byte {split}");
-        assert_eq!(calls[0].id.as_deref(), Some("call_a"), "split at byte {split}");
-        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
         assert_eq!(
-            calls[0].arguments,
-            r#"{"city":"Paris"}"#,
+            calls[0].id.as_deref(),
+            Some("call_a"),
             "split at byte {split}"
         );
-        assert_eq!(calls[1].id.as_deref(), Some("call_b"), "split at byte {split}");
+        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
+        assert_eq!(
+            calls[0].arguments, r#"{"city":"Paris"}"#,
+            "split at byte {split}"
+        );
+        assert_eq!(
+            calls[1].id.as_deref(),
+            Some("call_b"),
+            "split at byte {split}"
+        );
         assert_eq!(calls[1].name, "lookup", "split at byte {split}");
-        assert_eq!(calls[1].arguments, r#"{"q":"hello"}"#, "split at byte {split}");
+        assert_eq!(
+            calls[1].arguments, r#"{"q":"hello"}"#,
+            "split at byte {split}"
+        );
     }
+
+    // Every choice has just one fragment, so array position cannot identify the call.
+    let mut body = String::new();
+    for frame in [frame1, frame2, frame3] {
+        writeln!(body, "data: {{\"choices\":[{frame}]}}\n").unwrap();
+    }
+    let mut last: Value = serde_json::from_str(&frame4).unwrap();
+    last["finish_reason"] = "tool_calls".into();
+    writeln!(body, "data: {{\"choices\":[{last}]}}\n").unwrap();
+    body.push_str("data: [DONE]\n\n");
+
+    let query = json!({"type":"object", "properties":{"q":{"type":"string"}}});
+    let city = json!({"type":"object", "properties":{"city":{"type":"string"}}});
+    let mut server = Server::new();
+    let post = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("accept", "text/event-stream")
+        .match_body(Matcher::PartialJson(json!({
+            "model": "parallel-model",
+            "stream": true,
+            "tools": [
+                {"type":"function", "function":{"name":"lookup", "parameters":query}},
+                {"type":"function", "function":{"name":"get_weather", "parameters":city}}
+            ]
+        })))
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .create();
+    let client = build_client(
+        ProviderRegistry::new().get("openai-compatible").unwrap(),
+        ProviderConfig {
+            base_url: Some(format!("{}/v1", server.url())),
+            api_key: Some("sk-test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut request = ChatRequest::new(
+        "parallel-model",
+        vec![ChatMessage::text(
+            Role::User,
+            "Look up hello and Paris weather",
+        )],
+    );
+    request.tools = vec![
+        ToolSpec::new("lookup", "Look up a query", query.to_string()),
+        ToolSpec::new("get_weather", "Get city weather", city.to_string()),
+    ];
+    let consume = async {
+        let mut stream = client.stream(request).await.unwrap();
+        let mut calls = HashMap::<String, (String, String)>::new();
+        let expected = [
+            ("call_a", "get_weather", r#"{"city":"Pa"#),
+            ("call_b", "lookup", r#"{"q":"he"#),
+            ("call_a", "", "ris\"}"),
+            ("call_b", "", "llo\"}"),
+        ];
+        for (index, fragment) in expected.into_iter().enumerate() {
+            let mut chunk = stream.next().await.expect("missing tool fragment").unwrap();
+            assert_eq!(
+                chunk.finish_reason.as_deref(),
+                (index == 3).then_some("tool_calls")
+            );
+            assert_eq!(chunk.tool_calls.len(), 1);
+            let call = chunk.tool_calls.pop().unwrap();
+            let id = call
+                .id
+                .expect("adapter must correlate continuations by index");
+            assert_eq!(
+                (id.as_str(), call.name.as_str(), call.arguments.as_str()),
+                fragment
+            );
+            let (name, arguments) = calls.entry(id).or_default();
+            name.push_str(&call.name);
+            arguments.push_str(&call.arguments);
+        }
+        assert!(stream.next().await.is_none());
+        assert_eq!(calls.len(), 2);
+        for (id, name, arguments) in [
+            ("call_a", "get_weather", r#"{"city":"Paris"}"#),
+            ("call_b", "lookup", r#"{"q":"hello"}"#),
+        ] {
+            let (actual_name, actual_arguments) = &calls[id];
+            assert_eq!(actual_name, name);
+            assert_eq!(actual_arguments, arguments);
+        }
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), consume).await })
+        .expect("interleaved tool stream timed out");
+    post.assert();
 }
 
 // ---------------------------------------------------------------------------

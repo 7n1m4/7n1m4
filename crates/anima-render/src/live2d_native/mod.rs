@@ -863,9 +863,60 @@ mod tdd_w151_tests {
         );
         exclusive.evaluator.set_lip_sync(0.3);
         assert_eq!(
-            unsafe { bundle_ref(bundle) }.unwrap().evaluator.lip_sync_weight,
+            unsafe { bundle_ref(bundle) }
+                .unwrap()
+                .evaluator
+                .lip_sync_weight,
             0.3
         );
+
+        let other = boxed_bundle();
+        let mouth = CString::new("SyntheticMouth").unwrap();
+        let control = CString::new("SyntheticControl").unwrap();
+        for handle in [bundle, other] {
+            // SAFETY: each fixture is live and exclusively borrowed only for setup.
+            let fixture = unsafe { bundle_mut(handle) }.expect("live bundle");
+            fixture
+                .model
+                .lip_sync_params
+                .push(mouth.to_str().unwrap().to_owned());
+        }
+        let evaluate = |handle| {
+            let mut params = [
+                AnimaLive2dParam {
+                    id: mouth.as_ptr(),
+                    min_value: 0.0,
+                    max_value: 1.0,
+                    default_value: 0.0,
+                    value: 1.0,
+                },
+                AnimaLive2dParam {
+                    id: control.as_ptr(),
+                    min_value: 0.0,
+                    max_value: 1.0,
+                    default_value: 0.125,
+                    value: 1.0,
+                },
+            ];
+            // SAFETY: the handle and both IDs are live, and params owns all writable rows.
+            unsafe {
+                anima_live2d_bundle_eval_params(handle, 0.016, params.as_mut_ptr(), params.len());
+            }
+            (params[0].value, params[1].value)
+        };
+
+        // SAFETY: both handles remain live and unborrowed through the final evaluation.
+        unsafe {
+            anima_live2d_bundle_set_lip_sync(bundle, 0.75);
+            anima_live2d_bundle_set_lip_sync(other, 0.25);
+        }
+        assert_eq!(evaluate(bundle), (0.75, 0.125));
+        assert_eq!(evaluate(other), (0.25, 0.125));
+
+        unsafe { anima_live2d_bundle_set_lip_sync(bundle, 0.0) };
+        assert_eq!(evaluate(bundle), (0.0, 0.125));
+        assert_eq!(evaluate(other), (0.25, 0.125));
+        unsafe { anima_live2d_bundle_destroy(other) };
         unsafe { anima_live2d_bundle_destroy(bundle) };
     }
 

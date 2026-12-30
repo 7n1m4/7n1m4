@@ -429,15 +429,43 @@ fn http_tools_call_is_error_is_result_not_failure() {
     // A tool-level failure (`isError: true`) is surfaced via
     // `McpToolResult::is_error`, not as an `Err` transport failure.
     let mut server = mockito::Server::new();
-    mount_json_initialize(&mut server, "iserror-session", 200, &json_response(1, INITIALIZE_RESULT));
-    mount_notification_mock(&mut server, Some(mockito::Matcher::Exact("iserror-session".into())));
-    server
+    let initialize = server
         .mock("POST", "/mcp")
-        .match_header("mcp-session-id", mockito::Matcher::Exact("iserror-session".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
-        .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize"
+        })))
+        .match_header("content-type", "application/json")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
         .with_status(200)
         .with_header("content-type", "application/json")
+        .with_header("mcp-session-id", "iserror-session")
+        .with_body(json_response(1, INITIALIZE_RESULT))
+        .expect(1)
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .match_header("mcp-session-id", "iserror-session")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(202)
+        .expect(1)
+        .create();
+    let invocation = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "__boom__", "arguments": {}}
+        })))
+        .match_header("mcp-session-id", "iserror-session")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_header("mcp-session-id", "not-the-initialized-session")
         .with_body(json_response(
             2,
             r#"{"content":[{"type":"text","text":"tool exploded"}],"isError":true}"#,
@@ -457,8 +485,21 @@ fn http_tools_call_is_error_is_result_not_failure() {
         result.content,
         vec![McpToolContent::Text("tool exploded".to_string())]
     );
+    assert_eq!(client.session_id().as_deref(), Some("iserror-session"));
 
+    let delete = server
+        .mock("DELETE", "/mcp")
+        .match_header("mcp-session-id", "iserror-session")
+        .match_header(SECRET_HEADER_NAME, SECRET_HEADER_VALUE)
+        .match_header(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+        .with_status(204)
+        .expect(1)
+        .create();
     client.close();
+    initialize.assert();
+    initialized.assert();
+    invocation.assert();
+    delete.assert();
 }
 
 #[test]

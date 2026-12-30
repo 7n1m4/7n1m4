@@ -284,6 +284,79 @@ mod tdd_w001_tests {
         assert_eq!(cloned.intonation, Some(0.4));
         assert_eq!(cloned.volume, Some(0.9));
         assert_eq!(cloned.extra["instructions"], serde_json::json!("calm"));
+
+        opts.extra.insert(
+            "instructions".to_owned(),
+            serde_json::json!("edited source"),
+        );
+        let exercise = async {
+            let server = MockHttpServer::start([
+                MockResponse::bytes(200, "audio/flac", [1, 2, 3]),
+                MockResponse::json(
+                    200,
+                    r#"{"kana":"テスト","speedScale":0.5,"pitchScale":0.2,"intonationScale":1.2,"volumeScale":1.1}"#,
+                ),
+                MockResponse::bytes(200, "audio/wav", [4, 5, 6]),
+            ])
+            .await;
+            let mut cfg = cfg_for("openai-audio-speech");
+            cfg.api_key = Some("sk-test".to_owned());
+            cfg.base_url = Some(server.base_url());
+            let openai = build_tts_client(cfg).expect("build OpenAI client");
+            let stream = openai
+                .synthesize("read this", "nova", &cloned)
+                .await
+                .expect("OpenAI synthesis");
+            assert_eq!(collect_bytes(stream).await, [1, 2, 3]);
+
+            let mut cfg = cfg_for("voicevox");
+            cfg.base_url = Some(server.base_url());
+            let voicevox = build_tts_client(cfg).expect("build VOICEVOX client");
+            let stream = voicevox
+                .synthesize("local & clear", "17", &cloned)
+                .await
+                .expect("VOICEVOX synthesis");
+            assert_eq!(collect_bytes(stream).await, [4, 5, 6]);
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), 3);
+            for request in &requests {
+                assert_eq!(request.method, "POST");
+            }
+            assert_eq!(requests[0].path, "/audio/speech");
+            assert_eq!(
+                requests[0].body_json(),
+                serde_json::json!({
+                    "input": "read this",
+                    "voice": "nova",
+                    "model": "tts-1-hd",
+                    "speed": 1.25,
+                    "response_format": "flac",
+                    "instructions": "calm",
+                })
+            );
+            assert_eq!(
+                requests[1].path,
+                "/audio_query?speaker=17&text=local%20%26%20clear"
+            );
+            assert_eq!(requests[2].path, "/synthesis?speaker=17");
+            let body = requests[2].body_json();
+            assert_eq!(body.as_object().unwrap().len(), 5, "only kana and scales");
+            assert_eq!(body["kana"], "テスト");
+            assert_eq!(body["speedScale"], 1.25);
+            assert_eq!(body["pitchScale"], -0.5);
+            assert!((body["intonationScale"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+            assert!((body["volumeScale"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), exercise)
+                .await
+                .expect("loopback synthesis timed out");
+        });
     }
 
     #[tokio::test]

@@ -121,6 +121,8 @@ fn primitive_no_targets_yields_no_targets() {
 /// offset (identity) under any application weight.
 #[test]
 fn zero_weight_is_neutral_no_op() {
+    use anima_render::vrm::engine::Engine;
+
     let mut expressions = Expressions1::default();
     expressions.preset.insert(
         "happy".into(),
@@ -134,7 +136,10 @@ fn zero_weight_is_neutral_no_op() {
         serde_json::json!([{"mesh": 0}]),
         &[0.0, 0.0, 0.0, 3.0, 0.0, 0.0],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );
@@ -148,6 +153,67 @@ fn zero_weight_is_neutral_no_op() {
         targets[0].position_deltas[0][2] * targets[0].weight,
     ];
     assert_eq!(applied, [0.0, 0.0, 0.0]);
+
+    let rest = [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let deltas = [[3.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, 0.0]];
+    let bin: Vec<u8> = rest
+        .into_iter()
+        .chain(deltas)
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let root = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 36}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [0, -2, 0], "max": [3, 0, 0]}
+        ],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]
+        }]}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {"VRMC_vrm": {"expressions": {"preset": {
+            "happy": {"morphTargetBinds": [{"node": 0, "index": 0}]}
+        }}}}
+    });
+    let glb = gltf::binary::Glb {
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
+        json: serde_json::to_vec(&root).unwrap().into(),
+        bin: Some(bin.into()),
+    };
+    let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+    std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+    let mut engine = Engine::load(file.path()).unwrap();
+    let assert_positions = |engine: &Engine, expected: [[f32; 3]; 3]| {
+        let vertices = engine.vertex_floats(0).unwrap();
+        assert_eq!(vertices.len(), 3 * 16);
+        for (vertex, xyz) in vertices.as_chunks::<16>().0.iter().zip(expected) {
+            assert_eq!(&vertex[..3], &xyz);
+        }
+    };
+    let active = [[3.0, 0.0, 0.0], [1.0, -2.0, 0.0], [0.0, 1.0, 0.0]];
+    for (weight, expected) in [(0.0, rest), (1.0, active), (0.0, rest)] {
+        engine.set_expression_weight("happy", weight);
+        // Settle the managed 500 ms transition with ticks capped at 100 ms.
+        for _ in 0..6 {
+            engine.tick(100.0);
+        }
+        assert_positions(&engine, expected);
+    }
+    engine.tick(100.0);
+    assert_positions(&engine, rest);
 }
 
 /// Finite vertex offsets are preserved exactly through collection.

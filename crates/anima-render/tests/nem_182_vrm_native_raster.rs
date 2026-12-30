@@ -403,6 +403,17 @@ fn default_mtoon_params_exact_and_unclamped() {
     assert_eq!(p.emissive, [0.0, 0.0, 0.0]);
     assert_eq!(p.rim_mix, 0.0);
     assert_eq!(p.alpha_cutoff, 0.0);
+
+    // The key-light dots (~0.398 and ~0.697) fall on opposite sides of the middle stop.
+    let base = [0.875, 0.75, 0.25, 0.375];
+    assert_eq!(
+        shade_fragment(Some(&p), &sample_normal([-1.0, 0.0, 0.0]), base),
+        [183, 157, 52, 96]
+    );
+    assert_eq!(
+        shade_fragment(Some(&p), &sample_normal([0.0, 0.0, 1.0]), base),
+        [203, 174, 58, 96]
+    );
 }
 
 /// Engine material_params index-aligned with document materials.

@@ -364,6 +364,9 @@ mod tdd_w005_tests {
 
     #[tokio::test]
     async fn synthesize_error_provider_variant_propagates() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use tokio::time::{timeout, Duration};
+
         let fake = FailingFake {
             id: "failing".to_string(),
             kind: FailKind::Provider,
@@ -379,6 +382,50 @@ mod tdd_w005_tests {
             "unexpected error: {err:?}"
         );
         assert_eq!(err.to_string(), "provider error: quota exhausted");
+
+        let server = MockHttpServer::start([
+            MockResponse::text(429, "quota exhausted"),
+            MockResponse::json(200, r#"{"kana":"セカンド"}"#),
+            MockResponse::text(429, "quota exhausted"),
+        ])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "aivis-speech".into(),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build AivisSpeech client");
+        let paths = [
+            "/audio_query?speaker=37&text=first",
+            "/audio_query?speaker=37&text=second",
+            "/synthesis?speaker=37",
+        ];
+        for (text, stage, count) in [("first", "audio_query", 1), ("second", "synthesis", 3)] {
+            let err = timeout(
+                Duration::from_secs(3),
+                client.synthesize(text, "37", &default_options()),
+            )
+            .await
+            .expect("AivisSpeech request timed out")
+            .err()
+            .expect("quota rejection must not return an audio stream");
+            let expected = format!("AivisSpeech answered 429 for {stage}: quota exhausted");
+            assert!(
+                matches!(&err, SpeechError::Provider(message) if message == &expected),
+                "unexpected error: {err:?}"
+            );
+            assert_eq!(err.to_string(), format!("provider error: {expected}"));
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), count);
+            for (request, path) in requests.iter().zip(paths) {
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.path, path);
+            }
+            if stage == "synthesis" {
+                assert_eq!(requests[2].body_json()["kana"], "セカンド");
+            }
+        }
     }
 
     #[tokio::test]

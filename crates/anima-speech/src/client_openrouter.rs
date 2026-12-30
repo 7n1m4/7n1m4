@@ -225,6 +225,82 @@ mod tdd_w016_tests {
     fn id_returns_configured_id() {
         let c = client("http://127.0.0.1:9".to_string());
         assert_eq!(c.id(), "openrouter-audio-speech");
+
+        let check = async {
+            let server = MockHttpServer::start([
+                MockResponse::text(503, "busy"),
+                MockResponse::text(503, "busy"),
+            ])
+            .await;
+            let cases = [
+                (
+                    "openrouter-audio-speech",
+                    None,
+                    "catalog-test-key",
+                    "catalog/model",
+                    "coral",
+                ),
+                (
+                    "reader-loopback:amber",
+                    Some(crate::TtsProviderKind::OpenRouterAudio),
+                    "reader-test-key",
+                    "reader/model",
+                    "amber",
+                ),
+            ];
+            for &(id, kind, key, model, voice) in &cases {
+                let adapter = crate::build_tts_client(crate::TtsProviderConfig {
+                    id: id.into(),
+                    kind,
+                    base_url: Some(server.base_url()),
+                    api_key: Some(key.into()),
+                    model: Some(model.into()),
+                    voice: Some(voice.into()),
+                    ..Default::default()
+                })
+                .expect("build loopback chat audio adapter");
+                assert_eq!(adapter.id(), id);
+                let err = adapter
+                    .synthesize("Read this aloud", "", &opts())
+                    .await
+                    .err()
+                    .expect("503 must not produce audio");
+                let SpeechError::Provider(message) = &err else {
+                    panic!("expected a provider error for {id}");
+                };
+                let display = err.to_string();
+                assert!(!message.contains(key) && !display.contains(key));
+                let expected = format!("{id} answered 503 for chat/completions: busy");
+                assert_eq!(message, &expected);
+                assert_eq!(display, format!("provider error: {expected}"));
+            }
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), 2);
+            for (request, (_, _, key, model, voice)) in requests.iter().zip(cases) {
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.path, "/chat/completions");
+                let bearer = format!("Bearer {key}");
+                assert!(request.header("authorization") == Some(bearer.as_str()));
+                let body = request.body_json();
+                assert_eq!(body["model"], model);
+                assert_eq!(body["stream"], true);
+                assert_eq!(body["modalities"], serde_json::json!(["text", "audio"]));
+                assert_eq!(
+                    body["audio"],
+                    serde_json::json!({"voice": voice, "format": "pcm16"})
+                );
+            }
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build loopback runtime")
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), check)
+                    .await
+                    .expect("timed out waiting for chat audio requests");
+            });
     }
 
     #[test]
