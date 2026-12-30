@@ -2018,8 +2018,8 @@ mod tdd_w076_tests {
         assert_eq!(repo.list_by_day(&today).unwrap().len(), 2);
     }
 
-    #[test]
-    fn prompt_summary_matches_empty_string_scope_dimension() {
+    #[tokio::test]
+    async fn prompt_summary_matches_empty_string_scope_dimension() {
         let hero_u1 = SummaryScope {
             character_id: Some("hero".to_string()),
             universe_id: Some("u1".to_string()),
@@ -2029,6 +2029,49 @@ mod tdd_w076_tests {
         assert!(!prompt_summary_matches(&hero_u1, &row));
         row.character_id = None;
         assert!(prompt_summary_matches(&hero_u1, &row));
+
+        let (_dir, db) = test_db();
+        let mut session = seed(&db, "hero-in-u1", &[]);
+        set_metadata(
+            &db,
+            &mut session,
+            serde_json::json!({"characterId": "hero", "universeId": "u1"}),
+        );
+        let day = time::OffsetDateTime::now_utc().date().to_string();
+        let repo = SummaryRepo::new(db.clone());
+        let summaries = [
+            ("empty", "empty-character-fact", Some(""), None),
+            ("global", "global-fact", None, None),
+            ("exact", "hero-u1-fact", Some("hero"), Some("u1")),
+        ];
+        for (id, content, character, universe) in summaries {
+            let mut summary = bare_row(&day, content);
+            summary.id = id.to_string();
+            summary.character_id = character.map(str::to_string);
+            summary.universe_id = universe.map(str::to_string);
+            repo.insert(&summary).unwrap();
+        }
+        let persisted = repo.list_by_day(&day).unwrap();
+        for (id, content, character, universe) in summaries {
+            let saved = persisted.iter().find(|row| row.id == id).unwrap();
+            assert_eq!(saved.content, content);
+            assert_eq!(saved.character_id.as_deref(), character);
+            assert_eq!(saved.universe_id.as_deref(), universe);
+        }
+
+        let chat = crate::chat::ChatService::new(db);
+        let (client, captured) = CaptureClient::scripted(&["Hello"]);
+        chat.register_client("mock", Arc::new(client));
+        chat.send_message_with_options_for_test(Some(&session.id), vec![], false)
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let system = requests[0].system.as_deref().expect("chat system prompt");
+        assert!(system.contains("global-fact"));
+        assert!(system.contains("hero-u1-fact"));
+        assert!(!system.contains("empty-character-fact"));
     }
 
     // --- day bucketing ----------------------------------------------------

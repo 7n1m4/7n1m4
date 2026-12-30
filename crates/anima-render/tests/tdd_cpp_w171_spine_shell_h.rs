@@ -246,9 +246,15 @@ fn page_size_zeroes_out_params_before_null_guard() {
 
 #[test]
 fn last_error_and_version_strings_are_empty_on_null_and_fresh() {
-    // Declared here (not in the minimal extern block above consumers need)
-    // to pin the "" ternary: `session ? ... : ""`, fresh fields are "".
     extern "C" {
+        fn airi_spine_load(
+            session: Session,
+            skel: *const u8,
+            skel_len: usize,
+            skel_is_binary: i32,
+            atlas_text: *const c_char,
+            atlas_len: usize,
+        ) -> i32;
         fn airi_spine_last_error(session: Session) -> *const c_char;
         fn airi_spine_version(session: Session) -> *const c_char;
     }
@@ -261,5 +267,32 @@ fn last_error_and_version_strings_are_empty_on_null_and_fresh() {
     let s = fresh_session();
     assert_eq!(read(unsafe { airi_spine_last_error(s) }), "");
     assert_eq!(read(unsafe { airi_spine_version(s) }), "");
+
+    let skeleton = br#"{
+        "skeleton":{"hash":"synthetic","spine":"4.2.18","width":32,"height":32},
+        "bones":[{"name":"root"}],
+        "slots":[{"name":"body","bone":"root","attachment":"body"}],
+        "skins":[{"name":"default","attachments":{"body":{"body":{"width":32,"height":32}}}}]
+    }"#;
+    let atlas =
+        b"page.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
+    for (atlas_len, expected_rc, error, version) in [
+        (0, 0, "atlas parsed but contains no regions", ""),
+        (atlas.len(), 1, "", "4.2.18"),
+    ] {
+        let rc = unsafe {
+            airi_spine_load(
+                s,
+                skeleton.as_ptr(),
+                skeleton.len(),
+                0,
+                atlas.as_ptr().cast(),
+                atlas_len,
+            )
+        };
+        assert_eq!(rc, expected_rc);
+        assert_eq!(read(unsafe { airi_spine_last_error(s) }), error);
+        assert_eq!(read(unsafe { airi_spine_version(s) }), version);
+    }
     unsafe { airi_spine_destroy(s) };
 }

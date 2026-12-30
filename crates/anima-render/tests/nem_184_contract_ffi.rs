@@ -38,11 +38,55 @@ fn bogus_handle() -> airi_render_handle {
 
 #[test]
 fn register_texture_zero_dimensions_mints_id() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Register(u32, u32),
+        Release(u32),
+    }
+
+    unsafe extern "C" fn register(ctx: *mut c_void, width: u32, height: u32) -> u32 {
+        // SAFETY: Only synchronous callbacks access the trace until the backend drops.
+        let events = unsafe { &mut *ctx.cast::<Vec<Event>>() };
+        let id = if events.is_empty() { 41 } else { 79 };
+        events.push(Event::Register(width, height));
+        id
+    }
+
+    unsafe extern "C" fn release(ctx: *mut c_void, id: u32) {
+        // SAFETY: The same test-owned trace remains live through backend destruction.
+        let events = unsafe { &mut *ctx.cast::<Vec<Event>>() };
+        events.push(Event::Release(id));
+    }
+
+    let mut events = Vec::<Event>::with_capacity(4);
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut events).cast());
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
     let id = backend
         .register_texture(0, 0)
         .expect("a 0x0 page must still mint a texture id");
-    assert_ne!(id, u32::MAX, "platform must not refuse a zero-dimension page");
+    assert_ne!(
+        id,
+        u32::MAX,
+        "platform must not refuse a zero-dimension page"
+    );
+    let next = backend
+        .register_texture(37, 19)
+        .expect("a subsequent nonzero page must still register");
+    assert_eq!((id, next), (41, 79));
+    backend.release_texture(id).expect("release the 0x0 page");
+    backend
+        .release_texture(next)
+        .expect("release the next page");
+    drop(backend);
+    assert_eq!(
+        events,
+        [
+            Event::Register(0, 0),
+            Event::Register(37, 19),
+            Event::Release(41),
+            Event::Release(79),
+        ]
+    );
 }
 
 #[test]

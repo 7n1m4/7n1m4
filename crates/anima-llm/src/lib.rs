@@ -423,10 +423,18 @@ mod tdd_w021_tests {
         );
     }
 
-    #[test]
-    fn llama_cpp_local_builds_stub_even_with_config() {
+    #[tokio::test]
+    async fn llama_cpp_local_builds_stub_even_with_config() {
         let client = build_client(&def("llama-cpp-local"), cfg(Some("sk-test"), None)).unwrap();
         assert_eq!(client.id(), "llama-cpp-local");
+
+        let Err(LlmError::UnsupportedProvider(reason)) = client.models().await else {
+            panic!("configured llama-cpp-local discovery must report UnsupportedProvider");
+        };
+        assert!(reason.starts_with("llama-cpp-local: "));
+        assert!(reason.contains("native in-process GGUF"));
+        assert!(reason.contains("no HTTP server"));
+        assert!(!reason.contains("sk-test"));
     }
 
     #[tokio::test]

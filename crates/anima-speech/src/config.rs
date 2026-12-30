@@ -990,10 +990,51 @@ mod tdd_w002_tests {
         }
     }
 
-    #[test]
-    fn explicit_kind_with_unknown_id_bypasses_catalog_lookup() {
-        let cfg = cfg_with("totally-custom", Some(TtsProviderKind::VoicevoxFamily));
-        assert_eq!(built_id(build_tts_client(cfg)), "totally-custom");
+    #[tokio::test]
+    async fn explicit_kind_with_unknown_id_bypasses_catalog_lookup() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use crate::wav::wav_from_pcm16;
+        use futures_util::StreamExt as _;
+
+        let wav = wav_from_pcm16(&[12, 0, 33, 255], 24_000, 1);
+        let server = MockHttpServer::start([
+            MockResponse::json(200, r#"{"kana":"カスタム"}"#),
+            MockResponse::bytes(200, "audio/wav", wav.as_slice()),
+        ])
+        .await;
+        let mut cfg = cfg_with("totally-custom", None);
+        cfg.base_url = Some(server.base_url());
+        assert!(matches!(
+            build_tts_client(cfg.clone()),
+            Err(SpeechError::InvalidConfig(_))
+        ));
+        cfg.kind = Some(TtsProviderKind::VoicevoxFamily);
+        let client = build_tts_client(cfg).unwrap();
+        assert_eq!(client.id(), "totally-custom");
+
+        let mut stream = client
+            .synthesize("A + B?", "37", &SynthesizeOptions::default())
+            .await
+            .unwrap();
+        let mut audio = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            audio.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(audio, wav);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.header("Authorization"), None);
+        }
+        assert_eq!(
+            requests[0].path,
+            "/audio_query?speaker=37&text=A%20%2B%20B%3F"
+        );
+        assert_eq!(requests[1].path, "/synthesis?speaker=37");
+        assert_eq!(requests[1].body_json()["kana"], "カスタム");
     }
 
     // ---- build_tts_client: per-kind arms ----

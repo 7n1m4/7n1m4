@@ -302,10 +302,68 @@ mod tests {
         assert!(client.api_key.is_none());
     }
 
-    #[test]
-    fn truncate_respects_utf8_char_boundary_at_max() {
+    #[tokio::test]
+    async fn truncate_respects_utf8_char_boundary_at_max() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
         assert_eq!(truncate("é🎧é", 2), "é🎧…");
         assert_eq!(truncate("é🎧", 2), "é🎧");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = OpenAiTranscribeClient {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            ..OpenAiTranscribeClient::new(url, None)
+        };
+        let prefix = format!("{}é🎧", "x".repeat(510));
+        for (suffix, expected_suffix) in [("", ""), ("é", "…")] {
+            let upload = client.transcribe_pcm(SttRequest {
+                pcm_s16le: vec![123],
+                sample_rate: crate::SAMPLE_RATE_HZ,
+                language: None,
+                model: None,
+                prompt: None,
+            });
+            let respond = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new((&mut stream).take(16 * 1024));
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let length: u64 = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .expect("multipart content length")
+                    .1
+                    .trim()
+                    .parse()
+                    .unwrap();
+                assert!((1..=16 * 1024).contains(&length));
+                let drained = tokio::io::copy(&mut reader.take(length), &mut tokio::io::sink())
+                    .await
+                    .unwrap();
+                assert_eq!(drained, length);
+                let response = format!(
+                    "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{prefix}{suffix}",
+                    prefix.len() + suffix.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(upload, respond)
+            })
+            .await
+            .expect("loopback transcription timed out");
+            let SttError::Provider { status, body } = result.unwrap_err() else {
+                panic!("expected a provider error");
+            };
+            assert_eq!(status, 422);
+            assert_eq!(body, format!("{prefix}{expected_suffix}"));
+        }
     }
 }
 

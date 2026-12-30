@@ -506,6 +506,10 @@ fn vrm_set_options_on_loaded_model_is_ok_noop() {
 fn try_create_loads_and_decodes_rgba8_pages() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = write_synthetic_bundle(dir.path());
+    let rgba = [37, 109, 211, 255];
+    image::RgbaImage::from_pixel(32, 32, image::Rgba(rgba))
+        .save(dir.path().join("synthetic.png"))
+        .expect("write synthetic atlas page");
     let state = Box::into_raw(Box::new(RegistryState {
         next: AtomicU32::new(1),
         released: AtomicU32::new(0),
@@ -520,6 +524,14 @@ fn try_create_loads_and_decodes_rgba8_pages() {
     let pages = backend.pages(handle).expect("pages");
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].format, anima_render::TextureFormat::Rgba8);
+    let page = &pages[0];
+    assert_eq!(page.name, "synthetic.png");
+    assert_eq!((page.width, page.height), (512, 512));
+    assert!(page.premultiplied_alpha);
+    let (width, height) = (page.width as usize, page.height as usize);
+    assert_eq!(page.pixels.len(), width * height * 4);
+    let center = (height / 2 * width + width / 2) * 4;
+    assert_eq!(&page.pixels[center..center + 4], &rgba);
 
     backend.dispose(handle).expect("dispose");
     drop(backend);
