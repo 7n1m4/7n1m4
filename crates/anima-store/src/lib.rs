@@ -3248,8 +3248,71 @@ mod tests {
     fn migration_v3_memory_embeddings_applies_and_is_idempotent() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("v3.sqlite");
+        let vector_json = "[ 0.1, 0.2, 0.3 ]";
         {
-            let db = Database::open(&path).expect("open db");
+            // Construct v3 directly: no scope columns, scrub log or later tables.
+            let conn = Connection::open(&path).expect("create legacy db");
+            conn.execute_batch(
+                "create table settings (
+                    key text primary key, value text not null, updated_at integer not null
+                 );
+                 create table providers (
+                    id text primary key, kind text not null, config text not null,
+                    enabled integer not null default 1, updated_at integer not null
+                 );
+                 create table sessions (
+                    id text primary key, title text not null default '',
+                    created_at integer not null, updated_at integer not null,
+                    metadata text not null default '{}'
+                 );
+                 create table messages (
+                    id text primary key,
+                    session_id text not null references sessions(id) on delete cascade,
+                    role text not null, content text not null, created_at integer not null,
+                    metadata text not null default '{}'
+                 );
+                 create index idx_messages_session_id on messages(session_id);
+                 create index idx_messages_created_at on messages(created_at);
+                 create table summaries (
+                    id text primary key, day text not null, content text not null,
+                    source_session_ids text not null default '[]',
+                    token_estimate integer not null default 0, created_at integer not null
+                 );
+                 create index idx_summaries_day on summaries(day);
+                 create table journal_entries (
+                    id text primary key, kind text not null default 'note',
+                    content text not null, embedding text,
+                    created_at integer not null, updated_at integer not null
+                 );
+                 create index idx_journal_created on journal_entries(created_at);
+                 create table memory_embeddings (
+                    id text primary key, kind text not null, content text not null,
+                    vector text not null, created_at integer not null
+                 );
+                 create index idx_mem_emb_kind on memory_embeddings(kind);
+                 PRAGMA user_version = 3;",
+            )
+            .expect("create v3 schema");
+            conn.execute(
+                "insert into journal_entries values ('j1', 'note', 'embedded', ?1, 5, 7)",
+                [vector_json],
+            )
+            .expect("seed legacy journal");
+            conn.execute(
+                "insert into memory_embeddings values ('j1', 'journal', 'embedded', ?1, 5)",
+                [vector_json],
+            )
+            .expect("seed legacy journal index");
+            // v5 intentionally invalidates only obsolete day-keyed summary indexes.
+            conn.execute_batch(
+                "insert into summaries values ('s1', '2026-11-10', 'daily', '[]', 1, 9);
+                 insert into memory_embeddings
+                 values ('summary:2026-11-10', 'summary', 'daily', '[1.0]', 9);",
+            )
+            .expect("seed obsolete summary index");
+        }
+        for phase in ["migrate v3", "reopen migrated db"] {
+            let db = Database::open(&path).expect(phase);
             let version: i32 = db
                 .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
                 .expect("read user_version");
@@ -3265,35 +3328,98 @@ mod tests {
                 })
                 .expect("inspect sqlite_master");
             assert_eq!(table_count, 4);
-            MemoryEmbeddingRepo::new(db)
-                .upsert(&MemoryEmbeddingRecord {
-                    id: "j1".to_string(),
-                    kind: "journal".to_string(),
-                    content: "embedded".to_string(),
-                    vector: vec![0.1, 0.2, 0.3],
-                    created_at: 5,
-                })
-                .expect("upsert");
-        }
-        // Reopen applies migrations idempotently and preserves rows.
-        let db = Database::open(&path).expect("reopen");
-        let rows: Vec<MemoryEmbeddingRecord> = db
-            .with_connection(|conn| {
-                let mut stmt = conn.prepare(
-                    "select id, kind, content, vector, created_at
-                     from memory_embeddings order by created_at desc, rowid desc limit ?1",
+            db.with_connection(|conn| {
+                let journal = conn.query_row(
+                    "select id, kind, content, cast(embedding as blob), created_at, updated_at,
+                            character_id, universe_id from journal_entries",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, i64>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, Option<String>>(7)?,
+                        ))
+                    },
                 )?;
-                let rows = stmt.query_map(params![10_i64], read_embedding_row)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row?);
-                }
-                let collected: Result<Vec<MemoryEmbeddingRecord>> = out.into_iter().collect();
-                collected
+                assert_eq!(
+                    journal,
+                    (
+                        "j1".to_string(),
+                        "note".to_string(),
+                        "embedded".to_string(),
+                        vector_json.as_bytes().to_vec(),
+                        5,
+                        7,
+                        None,
+                        None,
+                    ),
+                    "{phase}"
+                );
+                let vector_bytes: Vec<u8> = conn.query_row(
+                    "select cast(vector as blob) from memory_embeddings where id = 'j1'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(vector_bytes, vector_json.as_bytes(), "{phase}");
+                let journal_count: i64 =
+                    conn.query_row("select count(*) from journal_entries", [], |row| row.get(0))?;
+                assert_eq!(journal_count, 1);
+                let summary: (String, String, String, String, i64, i64) = conn.query_row(
+                    "select id, day, content, source_session_ids, token_estimate, created_at
+                     from summaries",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )?;
+                assert_eq!(
+                    summary,
+                    (
+                        "s1".to_string(),
+                        "2026-11-10".to_string(),
+                        "daily".to_string(),
+                        "[]".to_string(),
+                        1,
+                        9,
+                    )
+                );
+                Ok(())
             })
-            .expect("list");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].vector, vec![0.1_f32, 0.2, 0.3]);
+            .expect("inspect preserved legacy fields and vector bytes");
+            let rows: Vec<MemoryEmbeddingRecord> = db
+                .with_connection(|conn| {
+                    let mut stmt = conn.prepare(
+                        "select id, kind, content, vector, created_at
+                         from memory_embeddings order by created_at desc, rowid desc limit ?1",
+                    )?;
+                    let rows = stmt.query_map(params![10_i64], read_embedding_row)?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        out.push(row?);
+                    }
+                    let collected: Result<Vec<MemoryEmbeddingRecord>> = out.into_iter().collect();
+                    collected
+                })
+                .expect("list");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "j1");
+            assert_eq!(rows[0].kind, "journal");
+            assert_eq!(rows[0].content, "embedded");
+            assert_eq!(rows[0].vector, vec![0.1_f32, 0.2, 0.3]);
+            assert_eq!(rows[0].created_at, 5);
+        }
     }
 
     #[test]

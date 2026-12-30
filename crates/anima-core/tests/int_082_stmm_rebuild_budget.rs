@@ -153,7 +153,9 @@ async fn token_budget_caps_persisted_summary() {
     );
     svc.register_client(
         "mock",
-        Arc::new(MockProvider::new("apple banana cherry date elderberry fig grape")),
+        Arc::new(MockProvider::new(
+            "apple banana cherry date elderberry fig grape",
+        )),
     );
 
     // 7 words * 1.33 = 10 tokens, exactly at budget -> kept verbatim.
@@ -166,7 +168,7 @@ async fn token_budget_caps_persisted_summary() {
     let summary = svc
         .summarize_day_scoped(
             "2026-11-10",
-            &[session],
+            std::slice::from_ref(&session),
             "mock",
             ProviderConfig::default(),
             "mock-model",
@@ -175,15 +177,60 @@ async fn token_budget_caps_persisted_summary() {
         .await
         .unwrap();
 
+    assert_eq!(
+        summary.content,
+        "apple banana cherry date elderberry fig grape"
+    );
     assert!(estimate_tokens_by_words(&summary.content) <= 10);
     assert_eq!(
         summary.token_estimate,
         i64::try_from(estimate_tokens_by_words(&summary.content)).unwrap()
     );
+    assert_eq!(summary.token_estimate, 10);
 
-    let stored = SummaryRepo::new(db).list_by_day("2026-11-10").unwrap();
+    let stored = SummaryRepo::new(db.clone())
+        .list_by_day("2026-11-10")
+        .unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].content, summary.content);
+    assert_eq!(
+        stored[0].content,
+        "apple banana cherry date elderberry fig grape"
+    );
+    assert_eq!(stored[0].token_estimate, 10);
+
+    svc.register_client(
+        "mock",
+        Arc::new(MockProvider::new(
+            "honeydew kiwi lemon mango nectarine orange papaya quince raspberry strawberry",
+        )),
+    );
+    let truncated = svc
+        .summarize_day_scoped(
+            "2026-11-11",
+            &[session],
+            "mock",
+            ProviderConfig::default(),
+            "mock-model",
+            &SummaryScope::all(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        truncated.content,
+        "honeydew kiwi lemon mango nectarine orange papaya…"
+    );
+    assert_eq!(estimate_tokens_by_words(&truncated.content), 10);
+    assert_eq!(truncated.token_estimate, 10);
+
+    let stored = SummaryRepo::new(db).list_by_day("2026-11-11").unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].content,
+        "honeydew kiwi lemon mango nectarine orange papaya…"
+    );
+    assert_eq!(estimate_tokens_by_words(&stored[0].content), 10);
+    assert_eq!(stored[0].token_estimate, 10);
 }
 
 #[test]

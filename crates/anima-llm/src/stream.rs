@@ -61,19 +61,73 @@ mod tdd_w026_tests {
 
     fn assert_send<T: Send>(_: &T) {}
 
-    #[test]
-    fn payload_mapper_some_variant_is_passed_through_with_chunk_fields() {
-        let mut map: Box<PayloadMapper> = Box::new(|data: &str| {
-            Ok(data.strip_prefix("hello:").map(ChatChunk::text))
-        });
-        let chunk = map("hello:world")
-            .expect("mapper must not error on a well-formed payload")
-            .expect("mapper must yield a chunk for a hello payload");
+    #[tokio::test]
+    async fn payload_mapper_some_variant_is_passed_through_with_chunk_fields() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind finite SSE fixture");
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        let serve = async move {
+            let (mut socket, _) = listener.accept().await.expect("accept SSE request");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let count = socket.read(&mut buffer).await.expect("read SSE request");
+                assert_ne!(count, 0, "request ended before headers");
+                request.extend_from_slice(&buffer[..count]);
+                assert!(
+                    request.len() <= 8192,
+                    "fixture request exceeds header bound"
+                );
+            }
+            let body = "data: hello:world\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write finite SSE response");
+            socket.shutdown().await.expect("close SSE fixture");
+        };
+        let consume = async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("local HTTP client")
+                .get(url)
+                .send()
+                .await
+                .expect("receive real SSE response")
+                .error_for_status()
+                .expect("successful SSE response");
+            let map: Box<PayloadMapper> =
+                Box::new(|data: &str| Ok(data.strip_prefix("hello:").map(ChatChunk::text)));
+            assert_send(&map);
+            let mut stream = sse_chat_stream(response, map);
+            let chunk = stream
+                .next()
+                .await
+                .expect("pump must yield a chunk for the hello frame")
+                .expect("pump must not error on a well-formed payload");
+            assert!(
+                stream.next().await.is_none(),
+                "pump emits exactly one chunk"
+            );
+            chunk
+        };
+        let ((), chunk) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(serve, consume)
+        })
+        .await
+        .expect("finite SSE fixture and pump terminate within deadline");
         assert_eq!(chunk.delta, "world");
         assert_eq!(chunk.finish_reason, None);
         assert_eq!(chunk.reasoning, None);
         assert!(chunk.tool_calls.is_empty());
-        assert_send(&map);
     }
 
     #[test]

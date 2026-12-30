@@ -929,6 +929,28 @@ mod tdd_w077_tests {
                 max_per_block_chars: 2500,
             }
         );
+
+        let blocks = ["a", "b", "c"].map(|text| GroundingBlock::ShortTermMemory {
+            context: text.repeat(3000),
+        });
+        let out = assemble(&blocks, GroundingBudget::default());
+        let parts: Vec<_> = out.split("\n\n").collect();
+        let block_marker = "\n[...truncated to fit budget]";
+        let total_marker = "\n[...truncated to fit total budget]";
+        assert_eq!(out.chars().count(), 7000);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], format!("{}{block_marker}", "a".repeat(2500)));
+        assert_eq!(parts[1], format!("{}{block_marker}", "b".repeat(2500)));
+        let remaining = 7000 - 2 * (2500 + block_marker.len() + 2);
+        assert_eq!(
+            parts[2],
+            format!(
+                "{}{total_marker}",
+                "c".repeat(remaining - total_marker.len())
+            )
+        );
+        // The tiny total cannot hold a useful excerpt plus its truncation marker.
+        assert_eq!(assemble(&blocks, 123usize), "");
     }
 
     #[test]

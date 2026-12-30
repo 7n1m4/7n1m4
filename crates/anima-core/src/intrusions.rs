@@ -676,6 +676,45 @@ mod tdd_w083_tests {
         // Empty token is found at index 0 by str::find.
         assert_eq!(replace_first("abc", "", "-"), "-abc");
         assert_eq!(replace_first("abc", "b", ""), "ac");
+
+        for (template, entry, expected) in [
+            (
+                "J[{journalEntryText}] / {journalEntryText}",
+                "A{journalEntryText}B",
+                "J[A{journalEntryText}B] / {journalEntryText}",
+            ),
+            ("J[no token]", "A{journalEntryText}B", "J[no token]"),
+            ("J[{journalEntryText}]", "", "J[]"),
+        ] {
+            assert_eq!(
+                format_journal_prompt(&JournalIntrusionInput {
+                    inject_journal_context: Some(true),
+                    entry_text: Some(entry.into()),
+                    template: Some(template.into()),
+                    ..Default::default()
+                }),
+                expected
+            );
+        }
+        for (template, prompt, expected) in [
+            (
+                "A[{imagePrompt}] / {imagePrompt}",
+                "B{imagePrompt}C",
+                "A[B{imagePrompt}C] / {imagePrompt}",
+            ),
+            ("A[no token]", "B{imagePrompt}C", "A[no token]"),
+            ("A[{imagePrompt}]", "", "A[]"),
+        ] {
+            assert_eq!(
+                format_artistry_prompt(&ArtistryIntrusionInput {
+                    inject_artistry_context: Some(true),
+                    prompt: Some(prompt.into()),
+                    template: Some(template.into()),
+                    ..Default::default()
+                }),
+                expected
+            );
+        }
     }
 
     #[test]

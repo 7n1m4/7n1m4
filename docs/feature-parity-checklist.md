@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5654 mapped / 10334 retained / 4680 pending**, including **256 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5664 mapped / 10334 retained / 4670 pending**, including **256 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -92,6 +92,16 @@ Native case-ledger snapshot: **5654 mapped / 10334 retained / 4680 pending**, in
 | TC84 row 10840 · voice | Arrival-gated withheld response proves the configured 1-second deadline; delayed response succeeds with 30-second budget. Construction cases preserved; no exact 30-second, zero or 3600-second expiry claim. | `anima-speech` |
 | TC84 row 11069 · voice | Actual synthesis adapter HTTP 400 preserves exact trimmed 512-character ASCII prefix plus ellipsis and records the synthesis request. ASCII-only witness, not Unicode truncation proof. | `anima-speech` |
 | TC84 row 11588 · memory | Public source-backed list_for_prompt proves kind filtering, ordering, content/vector/timestamp overwrite and deletion. Explicit adaptation from arbitrary raw-index/private-SQL listing; no orphan-row parity claim. | `anima-store` |
+| TC85 row 8177 · memory | Default 7000 and 123usize grounding budgets govern actual assembly with exact truncation/drop consequences; original values retained. No Unicode-budget generalization. | `anima-core` |
+| TC85 row 8217 · runtime | Public formatter output preserves self-referential inserted content literally and checks missing/empty replacement exactly; repeated-template behavior supporting only. | `anima-core` |
+| TC85 row 8568 · transfer | Uppercase-only selections leave all flags false; lowercase positive counterpart and mixed/empty cases retained. Parser contract only, not archive authorization/export. | `anima-core` |
+| TC85 row 8648 · memory | Provider-service-storage consequence: exact seven-word completion survives budget10 verbatim with independently persisted estimate10; over-budget completion persists exact seven-word prefix plus ellipsis, independently verified in SQLite. | `anima-core` |
+| TC85 row 8994 · chat | Finite loopback SSE passes through real sse_chat_stream and yields one chunk with delta world, default fields and termination. Async test declaration adaptation; no fragmentation or DONE-versus-EOF claim. | `anima-llm` |
+| TC85 row 11587 · memory | Genuine historical v3 schema is seeded, migrated and reopened, preserving journal fields/vector bytes/decoded values. Obsolete day-index intentionally invalidated while summary remains. Not version lowering or every historical variant. | `anima-store` |
+| TC85 row 12036 · providers | Typed SQLite reviewed deletion rejects invalid/stale/ambiguous/literal-star targets while preserving siblings, receipt/default/star and repeated-deletion behavior. Not UI or universal-policy proof. | `anima-core` |
+| TC85 row 12067 · lifecycle | After valid construction, cleared required endpoint returns typed InvalidConfig for models and streaming. Admission witness, not measured socket traffic or arbitrary fallback prevention. | `anima-llm` |
+| TC85 row 12070 · voice | Player2 and compatible speech cross-origin 307 fails with one origin request and zero destination requests. No TLS, every-status or all-channel claim. | `anima-speech` |
+| TC85 row 12071 · voice | Production request-body projection excludes supplied top-level/nested secret markers while preserving nested sample_rate=24000. Not observed external transmission or every secret spelling. | `anima-speech` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |

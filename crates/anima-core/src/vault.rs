@@ -2656,6 +2656,12 @@ mod tdd_w080_tests {
         assert!(!s.memory && !s.providers && !s.characters);
         let empty = VaultSelection::parse(&[]);
         assert!(!empty.chats && !empty.memory && !empty.providers && !empty.characters);
+        let uppercase = VaultSelection::parse(&["CHARACTERS", "CHATS", "MEMORY", "PROVIDERS"]);
+        assert!(
+            !uppercase.characters && !uppercase.chats && !uppercase.memory && !uppercase.providers
+        );
+        let lowercase = VaultSelection::parse(&["characters", "chats", "memory", "providers"]);
+        assert!(lowercase.characters && lowercase.chats && lowercase.memory && lowercase.providers);
     }
 
     #[test]
