@@ -23,7 +23,7 @@ fallback or a second writer to Flutter's profile. The preserved reference after
 this section keeps its dated Flutter/Vue claims and counts; those do not establish
 Rune coverage or override this destination.
 
-Native case-ledger snapshot: **5639 mapped / 10334 retained / 4695 pending**, including **262 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
+Native case-ledger snapshot: **5640 mapped / 10334 retained / 4694 pending**, including **261 Integrations pending**, across 12010 original cases (66 asset records and one manifest are not cases). Scoped witnesses do not establish platform cutover.
 
 ### What to exercise in the native preview
 
@@ -77,6 +77,7 @@ Native case-ledger snapshot: **5639 mapped / 10334 retained / 4695 pending**, in
 | Use saved ACP arguments with manual permission | Native per-line arguments reach the saved program. In the scoped launcher flow, the /bin/sh bootstrap receives exactly --a and b, then consumes them before starting the test agent. After a pending permission is publicly rejected and its exact denial delivered, streamed reply text wins over a stop reason. Fixed human prompt policy and Start/Prompt adapt legacy Ask me/Run/finalText presentation. | `integrations` |
 | Launch an ACP agent with imported Auto-all settings | Imported literal `auto-all` remains byte-unchanged, but fixed human approval supersedes legacy Auto-all forwarding: the scoped request waits for an explicit public decision. Reject delivers the offered denial before completion. This does not demonstrate a policy selector or automatic execution. | `integrations` |
 | Approve one ACP request without granting the session | Request-scoped Allow once replaces the legacy session-wide grant. In the scoped flow, after the first actual approval is validated, a fresh request for the same tool in the same session still waits for its own explicit decision. The first approval/status is supporting evidence, not another outcome credited here. | `integrations` |
+| Review ACP requests with null or empty wire IDs | Native generated nonempty local handles keep requests with present null or empty wire IDs reviewable; public Reject echoes each exact raw wire ID. This replaces legacy ignored null/empty UI-event delivery IDs at a different layer, not ignored-event filter parity, absent-ID or general-collision coverage. | `integrations` |
 | Finish an ACP prompt without output | After confirmed Start and Prompt, a turn with neither reply text nor a stop reason shows “Agent finished without reply text or a stop reason.” instead of the legacy empty-map text `{}`. No reply is manufactured. | `integrations` |
 | Recover the ACP Prompt action after failure | After a confirmed Start and Prompt, an agent protocol failure shows safe generic failure text and restores the enabled Prompt action. Native Start/Prompt and native copy adapt the legacy Run flow and daemon-oriented message. | `integrations` |
 | Check local health in About | Request a local profile check. The result shows counts and elapsed time, not profile paths or account details. It does not test a remote service. | `about` |
