@@ -632,6 +632,65 @@ mod tdd_w073_tests {
         let client = EmbeddingClient::from_provider_config(&config, "").unwrap();
         assert_eq!(client.api_key.as_deref(), Some("sk-live"));
         assert_eq!(client.model(), DEFAULT_EMBEDDING_MODEL);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut server = mockito::Server::new_async().await;
+                let one = server
+                    .mock("POST", "/one/v1/embeddings")
+                    .match_header("authorization", "Bearer synthetic-one")
+                    .match_body(mockito::Matcher::Json(serde_json::json!({
+                        "model": "text-embedding-3-small",
+                        "input": ["first query"],
+                    })))
+                    .expect(1)
+                    .with_header("content-type", "application/json")
+                    .with_body(r#"{"data":[{"index":0,"embedding":[0.25,-0.5]}]}"#)
+                    .create_async()
+                    .await;
+                let two = server
+                    .mock("POST", "/two/v1/embeddings")
+                    .match_header("authorization", "Bearer synthetic-two")
+                    .match_body(mockito::Matcher::Json(serde_json::json!({
+                        "model": "text-embedding-3-small",
+                        "input": ["second query"],
+                    })))
+                    .expect(1)
+                    .with_header("content-type", "application/json")
+                    .with_body(r#"{"data":[{"index":0,"embedding":[-0.75,0.125]}]}"#)
+                    .create_async()
+                    .await;
+
+                let mut cfg = ProviderConfig {
+                    base_url: Some(format!("{}/one/v1", server.url())),
+                    api_key: Some("synthetic-one".into()),
+                    model: Some("chat-only-one".into()),
+                    ..ProviderConfig::default()
+                };
+                let first = EmbeddingClient::from_provider_config(&cfg, "").unwrap();
+                cfg.base_url = Some(format!("{}/two/v1", server.url()));
+                cfg.api_key = Some("synthetic-two".into());
+                cfg.model = Some("chat-only-two".into());
+                let second = EmbeddingClient::from_provider_config(&cfg, "").unwrap();
+
+                assert_eq!(
+                    second.embed(&["second query".into()]).await.unwrap(),
+                    vec![vec![-0.75, 0.125]]
+                );
+                assert_eq!(
+                    first.embed(&["first query".into()]).await.unwrap(),
+                    vec![vec![0.25, -0.5]]
+                );
+                two.assert_async().await;
+                one.assert_async().await;
+            })
+            .await
+            .expect("both local embedding requests must finish");
+        });
     }
 
     #[test]

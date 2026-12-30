@@ -533,6 +533,56 @@ mod tdd_w039_tests {
         assert_eq!(client.base_url(), "http://127.0.0.1:8080/openai/v1");
         let bare = OpenAiTranscribeClient::new("https://api.groq.com/openai/v1/", None);
         assert_eq!(bare.base_url(), "https://api.groq.com/openai/v1");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (prefix, target, transcript) in [
+            (
+                "/openai/v1",
+                "/openai/v1/audio/transcriptions",
+                "service recording",
+            ),
+            (
+                "/tenant/team%2Fblue/openai/v1",
+                "/tenant/team%2Fblue/openai/v1/audio/transcriptions",
+                "tenant recording",
+            ),
+        ] {
+            let (peer, captured) = serve_once(200, "OK", format!(r#"{{"text":"{transcript}"}}"#));
+            let base = format!("{peer}{prefix}");
+            let client = OpenAiTranscribeClient {
+                http: reqwest::Client::builder().no_proxy().build().unwrap(),
+                ..OpenAiTranscribeClient::new(format!("{base}///"), None)
+            };
+            assert_eq!(client.base_url(), base);
+            let result = runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    client.transcribe_pcm(sample_request()),
+                )
+                .await
+                .expect("loopback transcription timed out")
+            });
+            assert_eq!(result.unwrap(), transcript);
+
+            let upload = recv(&captured);
+            let mut request_line = upload.request_line.split_ascii_whitespace();
+            assert_eq!(request_line.next(), Some("POST"));
+            assert_eq!(request_line.next(), Some(target));
+            let host = peer.strip_prefix("http://").unwrap();
+            assert_eq!(upload.header("host"), Some(host));
+            let boundary = upload
+                .header("content-type")
+                .unwrap()
+                .strip_prefix("multipart/form-data; boundary=")
+                .expect("multipart upload boundary");
+            assert!(!boundary.is_empty());
+            assert!(upload
+                .body
+                .starts_with(format!("--{boundary}\r\n").as_bytes()));
+        }
     }
 
     #[test]

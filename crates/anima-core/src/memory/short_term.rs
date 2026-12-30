@@ -1502,6 +1502,30 @@ mod tests {
 
     #[test]
     fn prompt_summary_matches_missing_dimension_admits_only_global() {
+        use serde_json::json;
+        use std::time::Duration;
+
+        struct RecordingClient {
+            inner: MockChatClient,
+            systems: Mutex<Vec<Option<String>>>,
+        }
+
+        #[async_trait]
+        impl ChatProvider for RecordingClient {
+            fn id(&self) -> &str {
+                self.inner.id()
+            }
+
+            async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+                self.inner.models().await
+            }
+
+            async fn stream(&self, req: ChatRequest) -> Result<ChatStream, anima_llm::LlmError> {
+                self.systems.lock().unwrap().push(req.system.clone());
+                self.inner.stream(req).await
+            }
+        }
+
         let row = |character_id: Option<&str>, universe_id: Option<&str>| StoredSummary {
             id: "r".to_string(),
             day: "2026-11-10".to_string(),
@@ -1551,6 +1575,97 @@ mod tests {
             &hero_u1,
             &row(Some("villain"), Some("u1"))
         ));
+
+        let (_dir, db) = test_db();
+        let day = time::OffsetDateTime::now_utc().date().to_string();
+        let repo = SummaryRepo::new(db.clone());
+        let summaries = [
+            ("global", "amber-lantern", None, None),
+            ("hero", "silver-orchid", Some("hero"), None),
+            ("u1", "cedar-bridge", None, Some("u1")),
+            ("both", "violet-cove", Some("hero"), Some("u1")),
+            ("other-world", "cobalt-meadow", Some("hero"), Some("u2")),
+            (
+                "other-character",
+                "crimson-peak",
+                Some("villain"),
+                Some("u1"),
+            ),
+        ];
+        for (id, marker, character, universe) in summaries {
+            repo.insert(&StoredSummary {
+                id: id.to_string(),
+                day: day.clone(),
+                content: marker.to_string(),
+                source_session_ids: vec![],
+                token_estimate: 2,
+                created_at: 1,
+                character_id: character.map(str::to_string),
+                universe_id: universe.map(str::to_string),
+            })
+            .unwrap();
+        }
+        let persisted = repo.list_by_day(&day).unwrap();
+        assert_eq!(persisted.len(), summaries.len());
+        for (id, marker, character, universe) in summaries {
+            let saved = persisted.iter().find(|saved| saved.id == id).unwrap();
+            assert_eq!(saved.content, marker);
+            assert_eq!(saved.character_id.as_deref(), character);
+            assert_eq!(saved.universe_id.as_deref(), universe);
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let sessions = SessionRepo::new(db.clone());
+        let chat = crate::chat::ChatService::new(db.clone());
+        let client = Arc::new(RecordingClient {
+            inner: MockChatClient::scripted(&["Hello"]),
+            systems: Mutex::new(Vec::new()),
+        });
+        chat.register_client("mock", client.clone());
+        for (id, metadata, expected) in [
+            (
+                "universe-only",
+                json!({"universeId": "u1"}),
+                &["global", "u1"][..],
+            ),
+            (
+                "character-only",
+                json!({"characterId": "hero"}),
+                &["global", "hero"][..],
+            ),
+            (
+                "fully-scoped",
+                json!({"characterId": "hero", "universeId": "u1"}),
+                &["global", "hero", "u1", "both"][..],
+            ),
+        ] {
+            let session = seed_session(&db, id, id, &[]);
+            sessions.update(&session.id, None, Some(&metadata)).unwrap();
+            runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    chat.send_message_with_options_for_test(Some(&session.id), vec![], false),
+                )
+                .await
+                .expect("scoped chat timed out")
+                .unwrap();
+            });
+            let mut systems = client.systems.lock().unwrap();
+            assert_eq!(systems.len(), 1, "{id}");
+            let system = systems.pop().unwrap().expect("chat system prompt");
+            drop(systems);
+            assert!(system.contains("[PAST CONTINUITY / DAILY SUMMARIES]"));
+            for (summary_id, marker, _, _) in summaries {
+                assert_eq!(
+                    system.contains(marker),
+                    expected.contains(&summary_id),
+                    "session {id}, summary {summary_id}"
+                );
+            }
+        }
     }
 
     #[test]

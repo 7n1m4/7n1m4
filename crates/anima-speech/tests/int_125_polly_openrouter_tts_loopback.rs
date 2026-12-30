@@ -541,8 +541,27 @@ async fn openrouter_sequential_requests_receive_fifo_bodies() {
     assert!(!audio1.is_empty());
     assert!(!audio2.is_empty());
 
+    // These three-byte payloads probe byte preservation, not complete PCM16 frames.
+    for (audio, expected) in [(&audio1, [0, 0, 0]), (&audio2, [4, 16, 65])] {
+        assert_eq!(audio.len(), 47);
+        assert_eq!(&audio[0..4], b"RIFF");
+        assert_eq!(&audio[8..12], b"WAVE");
+        assert_eq!(&audio[12..16], b"fmt ");
+        assert_eq!(&audio[20..22], &1u16.to_le_bytes(), "PCM format");
+        assert_eq!(&audio[22..24], &1u16.to_le_bytes(), "mono");
+        assert_eq!(&audio[24..28], &24_000u32.to_le_bytes());
+        assert_eq!(&audio[34..36], &16u16.to_le_bytes());
+        assert_eq!(&audio[36..40], b"data");
+        assert_eq!(&audio[40..44], &3u32.to_le_bytes());
+        assert_eq!(&audio[44..], &expected);
+    }
+
     let reqs = server.requests();
     assert_eq!(reqs.len(), 2);
+    for req in &reqs {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/chat/completions");
+    }
     let body1_json = json_body(&reqs[0]);
     let body2_json = json_body(&reqs[1]);
     assert!(body1_json["messages"][0]["content"]

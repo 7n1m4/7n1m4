@@ -1211,16 +1211,100 @@ mod tdd_w002_tests {
 
     #[test]
     fn build_tts_client_with_voice_accepts_call_voice_seed() {
-        let mut cfg = cfg_with("openai-audio-speech", None);
-        cfg.api_key = Some("test-key".to_owned());
-        assert_eq!(
-            built_id(build_tts_client_with_voice(cfg.clone(), "  alloy  ")),
-            "openai-audio-speech"
-        );
-        assert_eq!(
-            built_id(build_tts_client_with_voice(cfg, "")),
-            "openai-audio-speech"
-        );
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use futures_util::StreamExt as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let check = async {
+            let responses = [[1, 2], [3, 4], [5, 6], [7, 8]];
+            let server = MockHttpServer::start(
+                responses.map(|bytes| MockResponse::bytes(200, "audio/mpeg", bytes)),
+            )
+            .await;
+            let mut cfg = cfg_with("openai-audio-speech", None);
+            cfg.base_url = Some(server.base_url());
+            cfg.api_key = Some("test-key".to_owned());
+            assert_eq!(
+                built_id(build_tts_client_with_voice(cfg.clone(), "  alloy  ")),
+                "openai-audio-speech"
+            );
+            assert_eq!(
+                built_id(build_tts_client_with_voice(cfg, "")),
+                "openai-audio-speech"
+            );
+
+            let cases = [
+                (
+                    "openai-audio-speech",
+                    "test-key",
+                    "tts-1",
+                    "  alloy  ",
+                    "OpenAI seeded",
+                    "alloy",
+                ),
+                (
+                    "openai-audio-speech",
+                    "test-key",
+                    "tts-1",
+                    "",
+                    "OpenAI default",
+                    "alloy",
+                ),
+                (
+                    "xai-audio-speech",
+                    "xai-test-key",
+                    "grok-2-tts",
+                    "  alloy  ",
+                    "xAI seeded",
+                    "alloy",
+                ),
+                (
+                    "xai-audio-speech",
+                    "xai-test-key",
+                    "grok-2-tts",
+                    "",
+                    "xAI default",
+                    "Ara",
+                ),
+            ];
+            for ((id, key, _, seed, input, _), expected) in cases.into_iter().zip(responses) {
+                let mut cfg = cfg_with(id, None);
+                cfg.base_url = Some(server.base_url());
+                cfg.api_key = Some(key.to_owned());
+                let client = build_tts_client_with_voice(cfg, seed).expect("build speech client");
+                let mut stream = client
+                    .synthesize(input, "", &SynthesizeOptions::default())
+                    .await
+                    .expect("loopback synthesis");
+                let mut audio = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    audio.extend_from_slice(&chunk.expect("audio chunk"));
+                }
+                assert_eq!(audio, expected, "{input}");
+            }
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), 4);
+            for (request, (_, key, model, _, input, voice)) in requests.iter().zip(cases) {
+                assert_eq!(request.method, "POST");
+                assert_eq!(request.path, "/audio/speech");
+                let bearer = format!("Bearer {key}");
+                assert!(request.header("Authorization") == Some(bearer.as_str()));
+                let body = request.body_json();
+                assert_eq!(body["input"], input);
+                assert_eq!(body["model"], model);
+                assert_eq!(body["voice"], voice, "{input}");
+            }
+        };
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), check)
+                .await
+                .expect("timed out waiting for seeded speech requests");
+        });
     }
 
     #[test]

@@ -69,6 +69,9 @@ fn display_formatting_all_variants() {
 
 #[test]
 fn debug_formatting_all_variants() {
+    use anima_mcp::McpHttpClient;
+    use serde_json::json;
+
     let transport = McpError::Transport("conn reset".to_string());
     let dbg = format!("{transport:?}");
     assert!(dbg.contains("Transport"));
@@ -105,6 +108,78 @@ fn debug_formatting_all_variants() {
     let spawn = McpError::Spawn(std::io::Error::new(std::io::ErrorKind::NotFound, "x"));
     let dbg = format!("{spawn:?}");
     assert!(dbg.contains("Spawn"));
+
+    const BEARER: &str = "fixture-bearer-71";
+    const API_KEY: &str = "custom-key-92";
+    let mut server = mockito::Server::new();
+    let response = json!({
+        "jsonrpc": "2.0", "id": 1,
+        "error": {
+            "code": -32042,
+            "message": format!("initialize denied: bearer={BEARER}, key={API_KEY}"),
+            "data": {
+                "checks": [{"detail": format!("received {BEARER} and {API_KEY}"), "attempt": 3}],
+                "phase": "handshake", "retry": false
+            }
+        }
+    });
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {BEARER}")),
+        )
+        .match_header("x-api-key", API_KEY)
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize"
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(format!("data: {response}\n\n"))
+        .expect(1)
+        .create();
+    let Ok(mut client) = McpHttpClient::connect_with_auth_and_headers(
+        &format!("{}/mcp", server.url()),
+        Some(BEARER),
+        Some(&[("x-api-key".into(), API_KEY.into())]),
+    ) else {
+        panic!("expected valid test credentials");
+    };
+    let result = client.initialize();
+    // Avoid including request headers in a mock mismatch diagnostic.
+    assert!(
+        initialize.matched(),
+        "expected one authenticated initialize"
+    );
+    let Err(error) = result else {
+        panic!("expected initialization to fail");
+    };
+    let McpError::JsonRpc {
+        code,
+        message,
+        data: Some(data),
+    } = &error
+    else {
+        panic!("expected a JSON-RPC error with data");
+    };
+    assert_eq!(*code, -32042);
+    let expected_message = "initialize denied: bearer=***, key=***";
+    assert!(message == expected_message, "incorrectly scrubbed message");
+    let expected_data = json!({
+        "checks": [{"detail": "received *** and ***", "attempt": 3}],
+        "phase": "handshake", "retry": false
+    });
+    assert!(data == &expected_data, "incorrectly scrubbed error data");
+    let display = error.to_string();
+    let debug = format!("{error:?}");
+    for diagnostic in [&display, &debug] {
+        assert!(diagnostic.contains("-32042"));
+        assert!(diagnostic.contains(expected_message));
+    }
+    for text in [display, debug, data.to_string()] {
+        assert!(!text.contains(BEARER));
+        assert!(!text.contains(API_KEY));
+    }
 }
 
 #[test]
