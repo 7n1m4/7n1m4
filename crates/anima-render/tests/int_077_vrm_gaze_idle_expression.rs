@@ -110,6 +110,31 @@ fn pipeline_multi_frame_is_deterministic() {
     let b = run_pipeline();
     assert_eq!(a.len(), PIPE_FRAMES as usize);
     assert_eq!(a, b);
+
+    // At 60 Hz the 500 ms expression transition spans 30 frames.
+    for (preset, target) in [("happy", 0.8), ("mouth_smile", 0.7)] {
+        let first = a[0].expr_weights[preset];
+        let halfway = a[14].expr_weights[preset];
+        assert!(first < halfway && halfway < target, "{preset} did not rise");
+        assert!(
+            a[30..]
+                .iter()
+                .all(|frame| (frame.expr_weights[preset] - target).abs() < 1e-3),
+            "{preset} did not settle at {target}"
+        );
+    }
+    assert!(
+        a.iter()
+            .any(|frame| frame.breath_scale - a[0].breath_scale > 0.01)
+    );
+    assert!(a.iter().any(|frame| frame.sway_yaw > 1.0));
+    assert!(a.iter().any(|frame| frame.sway_yaw < -1.0));
+    let mut frames = a.iter();
+    assert!(frames.any(|frame| frame.blink_weight > 0.9), "no blink");
+    assert!(
+        frames.any(|frame| frame.blink_weight < 0.1),
+        "eyes stayed closed"
+    );
 }
 
 /// All observable outputs stay within their documented bounds over the

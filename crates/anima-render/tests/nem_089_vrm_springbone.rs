@@ -83,19 +83,36 @@ fn zero_dt_keeps_points_at_rest_and_pinned_root() {
 
 #[test]
 fn large_dt_remains_finite_no_nan_explosion() {
-    // Large dt with strong forces: no NaN or infinities may appear.
+    let root = [0.0; 3];
     let mut chain = chain_3d();
-    chain.stiffness = 2.0;
-    chain.gravity_power = 5.0;
-    for _ in 0..100 {
-        chain.tick(10.0, Some(([0.0, 0.0, 0.0], 0.1)));
+    let mut free = chain_3d();
+    for sim in [&mut chain, &mut free] {
+        sim.stiffness = 2.0;
+        sim.gravity_power = 5.0;
     }
-    assert!(all_finite(&chain), "large dt must not produce NaN/inf");
-    for pt in chain.points.iter() {
-        assert!(
-            pt.pos.iter().all(|v| v.is_finite()),
-            "point position must stay finite"
-        );
+    for tick in 1..=100 {
+        chain.tick(10.0, Some((root, 0.1)));
+        free.tick(10.0, None);
+        for sim in [&chain, &free] {
+            assert_eq!(sim.points[0].pos, root, "root moved at tick {tick}");
+            assert!(all_finite(sim), "large dt produced NaN/inf at tick {tick}");
+            // The full chain reach and the root-centred sphere both measure 0.1.
+            for pt in &sim.points {
+                assert!(
+                    dist(root, pt.pos) <= 0.1 + EPS,
+                    "point escaped at tick {tick}: {:?}",
+                    pt.pos
+                );
+            }
+        }
+        // Sphere push-out overrides the first 0.05 segment, so check lengths without contact.
+        for child in 1..=2 {
+            let length = dist(free.points[child - 1].pos, free.points[child].pos);
+            assert!(
+                (length - 0.05).abs() < EPS,
+                "segment {child} length was {length} at tick {tick}"
+            );
+        }
     }
 }
 

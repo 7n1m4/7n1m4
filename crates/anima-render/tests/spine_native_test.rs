@@ -202,7 +202,7 @@ fn spine_zip_uses_only_the_requested_profile_cache_per_load() {
             backend.render_rgba_into(handle, 0.0, &mut pixels).unwrap(),
             (256, 256)
         );
-        assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[0] != p[2]));
+        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0 && p[0] != p[2]));
         let mut entries = root.read_dir().unwrap();
         let extracted = entries.next().unwrap().unwrap().path();
         assert!(
@@ -861,40 +861,45 @@ fn spine_malformed_options_fail_soft() {
     let _archive = write_spine_zip(&path, true);
 
     // Malformed JSON at load: defaults apply (512x512 page).
+    let path = path.to_str().unwrap();
+    let (control, default_frame) = renderer.load(path).expect("default load");
     let (handle, frame) = renderer
-        .load_with_options(path.to_str().unwrap(), Some("{not-json"))
+        .load_with_options(path, Some("{not-json"))
         .expect("malformed options must not break load");
     assert!(!frame.geometry.vertices.is_empty());
-    let pages = renderer.pages(handle).expect("pages after malformed load");
+    assert_eq!(frame.geometry, default_frame.geometry);
+    let mut pages = renderer.pages(handle).expect("pages after malformed load");
+    assert!(pages == renderer.pages(control).expect("default pages"));
+    assert_rasterized_page(&pages[0], "malformed load");
     assert_eq!(
         (pages[0].width, pages[0].height),
         (512, 512),
         "malformed options keep the default renderScale"
     );
 
-    // Malformed JSON at set_options: no-op, handle stays usable.
-    renderer
-        .set_options(handle, "{not-json")
-        .expect("malformed set_options must not fail");
-    let pages = renderer
-        .pages(handle)
-        .expect("pages after malformed set_options");
-    assert_eq!((pages[0].width, pages[0].height), (512, 512));
-    let frame = renderer
-        .render(handle, 1.0 / 60.0)
-        .expect("render after malformed");
-    assert!(!frame.geometry.vertices.is_empty());
+    for options in ["{not-json", "", "   "] {
+        renderer.set_options(handle, options).expect("set options");
+        assert!(
+            renderer.pages(handle).expect("pages after update") == pages,
+            "{options:?} changed the page before rendering"
+        );
 
-    // Empty / whitespace options are likewise ignored.
-    renderer.set_options(handle, "").expect("empty options");
-    renderer
-        .set_options(handle, "   ")
-        .expect("whitespace options");
-    let frame = renderer
-        .render(handle, 1.0 / 60.0)
-        .expect("render still works");
-    assert!(!frame.geometry.vertices.is_empty());
+        // Compare the current pose and the next tick against untouched playback.
+        for dt in [0.0, 1.0 / 60.0] {
+            let expected = renderer.render(control, dt).expect("default render");
+            let frame = renderer.render(handle, dt).expect("render after update");
+            assert!(!frame.geometry.vertices.is_empty());
+            assert_eq!(frame.geometry, expected.geometry, "{options:?}, dt={dt}");
+            pages = renderer.pages(handle).expect("pages after render");
+            assert_eq!((pages[0].width, pages[0].height), (512, 512));
+            assert!(
+                pages == renderer.pages(control).expect("default pages"),
+                "page mismatch for {options:?}, dt={dt}"
+            );
+        }
+    }
 
+    renderer.dispose(control).expect("dispose control");
     renderer.dispose(handle).expect("dispose");
     drop(renderer);
     drop_recording_state(state);

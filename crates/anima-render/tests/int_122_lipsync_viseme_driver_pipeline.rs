@@ -158,14 +158,26 @@ fn aa_morph_survives_emotion_switch() {
     assert!((expr.weight("aa") - 0.6).abs() < 1e-6);
 
     expr.set_emotion("happy", 1.0, Some(200));
-    for _ in 0..40 {
+    for frame in 0..40 {
         expr.tick(DT);
-        // The driver is silent here, so `aa` decays, but it is never zeroed by
-        // the transition; re-inject each frame to prove the external morph is
-        // carried across the switch untouched.
+        // Check before the held RMS can restore a clobbered `aa`.
+        let aa = expr.weight("aa");
+        assert!(
+            (aa - 0.6).abs() < 1e-6,
+            "frame {frame} before reinjection: aa={aa}"
+        );
         drive_and_merge(&mut lip, &mut expr, 0.6, DT);
+        let aa = expr.weight("aa");
+        assert!(
+            (aa - 0.6).abs() < 1e-6,
+            "frame {frame} after driver tick: aa={aa}"
+        );
     }
-    assert!((expr.weight("aa") - 0.6).abs() < 1e-6, "aa={}", expr.weight("aa"));
+    assert!(
+        (expr.weight("aa") - 0.6).abs() < 1e-6,
+        "aa={}",
+        expr.weight("aa")
+    );
     // Managed presets reach their intensity-scaled targets alongside `aa`.
     assert!((expr.weight("happy") - 0.8).abs() < 1e-3);
     assert!((expr.weight("mouth_smile") - 0.7).abs() < 1e-3);

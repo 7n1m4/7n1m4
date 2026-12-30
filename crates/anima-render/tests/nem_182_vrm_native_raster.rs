@@ -190,21 +190,33 @@ fn default_material_no_pages_shades_white_base() {
 #[test]
 fn page_by_material_uses_mapped_page() {
     let engine = engine_with_positions(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
-    // A red page; sampled at UV (0,0) → texel (0,0) = pure red.
-    let page = Image::with_pixels(Image::new(1, 1), vec![255, 0, 0, 255]);
+    let pages = [
+        Image::with_pixels(Image::new(1, 1), vec![255, 0, 0, 255]),
+        Image::with_pixels(Image::new(1, 1), vec![0, 255, 0, 255]),
+    ];
+    let camera = Camera {
+        scale: 8.0,
+        ..Camera::default()
+    };
     let mut target = RasterTarget::new(16, 16);
-    rasterize(
-        &mut target,
-        &engine,
-        &[page],
-        &HashMap::from([(0, 0)]),
-        &HashMap::new(),
-        &Camera::default(),
-    );
-    assert!(
-        target.pixels.iter().any(|&p| p != 0),
-        "mapped page must shade non-black"
-    );
+    let mut render = |page| {
+        rasterize(
+            &mut target,
+            &engine,
+            &pages,
+            &HashMap::from([(0, page)]),
+            &HashMap::new(),
+            &camera,
+        );
+        assert!(
+            target.pixels.iter().any(|&p| p != 0),
+            "mapped page must shade non-black"
+        );
+        // Inside the projected triangle (8, 8), (8, 0), (16, 8).
+        px(&target, 10, 5)
+    };
+    assert!(matches!(render(0), [1..=255, 0, 0, 255]));
+    assert!(matches!(render(1), [0, 1..=255, 0, 255]));
 }
 
 // ---------------------------------------------------------------------------

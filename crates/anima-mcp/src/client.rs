@@ -395,20 +395,39 @@ fn registration_after_stdout_eof_fails_even_with_writable_stdin() {
 #[cfg(all(test, unix))]
 #[test]
 fn pending_requests_end_on_stdout_eof() {
+    use std::os::unix::process::CommandExt;
+
     const CHILD: &str = "ANIMA_MCP_TEST_PENDING_EOF";
-    if std::env::var_os(CHILD).is_some() {
-        assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 1);
-        return;
+    let exe = std::env::current_exe().unwrap();
+    let args = [
+        "--quiet",
+        "--exact",
+        "client::pending_requests_end_on_stdout_eof",
+        "--nocapture",
+    ];
+    match std::env::var(CHILD).as_deref() {
+        Ok("redirect") => {
+            // Wait for both registrations before closing only the stdout pipe.
+            assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 1);
+            let err = Command::new(exe)
+                .args(args)
+                .env(CHILD, "read")
+                .stdout(Stdio::null())
+                .exec();
+            panic!("failed to redirect child stdout: {err}");
+        }
+        Ok("read") => {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            assert_eq!(line, "settled\n");
+            return;
+        }
+        _ => {}
     }
     let mut client = McpStdioClient::spawn(
-        std::env::current_exe().unwrap().to_str().unwrap(),
-        &[
-            "--quiet",
-            "--exact",
-            "client::pending_requests_end_on_stdout_eof",
-            "--nocapture",
-        ],
-        Some(&[(CHILD.into(), "1".into())]),
+        exe.to_str().unwrap(),
+        &args,
+        Some(&[(CHILD.into(), "redirect".into())]),
     )
     .unwrap();
     let (tx1, rx1) = mpsc::channel();
@@ -424,12 +443,15 @@ fn pending_requests_end_on_stdout_eof() {
         .unwrap()
         .finish(Duration::from_secs(2))
         .unwrap();
-    assert!(client.child.as_mut().unwrap().wait().unwrap().success());
     for rx in [rx1, rx2] {
         let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(result, Err(McpError::Closed)));
     }
     assert!(client.pending.lock().unwrap().is_empty());
+    client
+        .write_line("settled\n".into(), "test", Instant::now())
+        .unwrap();
+    assert!(client.child.as_mut().unwrap().wait().unwrap().success());
 }
 
 /// Background reader: parses JSON-RPC lines from the child's stdout and routes

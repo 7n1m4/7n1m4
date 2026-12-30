@@ -124,6 +124,11 @@ fn loop_suffix_on_play_sets_looping() {
 
 #[test]
 fn stop_aliases_use_zero_point_three_second_fade() {
+    let duration = 0.3_f32;
+    assert_eq!(STOP_CROSSFADE_SECS, duration);
+    let halfway = duration / 2.0;
+    let just_before = duration.next_down();
+
     for stop_name in ["stop", "__STOP__", ""] {
         let mut mixer = mixer_no_idle();
         mixer
@@ -138,13 +143,12 @@ fn stop_aliases_use_zero_point_three_second_fade() {
         assert!(mixer.active_motion().is_none());
         assert!(mixer.has_playback()); // fade still running
 
-        // Halfway through the stop fade, playback is still fading out.
-        mixer.update(STOP_CROSSFADE_SECS / 2.0);
-        assert!(mixer.has_playback());
-
-        // The remainder of the fade completes.
-        mixer.update(STOP_CROSSFADE_SECS);
-        assert!(!mixer.has_playback());
+        mixer.update(halfway);
+        assert!(mixer.has_playback(), "{stop_name:?} ended by half-time");
+        mixer.update(just_before - halfway);
+        assert!(mixer.has_playback(), "{stop_name:?} ended before 0.3s");
+        mixer.update(duration - just_before);
+        assert!(!mixer.has_playback(), "{stop_name:?} lasted beyond 0.3s");
     }
 }
 
