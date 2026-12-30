@@ -1013,10 +1013,61 @@ mod tdd_w112_tests {
 
     #[test]
     fn request_ids_start_at_one_and_increase_monotonically() {
+        use mockito::{Matcher, Server};
+        use serde_json::json;
+
         let client = any_client();
         assert_eq!(client.next_request_id(), 1);
         assert_eq!(client.next_request_id(), 2);
         assert_eq!(client.next_request_id(), 3);
+
+        let mut server = Server::new();
+        let initialize = server
+            .mock("POST", "/mcp")
+            .match_body(Matcher::PartialJson(json!({
+                "jsonrpc": "2.0", "method": "initialize", "id": 1
+            })))
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "jsonrpc": "2.0", "id": 1,
+                    "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}
+                })
+                .to_string(),
+            )
+            .create();
+        let initialized = server
+            .mock("POST", "/mcp")
+            .match_body(Matcher::Json(json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+            })))
+            .with_status(202)
+            .create();
+        let mut peer = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+        assert_eq!(peer.initialize().unwrap().protocol_version, "2024-11-05");
+        initialize.assert();
+        initialized.assert();
+
+        for (id, name) in [(2, "lookup"), (3, "translate")] {
+            let list = server
+                .mock("POST", "/mcp")
+                .match_body(Matcher::Json(json!({
+                    "jsonrpc": "2.0", "method": "tools/list", "id": id, "params": {}
+                })))
+                .with_header("content-type", "application/json")
+                .with_body(
+                    json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": {"tools": [{"name": name, "inputSchema": {"type": "object"}}]}
+                    })
+                    .to_string(),
+                )
+                .create();
+            let tools = peer.tools_list().unwrap();
+            list.assert();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name, name);
+        }
     }
 
     #[test]

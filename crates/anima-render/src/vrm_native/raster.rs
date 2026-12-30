@@ -368,6 +368,19 @@ mod tdd_w145_tests {
             8,
         );
         assert_cleared(&target);
+        assert_eq!((target.width, target.height), (8, 8));
+        assert_eq!(target.pixels, [0; 256]);
+        assert_eq!(target.depth, [f32::INFINITY; 64]);
+
+        // Translate the same triangle so pixel (4, 3) samples strictly inside it.
+        let visible = rasterize_positions(
+            &[[0.25, 0.25, 0.0], [1.25, 0.25, 0.0], [0.25, 1.25, 0.0]],
+            8,
+            8,
+        );
+        let covered = 3 * 8 + 4;
+        assert_ne!(&visible.pixels[covered * 4..covered * 4 + 4], &[0; 4]);
+        assert!(visible.depth[covered].is_finite());
     }
 
     #[test]

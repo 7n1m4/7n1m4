@@ -157,6 +157,33 @@ fn load_live2d_model_aliases_load_model() {
     let b = load_live2d_model(&path).unwrap();
     assert_eq!(a.moc_bytes, b.moc_bytes);
     assert_eq!(a.textures.len(), b.textures.len());
+    assert_eq!(b.moc_bytes, b"MOC3FAKEBYTES");
+    assert_eq!(b.textures.len(), 1);
+    let original = &b.textures[0];
+    let texture_path = "textures/texture_00.png";
+    let red = [
+        255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+    ];
+    assert_eq!(original.name, texture_path);
+    assert_eq!((original.width, original.height), (2, 2));
+    assert_eq!(original.rgba, red);
+
+    write_file(
+        dir.path(),
+        texture_path,
+        &png_bytes(1, 3, [12, 34, 56, 255]),
+    );
+    let reloaded = load_live2d_model(&path).unwrap();
+    assert_eq!(reloaded.textures.len(), 1);
+    let replacement = &reloaded.textures[0];
+    assert_eq!(replacement.name, texture_path);
+    assert_eq!((replacement.width, replacement.height), (1, 3));
+    assert_eq!(
+        replacement.rgba,
+        [12, 34, 56, 255, 12, 34, 56, 255, 12, 34, 56, 255]
+    );
+    assert_eq!((original.width, original.height), (2, 2));
+    assert_eq!(original.rgba, red);
 
     let gone = dir.path().join("nope.model3.json");
     assert!(load_model(&gone).is_err());

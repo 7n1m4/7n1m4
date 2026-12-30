@@ -191,6 +191,25 @@ fn synthesize_options_clone_is_deep_and_independent() {
     assert!(original.extra.is_empty());
     assert_eq!(cloned.model.as_deref(), Some("other"));
     assert_eq!(cloned.extra.len(), 1);
+
+    let mut populated = original;
+    populated.extra.insert(
+        "prosody".into(),
+        json!({"style": "calm", "pauses": [100, 200]}),
+    );
+    let mut edited = populated.clone();
+    let prosody = edited.extra.get_mut("prosody").unwrap();
+    prosody["style"] = json!("bright");
+    prosody["pauses"][1] = json!(350);
+
+    assert_eq!(
+        serde_json::Value::Object(populated.extra),
+        json!({"prosody": {"style": "calm", "pauses": [100, 200]}})
+    );
+    assert_eq!(
+        serde_json::Value::Object(edited.extra),
+        json!({"prosody": {"style": "bright", "pauses": [100, 350]}})
+    );
 }
 
 #[test]

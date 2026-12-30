@@ -2100,9 +2100,41 @@ mod tdd_w076_tests {
 
     #[test]
     fn local_day_key_alias_matches_primary() {
+        const CHILD: &str = "ANIMA_TEST_LOCAL_DAY_KEY_ALIAS_UTC_CHILD";
+        if std::env::var(CHILD).as_deref() != Ok("1") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "memory::short_term::tdd_w076_tests::local_day_key_alias_matches_primary",
+                    "--format=terse",
+                    "--color=never",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", "UTC")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "UTC child: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let _tz = TzGuard::hold();
-        for ts in [0i64, 1_700_000_000_000, 86_400_000, -86_400_000] {
-            assert_eq!(local_day_key(ts), format_local_day_key(ts), "ts={ts}");
+        assert_eq!(std::env::var("TZ").as_deref(), Ok("UTC"));
+        for (ts, expected) in [
+            (-86_400_000, "1969-12-31"),
+            (-1, "1969-12-31"),
+            (0, "1970-01-01"),
+            (86_399_999, "1970-01-01"),
+            (86_400_000, "1970-01-02"),
+            (1_700_000_000_000, "2023-11-14"),
+        ] {
+            let key = format_local_day_key(ts);
+            assert_eq!(local_day_key(ts), key, "ts={ts}");
+            assert_eq!(key, expected, "ts={ts}");
         }
         // Negative (pre-epoch) timestamps still produce a shaped key.
         let key = format_local_day_key(-1);

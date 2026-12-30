@@ -92,6 +92,20 @@ fn null_session_counts_and_lookups_are_empty_not_crash() {
 
 #[test]
 fn null_session_mutators_are_noops_and_do_not_change_defaults() {
+    let live = fresh_session();
+    let settings = || unsafe {
+        (
+            airi_spine_get_animation_speed(live),
+            airi_spine_get_render_scale(live),
+            airi_spine_get_lip_sync(live),
+        )
+    };
+    unsafe {
+        airi_spine_set_animation_speed(live, 2.5);
+        airi_spine_set_render_scale(live, 1.5);
+        airi_spine_set_lip_sync(live, 0.25);
+    }
+    let before = settings();
     unsafe {
         airi_spine_set_animation_speed(NULL_SESSION, 3.0);
         airi_spine_set_render_scale(NULL_SESSION, 2.0);
@@ -102,6 +116,11 @@ fn null_session_mutators_are_noops_and_do_not_change_defaults() {
         airi_spine_set_default_mix(NULL_SESSION, 0.5);
         airi_spine_update(NULL_SESSION, 1.0 / 60.0);
     }
+    let after = settings();
+    unsafe { airi_spine_destroy(live) };
+    assert_eq!(before, (2.5, 1.5, 0.25));
+    assert_eq!(after, before);
+
     // Getters on NULL still report the C++ ternary defaults.
     assert_eq!(unsafe { airi_spine_get_animation_speed(NULL_SESSION) }, 1.0);
     assert_eq!(unsafe { airi_spine_get_render_scale(NULL_SESSION) }, 1.0);

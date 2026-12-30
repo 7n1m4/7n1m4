@@ -127,13 +127,59 @@ fn single_text_excludes_other(blocks: &[McpToolContent]) -> bool {
 
 #[test]
 fn tool_result_is_error_and_structured_content_surfaced_verbatim() {
-    // `isError` signals a tool-level failure but is not an error for this
-    // client: text is still retrievable and structured content is verbatim.
-    let err = McpToolResult {
-        content: vec![McpToolContent::Text("boom".into())],
-        structured_content: Some(json!({"code": 42, "detail": "x"})),
-        is_error: true,
+    let mut server = mockito::Server::new();
+    let initialize = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize"
+        })))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "echo", "version": "1.0"}
+                }
+            })
+            .to_string(),
+        )
+        .create();
+    let initialized = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Json(json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        })))
+        .with_status(202)
+        .create();
+    let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+    client.initialize().unwrap();
+    initialize.assert();
+    initialized.assert();
+    let mut call = |id: u64, result: serde_json::Value| {
+        let reply = server
+            .mock("POST", "/mcp")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "id": id, "method": "tools/call", "params": {"name": "echo"}
+            })))
+            .with_header("content-type", "application/json")
+            .with_body(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+            .create();
+        let response = client.tools_call("echo", json!({}));
+        reply.assert();
+        response
     };
+
+    let err = call(
+        2,
+        json!({
+            "content": [{"type": "text", "text": "boom"}],
+            "structuredContent": {"code": 42, "detail": "x"},
+            "isError": true
+        }),
+    )
+    .expect("tool failure must be a successful transport result");
 
     assert!(err.is_error);
     assert_eq!(err.text(), "boom");
@@ -142,12 +188,9 @@ fn tool_result_is_error_and_structured_content_surfaced_verbatim() {
         Some(json!({"code": 42, "detail": "x"}))
     );
 
-    // is_error false carries no structured content by default.
-    let ok = McpToolResult {
-        content: vec![McpToolContent::Text("hi".into())],
-        structured_content: None,
-        is_error: false,
-    };
+    let ok = call(3, json!({"content": [{"type": "text", "text": "hi"}]}))
+        .expect("second tool call must succeed");
+    assert_eq!(ok.text(), "hi");
     assert!(!ok.is_error);
     assert_eq!(ok.structured_content, None);
 }

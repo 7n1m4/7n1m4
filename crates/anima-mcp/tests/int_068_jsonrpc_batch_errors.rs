@@ -4,10 +4,8 @@
 //! notifications, structured error propagation and malformed payload recovery
 //! in `anima-mcp` via the shared [`anima_jsonrpc`] envelope.
 //!
-//! All tests are pure unit-level checks against `anima_jsonrpc` (a direct
-//! dependency of `anima-mcp`) with `McpError` as the concrete
-//! [`JsonRpcError`]. No transports, child processes or network ports are
-//! involved; every case is deterministic and hermetic.
+//! The envelope checks use `McpError` as the concrete JSON-RPC error.
+//! Malformed payload recovery also exercises a child copy of this test over stdio.
 
 use anima_jsonrpc::{encode_line, jsonrpc_error_from, map_method_not_found, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND};
 use anima_mcp::{McpError, JSONRPC_METHOD_NOT_FOUND};
@@ -201,10 +199,10 @@ fn invalid_json_payload_does_not_panic_and_can_be_skipped_for_recovery() {
     let payloads = [
         r#"not json at all"#,
         r#"{"jsonrpc": "2.0", "id": 1, "result": {"ok": true}"#, // truncated
-        r#"{"jsonrpc": "2.0", "id": 1"#,                        // truncated object
-        "",                                                     // empty line
+        r#"{"jsonrpc": "2.0", "id": 1"#,                         // truncated object
+        "",                                                      // empty line
         r#"{"jsonrpc": "2.0", "id": 2, "result": {"ok": true, "n": 5}}"#,
-        r#"[1, 2, 3]"#,                                         // valid JSON, wrong shape
+        r#"[1, 2, 3]"#, // valid JSON, wrong shape
     ];
 
     let mut recovered_results: Vec<Value> = Vec::new();
@@ -225,4 +223,58 @@ fn invalid_json_payload_does_not_panic_and_can_be_skipped_for_recovery() {
     // Only the well-formed success response yields a result; malformed ones are skipped.
     assert_eq!(recovered_results.len(), 1);
     assert_eq!(recovered_results[0], json!({"ok": true, "n": 5}));
+
+    const CHILD: &str = "ANIMA_MCP_RECOVERY_PEER";
+    if std::env::var(CHILD).as_deref() == Ok("1") {
+        use std::io::{self, BufRead, Write};
+
+        let mut lines = io::stdin().lock().lines();
+        let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+        let init = read();
+        assert_eq!(init["method"], "initialize");
+        let mut out = io::stdout().lock();
+        // Separate libtest's output from the first protocol frame.
+        writeln!(out).unwrap();
+        let handshake = json!({"jsonrpc":"2.0", "id":init["id"], "result":{
+            "protocolVersion":"2024-11-05", "capabilities":{"tools":{}},
+            "serverInfo":{"name":"recovery", "version":"1"}
+        }});
+        writeln!(out, "{handshake}").unwrap();
+        out.flush().unwrap();
+        assert_eq!(read()["method"], "notifications/initialized");
+        let call = read();
+        assert_eq!(call["method"], "tools/call");
+        assert_eq!(call["id"], 2);
+        for line in &payloads[..4] {
+            writeln!(out, "{line}").unwrap();
+        }
+        writeln!(out, "{}", payloads[5]).unwrap();
+        let reply = json!({"jsonrpc":"2.0", "id":call["id"], "result":{
+            "content":[], "structuredContent":recovered_results[0], "isError":false
+        }});
+        writeln!(out, "{reply}").unwrap();
+        out.flush().unwrap();
+        return;
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let args = [
+        "--quiet",
+        "--exact",
+        "invalid_json_payload_does_not_panic_and_can_be_skipped_for_recovery",
+        "--nocapture",
+    ];
+    let mut client = anima_mcp::McpStdioClient::spawn(
+        exe.to_str().unwrap(),
+        &args,
+        Some(&[(CHILD.into(), "1".into())]),
+    )
+    .expect("spawn recovery peer");
+    client.set_timeout(std::time::Duration::from_secs(5));
+    client.initialize().expect("initialize recovery peer");
+    let result = client.tools_call("recover", json!({}));
+    client.close();
+    let result = result.expect("recover tool response after malformed lines");
+    assert!(!result.is_error);
+    assert_eq!(result.structured_content, Some(json!({"ok": true, "n": 5})));
 }
