@@ -968,12 +968,30 @@ mod tdd_w150_tests {
     #[test]
     fn texture_registry_invokes_callbacks_with_its_opaque_ctx() {
         let (ctx, registry) = counting_registry();
-        let first = unsafe { (registry.register)(registry.ctx, 64, 32) };
-        let second = unsafe { (registry.register)(registry.ctx, 128, 64) };
-        unsafe { (registry.release)(registry.ctx, first) };
+        let (other_ctx, other_registry) = counting_registry();
+        let mut backend = RenderBackend::try_create(kind::SPINE, registry).unwrap();
+        let mut other = RenderBackend::try_create(kind::SPINE, other_registry).unwrap();
+
+        let first = backend.register_texture(64, 32).unwrap();
+        let other_id = other.register_texture(48, 16).unwrap();
+        let second = backend.register_texture(128, 64).unwrap();
         assert_eq!((first, second), (100, 101));
+        assert_eq!(other_id, 100);
+        backend.release_texture(first).unwrap();
         assert_eq!(ctx.register_calls, [(64, 32), (128, 64)]);
         assert_eq!(ctx.release_calls, [100]);
+        assert!(other_ctx.release_calls.is_empty());
+
+        other.release_texture(other_id).unwrap();
+        drop(other);
+        assert_eq!(ctx.release_calls, [100]);
+        backend.release_texture(second).unwrap();
+        drop(backend);
+
+        assert_eq!(ctx.register_calls, [(64, 32), (128, 64)]);
+        assert_eq!(ctx.release_calls, [100, 101]);
+        assert_eq!(other_ctx.register_calls, [(48, 16)]);
+        assert_eq!(other_ctx.release_calls, [100]);
     }
 
     #[test]

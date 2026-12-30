@@ -356,13 +356,108 @@ mod tests {
         assert_eq!(ids.len(), 20_000, "new_card_id() produced duplicate ids");
     }
 
-    #[test]
-    fn appcore_chat_shares_provider_table() {
+    #[tokio::test]
+    async fn appcore_chat_shares_provider_table() {
+        use anima_llm::{
+            ChatChunk, ChatProvider, ChatRequest, ChatStream, ModelInfo, ProviderConfig, Role,
+        };
+        use anima_types::{LlmCompleteMessage, LlmCompleteRequest};
+
+        struct RecordingProvider {
+            id: &'static str,
+            reply: &'static str,
+            seen: Arc<Mutex<Vec<ChatRequest>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChatProvider for RecordingProvider {
+            fn id(&self) -> &str {
+                self.id
+            }
+            async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+                Ok(vec![ModelInfo {
+                    id: "tc99-model".to_string(),
+                    owned_by: None,
+                }])
+            }
+            async fn stream(&self, req: ChatRequest) -> Result<ChatStream, anima_llm::LlmError> {
+                self.seen.lock().unwrap().push(req);
+                let chunks = vec![
+                    Ok(ChatChunk::text(self.reply)),
+                    Ok(ChatChunk::finish("stop")),
+                ];
+                Ok(Box::pin(futures_util::stream::iter(chunks)))
+            }
+        }
+
         let dir = tempdir().unwrap();
         let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
         let core = AppCore::new(db);
         // The chat service must observe providers registered on the AppCore table.
         assert!(Arc::ptr_eq(&core.chat.providers, &core.providers));
+
+        let key = "tc99-recording-provider";
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        core.providers.lock().unwrap().insert(
+            key.to_string(),
+            Arc::new(RecordingProvider {
+                id: key,
+                reply: "tc99 reply",
+                seen: seen.clone(),
+            }),
+        );
+
+        let request = LlmCompleteRequest {
+            provider_id: None,
+            model: None,
+            messages: vec![LlmCompleteMessage {
+                role: "user".to_string(),
+                content: "tc99 user message".to_string(),
+            }],
+            schema: None,
+            response_format: None,
+            temperature: None,
+            max_tokens: None,
+            timeout_ms: None,
+        };
+        let reply = core
+            .chat
+            .complete(
+                key,
+                ProviderConfig::default(),
+                "tc99-distinctive-model",
+                request.clone(),
+            )
+            .await
+            .expect("registered provider should resolve");
+        assert_eq!(reply.text, "tc99 reply");
+        assert_eq!(reply.provider_id, key);
+        assert_eq!(reply.model, "tc99-distinctive-model");
+        {
+            let recorded = seen.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].model, "tc99-distinctive-model");
+            assert_eq!(recorded[0].messages.len(), 1);
+            assert_eq!(recorded[0].messages[0].role, Role::User);
+            assert_eq!(recorded[0].messages[0].content, "tc99 user message");
+        }
+
+        assert!(core.providers.lock().unwrap().remove(key).is_some());
+        let err = core
+            .chat
+            .complete(
+                key,
+                ProviderConfig::default(),
+                "tc99-distinctive-model",
+                request,
+            )
+            .await
+            .expect_err("removed provider must fail resolution");
+        assert!(
+            format!("{err:#}").contains("provider not registered and unknown to registry"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -988,12 +988,33 @@ mod tdd_w040_tests {
 
     #[test]
     fn resolve_explicit_wins_over_env_override() {
-        let _guard = SYNC_ENV_LOCK.lock().unwrap();
-        std::env::set_var(WHISPER_MODEL_ENV, "/tmp/env-should-not-win.bin");
+        const CHILD: &str = "ANIMA_WHISPER_EXPLICIT_WINS_OVER_ENV_CHILD";
+        const TEST: &str =
+            "stt::whisper_local::tdd_w040_tests::resolve_explicit_wins_over_env_override";
+        let fallback = Path::new("/tmp/env-should-not-win.bin");
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--color", "never"])
+                .env(CHILD, "1")
+                .env(WHISPER_MODEL_ENV, fallback)
+                .env(WHISPER_SKIP_DOWNLOAD_ENV, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success()
+                    && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "{TEST}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        assert_eq!(resolve_model_path(None).unwrap(), fallback);
         let explicit = PathBuf::from("/tmp/explicit-wins.bin");
         let resolved = resolve_model_path(Some(&explicit)).unwrap();
-        std::env::remove_var(WHISPER_MODEL_ENV);
         assert_eq!(resolved, explicit);
+        assert_eq!(resolve_model_path(None).unwrap(), fallback);
     }
 
     #[test]

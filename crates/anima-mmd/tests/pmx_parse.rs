@@ -621,9 +621,48 @@ fn grant_and_ik_bones_decode() {
 #[test]
 fn every_truncation_prefix_returns_without_panicking() {
     let bytes = build_model(ENC_UTF8, 4, 0);
+    let mut prefix = base_header(ENC_UTF8, 4);
+    let names_start = prefix.len();
+    w_names(&mut prefix, ENC_UTF8);
+    let vertices_start = prefix.len();
+    let mut sections = Vec::with_capacity(8);
     for len in 0..bytes.len() {
-        let _ = from_bytes(&bytes[..len]);
+        let at = match from_bytes(&bytes[..len]) {
+            Err(MmdError::Truncated { at }) => at,
+            Err(err) => panic!("prefix {len}: expected truncation, got {err:?}"),
+            Ok(_) => panic!("accepted incomplete PMX prefix of {len} bytes"),
+        };
+        if sections.last() != Some(&at) {
+            sections.push(at);
+        }
+        assert_eq!(at == "header", len < names_start, "prefix {len}");
+        assert_eq!(
+            at == "names",
+            (names_start..vertices_start).contains(&len),
+            "prefix {len}"
+        );
+        assert_eq!(at == "morphs", len >= bytes.len() - 4, "prefix {len}");
     }
+    assert_eq!(
+        sections,
+        [
+            "header",
+            "names",
+            "vertices",
+            "faces",
+            "textures",
+            "materials",
+            "bones",
+            "morphs"
+        ]
+    );
+
+    let model = from_bytes(&bytes).expect("complete PMX fixture must parse");
+    assert_eq!(model.name, "テストモデル");
+    assert_eq!(model.vertices.len(), 4);
+    assert_eq!(model.materials.len(), 2);
+    assert_eq!(model.bones.len(), 2);
+    assert!(model.morphs.is_empty());
 }
 
 #[test]

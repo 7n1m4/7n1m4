@@ -935,8 +935,11 @@ mod tdd_w002_tests {
         );
     }
 
-    #[test]
-    fn openai_compatible_with_base_url_builds() {
+    #[tokio::test]
+    async fn openai_compatible_with_base_url_builds() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use futures_util::StreamExt as _;
         let mut cfg = cfg_with("custom-openai", Some(TtsProviderKind::OpenAiCompatible));
         cfg.base_url = Some("  http://localhost:9999/v1/  ".to_owned());
         assert_eq!(built_id(build_tts_client(cfg)), "custom-openai");
@@ -947,6 +950,44 @@ mod tdd_w002_tests {
             built_id(build_tts_client(cfg)),
             "openai-compatible-audio-speech"
         );
+
+        let custom = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", [1, 2])]).await;
+        let byo = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", [3, 4])]).await;
+        let mut explicit = cfg_with("custom-openai", Some(TtsProviderKind::OpenAiCompatible));
+        let localhost = custom.url("v1/").replace("127.0.0.1", "localhost");
+        explicit.base_url = Some(format!("  {localhost}  "));
+        let mut catalog = cfg_with("openai-compatible-audio-speech", None);
+        catalog.base_url = Some(byo.url("v1/"));
+
+        for (cfg, server, text, expected, voice) in [
+            (explicit, &custom, "Custom speech", [1, 2], None),
+            (catalog, &byo, "Catalog speech", [3, 4], Some("alloy")),
+        ] {
+            let client = build_tts_client(cfg).unwrap();
+            let mut stream = client
+                .synthesize(text, "", &SynthesizeOptions::default())
+                .await
+                .unwrap();
+            let mut audio = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                audio.extend_from_slice(&chunk.unwrap());
+            }
+            assert_eq!(audio, expected);
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/v1/audio/speech");
+            assert_eq!(request.header("Authorization"), None);
+            let body = request.body_json();
+            assert_eq!(body["input"], text);
+            assert_eq!(body["model"], "tts-1");
+            match voice {
+                Some(name) => assert_eq!(body["voice"], name),
+                None => assert!(body.get("voice").is_none()),
+            }
+        }
     }
 
     #[test]

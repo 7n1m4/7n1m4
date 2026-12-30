@@ -1006,8 +1006,37 @@ fn spine_disposed_and_invalid_handles_error_cleanly() {
     // Dispose is idempotent, even on a disposed handle.
     renderer.dispose(handle).expect("dispose is idempotent");
 
+    // Reload the same synthetic bundle on the same renderer. The replacement
+    // must get a fresh live handle and keep its own state while the stale
+    // handle is still rejected.
+    let bundle = dir.path().join("model.bundle");
+    let (replacement, first) = renderer
+        .load(bundle.to_str().unwrap())
+        .expect("reload synthetic bundle");
+    assert_ne!(
+        replacement.id, handle.id,
+        "replacement must mint a distinct live handle"
+    );
+    assert!(
+        !first.geometry.vertices.is_empty(),
+        "replacement load must resolve nonempty geometry"
+    );
+    renderer
+        .set_lip_sync(replacement, 0.35)
+        .expect("set replacement lip sync");
+    renderer
+        .set_ambient_phase(replacement, 0.6)
+        .expect("set replacement ambient phase");
+    let stamp = CueStamp {
+        seq: 7,
+        ts_ms: 1_700_000_000_123,
+    };
+    renderer
+        .set_emotion(replacement, "happy", "emotion", 0.75, stamp)
+        .expect("set replacement emotion");
+
     // Every mutating call on the disposed handle errors (never
-    // panics, never silently succeeds).
+    // panics, never silently succeeds) while the replacement stays live.
     let err = renderer
         .set_options(handle, r#"{"animationSpeed":2}"#)
         .unwrap_err();
@@ -1054,6 +1083,85 @@ fn spine_disposed_and_invalid_handles_error_cleanly() {
         .dispose(bogus)
         .expect("dispose bogus is idempotent");
 
+    // The replacement retains its exact cue readbacks after the stale and
+    // bogus operations.
+    assert!(
+        (renderer
+            .lip_sync(replacement)
+            .expect("read replacement lip")
+            - 0.35)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (renderer
+            .ambient_phase(replacement)
+            .expect("read replacement ambient")
+            - 0.6)
+            .abs()
+            < 1e-6
+    );
+    let (tag, kind, intensity, readback) = renderer
+        .emotion(replacement)
+        .expect("read replacement emotion");
+    assert_eq!(tag, "happy");
+    assert_eq!(kind, "emotion");
+    assert!((intensity - 0.75).abs() < 1e-6);
+    assert_eq!(readback, stamp);
+
+    // It still renders real geometry and stays registered after the old
+    // handle is disposed again.
+    let frame = renderer
+        .render(replacement, 1.0 / 60.0)
+        .expect("render replacement");
+    assert!(!frame.geometry.vertices.is_empty());
+    renderer
+        .dispose(handle)
+        .expect("stale dispose stays idempotent");
+    let after_stale = renderer
+        .render(replacement, 1.0 / 60.0)
+        .expect("replacement remains registered");
+    assert!(!after_stale.geometry.vertices.is_empty());
+    assert!(
+        (renderer
+            .lip_sync(replacement)
+            .expect("read replacement lip")
+            - 0.35)
+            .abs()
+            < 1e-6
+    );
+
+    let counts = unsafe { &*(state as *const RecordingRegistry) };
+    let registered = counts.registered.load(Ordering::SeqCst);
+    let released_before = counts.released.load(Ordering::SeqCst);
+    assert_eq!(registered, 2, "both loads must register one texture");
+    assert_eq!(released_before, 1, "first handle releases one texture");
+
+    renderer.dispose(replacement).expect("dispose replacement");
+    assert_eq!(
+        counts.released.load(Ordering::SeqCst),
+        released_before + 1,
+        "replacement disposal releases its own texture"
+    );
+    assert_eq!(
+        counts.registered.load(Ordering::SeqCst),
+        registered,
+        "disposal must not register textures"
+    );
+    renderer
+        .dispose(replacement)
+        .expect("replacement dispose is idempotent");
+    assert_eq!(
+        counts.released.load(Ordering::SeqCst),
+        released_before + 1,
+        "repeated disposal must not release again"
+    );
+
     drop(renderer);
+    assert_eq!(
+        counts.released.load(Ordering::SeqCst),
+        counts.registered.load(Ordering::SeqCst),
+        "backend drop leaves release totals equal to registration totals"
+    );
     drop_recording_state(state);
 }

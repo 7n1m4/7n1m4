@@ -505,8 +505,60 @@ fn vmd_optional_sections_begin_at_eight_bytes() {
 #[test]
 fn every_truncation_prefix_returns_without_panicking() {
     let bytes = build_full_fixture();
-    for len in 0..bytes.len() {
-        let _ = VmdMotion::parse(&bytes[..len]);
+    let signature_end = 30;
+    let model_end = signature_end + 20;
+    let bones_end = model_end + 4 + 3 * 111;
+    let morphs_end = bones_end + 4 + 23;
+    let camera_end = morphs_end + 4 + 61;
+    let light_end = camera_end + 4 + 20;
+    let shadow_end = light_end + 4 + 9;
+    assert_eq!(bytes.len(), shadow_end + 9);
+
+    // Fewer than eight bytes after the camera remain opaque, not a partial light.
+    let optional_start = camera_end + 8;
+    for (range, section) in [
+        (0..signature_end, "vmd-signature"),
+        (signature_end..model_end, "vmd-model-name"),
+        (model_end..bones_end, "vmd-bone-keys"),
+        (bones_end..morphs_end, "vmd-morph-keys"),
+        (morphs_end..camera_end, "vmd-cameras"),
+        (optional_start..light_end, "vmd-lights"),
+        (light_end..shadow_end, "vmd-shadows"),
+    ] {
+        for len in range {
+            let result = VmdMotion::parse(&bytes[..len]);
+            assert!(
+                matches!(result, Err(MmdError::Truncated { at }) if at == section),
+                "prefix {len}: expected truncation at {section}, got {result:?}"
+            );
+        }
+    }
+
+    for len in (camera_end..optional_start).chain(shadow_end..=bytes.len()) {
+        let motion = VmdMotion::parse(&bytes[..len])
+            .unwrap_or_else(|err| panic!("valid prefix {len}: {err}"));
+        assert_eq!(motion.bones.len(), 3);
+        assert_eq!(motion.morphs.len(), 1);
+        assert_eq!(motion.camera_count, 1);
+        let arm = &motion.bones[2];
+        assert_eq!(
+            (arm.name.as_str(), arm.frame, arm.position),
+            ("Arm", 3, [0.5, 8.0, 0.5])
+        );
+        let expected = if len < optional_start {
+            (0, 0, len - camera_end)
+        } else {
+            (1, 1, len - shadow_end)
+        };
+        assert_eq!(
+            (
+                motion.light_count,
+                motion.shadow_count,
+                motion.trailing_bytes
+            ),
+            expected,
+            "prefix {len}"
+        );
     }
 }
 

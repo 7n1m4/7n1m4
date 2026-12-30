@@ -89,11 +89,83 @@ mod tdd_w146_tests {
 
     #[test]
     fn texture_registry_constructible_via_root_reexport() {
+        #[derive(Default)]
+        struct RecordedTextureCalls {
+            register_thread: Option<std::thread::ThreadId>,
+            release_thread: Option<std::thread::ThreadId>,
+            width: Option<u32>,
+            height: Option<u32>,
+            issued: Vec<u32>,
+            released: Vec<u32>,
+        }
+
+        unsafe extern "C" fn record_register(ctx: *mut c_void, width: u32, height: u32) -> u32 {
+            if ctx.is_null() {
+                return u32::MAX;
+            }
+            let recorded = unsafe { &*(ctx.cast::<std::sync::Mutex<RecordedTextureCalls>>()) };
+            if let Ok(mut calls) = recorded.lock() {
+                calls.register_thread = Some(std::thread::current().id());
+                calls.width = Some(width);
+                calls.height = Some(height);
+                calls.issued.push(7);
+                7
+            } else {
+                u32::MAX
+            }
+        }
+
+        unsafe extern "C" fn record_release(ctx: *mut c_void, id: u32) {
+            if ctx.is_null() {
+                return;
+            }
+            let recorded = unsafe { &*(ctx.cast::<std::sync::Mutex<RecordedTextureCalls>>()) };
+            if let Ok(mut calls) = recorded.lock() {
+                calls.release_thread = Some(std::thread::current().id());
+                calls.released.push(id);
+            }
+        }
+
         let registry: crate::TextureRegistry =
             crate::TextureRegistry::new(fake_register, fake_release, std::ptr::null_mut());
         // Send bound required for cross-thread handoff to render thread.
         fn assert_send<T: Send>(_: &T) {}
         assert_send(&registry);
+
+        // Separate recording registry: callbacks run on the worker that owns
+        // the backend, and the exact issued id is released exactly once.
+        let parent = std::thread::current().id();
+        let recorded = std::sync::Mutex::new(RecordedTextureCalls::default());
+        let ctx = std::ptr::from_ref(&recorded).cast_mut().cast::<c_void>();
+        let recording = crate::TextureRegistry::new(record_register, record_release, ctx);
+        let worker = std::thread::scope(|scope| {
+            let recording = recording;
+            scope
+                .spawn(move || {
+                    let worker = std::thread::current().id();
+                    let mut backend = crate::RenderBackend::create(crate::kind::VRM, recording);
+                    let id = backend
+                        .register_texture(64, 32)
+                        .expect("worker register_texture");
+                    backend.release_texture(id).expect("worker release_texture");
+                    drop(backend);
+                    worker
+                })
+                .join()
+                .expect("worker panicked")
+        });
+
+        let calls = recorded.lock().expect("recording lock");
+        assert_ne!(worker, parent, "worker must differ from parent thread");
+        assert_eq!(
+            calls.register_thread,
+            Some(worker),
+            "register ran on worker"
+        );
+        assert_eq!(calls.release_thread, Some(worker), "release ran on worker");
+        assert_eq!((calls.width, calls.height), (Some(64), Some(32)));
+        assert_eq!(calls.issued, vec![7], "one texture registered");
+        assert_eq!(calls.released, vec![7], "issued id released exactly once");
     }
 
     #[test]
