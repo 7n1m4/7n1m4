@@ -684,12 +684,75 @@ mod tdd_w111_tests {
 
     #[test]
     fn timeout_setter_round_trips_and_client_starts_open_with_pid() {
-        let mut client = cat_client();
+        const CHILD: &str = "ANIMA_MCP_TOOLS_LIST_TIMEOUT_PEER";
+        if std::env::var(CHILD).as_deref() == Ok("1") {
+            use serde_json::json;
+            use std::io::{self, Write};
+
+            let mut lines = io::stdin().lock().lines();
+            let mut read =
+                || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+            let mut out = io::stdout().lock();
+            writeln!(out).unwrap(); // Separate libtest output from the handshake.
+            let mut reply = |request: &Value, result: Value| {
+                let frame = json!({"jsonrpc":"2.0", "id":request["id"], "result":result});
+                writeln!(out, "{frame}").unwrap();
+                out.flush().unwrap();
+            };
+            let init = read();
+            assert_eq!(init["method"], "initialize");
+            reply(
+                &init,
+                json!({
+                    "protocolVersion":"2024-11-05", "capabilities":{"tools":{}},
+                    "serverInfo":{"name":"timeout-peer", "version":"1"}
+                }),
+            );
+            assert_eq!(read()["method"], "notifications/initialized");
+            let expired = read();
+            assert_eq!(expired["method"], "tools/list");
+            // Withhold the first reply until the next request is pending.
+            let next = read();
+            assert_eq!(next["method"], "tools/list");
+            assert_ne!(expired["id"], next["id"]);
+            reply(&expired, json!({"tools":[{"name":"stale"}]}));
+            reply(&next, json!({"tools":[{"name":"current"}]}));
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        let args = [
+            "--quiet",
+            "--exact",
+            "client::tdd_w111_tests::timeout_setter_round_trips_and_client_starts_open_with_pid",
+            "--nocapture",
+        ];
+        let mut client = McpStdioClient::spawn(
+            exe.to_str().unwrap(),
+            &args,
+            Some(&[(CHILD.into(), "1".into())]),
+        )
+        .unwrap();
         assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
+        client.initialize().expect("initialize timeout peer");
         client.set_timeout(Duration::from_millis(123));
         assert_eq!(client.timeout(), Duration::from_millis(123));
         assert!(!client.is_closed());
         assert!(client.pid().is_some_and(|pid| pid > 0));
+
+        match client.tools_list().unwrap_err() {
+            McpError::Timeout { method, timeout } => {
+                assert_eq!(method, "tools/list");
+                assert_eq!(timeout, Duration::from_millis(123));
+            }
+            other => panic!("expected tools/list timeout, got {other:?}"),
+        }
+        assert!(client.pending.lock().unwrap().is_empty());
+        client.set_timeout(DEFAULT_REQUEST_TIMEOUT);
+        let tools = client.tools_list().expect("second tools/list");
+        client.close();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "current");
     }
 
     #[test]

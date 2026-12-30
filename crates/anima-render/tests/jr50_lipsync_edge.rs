@@ -39,11 +39,95 @@ fn non_finite_and_out_of_range_visemes_sanitize_clamp_into_unit_interval() {
 
 #[test]
 fn zeroing_resetting_visemes_returns_all_slots_to_zero() {
+    use anima_render::vrm::engine::Engine;
+    use serde_json::json;
+
+    // Two triangles: each vowel lifts a different vertex, leaving the sixth fixed.
+    let vowels = ["aa", "ih", "ou", "ee", "oh"];
+    let rest = [
+        [0.0_f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut targets = Vec::new();
+    let mut presets = serde_json::Map::new();
+    let mut add_positions = |positions: [[f32; 3]; 6], max: [f32; 3]| {
+        let offset = bin.len();
+        bin.extend(positions.into_iter().flatten().flat_map(f32::to_le_bytes));
+        accessors.push(json!({
+            "bufferView": views.len(), "componentType": 5126, "type": "VEC3",
+            "count": 6, "min": [0, 0, 0], "max": max
+        }));
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+    };
+    add_positions(rest, [1.0, 1.0, 0.0]);
+    for (i, vowel) in vowels.iter().enumerate() {
+        let mut delta = [[0.0; 3]; 6];
+        delta[i][2] = 0.25;
+        add_positions(delta, [0.0, 0.0, 0.25]);
+        targets.push(json!({"POSITION": i + 1}));
+        presets.insert(
+            vowel.to_string(),
+            json!({"morphTargetBinds": [{"node": 0, "index": i, "weight": 1}]}),
+        );
+    }
+    let doc = json!({
+        "asset": {"version": "2.0"}, "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views, "accessors": accessors, "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "targets": targets}]}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {"VRMC_vrm": {"expressions": {"preset": presets}}}
+    });
+    let glb = gltf::binary::Glb {
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
+        json: serde_json::to_vec(&doc).unwrap().into(),
+        bin: Some(bin.into()),
+    };
+    let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+    std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+    let mut engine = Engine::load(file.path()).unwrap();
+    let positions = |engine: &Engine| {
+        let vertices = engine.vertex_floats(0).unwrap();
+        std::array::from_fn::<[f32; 3], 6, _>(|i| vertices[i * 16..i * 16 + 3].try_into().unwrap())
+    };
+    engine.tick(16.0);
+    let neutral = positions(&engine);
+    assert_eq!(neutral, rest);
+
     let mut w = VisemeWeights::new([1.0, 1.0, 1.0, 1.0, 1.0]);
     assert_ne!(w, VisemeWeights::default());
+    engine.set_visemes(w);
+    engine.tick(16.0);
+    let active = positions(&engine);
+    for (i, vowel) in vowels.iter().enumerate() {
+        assert_eq!(
+            active[i][2] - neutral[i][2],
+            0.25,
+            "{vowel} did not lift its vertex"
+        );
+    }
+    assert_eq!(active[5], neutral[5]);
+
     w = VisemeWeights::new([0.0; 5]);
     assert_eq!(w, VisemeWeights::default());
     assert_eq!(w, VisemeWeights::new([0.0, 0.0, 0.0, 0.0, 0.0]));
+    engine.set_visemes(w);
+    engine.tick(16.0);
+    assert_eq!(
+        positions(&engine),
+        neutral,
+        "all five vowel offsets must clear"
+    );
 }
 
 #[test]

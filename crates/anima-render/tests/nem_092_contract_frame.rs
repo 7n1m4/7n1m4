@@ -39,6 +39,48 @@ fn rgba_frame_buffer_allocation_matches_dimensions() {
 
 #[test]
 fn zero_dimensions_yield_empty_buffer_and_valid_frame() {
+    use anima_render::raster::{rasterize_primitive, Camera, RasterTarget, Sample};
+    use std::cell::Cell;
+
+    let draw = |width, height| {
+        let triangle = [[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]];
+        let indices = [0, 1, 2].map(u32::to_le_bytes);
+        let sample = Sample {
+            u: 0.0,
+            v: 0.0,
+            normal: [0.0, 0.0, 1.0],
+            depth: 0.5,
+        };
+        let shaded = Cell::new(0);
+        let mut target = RasterTarget::new(width, height);
+        rasterize_primitive(
+            &mut target,
+            triangle.len(),
+            indices.as_flattened(),
+            &Camera::default(),
+            |i| (triangle[i], sample),
+            &|_| {
+                shaded.set(shaded.get() + 1);
+                [25, 80, 160, 255]
+            },
+        );
+        (target, shaded.get())
+    };
+    let (control, shaded) = draw(1, 1);
+    assert_eq!(shaded, 1);
+    assert_eq!(control.depth, [0.5]);
+    assert_eq!(control.into_image().pixels, [25, 80, 160, 255]);
+
+    let check_empty = |page: &TexturePayload| {
+        let (target, shaded) = draw(page.width, page.height);
+        assert_eq!(shaded, 0);
+        assert!(target.pixels.is_empty());
+        assert!(target.depth.is_empty());
+        let image = target.into_image();
+        assert_eq!((image.width, image.height), (page.width, page.height));
+        assert_eq!(image.pixels, page.pixels);
+    };
+
     // Zero width -> zero bytes, still structurally valid.
     let p = TexturePayload {
         name: "empty".to_string(),
@@ -50,6 +92,7 @@ fn zero_dimensions_yield_empty_buffer_and_valid_frame() {
     };
     assert_eq!(p.pixels.len(), 0);
     assert_eq!(p.pixels.len(), (p.width * p.height * 4) as usize);
+    check_empty(&p);
 
     // Zero height -> zero bytes.
     let p = TexturePayload {
@@ -70,6 +113,7 @@ fn zero_dimensions_yield_empty_buffer_and_valid_frame() {
     };
     assert_eq!(frame.pages.len(), 1);
     assert_eq!(frame.pages[0].pixels.len(), 0);
+    check_empty(&frame.pages[0]);
 }
 
 #[test]

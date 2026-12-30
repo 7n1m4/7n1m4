@@ -863,9 +863,10 @@ mod tdd_w031_tests {
         );
     }
 
-    #[test]
-    fn debug_reports_model_unloaded_when_cache_mutex_poisoned() {
-        let provider = LlamaChatProvider::new(LocalLlmConfig::new("/models/p.gguf"));
+    #[tokio::test]
+    async fn debug_reports_model_unloaded_when_cache_mutex_poisoned() {
+        let config = LocalLlmConfig::new("/models/p.gguf");
+        let provider = LlamaChatProvider::new(config.clone());
         let cache = provider.model.clone();
         let handle = std::thread::spawn(move || {
             let _guard = cache.lock().expect("lock before poisoning");
@@ -877,6 +878,20 @@ mod tdd_w031_tests {
             debug.contains("model_loaded: false"),
             "poisoned cache must degrade to false, not panic: {debug}"
         );
+
+        match provider.load_model().await {
+            Err(LlmError::Provider(message)) => assert_eq!(message, "model cache mutex poisoned"),
+            Err(other) => panic!("expected poisoned cache provider error, got {other:?}"),
+            Ok(_) => panic!("poisoned cache must not yield a model"),
+        }
+        assert_eq!(provider.config(), &config);
+        let models = provider
+            .models()
+            .await
+            .expect("model identity remains available");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "p");
+        assert_eq!(models[0].owned_by.as_deref(), Some("local"));
     }
 
     #[test]

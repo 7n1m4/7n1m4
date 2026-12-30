@@ -31,8 +31,9 @@ fn request() -> ChatRequest {
     ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "hello")])
 }
 
-#[test]
-fn build_client_unknown_provider_with_explicit_config_builds() {
+#[tokio::test]
+async fn build_client_unknown_provider_with_explicit_config_builds() {
+    use futures_util::StreamExt as _;
     // A provider id not in the registry still builds when given an explicit
     // OpenAI-compatible config: build_client routes by kind, not by registry
     // membership, and names the def's id in any error message.
@@ -42,15 +43,43 @@ fn build_client_unknown_provider_with_explicit_config_builds() {
         ..base
     };
     assert!(reg().get(def.id).is_none(), "id must not be registered");
-    let client = build_client(
-        &def,
-        cfg(Some("sk-explicit"), Some("https://example.invalid/v1")),
-    )
-    .expect("unknown provider with explicit config must build");
+    let mut server = mockito::Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("authorization", "Bearer sk-explicit")
+        .match_body(mockito::Matcher::Json(serde_json::json!({
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": true,
+        })))
+        .expect(1)
+        .with_header("content-type", "text/event-stream")
+        .with_body(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"custom reply\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .create_async()
+        .await;
+    let endpoint = format!("{}/v1", server.url());
+    let client = build_client(&def, cfg(Some("sk-explicit"), Some(&endpoint)))
+        .expect("unknown provider with explicit config must build");
     assert_eq!(client.id(), "unknown-custom-provider");
     // The blanket ChatClient impl is usable through the trait object.
-    let _dyn_client: &dyn ChatClient = &*client;
-    let _ = _dyn_client;
+    let dyn_client: &dyn ChatClient = &*client;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut stream = dyn_client.stream_chat(request()).await.unwrap();
+        let text = stream.next().await.unwrap().unwrap();
+        assert_eq!(text.delta, "custom reply");
+        assert_eq!(text.finish_reason, None);
+        let terminal = stream.next().await.unwrap().unwrap();
+        assert!(terminal.delta.is_empty());
+        assert_eq!(terminal.finish_reason.as_deref(), Some("stop"));
+        assert!(stream.next().await.is_none());
+    })
+    .await
+    .expect("local custom provider stream must finish");
+    mock.assert_async().await;
 }
 
 #[test]

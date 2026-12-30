@@ -65,14 +65,36 @@ fn initialize_over_sse(server: &mut mockito::ServerGuard, body: &str) {
 /// must still reassemble across the chunk boundary and parse.
 #[test]
 fn sse_cross_chunk_data_line_rejoins_across_read_chunks() {
+    use std::fmt::Write as _;
+
     let mut server = mockito::Server::new();
-    let result = format!(
-        r#"{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{"listChanged":false}}}},"serverInfo":{{"name":"mock-http","version":"1.2.3","pad":"{}"}}}}"#,
-        "x".repeat(9000)
+    // Number each four-byte group so a duplicated or missing span is observable.
+    let mut pad = String::with_capacity(9000);
+    for index in 0..2250 {
+        write!(pad, "{index:04}").unwrap();
+    }
+    let body = format!(
+        "data: {}\n\n",
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "mock-http", "version": "1.2.3", "pad": pad}
+            }
+        })
     );
-    let frame = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{}}}"#, result);
-    let body = format!("data: {frame}\n\n");
-    initialize_over_sse(&mut server, &body);
+    mount_initialize_sse(&mut server, &body);
+    let mut client = McpHttpClient::connect(&format!("{}/mcp", server.url())).unwrap();
+    let init = client.initialize().expect("initialize succeeds over SSE");
+    client.close();
+
+    assert_eq!(init.protocol_version, "2024-11-05");
+    let info = init.server_info.unwrap();
+    assert_eq!(info.name, "mock-http");
+    assert_eq!(info.version, "1.2.3");
+    assert_eq!(init.capabilities["tools"]["listChanged"], false);
+    assert_eq!(init.raw["serverInfo"]["pad"].as_str(), Some(pad.as_str()));
 }
 
 /// CRLF line endings with interleaved comment/keep-alive lines; comments are

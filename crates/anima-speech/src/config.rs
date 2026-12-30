@@ -521,16 +521,60 @@ mod tdd_w002_tests {
 
     #[test]
     fn cloned_config_is_independent() {
-        let mut cfg = cfg_with("openai-audio-speech", None);
-        cfg.api_key = Some("original".to_owned());
-        let mut clone = cfg.clone();
-        clone.api_key = Some("changed".to_owned());
-        clone
-            .extra
-            .insert("region".to_owned(), serde_json::json!("eu-west-1"));
-        assert_eq!(cfg.api_key.as_deref(), Some("original"));
-        assert!(!cfg.extra.contains_key("region"));
-        assert_eq!(clone.id, "openai-audio-speech");
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use futures_util::StreamExt as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let original =
+                MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![1, 2])]).await;
+            let edited =
+                MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", vec![3, 4])]).await;
+            let mut cfg = cfg_with("openai-audio-speech", None);
+            cfg.api_key = Some("original".to_owned());
+            cfg.base_url = Some(original.base_url());
+            cfg.model = Some("tts-1".to_owned());
+            let active = build_tts_client(cfg.clone()).unwrap();
+
+            let mut clone = cfg.clone();
+            clone.api_key = Some("changed".to_owned());
+            clone.base_url = Some(edited.base_url());
+            clone.model = Some("tts-1-hd".to_owned());
+            clone
+                .extra
+                .insert("region".to_owned(), serde_json::json!("eu-west-1"));
+            assert_eq!(cfg.api_key.as_deref(), Some("original"));
+            assert!(!cfg.extra.contains_key("region"));
+            assert_eq!(clone.id, "openai-audio-speech");
+            assert_eq!(clone.api_key.as_deref(), Some("changed"));
+            assert_eq!(clone.extra["region"], "eu-west-1");
+            let updated = build_tts_client(clone).unwrap();
+
+            for (client, server, auth, model, expected) in [
+                (active, original, "Bearer original", "tts-1", [1, 2]),
+                (updated, edited, "Bearer changed", "tts-1-hd", [3, 4]),
+            ] {
+                let mut stream = client
+                    .synthesize("hello", "alloy", &SynthesizeOptions::default())
+                    .await
+                    .unwrap();
+                let mut audio = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    audio.extend_from_slice(&chunk.unwrap());
+                }
+                assert_eq!(audio, expected);
+                let requests = server.requests();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].method, "POST");
+                assert_eq!(requests[0].path, "/audio/speech");
+                assert_eq!(requests[0].header("Authorization"), Some(auth));
+                assert_eq!(requests[0].body_json()["model"], model);
+            }
+        });
     }
 
     // ---- serde: TtsProviderKind / TtsStatus ----
