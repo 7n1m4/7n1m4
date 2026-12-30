@@ -3018,7 +3018,7 @@ fn session_selection_agent() {
     let Ok(mode) = std::env::var(REPLY_FIXTURE) else {
         return;
     };
-    let permission_log = if mode == "null-options" {
+    let permission_log = if matches!(mode.as_str(), "null-options" | "name-fallback") {
         Some(std::path::PathBuf::from(
             std::env::var_os("ANIMA_RUNE_ACP_PERMISSION_LOG").unwrap(),
         ))
@@ -3139,7 +3139,52 @@ fn session_selection_agent() {
             Some("session/new") if mode == "null-options" => {
                 json!({"sessionId": "tc42-private-remote-session-canary-76129"})
             }
+            Some("session/new") if mode == "name-fallback" => {
+                json!({"sessionId":"tc68-private-remote-session-38162"})
+            }
             Some("session/new") => json!({"sessionId": "external-id"}),
+            Some("session/prompt") if mode == "name-fallback" => {
+                let mut responses = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(permission_log.as_ref().unwrap())
+                    .unwrap();
+                let ask = json!({"jsonrpc":"2.0", "id":968, "method":"session/request_permission", "params":{
+                    "sessionId":request["params"]["sessionId"],
+                    "toolCall":{"title":"", "name":"run_cmd", "kind":"", "rawInput":{
+                        "body":"tc68-private-raw-input-canary",
+                        "configuration":std::env::var("ANIMA_RUNE_ACP_PRIVATE_CANARY").unwrap()
+                    }},
+                    "options":[
+                        {"optionId":"tc68-allow-once", "kind":"allow_once", "name":"Allow once"},
+                        {"optionId":"tc68-reject-once", "kind":"reject_once", "name":"Reject"}
+                    ]
+                }});
+                writeln!(responses, "{ask}").unwrap();
+                responses.flush().unwrap();
+                writeln!(out, "{ask}").unwrap();
+                out.flush().unwrap();
+                let Some(Ok(answer)) = lines.next() else {
+                    return;
+                };
+                let answer: Json = serde_json::from_str(&answer).unwrap();
+                writeln!(responses, "{answer}").unwrap();
+                responses.flush().unwrap();
+                assert_eq!(
+                    answer,
+                    json!({"jsonrpc":"2.0", "id":968, "result":{
+                        "outcome":{"outcome":"selected", "optionId":"tc68-reject-once"}
+                    }})
+                );
+                let update = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                    "sessionId":request["params"]["sessionId"],
+                    "update":{"sessionUpdate":"agent_message_chunk", "content":{
+                        "type":"text", "text":"Owned permission request rejected."
+                    }}
+                }});
+                writeln!(out, "{update}").unwrap();
+                json!({"stopReason":"end_turn"})
+            }
             Some("session/prompt") if mode == "null-options" => {
                 let mut responses = std::fs::OpenOptions::new()
                     .create(true)
@@ -6171,6 +6216,237 @@ fn acp_registry_refresh_replaces_saved_peers_without_starting_agents() {
     assert!(matches!(peers[0].state, PeerState::Stopped));
     assert!(run(handle.acp_sessions()).unwrap().is_empty());
     assert!(run(handle.acp_permissions()).unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_permission_empty_title_uses_name_before_rejecting_the_owned_request() {
+    const PEER: &str = "name-fallback-agent";
+    const REMOTE: &str = "tc68-private-remote-session-38162";
+    const PRIVATE_INPUT: &str = "tc68-private-raw-input-canary";
+    const PRIVATE_CONFIG: &str = "tc68-private-configuration-59273";
+    const COMPLETION: &str = "Owned permission request rejected.";
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let responses = root.path().join("tc68-private-permission-responses.jsonl");
+    let profile = Profile::open(paths.clone()).unwrap();
+    let handle = profile.handle();
+    run(handle.skip_onboarding()).unwrap();
+    run(handle.save_acp(AcpEdit {
+        name: PEER.into(),
+        enabled: true,
+        command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+        args: Some(vec![
+            "--exact".into(),
+            "session_selection_agent".into(),
+            "--nocapture".into(),
+            "--quiet".into(),
+        ]),
+        env: Some(
+            [
+                (REPLY_FIXTURE.into(), "name-fallback".into()),
+                (
+                    "ANIMA_RUNE_ACP_PERMISSION_LOG".into(),
+                    responses.to_str().unwrap().into(),
+                ),
+                (
+                    "ANIMA_RUNE_ACP_PRIVATE_CANARY".into(),
+                    PRIVATE_CONFIG.into(),
+                ),
+            ]
+            .into(),
+        ),
+        ..AcpEdit::default()
+    }))
+    .unwrap();
+    let mut rt = test_app_with_runtime("integrations", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    rt.frame(0.0);
+    manual_action(&mut rt, "integrations-acp");
+    until(&mut rt, |rt| {
+        rt.find("acp-start-name-fallback-agent").is_some()
+            && rt.find("integrations-loading").is_none()
+    });
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    assert!(!responses.with_extension("alive").exists());
+    manual_action(&mut rt, "acp-start-name-fallback-agent");
+    assert!(node(&rt.accessibility_json(), "integration-confirmation").is_some());
+    assert!(run(handle.acp_sessions()).unwrap().is_empty());
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    assert!(!responses.with_extension("alive").exists());
+    manual_action(&mut rt, "integration-confirm-accept");
+    until(&mut rt, |rt| {
+        !value(rt, "acp-session-id").is_empty() && rt.find("integrations-loading").is_none()
+    });
+    let session = value(&rt, "acp-session-id");
+    assert_ne!(session, REMOTE);
+    let sessions = run(handle.acp_sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, session);
+    assert_eq!(sessions[0].peer, PEER);
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    let alive = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(responses.with_extension("alive"))
+        .unwrap();
+    assert!(matches!(
+        alive.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let pid: u32 = std::fs::read_to_string(responses.with_extension("alive"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    type_into(
+        &mut rt,
+        "acp-prompt-text",
+        "Review the named request without granting access.",
+    );
+    manual_action(&mut rt, "acp-prompt");
+    until(&mut rt, |rt| {
+        run(handle.acp_permissions()).unwrap().len() == 1
+            && rt.accessibility_json().to_string().contains("run_cmd")
+    });
+    let permissions = run(handle.acp_permissions()).unwrap();
+    assert_eq!(permissions.len(), 1);
+    let permission = &permissions[0];
+    assert_eq!(permission.session_id, session);
+    assert_eq!(permission.tool, "run_cmd");
+    let card_key = format!("permission-{}", permission.id);
+    let reject_key = format!("permission-reject-{}", permission.id);
+    let label = format!("Session {session} · run_cmd");
+    let owner = format!("Agent: {PEER}");
+    manual_feedback_geometry(&mut rt, &label, SIZE);
+    let tree = rt.accessibility_json();
+    let card = node(&tree, &card_key).unwrap().to_string();
+    assert!(card.contains(&serde_json::to_string(&label).unwrap()));
+    assert!(card.contains(&serde_json::to_string(&owner).unwrap()));
+    assert!(!discord_flag(&tree, &reject_key, "disabled"));
+    let elements = rt.elements();
+    let card_index = elements
+        .iter()
+        .position(|element| {
+            !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
+        })
+        .unwrap();
+    for expected in [&label, &owner] {
+        assert!(elements.iter().any(|element| {
+            !element.exiting
+                && !element.flying
+                && element.text.as_deref() == Some(expected.as_str())
+                && std::iter::successors(element.parent, |parent| elements[*parent].parent)
+                    .any(|parent| parent == card_index)
+        }));
+    }
+    for private in [
+        "kind:",
+        PRIVATE_INPUT,
+        PRIVATE_CONFIG,
+        REMOTE,
+        responses.to_str().unwrap(),
+    ] {
+        assert!(!tree.to_string().contains(private));
+        assert!(
+            !elements
+                .iter()
+                .filter(|element| !element.exiting && !element.flying)
+                .filter_map(|element| element.text.as_deref())
+                .any(|text| text.contains(private))
+        );
+    }
+    let sent: Vec<Json> = std::fs::read_to_string(&responses)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["method"], "session/request_permission");
+    assert_eq!(sent[0]["params"]["sessionId"], REMOTE);
+    assert_eq!(
+        sent[0]["params"]["toolCall"],
+        json!({
+            "title":"", "name":"run_cmd", "kind":"", "rawInput":{
+                "body":PRIVATE_INPUT, "configuration":PRIVATE_CONFIG
+            }
+        })
+    );
+    manual_action_geometry(&mut rt, &reject_key, "Reject", SIZE);
+    manual_action(&mut rt, &reject_key);
+    prompt_result_finished(&mut rt);
+    let received: Vec<Json> = std::fs::read_to_string(&responses)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], sent[0]);
+    assert_eq!(
+        received[1],
+        json!({"jsonrpc":"2.0", "id":968, "result":{
+            "outcome":{"outcome":"selected", "optionId":"tc68-reject-once"}
+        }})
+    );
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, &card_key).is_none());
+    assert!(node(&tree, "integration-error").is_none());
+    assert!(
+        node(&tree, "acp-answer")
+            .unwrap()
+            .to_string()
+            .contains(&serde_json::to_string(COMPLETION).unwrap())
+    );
+    assert!(!rt.elements().iter().any(|element| {
+        !element.exiting && !element.flying && element.key.as_deref() == Some(card_key.as_str())
+    }));
+    assert!(run(handle.acp_permissions()).unwrap().is_empty());
+    assert_eq!(value(&rt, "acp-session-id"), session);
+    let sessions = run(handle.acp_sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, session);
+    assert_eq!(sessions[0].peer, PEER);
+    assert!(!sessions[0].busy);
+    let ownership = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    assert!(matches!(
+        ownership.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(handle);
+    rt.request_quit(rune::QuitReason::User);
+    until(&mut rt, |rt| {
+        assert!(
+            rt.find("retry-close").is_none(),
+            "name-fallback profile shutdown failed"
+        );
+        if rt.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("name-fallback profile release failed: {error:?}"),
+        }
+    });
+    alive
+        .try_lock()
+        .expect("Quit retained the owned name-fallback child");
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "Quit did not reap the owned child"
+    );
+    drop(ownership);
+    let reopened = Profile::open(paths).expect("name-fallback test retained profile ownership");
+    drop(rt);
+    assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
+    assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
+    run(reopened.shutdown()).unwrap();
 }
 
 #[cfg(target_os = "linux")]
